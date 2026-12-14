@@ -2,9 +2,9 @@
 :PROPERTIES:
 :CUSTOM_ID: bllint--report-the-smells-in-beam-lisp-source
 :END:
-=bl lint= answers one question: where does this code spell something the long way when the language already has a short word for it? It reads the source, finds every match of the =deodorant= ruleset, and prints one block per match. It changes nothing --- the fix half of the pair is =bl fix=.
+=bl lint= answers one question: where does this code spell something the long way when the language already has a short word for it? It reads the source, finds every match of the Smell ruleset, and prints one block per match. It changes nothing --- the fix half of the pair is =bl fix=.
 
-A smell is a rule from =runtime/library/deodorant.bl=, and every rule belongs to a tier that says how much trust it needs:
+A smell is a rule from =packages/dev/src/dev/migrate.ec=, and every rule belongs to a tier that says how much trust it needs:
 
 - *safe* --- value-identical for every input. =(if (not p) a b)= is =(if-not p a b)=. Apply blind.
 - *idiomatic* --- value-identical under a mild, near-universal assumption. =(= n 0)= is =(zero? n)= when =n= is a number, which at a comparison against =0= it always is. In the default ruleset with the safe rules.

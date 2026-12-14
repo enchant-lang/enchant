@@ -62,7 +62,7 @@ furniture is `flow` (demand streaming), `defserver`/`gen_server`
 ## Inside core.async: the shim + its private engine
 
 core.async itself is split into two files, mirroring how beam-lisp separates
-`runtime/library/specter/*` (the Clojure optics library) from its own engine module — a
+`packages/ec/src/specter/*` (the Clojure optics library) from its own engine module — a
 compat library and its private machinery, filed together:
 
 | file | ns | what it is | size |

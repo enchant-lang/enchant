@@ -1,6 +1,6 @@
 ---
 name: enchant-tools
-description: Practical tools and workflows for deep code understanding, proof-gutter LSP/MCP navigation, AST-aware structural editing, live Lisp-Machine experimentation, stackless M:N fiber actors, multi-tenant MPK-isolated realms, fused reactive DBSP views, AVX2/SPIR-V ML, and automatic formal guarantees when building Enchant / Beam-Lisp applications (.ec, .ec.org, .bl, .bl.org). Covers `ec lsp` (with proof-gutter inlayHints), `ec mcp` (9 stdio JSON-RPC tools incl. `enchant_edit`), `ec ask`, `ec similar`, `ec probe`, `ec eval`, `ec watch`, `ec test`, `ec verify --deep --emit-repro`, `ec gate`, `ec radar`, `ec drift`, `ec daemon`, `ec.workbench`, `ec.edit`, `ec.verify-rules`, `ec.smt`, `ec.actor`, `ec.replay`, `ec.dbsp-graph`, `ec.live-reactive`, `ec.realm-policy`, `ec.image-build`, `ec.ml`, `ec.auto-tier`, `ec.tune`, `ec.ws-hub`, `ec.live-dom`, `ec.sync`, `ec.cluster`, `ec.cluster-debug`, `ec.mesh`, `ec.living-workspace`, `ec.spirv`, `ec.gpu/*`, `ec.gpu-image`, `ec.immune`, `ec.agent-loop`, `ec.pgo`, `ec.sim`, `ec.choreography`, `ec.image`, and `ec.trace`.
+description: Practical tools and workflows for deep code understanding, proof-gutter LSP/MCP navigation, AST-aware structural editing, live Lisp-Machine experimentation, stackless M:N fiber actors, multi-tenant MPK-isolated realms, fused reactive DBSP views, AVX2/SPIR-V ML, and automatic formal guarantees when building Enchant / Beam-Lisp applications (.ec, .ec.org, .bl, .bl.org). Covers `ec lsp` (with proof-gutter inlayHints), `ec mcp` (9 stdio JSON-RPC tools incl. `enchant_edit`), `ec ask`, `ec similar`, `ec probe`, `ec eval`, `ec watch`, `ec test`, `ec verify --deep --emit-repro`, `ec gate`, `ec radar`, `ec drift`, `ec daemon`, `ec.workbench`, `ec.edit`, `dev.verify.rules`, `smt`, `ec.actor`, `ec.replay`, `ec.dbsp-graph`, `ec.live-reactive`, `ec.realm-policy`, `ec.image-build`, `ec.ml`, `ec.auto-tier`, `ec.tune`, `ec.ws-hub`, `ec.live-dom`, `ec.sync`, `ec.cluster`, `ec.cluster-debug`, `ec.mesh`, `ec.living-workspace`, `ec.spirv`, `ec.gpu/*`, `ec.gpu-image`, `ec.immune`, `ec.agent-loop`, `ec.pgo`, `ec.sim`, `ec.choreography`, `ec.image`, and `ec.trace`.
 ---
 
 # Enchant Practical Development Toolbelt — Deep Understanding, Live Experimentation & Automatic Guarantees
@@ -63,12 +63,12 @@ Connect any LSP editor (see drop-in kits in `tools/editors/nvim-enchant/enchant.
 ```sh
 $EC ask -k 5 "where do we validate a transaction schema"
 $EC ask --pure -k 10 "checksum fold"
-$EC ask impact datom.tx/validate runtime/support/datom     # exact reverse call-graph (~4 ms)
-$EC ask callers datom.tx/validate runtime/support/datom
-$EC ask reachable datom/transact! runtime/support/datom
+$EC ask impact datom.tx/validate packages/datom/src/datom     # exact reverse call-graph (~4 ms)
+$EC ask callers datom.tx/validate packages/datom/src/datom
+$EC ask reachable datom/transact! packages/datom/src/datom
 $EC ask symbols path/to/file.ec
 $EC ask dead-code path/to/file.ec
-$EC similar datom.tx/validate runtime/support/datom        # algorithmic twins across renames
+$EC similar datom.tx/validate packages/datom/src/datom        # algorithmic twins across renames
 $EC clones runtime/library runtime/support
 ```
 
@@ -135,9 +135,9 @@ $EC verify --deep --emit-repro path/to/file.ec     # synthesizes ready-to-run (w
 $EC gate --git HEAD --run path/to/file.ec
 ```
 
-### Custom Domain Rules & Optional SMT (`ec.verify-rules`, `ec.smt`, `ec.verify`)
-- **`ec.verify-rules` (`runtime/library/ec/verify_rules.ec`):** Write custom static rules in plain `.ec` over `(ec.anf/inspect src)` and certify heap/invariant bounds directly against the trusted kernel (`ec.kernel/check-invariant`, `ec.kernel/check-aara`).
-- **`ec.smt` (`runtime/library/ec/smt.ec`):** Homoiconic SMT-LIB2 emitter + SHA-256 proof cache + optional `z3` bridge (works offline via built-in kernel fallback).
+### Custom Domain Rules & Optional SMT (`dev.verify.rules`, `smt`, `ec.verify`)
+- **`dev.verify.rules` (`packages/dev/src/dev/verify/rules.ec`):** Write custom static rules in plain `.ec` over `(ec.anf/inspect src)` and certify heap/invariant bounds directly against the trusted kernel (`ec.kernel/check-invariant`, `ec.kernel/check-aara`).
+- **`smt` (`packages/logic/src/smt.ec`):** Homoiconic SMT-LIB2 emitter + SHA-256 proof cache + optional `z3` bridge (works offline via built-in kernel fallback).
 - **`ec.verify` / `ec.choreography`:** Server memory theorems (`v/check-server-memory`), app security lattices (`v/check-ifc`), Cambria `v1 <-> v2` lens checks (`v/verify-lens`), and deadlock-free multiparty choreography projection (`chor/project-all`).
 
 ---
@@ -204,7 +204,7 @@ $EC gate --git HEAD --run path/to/file.ec
 
 ## 5. Native Stateful Realm MCP Server (`ec mcp` stdio & `ec daemon` HTTP + MCP JSON-RPC 2.0)
 
-`ec mcp` runs the pure-Enchant stateful project-realm MCP server (`runtime/library/ec/mcp/server.ec`) over stdio — automatically attaching to `.enchant/realm.sock` or booting the project's `env.ec` realm — and injects the REPL-first protocol directly in `initialize.instructions`:
+`ec mcp` runs the pure-Enchant stateful project-realm MCP server (`packages/dev/src/dev/mcp/server.ec`) over stdio — automatically attaching to `.enchant/realm.sock` or booting the project's `env.ec` realm — and injects the REPL-first protocol directly in `initialize.instructions`:
 - **Live Project Realm REPL & CL/Smalltalk Debugger:**
   - `enchant_repl_eval` — stateful eval in project realm (returns value/out/ns OR suspended debug frame + smart restarts)
   - `enchant_repl_debug` — `eval-in-frame`, `inspect`, `redefine`, `capture-example`, `restart` (`implement-and-retry`, `extend-protocol-and-retry`, `redefine-and-retry-frame`, `use-symbol`, `require-ns`, `stub-and-retry`, `use-value`, `abort`)

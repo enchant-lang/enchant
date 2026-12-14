@@ -1,0 +1,19 @@
+#+title: Enchant native runtime
+
+The execution engine, scheduler, values and host evaluator live in =src/=.
+The three sources in =bootstrap/= provide core definitions and compatibility
+operations. Cargo assembles the product through =src/main.rs= and =src/lib.rs=.
+They also compile native modules from the owning packages and Workbench.
+Keep the repository layout intact when building this crate.
+
+For generation, browser control, storage, compilation and other libraries see
+[[file:../docs/architecture/packages.ec.org][the package guide]]. For compiler self-hosting see the [[file:../packages/compiler/ROADMAP.ec.org][compiler roadmap]].
+
+* Check a checkout
+Run from the repository root in the development shell.
+
+#+begin_src sh
+cargo build --release --manifest-path runtime/Cargo.toml --bin enchant-native
+./bin/ec ask modules
+./bin/ec test tests/ec/runtime/package_boundaries_test.ec
+#+end_src
