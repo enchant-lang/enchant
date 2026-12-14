@@ -23,9 +23,10 @@ pin outside this replica to detect rollback. Repeating the latest batch
 after an uncertain reply is safe. Read `(:view replica)` for the local
 private state or `(:pin replica)` for its current prefix.
 
-Pass the follower's pin to `page!` on the trusted source. Transfer the
-batches over an authenticated channel, apply them in order and compare
-the resulting pin with the expected source prefix. Each copy can choose
+For [private replication over pinned TLS](../../docs/connectors/projection-relay.ec.org#replicate-a-private-movable-join),
+bind the endpoint to an approved head with `transfer/count-page-stream`.
+Use `transfer/serve-count-page!` and `transfer/pull-count-page!` to
+install up to eight batches per transaction. Each copy can choose
 its own worker count. Separate writable input replicas must resolve their
 edits into a common batch order before using this projection. A local
 writer token conveys no cross-host publishing rights. Run the

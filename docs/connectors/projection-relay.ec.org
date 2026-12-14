@@ -14,6 +14,32 @@ Give each host its own TLS certificate, key and a single PEM certificate for the
 
 On a dedicated probe relay, use =--exchange-ms 1000= to give each accepted exchange a one-second I/O budget. The default is ten seconds. All resolved addresses, the TLS handshake and frame transfer share the same deadline. A quick refusal leaves time to try another address. A stalled first address can consume the whole budget. Keep the caller's timeout long enough for queueing and scheduling. Synchronous name resolution can itself overrun the deadline. In that case the relay skips the connection. Measure recovery from the first missed probe through quorum approval and first delivery.
 
+** Replicate a private movable join
+:PROPERTIES:
+:CUSTOM_ID: replicate-a-private-movable-join
+:END:
+Use this only when the other host may see every approved input batch, including unmatched rows and historical removals. Browser clients should use the public snapshot below. An authenticated follower can request any part of the approved history. Each host protects its own local store and writer token.
+
+The trusted publisher chooses a nonempty prefix, called =head= below. Give the follower that pin independently of the page exchange. It binds the stream, ordered groups, position and input history. Configure both sides with the default projection relay protocol and the same =--stream= value from =count-page-stream=. Use a dedicated socket on each host. Reserve =--counts= for the separate browser protocol.
+
+#+begin_src enchant
+(require '[datom.change.dbsp.transfer :as transfer])
+(def head ((:pin source-replica)))
+(def route (transfer/count-page-stream head))
+;; Source host, once per request on this route
+(transfer/serve-count-page! source-db groups head listener)
+;; Follower host, after checking the publisher and the expected head
+(loop [pin ((:pin copy))]
+  (if (= pin head) pin
+    (recur (transfer/pull-count-page! copy head socket-path 8 :auto))))
+#+end_src
+
+Each call applies one through eight batches in a single synced transaction. The source can shrink a page to fit the frame limit. A missing response leaves the follower at the previous pin. If local sync reports an uncertain outcome, retry the same page or reopen with =counts/resume!= and the last confirmed pin. After restart request only the remaining suffix. Recheck ownership and grants before using a private result for disclosure.
+
+Publishing a later prefix requires approving a new route. Stop serving the old route when its authorization ends. Source appends cannot extend a running export. The follower trusts the authenticated publisher to supply intermediate batches. It checks the final pin against the independent head before accepting the last page.
+
+Run =ec run examples/datom-live/recover-counts.ec= for the private Unix socket example. The three-guest =nix build -j0 -L .#datom-peers= test runs the transfer over pinned TLS and reboots both endpoints.
+
 ** Read a public count snapshot
 :PROPERTIES:
 :CUSTOM_ID: read-a-public-count-snapshot
