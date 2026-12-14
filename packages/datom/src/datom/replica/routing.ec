@@ -36,25 +36,59 @@
 
 (defn client [outbox p session members copies]
   (a/check (and (a/label? session) (int? copies) (<= 1 copies 64)) :invalid-client)
+  (a/check (a/valid-plan? p) :schema-mismatch)
   {:outbox outbox :plan p :session (a/digest [(:version p) session copies])
    :members members :copies copies})
 
-(defn stage!
-  "Persist before sending. Match the complete original envelope on retry."
-  [{:keys [session outbox plan]} e]
-  (a/validate! plan e)
+(defn- request [db key]
+  (:route/edit (d/entity db [:route/request key])))
+
+(defn- tail-id [db s]
+  (a/check (<= (count (:floor s)) 1) :invalid-chain)
+  (if-let [key (peek (:pending s))]
+    (let [last-edit (request db key)]
+      (a/check (:id last-edit) :invalid-chain)
+      (:id last-edit))
+    (first (:floor s))))
+
+(defn- enqueue! [{:keys [session outbox plan]} nonce build]
+  (a/check (a/label? nonce) :invalid-batch)
   (serial! outbox
     (fn [db]
-      (let [s (state db session) id (a/digest [session (:nonce e)])
-            prior (:route/edit (d/entity db [:route/request id]))]
+      (let [s (state db session) id (a/digest [session nonce])
+            prior (request db id)
+            after (when (:causal plan) (if prior (:after prior) (tail-id db s)))
+            e (build prior after)]
+        (a/validate! plan e)
         (if prior
           (a/check (= e prior) :request-conflict)
           (do
             (a/check (not (:closed s)) :draining)
-            (a/check (< (+ (count (:floor s)) (count (:pending s))) 4096) :session-full)
+            (a/check (= after (:after e)) :out-of-order)
+            (a/check (< (+ (if (:causal plan) 0 (count (:floor s))) (count (:pending s))) 4096)
+                     :session-full)
             (d/transact! outbox [(save session (update s :pending conj id))
                                  {:db/id -2 :route/request id :route/edit e}])))
         (:id e)))))
+
+(defn stage!
+  "Persist before sending. Match the complete original envelope on retry."
+  [client e]
+  (enqueue! client (:nonce e) (fn [_ _] e)))
+
+(defn stage-next!
+  "Persist a causal intent behind the last staged request. The supplied
+   source snapshot determines observed cell tags. Retry the same nonce
+   and edits to reuse the original observations even after a restart."
+  [{:keys [plan] :as client} db nonce edits]
+  (a/check (:causal plan) :causal-plan-required)
+  (a/check (and (vector? edits) (every? vector? edits)) :invalid-batch)
+  (enqueue! client nonce
+    (fn [prior after]
+      (if prior
+        (do (a/check (= edits (mapv #(subvec % 0 4) (:ops prior))) :request-conflict)
+            prior)
+        (a/prepare db plan nonce edits after)))))
 
 (defn status [{:keys [outbox session]}]
   (serial! outbox (fn [db] (state db session))))
@@ -97,8 +131,13 @@
   [client]
   (let [{:keys [session outbox copies]} client]
     (if-let [id (first (:pending (status client)))]
-      (let [e (:route/edit (d/entity (d/db outbox) [:route/request id]))
+      (let [e (request (d/db outbox) id)
+            _ (a/validate! (:plan client) e)
+            _ (a/check (= id (a/digest [session (:nonce e)])) :request-conflict)
             before (observe! client)
+            causal? (get-in client [:plan :causal])
+            _ (when causal?
+                (a/check (= (:floor before) (if-let [parent (:after e)] [parent] [])) :invalid-chain))
             domains (reduce (fn [seen node]
                               (try
                                 (if (and (current? client before) (= (:id e) ((:write node) e)))
@@ -111,9 +150,10 @@
               (let [s (state db session)]
                 (a/check (= (:pin after) (:membership s)) :membership-changed)
                 (a/check (= id (first (:pending s))) :concurrent-delivery)
+                (a/check (= (:floor before) (:floor s)) :concurrent-delivery)
                 (d/transact! outbox
                   [(save session (assoc s :pending (vec (rest (:pending s)))
-                                          :floor (conj (:floor s) (:id e))))])
+                                          :floor (if causal? [(:id e)] (conj (:floor s) (:id e)))))])
                 {:status :confirmed :id (:id e) :domains domains :epoch (:epoch before)})))
           {:status :pending :id (:id e) :domains domains}))
       {:status :idle})))

@@ -44,7 +44,11 @@
                                              [?e :sync/value ?v]] db)
           cells (d/q '[:find ?s ?k :where [?e :sync/subject ?s] [?e :sync/attr ?k]] db)
           conflicting (set (filter (fn [[s k]] (= :conflict (:status (a/inspect db p s k)))) cells))]
-      (doseq [e events] (a/validate! p e))
+      (reduce (fn [seen e]
+                (a/validate! p e)
+                (when-let [parent (:after e)]
+                  (a/check (contains? seen parent) :missing-parent))
+                (conj seen (:id e))) #{} events)
       (a/check (and (= high (count (set (map :id events))))
                     (= cells (set (map first (:operations expected))))
                     (= rows (:rows expected)) (= conflicting (:conflicts expected))) :projection-mismatch)
@@ -56,7 +60,7 @@
   [source from destination to]
   (let [n (:high (a/head source from))
         snapshot (a/snapshot! destination to) existing (:high (a/head snapshot to))]
-    (a/check (and (<= existing n 4096)
+    (a/check (and (<= existing n 4096) (or (not (:causal from)) (:causal to))
                   (every? (fn [[k kind]] (= kind (get (:policies to) k))) (:policies from)))
              :incompatible-copy)
     (let [reference (compare-cut source from)
@@ -71,8 +75,10 @@
                 mapped (mapv (fn [[s k op v seen]]
                                (a/check (every? #(contains? ids %) seen) :missing-parent)
                                [s k op v (vec (sort (map #(get ids %) seen)))]) (:ops original))
-                e {:nonce (:nonce original) :version (:version to) :ops mapped
-                   :id (a/digest [(:version to) (:nonce original) mapped])}]
+                after (when-let [parent (:after original)]
+                        (a/check (contains? ids parent) :missing-parent)
+                        (get ids parent))
+                e (a/envelope to (:nonce original) mapped after)]
             (if (<= i existing)
               (a/check (= e (:sync/edit (a/entry snapshot to i))) :divergent-copy)
               (a/accept! destination to e))

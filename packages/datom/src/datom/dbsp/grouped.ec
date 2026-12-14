@@ -14,7 +14,7 @@
   (a/check (and (a/label? stream) (not= link group)
                 (= :register (get-in policy [:policies link]))
                 (= :register (get-in policy [:policies group]))
-                (= policy (a/plan (:scope policy) (:policies policy)))) :invalid-join)
+                (a/valid-plan? policy)) :invalid-join)
   {:policy policy :stream stream :link link :group group
    :id (a/digest ["grouped.v1" stream (:version policy) link group])})
 

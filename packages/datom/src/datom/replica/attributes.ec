@@ -30,8 +30,18 @@
   {:scope scope :policies policies
    :version (digest ["attributes.v1" scope (mapv (fn [k] [k (get policies k)]) (sort-by str (keys policies)))])})
 
+(defn causal-plan
+  "New history with optional predecessor edges between edits. A predecessor
+   orders delivery across cells. Only observed cell tags withdraw values."
+  [scope policies]
+  (let [base (plan scope policies)]
+    (assoc base :causal true :version (digest ["attributes.causal.v1" (:version base)]))))
+
+(defn valid-plan? [p]
+  (= p ((if (:causal p) causal-plan plan) (:scope p) (:policies p))))
+
 (defn head [db p]
-  (check (= p (plan (:scope p) (:policies p))) :schema-mismatch)
+  (check (valid-plan? p) :schema-mismatch)
   (let [r (d/entity db [:sync/scope (:scope p)])]
     (when r (check (= (:version p) (:sync/version r)) :schema-mismatch))
     {:high (get r :sync/high 0) :prefix (get r :sync/prefix (:version p))}))
@@ -99,27 +109,36 @@
                   false)) :invalid-op)
     op))
 
-(defn- envelope [p nonce ops]
+(defn envelope
+  "Canonical edit for already observed operations. Bind the optional
+   predecessor into the digest and byte budget on causal histories."
+  [p nonce ops after]
+  (check (or (nil? after)
+             (and (:causal p) (string? after) (re-matches #"[a-f0-9]{64}" after)))
+         :invalid-predecessor)
   (check (and (label? nonce) (vector? ops) (<= 1 (count ops) 64)
               (= (count ops) (count (set (map #(take 2 %) ops))))) :invalid-batch)
   (doseq [op ops] (validate-op p op))
-  (let [payload [(:version p) nonce ops]]
+  (let [payload (cond-> [(:version p) nonce ops] after (conj after))]
     (check (<= (ec.data.bytes/size (ec.data.bytes/term-encode payload)) 131072) :oversize-edit)
-    {:id (digest payload) :version (:version p) :nonce nonce :ops ops}))
+    (cond-> {:id (digest payload) :version (:version p) :nonce nonce :ops ops}
+      after (assoc :after after))))
 
 (defn validate! [p e]
-  (check (= e (envelope p (:nonce e) (:ops e))) :invalid-envelope) e)
+  (check (= e (envelope p (:nonce e) (:ops e) (:after e))) :invalid-envelope) e)
 
-(defn prepare [db p nonce edits]
-  (head db p)
-  (check (vector? edits) :invalid-batch)
-  (envelope p nonce
-    (mapv (fn [requested]
-            (let [[s a verb x] requested]
-              (check (and (vector? requested) (= 4 (count requested))) :invalid-op)
-              (let [st (:sync/state (row db p s a))
-                    seen (case verb :put (keys st) :remove (get st x) [])]
-                [s a verb x (vec (sort seen))]))) edits)))
+(defn prepare
+  ([db p nonce edits] (prepare db p nonce edits nil))
+  ([db p nonce edits after]
+   (head db p)
+   (check (vector? edits) :invalid-batch)
+   (envelope p nonce
+     (mapv (fn [requested]
+             (let [[s a verb x] requested]
+               (check (and (vector? requested) (= 4 (count requested))) :invalid-op)
+               (let [st (:sync/state (row db p s a))
+                     seen (case verb :put (keys st) :remove (get st x) [])]
+                 [s a verb x (vec (sort seen))]))) edits) after)))
 
 (defn- calculate [db p id [s a verb x seen]]
   (let [r (row db p s a) old (:sync/value r) st (:sync/state r)]
@@ -187,7 +206,13 @@
     (if prior
       (do (check (= prior e) :id-conflict)
           {:tx [] :result {:id id :duplicate true :delta []}})
-      (let [_ (check (< high 100000000) :history-limit)
+      (let [_ (when-let [parent (:after e)]
+                ;; The predecessor has to be earlier in this local history.
+                ;; A concurrent delivery missing the edge must retry.
+                (let [prior (event db parent)]
+                  (check (and (= parent (:id prior)) (= (:version p) (:version prior)))
+                         :missing-parent)))
+            _ (check (< high 100000000) :history-limit)
             i (inc high) h (digest [prefix id])
             cells (mapv #(calculate db p id %) ops)
             delta (difference cells)
