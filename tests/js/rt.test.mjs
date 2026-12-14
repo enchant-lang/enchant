@@ -2,7 +2,7 @@
 // Run: node --test tests/js/
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as R from "../../packages/compiler/src/js/rt.mjs";
+import * as R from "../../packages/compiler/lib/js/rt.mjs";
 
 function rng(seed) { let s = seed >>> 0; return () => ((s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296); }
 

@@ -65,7 +65,7 @@
 
 (deftest canonical-bracket-example-selects-only-current-inbox-envelopes
  (let [provider {:namespace 'proc.mailbox :revision 'selected :file "proc-mailbox-component.bl"
-                 :source (String/replace (source "packages/ec/src/proc/mailbox.ec")
+                 :source (String/replace (source "packages/ec/lib/proc/mailbox.ec")
                             "BeamLisp.Env/" "Elixir.NativeSourceMailboxFixture/")}
        macros {:namespace 'mailbox :revision 'current :file "mailbox.bl"
                :source (source "tests/fixtures/contextual-mailbox/mailbox.bl")}

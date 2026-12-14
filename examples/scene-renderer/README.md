@@ -52,7 +52,7 @@ requests. The graphics tests cover measured text, selected samples, identities
 and temporal boundaries. Browser interaction and full-film quality require
 separate checks; they are not implied by a passing language test batch.
 
-Read `packages/ui/src/scene/README.md` for the public API and its limits. PNG output
+Read `packages/ui/lib/scene/README.md` for the public API and its limits. PNG output
 identifies the chosen backend/font inputs. H.264 video is silent, lossy and
 subject to encoder differences across tool versions. Path topology, readable
 text size and finite atlas sampling density remain explicit author choices.

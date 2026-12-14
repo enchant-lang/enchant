@@ -1,6 +1,6 @@
 ; self/anf.bl — the bl-ANF reference interpreter (the oracle).
 ;
-; The bl-ANF VOCABULARY + constructors graduated to packages/compiler/src/anf.ec in
+; The bl-ANF VOCABULARY + constructors graduated to packages/compiler/lib/anf.ec in
 ; PLAN-086 E1 (compiler.bl emits them directly); the quoted→ANF bridge
 ; (normalise) went with it and dies in E5. What remains here is `interp`:
 ; a tree-walking evaluator that gives bl-ANF a MEANING independent of any
@@ -8,7 +8,7 @@
 ; self-referential oracle now that Elixir genesis is gone: Core output vs
 ; interp, no Elixir in sight.
 ;
-; Vocabulary contract: see packages/compiler/src/anf.ec's header.
+; Vocabulary contract: see packages/compiler/lib/anf.ec's header.
 
 (ns self.anf)
 

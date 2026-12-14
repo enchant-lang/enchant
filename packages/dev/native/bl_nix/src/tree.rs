@@ -159,7 +159,7 @@ fn token_term<'a>(keys: &mut Keys<'a>, token: &rnix::SyntaxToken) -> NifResult<T
 ///
 /// Total by construction: the only ways to fail are a value that is not a node
 /// or a token, a kind rnix does not know, and nesting past the parser's own
-/// limit. Each is reported as text, so `packages/dev/src/nix.ec` can raise it as written.
+/// limit. Each is reported as text, so `packages/dev/lib/nix.ec` can raise it as written.
 pub fn from_term<'a>(term: Term<'a>) -> Result<GreenNode, String> {
     let terms = Terms::new(term.get_env())?;
     let mut builder = GreenNodeBuilder::new();

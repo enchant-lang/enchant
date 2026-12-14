@@ -6,7 +6,7 @@
 ; This is the finished program the tutorial (docs/tutorial-full-stack-ssg.md)
 ; builds up to, step by step. Every page is a pure function `data → hiccup`;
 ; `build` renders each to a file. The SAME view functions could drive a live
-; socket (see packages/ui/src/live/socket.ec) — write once, ship static or live.
+; socket (see packages/ui/lib/live/socket.ec) — write once, ship static or live.
 
 (ns example.ssg.blog
   (:require [live.hiccup :as h] [datom]))

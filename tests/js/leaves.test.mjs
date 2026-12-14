@@ -7,10 +7,10 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import * as R from "../../packages/compiler/src/js/rt.mjs";
-import { NATIVE_OPERATIONS, IO, bindOutput } from "../../packages/compiler/src/js/host-leaves.mjs";
+import * as R from "../../packages/compiler/lib/js/rt.mjs";
+import { NATIVE_OPERATIONS, IO, bindOutput } from "../../packages/compiler/lib/js/host-leaves.mjs";
 
-const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../packages/compiler/src/js");
+const dir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../packages/compiler/lib/js");
 
 test("the leaf table loads (no key is defined twice)", async () => {
   const L = await import(path.join(dir, "leaves.mjs"));
@@ -144,7 +144,7 @@ test("reverse: the intrinsic and the LEAVES dispatch agree", () => {
 
 
 test("Enumerable input cells use host map entries and graphemes", async () => {
-  const Z = await import("../../packages/compiler/src/js/lazy.mjs");
+  const Z = await import("../../packages/compiler/lib/js/lazy.mjs");
   const entry = Z.cell(R.EMPTY_MAP.assoc(R.kw("doc"), "doc"));
   assert.ok(entry instanceof R.Cons);
   assert.ok(entry.h instanceof R.Tup);
@@ -186,7 +186,7 @@ test("output propagates sink errors without substituting another printer", () =>
 
 
 test("String segmentation fast paths preserve CRLF and Unicode grapheme slicing", async () => {
-  const {STRING} = await import("../../packages/compiler/src/js/host-leaves.mjs");
+  const {STRING} = await import("../../packages/compiler/lib/js/host-leaves.mjs");
   const slice = STRING["Elixir.String/slice/3"], length = STRING["Elixir.String/length/1"];
   for (const text of ["ASCII", "a\r\nb", "e\u0301👍🏽z", "🇫🇷👨‍👩‍👧‍👦x"]) {
     const gs = Array.from(new Intl.Segmenter(undefined, {granularity:"grapheme"}).segment(text), x => x.segment);
@@ -201,7 +201,7 @@ test("String segmentation fast paths preserve CRLF and Unicode grapheme slicing"
 });
 
 test("reversing Unicode cannot mutate cached segmentation", async () => {
-  const {STRING,REGEX} = await import("../../packages/compiler/src/js/host-leaves.mjs");
+  const {STRING,REGEX} = await import("../../packages/compiler/lib/js/host-leaves.mjs");
   const s="a💧é";
   assert.equal(REGEX["Elixir.String/reverse/1"](s),"é💧a");
   assert.equal(REGEX["Elixir.String/reverse/1"](s),"é💧a");
@@ -234,7 +234,7 @@ test("make_ref: unique immutable identities survive map/set lookup", () => {
 });
 
 test("actor and synchronous reference primitives use the same runtime functions", async () => {
-  const H = await import("../../packages/compiler/src/js/actor/host.mjs");
+  const H = await import("../../packages/compiler/lib/js/actor/host.mjs");
   assert.equal(H.erlangRef("make_ref"), NATIVE_OPERATIONS["ec.system.process/make-ref/0"]);
   assert.equal(H.erlangRef("is_reference"), NATIVE_OPERATIONS["ec.system.process/ref?/1"]);
   assert.equal(H.erlangRef("is_reference")(NATIVE_OPERATIONS["ec.system.process/make-ref/0"]()),true);

@@ -59,8 +59,8 @@
 ;; ── a scratch copy, so the demo can edit it ───────────────────────────
 
 (def SAMPLE
-  [["datom.index.vector" "packages/datom/src/datom/index/vector.ec"]
-   ["datom.tx"     "packages/datom/src/datom/tx.ec"]])
+  [["datom.index.vector" "packages/datom/src/index/vector.ec"]
+   ["datom.tx"     "packages/datom/src/tx.ec"]])
 
 (def scratch
   (str (System/tmp_dir!) "/beam-lisp-live-"

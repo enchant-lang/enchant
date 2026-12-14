@@ -3,7 +3,7 @@
 //!
 //! These are the syscalls and the one checksum a durable store needs. The
 //! store itself (`ec.data.durable`, WAL framing, snapshot format, merge
-//! iteration, checkpoint) is Enchant source in `packages/ec/src/ec/data/durable.ec`.
+//! iteration, checkpoint) is Enchant source in `packages/ec/src/data/durable.ec`.
 
 use crate::value::{HeapPayload, Value};
 use std::fs::{File, OpenOptions};

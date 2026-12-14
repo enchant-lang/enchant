@@ -17,7 +17,7 @@
 
 (deftest actual-set-source-removes-the-stale-refer-before-emitting-exact-core-bindings
  (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
-       file (Path/join root "packages/ec/src/clojure/set.ec")
+       file (Path/join root "packages/ec/lib/clojure/set.ec")
        source (File/read! file)
        directory (Path/join (System/tmp_dir!) (str "set-source-owner-" (ec.system/unique-id (list :positive))))
        baseline (Path/join directory "set.bl")

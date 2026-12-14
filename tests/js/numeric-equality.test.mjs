@@ -1,7 +1,7 @@
 // Proposed finite exact-value equality profile; apply with the BEAM change.
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import * as R from "../../packages/compiler/src/js/rt.mjs";
+import * as R from "../../packages/compiler/lib/js/rt.mjs";
 
 const values = [0, R.flt(-0), R.dec(0n, 0), R.dec(0n, 2), 1, R.flt(1),
  R.dec(1n, 0), R.dec(100n, 2), R.flt(1.5), R.dec(15n, 1), R.dec(150n, 2),

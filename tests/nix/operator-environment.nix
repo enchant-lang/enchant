@@ -11,7 +11,7 @@ let
     root = source;
     fileset = pkgs.lib.fileset.unions (map (name: source + "/${name}") [
       "packages/dev/bootstrap/build-environment.ec" "packages/dev/bootstrap/artifact-process.ec" "packages/dev/bootstrap/artifact-jobs.ec" "packages/dev/bootstrap/artifact.ec"
-      "packages/dev/src/dev/build/jobs/process.ec" "tests/scripts/operator_environment.exs"
+      "packages/dev/src/build/jobs/process.ec" "tests/scripts/operator_environment.exs"
     ]);
   };
   bounded = import ../../nix/bounded-build.nix { inherit pkgs; memoryMiB = 2048; cpuCount = 2; trace = true; };
@@ -27,7 +27,7 @@ in bounded (pkgs.runCommand "beam-lisp-operator-environment-check" {} ''
   rm -f "$image/priv/precompiled.term" "$image/priv/sdk-code.term"
   rm -rf "$image/priv/parts"
   cp -a --no-preserve=ownership ${compiler}/seed/. "$image/ebin/"
-  install -Dm644 ${inputs}/packages/dev/src/dev/build/jobs/process.ec "$image/priv/dev/build/jobs/process.bl"
+  install -Dm644 ${inputs}/packages/dev/src/build/jobs/process.ec "$image/priv/dev/build/jobs/process.bl"
   mkdir -p "$image/packages/dev/bootstrap"
   for name in build-environment artifact-process artifact-jobs artifact; do
     cp ${inputs}/packages/dev/bootstrap/$name.ec "$image/packages/dev/bootstrap/$name.bl"

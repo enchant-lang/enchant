@@ -17,18 +17,18 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = {
-    "anf": "packages/compiler/src/anf.ec",
-    "system.ir": "packages/compiler/src/system/ir.ec",
-    "typed": "packages/compiler/src/typed.ec",
-    "codebase": "packages/dev/src/codebase.ec",
-    "codebase.boundary": "packages/dev/src/codebase/boundary.ec",
-    "system.source": "packages/compiler/src/system/source.ec",
-    "system.arity": "packages/compiler/src/system/arity.ec",
-    "system.analyze": "packages/compiler/src/system/analyze.ec",
-    "system.incr": "packages/compiler/src/system/incr.ec",
-    "system.evidence": "packages/logic/src/system/evidence.ec",
-    "system.publication": "packages/compiler/src/system/publication.ec",
-    "system.execution": "packages/dev/src/system/execution.ec",
+    "anf": "packages/compiler/lib/anf.ec",
+    "system.ir": "packages/compiler/lib/system/ir.ec",
+    "typed": "packages/compiler/lib/typed.ec",
+    "codebase": "packages/dev/lib/codebase.ec",
+    "codebase.boundary": "packages/dev/lib/codebase/boundary.ec",
+    "system.source": "packages/compiler/lib/system/source.ec",
+    "system.arity": "packages/compiler/lib/system/arity.ec",
+    "system.analyze": "packages/compiler/lib/system/analyze.ec",
+    "system.incr": "packages/compiler/lib/system/incr.ec",
+    "system.evidence": "packages/logic/lib/system/evidence.ec",
+    "system.publication": "packages/compiler/lib/system/publication.ec",
+    "system.execution": "packages/dev/lib/system/execution.ec",
 }
 TESTS = [
     "tests/bl/codebase_call_only_test.bl",

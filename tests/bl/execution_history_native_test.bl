@@ -70,7 +70,7 @@
 (defn- registry-reader [source ns-name]
  ;; Select real forms with the language reader. No alternate Source parser and
  ;; no copied implementation of the registry decision protocol.
- (let [forms (Enum/filter (BeamLisp.Reader/read_string source "packages/datom/src/datom/conn.ec")
+ (let [forms (Enum/filter (BeamLisp.Reader/read_string source "packages/datom/src/conn.ec")
                 #(and (= "defn-" (BeamLisp.AOT/stage-head %))
                       (contains? #{"agent-get-and-update" "agent-get"}
                                  (BeamLisp.AOT/stage-symbol (second (BeamLisp.AOT/stage-items % :list))))))]

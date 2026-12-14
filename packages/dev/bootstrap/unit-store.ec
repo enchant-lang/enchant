@@ -172,7 +172,7 @@
 ;;    alike; their digests are not emitted. A first compile in a VM makes ~70
 ;;    of them, later compiles none: they are memoized per VM.
 ;;  * The whole-floor keys are emitted: contextual class module names hash
-;;    `AOT/runtime_image_key` (`packages/compiler/src/expand.ec` link-class), computed per
+;;    `AOT/runtime_image_key` (`packages/compiler/lib/expand.ec` link-class), computed per
 ;;    call. Each fresh compile counts calls to the whole-floor identity
 ;;    functions (`floor-identity-reads`); a unit that made one, or has no
 ;;    record of it, is reused only on the exact runtime it was compiled on.

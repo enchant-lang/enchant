@@ -851,7 +851,7 @@ fn engine_roots(root: &Path) -> Vec<PathBuf> {
         .and_then(|value| value.get("roots").and_then(|r| r.as_array()).map(|rows| {
             rows.iter().filter_map(|row| row.as_str()).map(|name| root.join(name)).collect::<Vec<_>>()
         }));
-    declared.unwrap_or_else(|| ["bin", "nix", "priv", "native", "tools/drop", "packages/dev/src/dev/build"]
+    declared.unwrap_or_else(|| ["bin", "nix", "priv", "native", "tools/drop", "packages/dev/src/build"]
         .iter().map(|name| root.join(name)).collect())
 }
 

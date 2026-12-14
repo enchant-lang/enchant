@@ -1,7 +1,7 @@
 //! `bl_nix` — Nix, as data, for beam-lisp.
 //!
-//! The native half of `packages/dev/src/nix/native.ec`: declared there, harnessed in
-//! `packages/dev/src/nix.ec`, exercised by `tests/bl/nix_test.bl`.
+//! The native half of `packages/dev/lib/nix/native.ec`: declared there, harnessed in
+//! `packages/dev/lib/nix.ec`, exercised by `tests/bl/nix_test.bl`.
 //!
 //! # What this is for
 //!
@@ -12,7 +12,7 @@
 //!
 //! # The split
 //!
-//! bl DECIDES; Rust WALKS. Every policy stays in `packages/dev/src/nix.ec`: which paths name
+//! bl DECIDES; Rust WALKS. Every policy stays in `packages/dev/lib/nix.ec`: which paths name
 //! what, what an edit means, how a document is read from and written to disk,
 //! what an error says. This crate owns two things and no others:
 //!
@@ -253,7 +253,7 @@ fn utf8<'a>(env: Env<'a>, source: &Binary<'a>) -> Result<String, Term<'a>> {
 // Five, and each earns its place. `options` is a map in every case: `defnative`
 // binds an exact arity, so an optional argument would be a second name and a
 // second stub to keep in step — and the policy that reads an option belongs in
-// `packages/dev/src/nix.ec` anyway.
+// `packages/dev/lib/nix.ec` anyway.
 
 /// Parse Nix source into the lossless tree.
 ///

@@ -164,7 +164,7 @@ reuse_current_sdk() {
 
 # U15: a checkout whose engine differs from the current SDK only in reloadable
 # library sources (nix/dev-reload.json) runs on that SDK; the VM compiles those
-# sources over it (packages/dev/src/bl/dev-overlay.ec). Only command selection does
+# sources over it (packages/dev/lib/bl/dev-overlay.ec). Only command selection does
 # this; a plain `prepare-checkout-sdk` still builds the exact tree. Without a
 # retained exact SDK, a mismatch outside the reloadable set is reported and the
 # normal preparation follows.

@@ -45,11 +45,11 @@ class EngineCIInputTests(unittest.TestCase):
         self.write_policy(self.root, self.policy)
         self.engine = self.base / 'retained-engine'
         shutil.copytree(self.root, self.engine)
-        shutil.copytree(self.engine / 'packages/dev/src/dev/build', self.engine / 'vendor/foundry-ledger')
+        shutil.copytree(self.engine / 'packages/dev/src/build', self.engine / 'vendor/foundry-ledger')
         self.before_datom = dict(self.policy, excluded=[name for name in self.policy['excluded']
                                                         if name != CACHE.DATOM_CHECK_EXCLUSION])
         self.legacy_policy = dict(self.before_datom, roots=[
-            'vendor/foundry-ledger' if name == 'packages/dev/src/dev/build' else name
+            'vendor/foundry-ledger' if name == 'packages/dev/src/build' else name
             for name in self.policy['roots']])
         self.bytecode_previous = dict(self.legacy_policy, reserved=[name for name in self.policy['reserved']
                                                             if name != '__pycache__'])

@@ -1,13 +1,13 @@
 // Seeded first-class values stay raw; direct-call adapters are shared by value.
-// The adapter interface is the host ABI's (packages/compiler/src/js/abi.mjs): a `{:$blfn …}`
+// The adapter interface is the host ABI's (packages/compiler/lib/js/abi.mjs): a `{:$blfn …}`
 // value is dispatched by the ABI itself; every OTHER callee is the compiled
 // runtime's one calling rule, reached through the bound runtime seam.
 // Run: node --test tests/js/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import * as R from "../../packages/compiler/src/js/rt.mjs";
-import * as A from "../../packages/compiler/src/js/abi.mjs";
-import { ENV, reset } from "../../packages/compiler/src/js/env.mjs";
+import * as R from "../../packages/compiler/lib/js/rt.mjs";
+import * as A from "../../packages/compiler/lib/js/abi.mjs";
+import { ENV, reset } from "../../packages/compiler/lib/js/env.mjs";
 
 const multi = (fixed, variadic = null) => R.tup([R.kw("$blfn"), fixed, variadic]);
 const fixed = R.EMPTY_MAP.assoc(1, (x) => x + 1).assoc(2, (x, y) => x + y);

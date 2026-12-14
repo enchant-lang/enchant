@@ -3,10 +3,10 @@
 (defn digest [bytes] (String/downcase (binary/encode_hex (crypto/hash :sha256 bytes))))
 (def sources ["examples/scene-renderer/atlas.ec" "examples/scene-renderer/scene_demo/atlas.ec"
               "examples/scene-renderer/scene_demo/growth.ec" "examples/scene-renderer/camera_worker.py"
-              "examples/scene-renderer/raster.py" "packages/ui/src/scene/text_worker.py" "packages/ui/src/scene/text.ec"
-              "packages/ui/src/scene/geometry.ec" "packages/ui/src/scene/camera.ec" "packages/ui/src/scene/motion.ec"
-              "packages/ui/src/scene/clip.ec" "packages/ui/src/scene/core.ec" "packages/ui/src/scene/material.ec"
-              "packages/ui/src/scene/atelier.ec" "packages/ec/src/live/hiccup.ec"])
+              "examples/scene-renderer/raster.py" "packages/ui/lib/scene/text_worker.py" "packages/ui/lib/scene/text.ec"
+              "packages/ui/lib/scene/geometry.ec" "packages/ui/lib/scene/camera.ec" "packages/ui/lib/scene/motion.ec"
+              "packages/ui/lib/scene/clip.ec" "packages/ui/lib/scene/core.ec" "packages/ui/lib/scene/material.ec"
+              "packages/ui/lib/scene/atelier.ec" "packages/ec/lib/live/hiccup.ec"])
 (defn command! [program args]
   (let [result (System/cmd program (to-list args) (list (tuple :stderr_to_stdout true)))]
     (when (not= 0 (ec.core.collections.tuple/element-at-1 2 result)) (scene/fail "Atlas graphics failed" {:output (ec.core.collections.tuple/element-at-1 1 result)}))

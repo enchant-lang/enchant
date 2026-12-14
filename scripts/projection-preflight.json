@@ -1,37 +1,37 @@
 {
   "sources": [
     [
-      "packages/ec/src/data/provenance.ec",
+      "packages/ec/lib/data/provenance.ec",
       "data.provenance",
       "provenance"
     ],
     [
-      "packages/ec/src/runtime/activity.ec",
+      "packages/ec/lib/runtime/activity.ec",
       "runtime.activity",
       "activity"
     ],
     [
-      "packages/ec/src/data/bounded-cache.ec",
+      "packages/ec/lib/data/bounded-cache.ec",
       "data.bounded-cache",
       "cache"
     ],
     [
-      "packages/ec/src/data/worklist.ec",
+      "packages/ec/lib/data/worklist.ec",
       "data.worklist",
       "worklist"
     ],
     [
-      "packages/ec/src/proc/work-budget.ec",
+      "packages/ec/lib/proc/work-budget.ec",
       "proc.work-budget",
       "budget"
     ],
     [
-      "packages/ec/src/data/single-flight.ec",
+      "packages/ec/lib/data/single-flight.ec",
       "data.single-flight",
       "flight"
     ],
     [
-      "packages/dev/src/bl/dev-source.ec",
+      "packages/dev/lib/bl/dev-source.ec",
       "bl.dev-source",
       "quick"
     ],
@@ -61,17 +61,17 @@
       "datom"
     ],
     [
-      "packages/ec/src/data/projection-policy.ec",
+      "packages/ec/lib/data/projection-policy.ec",
       "data.projection-policy",
       "policy"
     ],
     [
-      "packages/ec/src/data/delta-aggregate.ec",
+      "packages/ec/lib/data/delta-aggregate.ec",
       "data.delta-aggregate",
       "aggregate"
     ],
     [
-      "packages/compiler/src/proc/work.ec",
+      "packages/compiler/lib/proc/work.ec",
       "proc.work",
       "work"
     ],
@@ -86,42 +86,42 @@
       "reader"
     ],
     [
-      "packages/ec/src/data/projection.ec",
+      "packages/ec/lib/data/projection.ec",
       "data.projection",
       "projection"
     ],
     [
-      "packages/ui/src/live/observatory.ec",
+      "packages/ui/lib/live/observatory.ec",
       "live.observatory",
       "observatory"
     ],
     [
-      "packages/ui/src/live/inspector.ec",
+      "packages/ui/lib/live/inspector.ec",
       "live.inspector",
       "inspector"
     ],
     [
-      "packages/ui/src/live/app.ec",
+      "packages/ui/lib/live/app.ec",
       "live.app",
       "app"
     ],
     [
-      "packages/compiler/src/system/analyze.ec",
+      "packages/compiler/lib/system/analyze.ec",
       "system.analyze",
       "analyze"
     ],
     [
-      "packages/dev/src/lsp.ec",
+      "packages/dev/lib/lsp.ec",
       "lsp",
       "lsp"
     ],
     [
-      "packages/datom/src/data/derivation.ec",
+      "packages/datom/lib/data/derivation.ec",
       "data.derivation",
       "derivation"
     ],
     [
-      "packages/dev/src/codebase.ec",
+      "packages/dev/lib/codebase.ec",
       "codebase",
       "codebase"
     ],
@@ -136,12 +136,12 @@
       "index"
     ],
     [
-      "packages/compiler/src/system/incr.ec",
+      "packages/compiler/lib/system/incr.ec",
       "system.incr",
       "incr"
     ],
     [
-      "packages/logic/src/system/evidence.ec",
+      "packages/logic/lib/system/evidence.ec",
       "system.evidence",
       "evidence"
     ],
@@ -151,17 +151,17 @@
       "deodorant"
     ],
     [
-      "packages/dev/src/bl/lint.ec.org",
+      "packages/dev/lib/bl/lint.ec.org",
       "bl.lint",
       "lint"
     ],
     [
-      "packages/dev/src/bl/check.ec.org",
+      "packages/dev/lib/bl/check.ec.org",
       "bl.check",
       "check"
     ],
     [
-      "packages/dev/src/bl/ask.ec.org",
+      "packages/dev/lib/bl/ask.ec.org",
       "bl.ask",
       "ask"
     ]
@@ -203,7 +203,7 @@
   "helper": "tests/support/projection_candidate.bl",
   "driver": "scripts/projection-preflight.bl",
   "assets": [
-    "packages/ui/src/live/inspector.js",
-    "packages/ui/src/live/inspector.css"
+    "packages/ui/lib/live/inspector.js",
+    "packages/ui/lib/live/inspector.css"
   ]
 }

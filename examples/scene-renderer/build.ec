@@ -5,8 +5,8 @@
     (when (not= 0 (ec.core.collections.tuple/element-at-1 2 result))
       (s/fail "Scene worker failed" {:program program :output (ec.core.collections.tuple/element-at-1 1 result)}))
     (ec.core.collections.tuple/element-at-1 1 result)))
-(def sources ["examples/scene-renderer/scene_demo/film.ec" "packages/ui/src/scene/core.ec"
-              "packages/ui/src/scene/material.ec" "packages/ec/src/live/hiccup.ec" "examples/scene-renderer/build.ec"
+(def sources ["examples/scene-renderer/scene_demo/film.ec" "packages/ui/lib/scene/core.ec"
+              "packages/ui/lib/scene/material.ec" "packages/ec/lib/live/hiccup.ec" "examples/scene-renderer/build.ec"
               "examples/scene-renderer/raster.py" "examples/scene-renderer/preview.html"])
 (defn -main [& args]
   (let [out (Path/expand (or (first args) "/tmp/bl-scene"))

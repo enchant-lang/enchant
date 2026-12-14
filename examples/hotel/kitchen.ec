@@ -47,7 +47,7 @@
 ; reads.
 ;
 ; docs/the-process-pattern-language.md is the tier's document;
-; packages/compiler/src/proc/pipeline.ec is the declaration and the row it publishes.
+; packages/compiler/lib/proc/pipeline.ec is the declaration and the row it publishes.
 
 (ns hotel.kitchen
   (:require [proc :as proc]

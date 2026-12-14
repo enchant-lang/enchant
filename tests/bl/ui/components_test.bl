@@ -4,7 +4,7 @@
 ; `Loader/declared_ns`, which reads the first form — so the legacy
 ; `(BeamLisp.Compiler/eval_string …)` preamble this file used to carry made it
 ; INCOHERENT ("test file declares no (ns …) form") and its assertions never ran
-; at all. Nothing here needed it: `bl test` preloads packages/dev/src/test.ec, so
+; at all. Nothing here needed it: `bl test` preloads packages/dev/lib/test.ec, so
 ; `deftest`/`is` are available in every test file.
 
 (ns ui.components-test

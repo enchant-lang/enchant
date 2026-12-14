@@ -1,6 +1,6 @@
 ;; tests/js/eval/leaves.bl — host leaves (erlang/lists/maps/String/Vector/Set/Sorted/Num/Decimal/
 ;; Refs/ExInfo/…) called directly, each answer measured on the BEAM first
-;; (2026-10-04). packages/compiler/src/js/host-leaves.mjs + lazy.mjs must print the same.
+;; (2026-10-04). packages/compiler/lib/js/host-leaves.mjs + lazy.mjs must print the same.
 ;; Left out on purpose: forms whose BEAM answer prints a STRUCT's internals
 ;; (%BeamLisp.Vector{items: …}, %ArgumentError{…}) — a layout JS does not
 ;; imitate (PLAN-163 contract C1) — and cross-family Sorted keys, whose order

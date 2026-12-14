@@ -503,7 +503,7 @@
       _       (live/dispatch! sess [:org/eval-block 99 "(+ 40 2)"])
       ;; 6d. Live (gui/reload!) reloads modules in-place preserving session state & keymap!
       _       (km/bind! :editor "ctrl-j" :keep/me)
-      rel-res (gui/reload! "packages/ui/src/ui/render/engine/layout.ec" "examples/org_studio.ec")
+      rel-res (gui/reload! "packages/ui/src/render/engine/layout.ec" "examples/org_studio.ec")
       kept-k  (km/resolve-action [:editor :global] {:type :key :key :char :ch "j" :ctrl? true})
       _       (km/unbind! :editor "ctrl-j")
       ;; Restore original title for cleanliness

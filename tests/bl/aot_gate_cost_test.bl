@@ -4,7 +4,7 @@
 ; Ported from the ExUnit `tests/beam_lisp/aot_gate_cost_test.exs`, which drove
 ; the Elixir `BeamLisp.BuildTask` shell. Here the build is called DIRECTLY —
 ; `packages/dev/bootstrap/build.ec`'s `build/produce!` — and the freshness key it stamps is the
-; same one the runtime gate recomputes through `packages/compiler/src/build_plan.ec`
+; same one the runtime gate recomputes through `packages/compiler/lib/build_plan.ec`
 ; (`AOT.ns_closure_hash/1` → `build-plan/key-for`), with no Elixir seam in the
 ; path. Only the runtime's own reads are used on the gate side.
 ;

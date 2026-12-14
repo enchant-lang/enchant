@@ -38,11 +38,11 @@
 
 (def ^:private corpus-files
   (list "runtime/bootstrap/core.ec"
-        "packages/compiler/src/sugar.ec"
+        "packages/compiler/lib/sugar.ec"
         "packages/compiler/src/compiler.ec"
-        "packages/compiler/src/reader.ec"
-        "packages/ec/src/multi.ec"
-        "packages/ec/src/optics.ec"))
+        "packages/compiler/lib/reader.ec"
+        "packages/ec/lib/multi.ec"
+        "packages/ec/lib/optics.ec"))
 
 (def ^:private rt-mod :"Elixir.BeamLisp.Ns.Rt")
 (def ^:private link-mod :"Elixir.BeamLisp.Link")

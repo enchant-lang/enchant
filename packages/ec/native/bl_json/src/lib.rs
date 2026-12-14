@@ -2,7 +2,7 @@
 //!
 //! # The split
 //!
-//! bl DECIDES; Rust WRITES BYTES. Every policy stays in `packages/compiler/src/bl/json.ec` — the
+//! bl DECIDES; Rust WRITES BYTES. Every policy stays in `packages/compiler/lib/bl/json.ec` — the
 //! value mapping, `nil` as null, keys sorted by their encoded text, `:pretty`,
 //! `:ascii`, records declared through the wire registry, and every error message with
 //! its RFC 6901 path. This crate owns exactly two things: assembling JSON text while

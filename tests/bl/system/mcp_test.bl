@@ -108,7 +108,7 @@
 
 (deftest the-mount-resolves-its-sources-by-namespace-not-by-cwd
   ;; `bl mcp` from a directory with no beam-lisp sources in it is the case that
-  ;; broke in a release: `packages/dev/src/codebase.ec` read relative to the cwd is
+  ;; broke in a release: `packages/dev/lib/codebase.ec` read relative to the cwd is
   ;; `:enoent` there, and `:enoent` then reached the reader as if it were the
   ;; program text. A mount resolves by NAMESPACE, through the same paths a
   ;; require uses — which is what makes it independent of where you stand.

@@ -18,13 +18,9 @@ while read -r name path; do
   [[ "$name" =~ ^[a-z][a-z0-9-]*$ ]]
   package="packages/$name"
   manifest="$package/env.ec"
-  mkdir -p "$share/$package/src"
+  mkdir -p "$share/$package"
   cp "$manifest" "$share/$package/"
-  if [[ "$path" == . ]]; then
-    cp -R "$package/src/." "$share/$package/src/"
-  else
-    (cd "$package/src" && cp -R --parents "$path" "$share/$package/src/")
-  fi
+  (cd "$package" && cp -R --parents "$path" "$share/$package/")
 done <<< "$selected"
 cp -R runtime/bootstrap "$share/runtime/"
 if [[ "$profile" != minimal ]]; then

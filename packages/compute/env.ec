@@ -1,4 +1,5 @@
 {:name "compute"
- :paths ["src"]
+ :paths ["src" "lib"]
  :deps {ec {:local/root "../ec"}}
- :install {:standard ["compute" "clojure/core/reducers.ec"]}}
+ :install {:standard ["src"
+                      "lib/clojure/core/reducers.ec"]}}

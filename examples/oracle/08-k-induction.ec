@@ -168,6 +168,6 @@
 ;     cannot gain from a deeper k.
 ;
 ; Where to look:
-;   packages/logic/src/system/core.ec   the k-INDUCTION section: step-relation (no stutter),
+;   packages/logic/lib/system/core.ec   the k-INDUCTION section: step-relation (no stutter),
 ;                             base-relation (with it), k-induction-check (the
 ;                             questions), and verify-process's `:k` option

@@ -23,7 +23,7 @@
     (is (nil? (:job/result (datom/entity (datom/db (queue/conn server)) (:db/id job)))))))))
 
 (defn- install-settlement [source namespace]
- (let [forms (Enum/filter (BeamLisp.Reader/read_string source "packages/dev/src/proc/queue.ec")
+ (let [forms (Enum/filter (BeamLisp.Reader/read_string source "packages/dev/lib/proc/queue.ec")
                #(and (= "defn" (BeamLisp.AOT/stage-head %))
                      (= "settle" (BeamLisp.AOT/stage-symbol
                                    (second (BeamLisp.AOT/stage-items % :list))))))]

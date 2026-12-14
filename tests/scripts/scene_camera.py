@@ -39,7 +39,7 @@ class CameraTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='bl-camera-check-') as name:
             folder=Path(name);(folder/'camera.json').write_text(json.dumps(plan()))
             (folder/'world.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48"><rect width="32" height="48" fill="#ff0000"/><rect x="32" width="32" height="48" fill="#00ff00"/></svg>')
-            args=argparse.Namespace(folder=folder,rsvg=RSVG,text_worker=ROOT/'packages/ui/src/scene/text_worker.py',
+            args=argparse.Namespace(folder=folder,rsvg=RSVG,text_worker=ROOT/'packages/ui/lib/scene/text_worker.py',
                 raster_worker=ROOT/'examples/scene-renderer/raster.py',selected='0,1',width=None,film=True)
             worker.run(args)
             report=json.loads((folder/'camera-report.json').read_text())

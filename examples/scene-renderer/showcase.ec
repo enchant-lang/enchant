@@ -9,8 +9,8 @@
  "examples/scene-renderer/showcase/background.frag" "examples/scene-renderer/showcase/type.vert"
  "examples/scene-renderer/showcase/type.frag" "examples/scene-renderer/showcase/post.frag"
  "examples/scene-renderer/showcase/particle.vert" "examples/scene-renderer/showcase/particle.frag"
- "packages/ui/src/scene/score.ec" "packages/ui/src/scene/text.ec" "packages/ui/src/scene/text_worker.py"
- "packages/ui/src/scene/geometry.ec" "packages/ui/src/scene/camera.ec" "packages/ui/src/scene/core.ec" "packages/ec/src/live/hiccup.ec"])
+ "packages/ui/lib/scene/score.ec" "packages/ui/lib/scene/text.ec" "packages/ui/lib/scene/text_worker.py"
+ "packages/ui/lib/scene/geometry.ec" "packages/ui/lib/scene/camera.ec" "packages/ui/lib/scene/core.ec" "packages/ec/lib/live/hiccup.ec"])
 (let [args (clojure.io/current-command-line-args) out (Path/expand (or (first args) "/tmp/bl-showcase"))
       selection (frame-plan/selection args 1800 [0 120 300 480 660 840 1020 1200 1440 1680 1799])
       captured (mapv (fn [p] [p (File/read! p)]) sources)

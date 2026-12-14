@@ -2,7 +2,7 @@
 ;
 ; Ported from the ExUnit `tests/beam_lisp/source_graph_test.exs`. Those tests ran
 ; through the Elixir façade `BeamLisp.SourceGraph`; here they call
-; `packages/compiler/src/source_graph.ec` DIRECTLY — the namespace used by the build
+; `packages/compiler/lib/source_graph.ec` DIRECTLY — the namespace used by the build
 ; plan and reload gate — with no Elixir seam in the path.
 ;
 ; Three contracts, each the one implementation the build depends on:

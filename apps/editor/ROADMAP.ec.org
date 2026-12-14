@@ -28,7 +28,7 @@ Use =ec ask modules editor --tree --all= for the application internals.
 * TODO W01 Make the workspace the owner of project context
 Specify project identity, realm connection, selected document, revision,
 cell address and draft ownership. Reuse the existing revision checks in
-[[file:../../packages/dev/src/dev/workspace/document.ec][dev.workspace.document]]. A position in a file is a navigation hint. Before applying an edit,
+[[file:../../packages/dev/src/workspace/document.ec][dev.workspace.document]]. A position in a file is a navigation hint. Before applying an edit,
 resolve the intended cell against its current revision.
 
 Acceptance test — open two projects with identically named cells. A command

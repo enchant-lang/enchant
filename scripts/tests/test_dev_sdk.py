@@ -24,7 +24,7 @@ class DevSdkClassifyTests(unittest.TestCase):
 
     def test_everything_else_names_the_release_path(self):
         changed = ["priv/host/aot.bl", "priv/host/aot_cache.bl", "priv/host/emit.bl",
-                   "packages/compiler/src/compiler.ec", "packages/ui/src/scene/core.ec", "nix/bl-drop.nix",
+                   "packages/compiler/src/compiler.ec", "packages/ui/lib/scene/core.ec", "nix/bl-drop.nix",
                    "priv/host/not_a_host_unit.bl"]
         hosts, refused = DEV.classify(ROOT, changed)
         self.assertEqual([], hosts)

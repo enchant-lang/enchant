@@ -113,10 +113,10 @@
 ; caller, and why it can now be moved by evidence.
 ;
 ; Where to look:
-;   packages/compiler/src/system/ledger.ec  record (per decision, microseconds), cost,
+;   packages/compiler/lib/system/ledger.ec  record (per decision, microseconds), cost,
 ;                              histogram — the counters and the per-process trail
-;   packages/logic/src/system/decide.ec   cost/0, here/0 — the language's view
-;   packages/logic/src/z3pool.ec          z3-timeout-ms — the default, armed per lease
+;   packages/logic/lib/system/decide.ec   cost/0, here/0 — the language's view
+;   packages/logic/lib/z3pool.ec          z3-timeout-ms — the default, armed per lease
 ;
 ; Honest limit: this measures the obligations a caller asks. Nothing yet rolls
 ; `decide/cost` up over a whole `bl check` of the corpus, which is the next

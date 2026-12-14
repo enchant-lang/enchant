@@ -6,7 +6,7 @@
 ;
 ; This is the demo that justifies the NAME. datom.time already owns one
 ; temporal axis — TRANSACTION time: as-of / since / history answer "what
-; did the database KNOW, and when?" (packages/datom/src/datom/time.ec, "the database
+; did the database KNOW, and when?" (packages/datom/src/time.ec, "the database
 ; remembers"). Every fact carries the t at which it was recorded, so you
 ; can rewind the store to any past belief.
 ;

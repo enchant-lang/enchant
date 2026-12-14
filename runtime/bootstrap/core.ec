@@ -1,7 +1,7 @@
 ; beam-lisp prelude — jank-flavored Clojure, self-hosted on the BEAM.
 ;
 ; These defs compile through the same pipeline as user code; the only
-; primitives they lean on are seeded by `rt` (packages/compiler/src/rt.ec).
+; primitives they lean on are seeded by `rt` (packages/compiler/lib/rt.ec).
 ; Long-term this file converges on jank's own core.jank — same
 ; language, same names, same semantics.
 ;

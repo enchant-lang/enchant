@@ -2,7 +2,7 @@
 //! Multi-Tenant Realm Engine (`ec.http/*`, `ec.ws/*`, `ec.sse/*`, `ec.pubsub/*`).
 //!
 //! Zero external crates. Integrates directly with `EvalRuntime` + `ec.system.process` actors
-//! so Enchant web handlers (`packages/ec/src/web.ec`), LiveView apps (`packages/ui/src/live/app.ec`),
+//! so Enchant web handlers (`packages/ec/lib/web.ec`), LiveView apps (`packages/ui/lib/live/app.ec`),
 //! WebSocket closures, and SSE streams run natively in-process.
 
 use crate::host_ec::{b64_encode, json_decode, json_encode, procs, value_bytes, value_to_string_loose};

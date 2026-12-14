@@ -7,7 +7,7 @@
    :else (do (Process/sleep 5) (recur (inc n))))))
 
 (defn- owner-forms [source]
- (let [forms (Enum/filter (BeamLisp.Reader/read_string source "packages/logic/src/z3pool.ec")
+ (let [forms (Enum/filter (BeamLisp.Reader/read_string source "packages/logic/lib/z3pool.ec")
                #(and (contains? #{"defn-" "defserver"} (BeamLisp.AOT/stage-head %))
                      (contains? #{"solver-command" "z3-solver"}
                        (BeamLisp.AOT/stage-symbol (second (BeamLisp.AOT/stage-items % :list))))))]

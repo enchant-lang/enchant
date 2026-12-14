@@ -2,8 +2,8 @@
 
 Import `ecvm.control.client` for interactive leases and `ecvm.guest.profile` for cached package disks. The source root is `packages/ecvm/src`. The checkout, installed CLI and Nix package register this root. The Enchant hypervisor uses the Linux KVM bindings in `packages/ecvm/native/kvm_ec.rs`.
 
-- `src/ecvm.ec` and `src/ecvm/` own the VM, disks, snapshots, transports and shared fleet.
-- `src/ecvmd.ec` serves the fleet and lease API. Start it from the installed release’s `init` directory.
+- `src/ecvm.ec` and its siblings in `src/` own the VM, disks, snapshots, transports and shared fleet.
+- `lib/ecvmd.ec` serves the fleet and lease API. Start it from the installed release’s `init` directory.
 - `guest/` holds the Nix guest definition and interactive boot files. The default guest requires no Python interpreter.
 - `scripts/stage-build` assembles the runtime layout and compiles the VMM image on Build. `scripts/deploy-build.sh` additionally changes the shared service. The installed `init/ecvm` path is a release interface used by existing clients.
 - `tests/ecvm/` runs without KVM. The [workspace example](../../examples/ecvm/) tests real VMs on Build.

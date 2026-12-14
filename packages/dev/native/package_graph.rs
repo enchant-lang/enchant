@@ -94,9 +94,12 @@ fn package_imports_are_acyclic() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let (mut providers, mut imports) = (Graph::new(), Graph::new());
     for entry in std::fs::read_dir(root.join("packages")).unwrap() {
-        let src = entry.unwrap().path().join("src");
-        if src.is_dir() {
-            visit(&src, root, &mut providers, &mut imports);
+        let package = entry.unwrap().path();
+        for dir in ["src", "lib"] {
+            let src = package.join(dir);
+            if src.is_dir() {
+                visit(&src, root, &mut providers, &mut imports);
+            }
         }
     }
     visit(

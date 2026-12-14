@@ -6,7 +6,7 @@
 ; The test library ships in priv/ (loaded into core by `bl test`);
 ; load it here so this example is self-contained.
 (BeamLisp.Compiler/eval_string
-  (File/read! (Application/app_dir :beam_lisp "packages/dev/src/test.ec"))
+  (File/read! (Application/app_dir :beam_lisp "packages/dev/lib/test.ec"))
   (BeamLisp.Compiler/new_env "core"))
 
 (ns testing.example)

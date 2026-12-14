@@ -1,7 +1,7 @@
 ; examples/oracle/02-blame.ec — when the checker says no, it shows you the state.
 
 ; ── what you need to know first ──────────────────────────────────────────────
-; `verify-process` (packages/logic/src/system/core.ec) takes a machine — a `defserver` with
+; `verify-process` (packages/logic/lib/system/core.ec) takes a machine — a `defserver` with
 ; an `^{:invariant …}` annotation — and asks z3 a Hoare question for every
 ; transition:
 
@@ -87,10 +87,10 @@
 ; `no-core: the conversation is not in the state the refusal came from`.
 ;
 ; Where to look:
-;   packages/logic/src/system/core.ec   step-obligation — the three named parts (g_guard,
+;   packages/logic/lib/system/core.ec   step-obligation — the three named parts (g_guard,
 ;                             g_next, g_inv2), which is what makes a core readable
 ;                             at all; the refuted branch that asks for the model
-;   packages/logic/src/oracle.ec        witness/2 — a refutation's counterexample
+;   packages/logic/lib/oracle.ec        witness/2 — a refutation's counterexample
 ;                             explain/1 — a refusal's unsat core (the dual lane)
-;   packages/logic/src/z3pool.ec        the lease arms :produce-unsat-cores, so any
+;   packages/logic/lib/z3pool.ec        the lease arms :produce-unsat-cores, so any
 ;                             conversation can be asked for a core

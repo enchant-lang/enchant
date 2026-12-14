@@ -91,7 +91,7 @@ const BOOLEAN =
                    'true'));
 
 // bl tokens are bounded ONLY by whitespace, comma, ()[]{}", and ;
-// (packages/compiler/src/reader.ec `delimiters`). Unlike Clojure, @ ~ ^ ` # ' \ and
+// (packages/compiler/lib/reader.ec `delimiters`). Unlike Clojure, @ ~ ^ ` # ' \ and
 // digits are all legal INSIDE a token — e.g. :~similar, foo@bar, don't.
 const KEYWORD_HEAD =
       regex("[^",

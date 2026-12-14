@@ -1205,9 +1205,9 @@ mod checkout_tests {
         }
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(root.join("nix/dev-reload.json"), r#"{"version":1,"roots":["runtime/support","runtime/library"],
-            "extensions":[".bl",".bl.md"],"compiler":["packages/ec/src/multi.ec"],"restart":["runtime/library/vm"]}"#).unwrap();
-        for (name, text) in [("runtime/support/split/protocol.bl", "wire 1"), ("packages/dev/src/test.ec", "test 1"),
-                             ("packages/ec/src/multi.ec", "multi 1"), ("packages/dev/src/vm/session.ec", "session 1"),
+            "extensions":[".bl",".bl.md"],"compiler":["packages/ec/lib/multi.ec"],"restart":["runtime/library/vm"]}"#).unwrap();
+        for (name, text) in [("runtime/support/split/protocol.bl", "wire 1"), ("packages/dev/lib/test.ec", "test 1"),
+                             ("packages/ec/lib/multi.ec", "multi 1"), ("packages/dev/lib/vm/session.ec", "session 1"),
                              ("runtime/support/split/codec.mjs", "codec 1"), ("priv/host/env.bl", "env 1")] {
             std::fs::write(root.join(name), text).unwrap();
         }
@@ -1219,7 +1219,7 @@ mod checkout_tests {
         };
         let first = tokens();
         assert_ne!(first.0, first.1, "a reloadable source is left out of the base");
-        for (name, edited) in [("runtime/support/split/protocol.bl", "wire 2"), ("packages/dev/src/test.ec", "test 2")] {
+        for (name, edited) in [("runtime/support/split/protocol.bl", "wire 2"), ("packages/dev/lib/test.ec", "test 2")] {
             let before = tokens();
             std::fs::write(root.join(name), edited).unwrap();
             let after = tokens();
@@ -1234,7 +1234,7 @@ mod checkout_tests {
         let after = tokens();
         assert_eq!((after.1.clone(), after.2.clone()), (before.1.clone(), before.2.clone()));
         assert_ne!(after.3, before.3);
-        for (name, edited) in [("packages/ec/src/multi.ec", "multi 2"), ("packages/dev/src/vm/session.ec", "session 2"),
+        for (name, edited) in [("packages/ec/lib/multi.ec", "multi 2"), ("packages/dev/lib/vm/session.ec", "session 2"),
                                ("runtime/support/split/codec.mjs", "codec 2"), ("priv/host/env.bl", "env 2")] {
             let before = tokens();
             std::fs::write(root.join(name), edited).unwrap();

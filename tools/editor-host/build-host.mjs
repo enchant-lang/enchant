@@ -5,13 +5,13 @@ import {createHash} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import path from 'node:path';
 const here=path.dirname(fileURLToPath(import.meta.url)),root=path.resolve(here,'../..');
-const output=path.join(root,'packages/ui/src/ui/edit/assets/runtime');await mkdir(output,{recursive:true});
-const result=await build({absWorkingDir:root,entryPoints:[path.join(root,'packages/ui/src/ui/edit/host.mjs')],outfile:path.join(output,'host.js'),
+const output=path.join(root,'packages/ui/src/edit/assets/runtime');await mkdir(output,{recursive:true});
+const result=await build({absWorkingDir:root,entryPoints:[path.join(root,'packages/ui/src/edit/host.mjs')],outfile:path.join(output,'host.js'),
   nodePaths:[path.join(here,'node_modules')],bundle:true,format:'esm',target:'es2022',minify:true,
   legalComments:'linked',metafile:true,logLevel:'warning'});
 const digest=bytes=>createHash('sha256').update(bytes).digest('hex');
 const inputs={};for(const name of Object.keys(result.metafile.inputs)){
-  const absolute=path.resolve(root,name);if(absolute.startsWith(path.join(root,'packages/ui/src/ui/edit/')))inputs[path.relative(root,absolute)]=digest(await readFile(absolute));
+  const absolute=path.resolve(root,name);if(absolute.startsWith(path.join(root,'packages/ui/src/edit/')))inputs[path.relative(root,absolute)]=digest(await readFile(absolute));
 }
 const lock=await readFile(path.join(here,'package-lock.json'));
 await writeFile(path.join(output,'build.json'),JSON.stringify({schema:'enchant.edit.host/1',esbuild:version,lock_sha256:digest(lock),inputs,

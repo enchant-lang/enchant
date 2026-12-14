@@ -1547,7 +1547,7 @@ impl<'a> Compiler<'a> {
 // Lazy Canonical bl-ANF Map View (Introspectability Boundary)
 // ============================================================================
 
-/// Shared ShapeIds matching Enchant's exact packages/compiler/src/anf.ec map keys.
+/// Shared ShapeIds matching Enchant's exact packages/compiler/lib/anf.ec map keys.
 pub struct AnfShapes {
     pub ann_shape: ShapeId,
     pub lit_shape: ShapeId,

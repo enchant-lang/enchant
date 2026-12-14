@@ -1,6 +1,6 @@
 //! Native Zero-Crate Hiccup -> HTML Renderer (`ec.html/render`, `ec.html/escape`).
 //!
-//! Byte-exact semantic mirror of `packages/ec/src/live/hiccup.ec`, writing directly into a
+//! Byte-exact semantic mirror of `packages/ec/lib/live/hiccup.ec`, writing directly into a
 //! single pre-allocated UTF-8 `String` buffer with zero intermediate string/list
 //! allocations per node.
 

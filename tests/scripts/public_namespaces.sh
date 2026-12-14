@@ -57,3 +57,23 @@ echo '(ns example.local) (def answer 41)' > src/example/local.ec
 echo '(ns example.local.index) (def delta 1)' > src/example/local/index.ec
 "$ec" eval "(do (require 'example.local 'example.local.index) (assert (= 42 (+ example.local/answer example.local.index/delta))))"
 "$ec" eval "(do (require 'datom 'datom.index 'ui.render) (assert (ui.render/resolve-asset \"packages/ui/assets/enchant-browser.wasm\")))"
+
+# Compact package roots keep their full namespace and do not leak short aliases.
+"$ec" eval "(do
+  (require 'ui.edit 'dev.workspace)
+  (assert (= 0 (:revision (ui.edit/session {} (ui.edit/document \"note\" \"p\" \"Hello\")))))
+  (assert (ends-with? (ec.sys/source-path \"ui.edit\") \"packages/ui/src/edit.ec\"))
+  (assert (ends-with? (ec.sys/source-path \"dev.workspace\") \"packages/dev/src/workspace.ec\"))
+  (assert (ends-with? (ec.sys/source-path \"dev.test\") \"packages/dev/src/test.ec\"))
+  (assert (nil? (ec.sys/source-path \"workspace\")))
+  (assert (nil? (ec.sys/source-path \"ui.ui\"))))"
+
+# A downstream package may still use the conventional nested directory.
+mkdir -p packages/old/src/old packages/short/src
+echo '(ns old.example) (def result 7)' >packages/old/src/old/example.ec
+echo '(ns short.example) (def result 8)' >packages/short/src/example.ec
+cat >check.ec <<'EC'
+(ns check (:require [old.example :as old] [short.example :as compact]))
+(assert (= 15 (+ old/result compact/result)))
+EC
+"$ec" -p "$PWD/packages/old/src" -p "$PWD/packages/short/src" run check.ec

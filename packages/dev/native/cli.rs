@@ -1,7 +1,7 @@
 //! Thin Rust bridge to the pure-Enchant, Loom-formatted `dev.cli` module.
 //!
-//! Embeds `packages/ui/src/ui/render/engine/surface.ec`, `packages/ui/src/ui/render/engine/surface/targets.ec`, and
-//! `packages/dev/src/dev/cli.ec` so help, JSON schema, typo suggestions, and `ec(1)`
+//! Embeds `packages/ui/src/render/engine/surface.ec`, `packages/ui/src/render/engine/surface/targets.ec`, and
+//! `packages/dev/src/cli.ec` so help, JSON schema, typo suggestions, and `ec(1)`
 //! man-page generation all run in Enchant via Loom (`ui.render.engine.surface.targets/render-tui`)
 //! with zero repo checkout required.
 
@@ -11,10 +11,10 @@ use std::path::Path;
 
 pub const VERSION: &str = env!("EC_BUILD_VERSION");
 
-const EMBEDDED_CLOJURE_STRING: &str = include_str!("../../ec/src/clojure/string.ec");
-const EMBEDDED_SURFACE_BL: &str = include_str!("../../ui/src/ui/render/engine/surface.ec");
-const EMBEDDED_TARGETS_BL: &str = include_str!("../../ui/src/ui/render/engine/surface/targets.ec");
-const EMBEDDED_CLI_EC: &str = include_str!("../src/dev/cli.ec");
+const EMBEDDED_CLOJURE_STRING: &str = include_str!("../../ec/lib/clojure/string.ec");
+const EMBEDDED_SURFACE_BL: &str = include_str!("../../ui/src/render/engine/surface.ec");
+const EMBEDDED_TARGETS_BL: &str = include_str!("../../ui/src/render/engine/surface/targets.ec");
+const EMBEDDED_CLI_EC: &str = include_str!("../src/cli.ec");
 
 /// Shared JSON string escaper used across CLI, tools, ecidx, verify, and development commands.
 pub fn json_escape(s: &str) -> String {
@@ -40,8 +40,8 @@ fn cli_cache_key() -> u64 {
         crate::ecimg::MAGIC.as_slice(),
         crate::macro_eval::EMBEDDED_CORE_BL,
         compat_override.as_deref().unwrap_or(crate::macro_eval::EMBEDDED_COMPAT_EC.as_bytes()),
-        include_bytes!("../../ec/src/ec/core/time.ec").as_slice(),
-        include_bytes!("../../datom/src/datom/wal.ec").as_slice(),
+        include_bytes!("../../ec/src/core/time.ec").as_slice(),
+        include_bytes!("../../datom/src/wal.ec").as_slice(),
         EMBEDDED_CLOJURE_STRING.as_bytes(),
         EMBEDDED_SURFACE_BL.as_bytes(),
         EMBEDDED_TARGETS_BL.as_bytes(),

@@ -1796,7 +1796,7 @@
 (defmacro defscreen [nm params & body] `(defn ~nm ~params ~@body))
 
 (defn client-js []
-  (let [p (ec.io.path/join (web/runtime-dir) "../packages/ui/src/ui/render/wasm_abi.js")]
+  (let [p (ec.io.path/join (web/runtime-dir) "../packages/ui/src/render/wasm_abi.js")]
     (if (ec.io.files/exists? p) (ec.io.files/read p) "")))
 
 (defn render-page [app-spec me route]

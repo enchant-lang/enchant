@@ -4,7 +4,7 @@
 =rnix= supplies the Nix concrete syntax tree. The crate parses losslessly,
 prints existing trees, projects plain data and emits fresh Nix expressions.
 
-The Source policy lives in =packages/dev/src/nix.ec=. =build.backend= uses that API to
+The Source policy lives in =packages/dev/lib/nix.ec=. =build.backend= uses that API to
 compile backend descriptions and check the inverse projection. Native products
 use the same per-crate Nix manifest and verification path as the other SDK NIFs.
 

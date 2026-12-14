@@ -329,7 +329,7 @@ fn cmd_bench_reader(path: &Path) -> Result<(), String> {
         last_forms, last_nodes, std::mem::size_of::<anf::AnfNode>(), last_js_bytes);
     println!("Median over {} rounds: read={:.3} ms | compile+facts={:.3} ms | emit_js={:.3} ms | TOTAL={:.3} ms",
         rounds, mr, mc, me, mt);
-    println!("Speedup vs recorded baselines on packages/compiler/src/reader.ec:");
+    println!("Speedup vs recorded baselines on packages/compiler/lib/reader.ec:");
     println!("  vs Gambit (833.8 ms):     {:.1}x faster", 833.8 / mt);
     println!("  vs Warm BEAM (158.3 ms):  {:.1}x faster", 158.3 / mt);
     println!("  vs Chez tuned (125.9 ms): {:.1}x faster", 125.9 / mt);
@@ -1002,9 +1002,9 @@ fn cmd_api(core: &Path, args: &[String]) -> Result<(), String> {
     let priv_dir = core.parent().and_then(Path::parent)
         .ok_or_else(|| format!("api: missing runtime directory for {}", core.display()))?;
     let script = if args.first().is_some_and(|cmd| cmd == "settings") {
-        priv_dir.join("../packages/dev/src/dev/connections/cli.ec")
+        priv_dir.join("../packages/dev/src/connections/cli.ec")
     } else {
-        priv_dir.join("../packages/gateway/src/gateway/main.ec")
+        priv_dir.join("../packages/gateway/src/main.ec")
     };
     if !script.is_file() {
         return Err(format!("api: missing broker entry point {}", script.display()));
@@ -1042,7 +1042,7 @@ fn cmd_bench(cli_name: &str, args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     match args[0].as_str() {
-        "reader" => cmd_bench_reader(Path::new(default_or_arg(args, 1, "packages/compiler/src/reader.ec"))),
+        "reader" => cmd_bench_reader(Path::new(default_or_arg(args, 1, "packages/compiler/lib/reader.ec"))),
         "corpus" => cmd_bench_corpus(Path::new(default_or_arg(args, 1, "runtime"))),
         "kernels" => {
             let k = args.get(1).ok_or_else(|| {
@@ -1053,7 +1053,7 @@ fn cmd_bench(cli_name: &str, args: &[String]) -> Result<(), String> {
             })?;
             cmd_bench_kernels(Path::new(k), Path::new(c))
         }
-        "memory" => cmd_bench_memory(Path::new(default_or_arg(args, 1, "packages/compiler/src/reader.ec"))),
+        "memory" => cmd_bench_memory(Path::new(default_or_arg(args, 1, "packages/compiler/lib/reader.ec"))),
         other => Err(format!(
             "unknown bench subcommand '{}' (available: reader, corpus, kernels, memory)\n\nRun '{} bench --help' for details.",
             other, cli_name
@@ -1596,11 +1596,11 @@ fn main() {
             let use_classic = raw_sub_args.iter().any(|a| {
                 matches!(a.as_str(), "--classic" | "--socket" | "--image" | "--init" | "-i")
             });
-            let has_smart = Path::new("packages/dev/src/dev/repl/terminal.ec").is_file()
+            let has_smart = Path::new("packages/dev/src/repl/terminal.ec").is_file()
                 || core_p
                     .parent()
                     .and_then(|p| p.parent())
-                    .map(|p| p.join("../packages/dev/src/dev/repl/terminal.ec").is_file())
+                    .map(|p| p.join("../packages/dev/src/repl/terminal.ec").is_file())
                     .unwrap_or(false);
             if !use_classic && has_smart {
                 daemon::run_pure_enchant_entry(
@@ -1708,7 +1708,7 @@ fn main() {
         "nix" => {
             let core = discover_core_bl(core_override.as_deref());
             let entry = core.ancestors().nth(3).unwrap_or(Path::new("."))
-                .join("packages/dev/src/dev/build/nix/cli.ec");
+                .join("packages/dev/src/build/nix/cli.ec");
             cmd_run_source(&entry, &extra_paths, &extra_aliases, core_override.as_deref(), sub_args.to_vec())
         }
         "fix" | "migrate" => match source_tools::change(cmd, &sub_args) {
@@ -1871,14 +1871,14 @@ fn main() {
         "bench" => cmd_bench(&cli_name, raw_sub_args),
         "dev" => cmd_dev(&cli_name, raw_sub_args, core_override.as_deref()),
         // Backwards-compatible legacy top-level aliases
-        "bench-reader" => cmd_bench_reader(Path::new(default_or_arg(raw_sub_args, 0, "packages/compiler/src/reader.ec"))),
+        "bench-reader" => cmd_bench_reader(Path::new(default_or_arg(raw_sub_args, 0, "packages/compiler/lib/reader.ec"))),
         "bench-corpus" => cmd_bench_corpus(Path::new(default_or_arg(raw_sub_args, 0, "runtime"))),
         "bench-kernels" => {
             let mut bargs = vec!["kernels".to_string()];
             bargs.extend_from_slice(raw_sub_args);
             cmd_bench(&cli_name, &bargs)
         }
-        "bench-memory" => cmd_bench_memory(Path::new(default_or_arg(raw_sub_args, 0, "packages/compiler/src/reader.ec"))),
+        "bench-memory" => cmd_bench_memory(Path::new(default_or_arg(raw_sub_args, 0, "packages/compiler/lib/reader.ec"))),
         "build-image" => {
             let mut dargs = vec!["build-image".to_string()];
             dargs.extend_from_slice(raw_sub_args);

@@ -9,7 +9,7 @@
   (is (= 1 (motion/tween {:at 1 :duration 0} 1)))
   (is (rejects? (fn [] (motion/tween {:duration -1} 1)))))
 (deftest postcard-seeks-preserve-layout-and-explanation
-  (let [prepared (postcard/prepare {} {:worker "packages/ui/src/scene/text_worker.py"})
+  (let [prepared (postcard/prepare {} {:worker "packages/ui/lib/scene/text_worker.py"})
         before (postcard/frame prepared 2.5)
         _ (doseq [t [5.99 0 1.2 3.4]] (postcard/frame prepared t))
         after (postcard/frame prepared 2.5)

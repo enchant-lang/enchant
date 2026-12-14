@@ -7,7 +7,7 @@
 ; The first run is ~79 s: eight real source files, analyzed from scratch and
 ; then embedded. Every run after that reopens the analysis store and takes
 ; seconds. The example suite skips this file for that reason (see
-; `packages/dev/src/reload/ward.ec`) — the mechanism it demonstrates is covered by
+; `packages/dev/lib/reload/ward.ec`) — the mechanism it demonstrates is covered by
 ; `tests/bl/code/semantic_test.bl` — so run it yourself.
 ;
 ; ── The question this answers ─────────────────────────────────────────
@@ -49,12 +49,12 @@
 ;; the two namespaces that implement what you are reading.
 
 (def CORPUS
-  [["datom.index.vector"         "packages/datom/src/datom/index/vector.ec"]
-   ["datom.tx"             "packages/datom/src/datom/tx.ec"]
-   ["datom.conn"           "packages/datom/src/datom/conn.ec"]
-   ["datom.query.analytic" "packages/datom/src/datom/query/analytic.ec"]
-   ["datom.query.engine"   "packages/datom/src/datom/query/engine.ec"]
-   ["codebase"             "packages/dev/src/codebase.ec"]
+  [["datom.index.vector"         "packages/datom/src/index/vector.ec"]
+   ["datom.tx"             "packages/datom/src/tx.ec"]
+   ["datom.conn"           "packages/datom/src/conn.ec"]
+   ["datom.query.analytic" "packages/datom/src/query/analytic.ec"]
+   ["datom.query.engine"   "packages/datom/src/query/engine.ec"]
+   ["codebase"             "packages/dev/lib/codebase.ec"]
    ["code.embed"           "packages/compute/src/code/embed.ec"]
    ["code.semantic"        "packages/compute/src/code/semantic.ec"]])
 

@@ -67,13 +67,13 @@
     (assert-true "linear double-freeze rejected" (some? err))))
 
 ;; 4. Babashka drop-in shims
-(assert-true "fs/exists? packages/dev/src/dev/cli.ec" (fs/exists? "packages/dev/src/dev/cli.ec"))
+(assert-true "fs/exists? packages/dev/src/cli.ec" (fs/exists? "packages/dev/src/cli.ec"))
 (assert-true "fs/directory? packages/dev/src" (fs/directory? "packages/dev/src"))
-(assert-eq "fs/file-name" "cli.ec" (fs/file-name "packages/dev/src/dev/cli.ec"))
-(assert-eq "fs/extension" "ec" (fs/extension "packages/dev/src/dev/cli.ec"))
-(assert-eq "fs/strip-ext" "packages/dev/src/dev/cli" (fs/strip-ext "packages/dev/src/dev/cli.ec"))
-(assert-true "fs/size > 0" (> (fs/size "packages/dev/src/dev/cli.ec") 1000))
-(assert-true "fs/list-dir finds cli.ec" (some #(= "packages/dev/src/dev/cli.ec" %) (fs/list-dir "packages/dev/src/dev")))
+(assert-eq "fs/file-name" "cli.ec" (fs/file-name "packages/dev/src/cli.ec"))
+(assert-eq "fs/extension" "ec" (fs/extension "packages/dev/src/cli.ec"))
+(assert-eq "fs/strip-ext" "packages/dev/src/cli" (fs/strip-ext "packages/dev/src/cli.ec"))
+(assert-true "fs/size > 0" (> (fs/size "packages/dev/src/cli.ec") 1000))
+(assert-true "fs/list-dir finds cli.ec" (some #(= "packages/dev/src/cli.ec" %) (fs/list-dir "packages/dev/src")))
 
 (let [res (proc/check (proc/sh "echo" "hello-bb"))]
   (assert-eq "proc/sh exit 0" 0 (:exit res))

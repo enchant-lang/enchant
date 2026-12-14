@@ -4,7 +4,7 @@
 ; reached the barrier through the Elixir build shell's var table and
 ; `BeamLisp.Tiers`. Here the barrier's own namespaces are called DIRECTLY:
 ; `packages/dev/bootstrap/build.ec`'s `partition-plan` / `continue-after-toolchain?`,
-; `packages/compiler/src/source_graph.ec`'s `header`, and `packages/dev/bootstrap/seed.ec`'s floor
+; `packages/compiler/lib/source_graph.ec`'s `header`, and `packages/dev/bootstrap/seed.ec`'s floor
 ; closure — no build task in the path.
 ;
 ; The barrier: codegen (`runtime/bootstrap/`) and the build driver (`packages/dev/bootstrap/`) build
@@ -141,7 +141,7 @@
    (is (not (BeamLisp.Tiers/boot_source? "packages/ec/src/errors.ec")))
    (is (not (BeamLisp.Tiers/build_source? "packages/ec/src/errors.ec")))
    (is (BeamLisp.Tiers/toolchain_source? "packages/compiler/src/compiler.ec"))
-   (is (BeamLisp.Tiers/toolchain_source? "packages/compiler/src/build_plan.ec"))
+   (is (BeamLisp.Tiers/toolchain_source? "packages/compiler/lib/build_plan.ec"))
    (is (not (BeamLisp.Tiers/toolchain_source? "packages/ec/src/errors.ec")))
    (finally (File/cd! before)))))
 

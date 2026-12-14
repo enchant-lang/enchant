@@ -1,10 +1,9 @@
 {:name "auth"
- :paths ["src"]
+ :paths ["src" "lib"]
  :deps {ec {:local/root "../ec"}
         datom {:local/root "../datom"}
         compiler {:local/root "../compiler"}
         logic {:local/root "../logic"}}
- :install {:standard ["auth"
-                      "auth.ec"
-                      "credential"
-                      "credential.ec"]}}
+ :install {:standard ["src"
+                      "lib/credential"
+                      "lib/credential.ec"]}}

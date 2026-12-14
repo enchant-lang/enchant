@@ -1,7 +1,7 @@
 ; examples/oracle/06-no-strings.ec — a predicate that arrives as TEXT is READ, not pasted.
 ;
 ; ── what you need to know first ──────────────────────────────────────────────
-; Everything this checker sends z3 is a FORM (packages/logic/src/smt.ec). beam-lisp's
+; Everything this checker sends z3 is a FORM (packages/logic/lib/smt.ec). beam-lisp's
 ; prefix notation IS SMT-LIB's, so a constraint is `(>= balance 0)` and exactly
 ; one function — `smt/emit` — turns a form into text at the z3 port's edge. But
 ; the CALLER may still hand a predicate as a STRING: that is the API of every
@@ -142,14 +142,14 @@
 ;   back as `(= s "a" "b")` — a DIFFERENT term, which is the limit stated below.
 ;
 ; Where to look:
-;   packages/logic/src/smt.ec          read-term / read-terms / normalise — the reader,
+;   packages/logic/lib/smt.ec          read-term / read-terms / normalise — the reader,
 ;                            and the ONE difference from an SMT atom: an
 ;                            attribute keyword keeps its colon (`:named`, not
 ;                            `named`)
-;   packages/logic/src/system/core.ec  as-term / as-cmds — the two helpers that read a
+;   packages/logic/lib/system/core.ec  as-term / as-cmds — the two helpers that read a
 ;                            legacy string once, at the edge; every other helper
 ;                            composes forms
-;   packages/logic/src/system/decide.ec, packages/compiler/src/system/ledger.ec — here/cost, and the
+;   packages/logic/lib/system/decide.ec, packages/compiler/lib/system/ledger.ec — here/cost, and the
 ;                            :counters behind them
 ;
 ; Honest limit: this is the language's READER with a normalisation pass, not a

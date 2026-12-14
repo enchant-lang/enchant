@@ -1,6 +1,6 @@
 (ns scene.metamorphosis-test
   (:require [scene-demo.metamorphosis :as art] [scene.core :as s]))
-(def prepared (art/prepare {:font-dir "examples/scene-renderer/assets/fonts" :worker "packages/ui/src/scene/text_worker.py"}))
+(def prepared (art/prepare {:font-dir "examples/scene-renderer/assets/fonts" :worker "packages/ui/lib/scene/text_worker.py"}))
 (deftest one-system-persists-through-every-transformation
   (let [frames (mapv (fn [t] (art/frame prepared t)) [0 8 15 23 30 37 47])
         ids (mapv :id (:objects (first frames))) edges (mapv :id (:edges (first frames)))]

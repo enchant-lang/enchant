@@ -503,9 +503,9 @@ self.onmessage = async (ev) => {
   (str (look/scoped-sheet systems/all) "\n" LAYOUT-AND-SHELL-CSS))
 
 (defn build-static-app-bundle [initial]
-  (let [loom-src (str (ec.io.files/read "packages/ui/src/ui/style/color/tone.ec") "\n\n"
-                      (ec.io.files/read "packages/ui/src/ui/style/color.ec") "\n\n"
-                      (ec.io.files/read "packages/ui/src/ui/style/systems.ec") "\n\n"
+  (let [loom-src (str (ec.io.files/read "packages/ui/src/style/color/tone.ec") "\n\n"
+                      (ec.io.files/read "packages/ui/src/style/color.ec") "\n\n"
+                      (ec.io.files/read "packages/ui/src/style/systems.ec") "\n\n"
                       (ec.io.files/read "examples/browser-design-mutator/mutator.ec") "\n\n"
                       (ec.io.files/read "examples/browser-design-mutator/client.ec") "\n\n"
                       "(ns app.boot (:require [examples.browser-design-mutator.client :as client]))\n"
@@ -596,7 +596,7 @@ self.onmessage = async (ev) => {
          app-src  (build-static-app-bundle initial)
          html-src (render-static-html "Enchant · Living Loom Mutator (100% Static WASM)" ssr-tree (:css initial))
          wasm-bin (ec.io.files/read "packages/ui/assets/enchant-browser.wasm")
-         abi-js   (ec.io.files/read "packages/ui/src/ui/render/wasm_abi.js")
+         abi-js   (ec.io.files/read "packages/ui/src/render/wasm_abi.js")
          app-path (str out-dir "/app.ec")
          wsm-path (str out-dir "/enchant-browser.wasm")]
      (ec.io.files/write (str out-dir "/index.html") html-src)

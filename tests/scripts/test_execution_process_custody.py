@@ -123,7 +123,7 @@ class ProcessCustodyControls(unittest.TestCase):
         image = Path(os.environ.get('BL_CUSTODY_IMAGE', os.environ.get('BL_ROOT', ROOT))).resolve()
         build = (ROOT / 'packages/dev/bootstrap/build.ec').read_text()
         cache = (ROOT / 'priv/host/aot_cache.bl').read_text()
-        cli = (ROOT / 'packages/dev/src/bl/cli.ec').read_text()
+        cli = (ROOT / 'packages/dev/lib/bl/cli.ec').read_text()
         self.assertEqual(cli.count('(if (not (:ok? acquired))'), 1)
         self.assertEqual(build.count(BUILD_BEFORE), 1)
         self.assertEqual(cache.count(CACHE_BEFORE), 1)
@@ -246,7 +246,7 @@ class ProcessCustodyControls(unittest.TestCase):
                 print('history-E06-E07 ' + json.dumps({'build': {'normal': good, 'mutant': bad, 'cli': cli_denied, 'cli_mutant': cli_mutant},
                     'compiler_key': live, 'image': identity, 'actual_os_vms': 2, 'source_sha256': {
                     'packages/dev/bootstrap/build.ec': hashlib.sha256(build.encode()).hexdigest(),
-                    'packages/dev/src/bl/cli.ec': hashlib.sha256(cli.encode()).hexdigest(),
+                    'packages/dev/lib/bl/cli.ec': hashlib.sha256(cli.encode()).hexdigest(),
                     'priv/host/aot_cache.bl': hashlib.sha256(cache.encode()).hexdigest()},
                     'active_idle_crash_retirement': True, 'follower_after_parent_crash': True,
                     'late_follower_refused_before_effect': True}, sort_keys=True))

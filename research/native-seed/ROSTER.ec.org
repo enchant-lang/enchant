@@ -283,7 +283,7 @@ Suggested model per card: *H* = Haiku can do it from this text; *S* = Sonnet; *S
 :PROPERTIES:
 :CUSTOM_ID: retire-the-datom_fjall-rustler-extension
 :END:
-Keep =native/datom_fjall= available until all consumers of =packages/datom/src/datom/store-fjall.bl= can use the native store. Qualify export, restore and rollback against copies of historical Fjall databases. Compare schema, transaction history, paged reads and vector results after reopening. Compatibility calls on a fresh store alone cannot establish disk compatibility. Remove the crate and SDK product together once those checks pass.
+Keep =native/datom_fjall= available until all consumers of =packages/datom/src/store-fjall.bl= can use the native store. Qualify export, restore and rollback against copies of historical Fjall databases. Compare schema, transaction history, paged reads and vector results after reopening. Compatibility calls on a fresh store alone cannot establish disk compatibility. Remove the crate and SDK product together once those checks pass.
 
 ** Scratch
 :PROPERTIES:

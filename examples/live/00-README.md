@@ -6,8 +6,8 @@ DOM diff rides on **fact-deltas**. Everything LiveView does, plus the three
 things it structurally cannot — provable-sound incremental diffs, auth as the
 same datalog as the query, and free time-travel.
 
-The representation lives in `packages/ec/src/live/hiccup.ec`. The UI package
-provides `packages/ui/src/live/diff.ec` and `packages/ui/src/live/socket.ec`.
+The representation lives in `packages/ec/lib/live/hiccup.ec`. The UI package
+provides `packages/ui/lib/live/diff.ec` and `packages/ui/lib/live/socket.ec`.
 
 Run any file with:
 

@@ -293,7 +293,7 @@ pub fn run_all_horizons(repo_root: &Path) -> Result<(), String> {
 
     // Content-addressed incremental cache over real bootstrap and compiler sources
     let mut inc_sources = Vec::new();
-    for sub in ["runtime/bootstrap", "packages/compiler/src/compiler"] {
+    for sub in ["runtime/bootstrap", "packages/compiler/src", "packages/compiler/lib"] {
         let dir = repo_root.join(sub);
         if let Ok(rd) = fs::read_dir(&dir) {
             let mut ps: Vec<_> = rd.flatten().map(|e| e.path()).collect();

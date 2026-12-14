@@ -105,9 +105,9 @@
                    (let [nodes2 (Enum/to_list (map (fn [n] (if (= (:path n) path) (node-of path (edit (File/read! path))) n)) nodes))
                          k1 (:key (bp/plan nodes2))]
                      (count (filter (fn [p] (not= (get k0 p) (get k1 p))) (keys k0)))))]
-    (is (= 1 (rebuilds "packages/datom/src/datom/store.ec" (fn [s] (str s "\n;; touched\n")))) "datom.store body edit → 1 (was 35)")
-    (is (= 1 (rebuilds "packages/datom/src/datom/index/vector.ec" (fn [s] (str s "\n;; touched\n")))) "datom.index.vector body edit → 1 (was 24)")
-    (is (> (rebuilds "packages/datom/src/datom/store.ec" (fn [s] (str s "\n(defn zz [a] a)\n"))) 20) "datom.store interface edit → its dependents")))
+    (is (= 1 (rebuilds "packages/datom/src/store.ec" (fn [s] (str s "\n;; touched\n")))) "datom.store body edit → 1 (was 35)")
+    (is (= 1 (rebuilds "packages/datom/src/index/vector.ec" (fn [s] (str s "\n;; touched\n")))) "datom.index.vector body edit → 1 (was 24)")
+    (is (> (rebuilds "packages/datom/src/store.ec" (fn [s] (str s "\n(defn zz [a] a)\n"))) 20) "datom.store interface edit → its dependents")))
 
 (deftest record-layout-and-generated-constructors-are-an-observable-interface
   (let [record "(ns records) (defrecord R [a b])"

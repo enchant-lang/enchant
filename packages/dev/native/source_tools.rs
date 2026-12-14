@@ -218,10 +218,10 @@ fn visibility(name: &str, file: &str) -> &'static str {
         | "editor.main" | "gateway.main" | "gateway.protocol") {
         return "internal";
     }
-    if name == "ecvmd" && path.ends_with("packages/ecvm/src/ecvmd.ec") {
+    if name == "ecvmd" && path.ends_with("packages/ecvm/lib/ecvmd.ec") {
         return "internal";
     }
-    if path.ends_with("packages/dev/src/dev/change.ec") {
+    if path.ends_with("packages/dev/src/change.ec") {
         return "compatibility";
     }
     let installed = crate::macro_eval::PACKAGE_ROOTS.iter().any(|root| {
@@ -230,8 +230,8 @@ fn visibility(name: &str, file: &str) -> &'static str {
     let library = installed || path.components().any(|c| c.as_os_str() == "runtime")
         || path.ends_with("runtime/bootstrap/compat/host.ec")
         || path.ends_with("runtime/bootstrap/compat/pure.ec")
-        || path.ends_with("packages/ui/src/ui/platform/android/host.ec")
-        || path.ends_with("packages/ec/src/ec/io/net/ssh.ec")
+        || path.ends_with("packages/ui/src/platform/android/host.ec")
+        || path.ends_with("packages/ec/src/io/net/ssh.ec")
         || path.ends_with("tools/mcp/src/ec.ec");
     if library && module_guide(root).is_empty() {
         "compatibility"

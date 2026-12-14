@@ -12,7 +12,7 @@
         long (card "Choose a time. A much longer explanation that should wrap naturally within the measured card without any manual coordinate repair.")
         measured (text/measure! (into (l/requests short 420 art/warm)
                                   (mapv (fn [r] (update r :id (fn [id] (str "long/" id)))) (l/requests long 420 art/warm)))
-                    {:font-dir "examples/scene-renderer/assets/fonts" :worker "packages/ui/src/scene/text_worker.py"})
+                    {:font-dir "examples/scene-renderer/assets/fonts" :worker "packages/ui/lib/scene/text_worker.py"})
         short-tree (l/evaluate short 420 art/warm (:runs measured))
         long-runs (into {} (mapv (fn [[id v]] [(replace-str id "long/" "") v])
                                  (filter (fn [[id v]] (starts-with? id "long/")) (seq (:runs measured)))))

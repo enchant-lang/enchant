@@ -2,10 +2,10 @@
   (:require [scene-demo.postcard :as postcard] [scene.core :as scene] [interop]))
 (defn digest [bytes] (String/downcase (binary/encode_hex (crypto/hash :sha256 bytes))))
 (def sources ["examples/scene-renderer/postcard.ec" "examples/scene-renderer/scene_demo/postcard.ec"
-              "examples/scene-renderer/raster.py" "packages/ui/src/scene/text_worker.py" "packages/ui/src/scene/text.ec"
-              "packages/ui/src/scene/layout.ec" "packages/ui/src/scene/geometry.ec" "packages/ui/src/scene/motion.ec"
-              "packages/ui/src/scene/inspect.ec" "packages/ui/src/scene/styles/editorial.ec" "packages/ui/src/scene/core.ec"
-              "packages/ui/src/scene/material.ec" "packages/ui/src/scene/atelier.ec" "packages/ec/src/live/hiccup.ec"])
+              "examples/scene-renderer/raster.py" "packages/ui/lib/scene/text_worker.py" "packages/ui/lib/scene/text.ec"
+              "packages/ui/lib/scene/layout.ec" "packages/ui/lib/scene/geometry.ec" "packages/ui/lib/scene/motion.ec"
+              "packages/ui/lib/scene/inspect.ec" "packages/ui/lib/scene/styles/editorial.ec" "packages/ui/lib/scene/core.ec"
+              "packages/ui/lib/scene/material.ec" "packages/ui/lib/scene/atelier.ec" "packages/ec/lib/live/hiccup.ec"])
 (defn command! [args]
   (let [result (System/cmd "python3" (to-list args) (list (tuple :stderr_to_stdout true)))]
     (when (not= 0 (ec.core.collections.tuple/element-at-1 2 result)) (scene/fail "Postcard graphics failed" {:diagnostic (ec.core.collections.tuple/element-at-1 1 result)}))))

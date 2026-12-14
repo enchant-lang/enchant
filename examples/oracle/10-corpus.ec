@@ -9,7 +9,7 @@
 ; turns "a machine's invariant was proven" into "N of M machines in this tree are
 ; proven, and here is the price of the slowest one".
 ;
-; The walk is written down in packages/logic/src/z3corpus.ec, and it is careful for three
+; The walk is written down in packages/logic/lib/z3corpus.ec, and it is careful for three
 ; reasons that were each a bug first: a `.md` handed to the reader kills the VM
 ; (rc=141, no diagnostic), a machine is often a STRING literal that must be
 ; re-read, and a machine with an invariant is METADATA-wrapped so a walker that
@@ -126,7 +126,7 @@
 ;     included — so it is NOT a lower bound on files-with-machines (printed in §7;
 ;     it is smaller than the bound). It is a bound on the WORD, and the walker's
 ;     MACHINE count is what beats it. Do not compare the file count to it.
-;   * the bound is itself inflated by TWO: `packages/logic/src/z3corpus.ec` and this file
+;   * the bound is itself inflated by TWO: `packages/logic/lib/z3corpus.ec` and this file
 ;     spell "defserver" in comments. The margin is not the point -- a walker that
 ;     returned `machines: 4` is what the comparison exists to catch.
 ;   * the walker walks TEXT, not values. A machine assembled at runtime from
@@ -141,7 +141,7 @@
 ;     this process's decisions only.
 ;
 ; Where to look:
-;   packages/logic/src/z3corpus.ec      bl-file? · machines-in-source · corpus · grep-bound
-;   packages/logic/src/system/core.ec   verify-process — the engine each machine is handed to
-;   packages/logic/src/z3pool.ec        the gen_servers and the lease behind every question
-;   packages/compiler/src/system/ledger.ec  the :counters rollup and the per-process trail
+;   packages/logic/lib/z3corpus.ec      bl-file? · machines-in-source · corpus · grep-bound
+;   packages/logic/lib/system/core.ec   verify-process — the engine each machine is handed to
+;   packages/logic/lib/z3pool.ec        the gen_servers and the lease behind every question
+;   packages/compiler/lib/system/ledger.ec  the :counters rollup and the per-process trail

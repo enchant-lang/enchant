@@ -1,7 +1,7 @@
 // tests/js/eval/js-side.mjs — evaluate each top-level form of the corpus with
 // Beam Lisp COMPILED TO JS (bl js build js.eval), in beam-side.bl's shape.
 // core.bl's and sugar.bl's macros are loaded first from their own source, as
-// a page does (packages/compiler/src/js/boot.mjs).
+// a page does (packages/compiler/lib/js/boot.mjs).
 //   node tests/js/eval/js-side.mjs <out-dir> <corpus.bl> <repo-root>
 import { pathToFileURL } from "node:url";
 import path from "node:path";

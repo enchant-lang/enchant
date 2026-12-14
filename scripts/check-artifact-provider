@@ -15,18 +15,18 @@ import time
 
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ['packages/dev/bootstrap/artifact.ec', 'packages/dev/bootstrap/artifact-process.ec',
-           'packages/dev/bootstrap/build.ec', 'packages/compiler/src/vm/native.ec', 'nix/native-artifact.nix',
+           'packages/dev/bootstrap/build.ec', 'packages/compiler/lib/vm/native.ec', 'nix/native-artifact.nix',
            'nix/native-source.nix', 'flake.lock', 'tests/bl/artifact_provider_test.bl',
            'tests/scripts/artifact-provider-driver.bl', 'tests/scripts/execution-history-driver.bl',
            'scripts/check-artifact-provider', 'packages/dev/tasks/artifacts.ec',
-           'packages/dev/src/bl/artifacts.ec', 'packages/dev/src/bl/cli.ec',
+           'packages/dev/lib/bl/artifacts.ec', 'packages/dev/lib/bl/cli.ec',
            'tests/scripts/artifact-showcase-driver.bl', 'examples/artifacts/showcase.ec',
            'examples/artifacts/src/artifact/showcase.ec',
            'examples/artifacts/native/artifact_demo/Cargo.toml',
            'examples/artifacts/native/artifact_demo/Cargo.lock',
            'examples/artifacts/native/artifact_demo/src/lib.rs', 'packages/dev/bootstrap/claim.ec',
            'nix/command-executor.nix', 'nix/artifact-platform.nix', 'nix/prepare-platform.nix',
-           'scripts/test-prerequisites.json', 'scripts/test_prerequisites.py', 'packages/dev/src/dev/build/jobs/process.ec', 'nix/native-snapshot.nix']
+           'scripts/test-prerequisites.json', 'scripts/test_prerequisites.py', 'packages/dev/src/build/jobs/process.ec', 'nix/native-snapshot.nix']
 BOOT = '''
 Application.load(:beam_lisp)
 for app <- Application.spec(:beam_lisp, :applications) || [], do: {:ok, _} = Application.ensure_all_started(app)

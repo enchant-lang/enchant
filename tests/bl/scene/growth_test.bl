@@ -1,6 +1,6 @@
 (ns scene.growth-test
   (:require [scene-demo.growth :as art] [scene.core :as s] [scene.clip :as clip]))
-(def prepared (art/prepare {:font-dir "examples/scene-renderer/assets/fonts" :worker "packages/ui/src/scene/text_worker.py"}))
+(def prepared (art/prepare {:font-dir "examples/scene-renderer/assets/fonts" :worker "packages/ui/lib/scene/text_worker.py"}))
 (deftest authored-study-is-sampleable-and-valid
   (let [reference (art/scene prepared 8.2)]
     (is (= reference (last (mapv (fn [t] (art/scene prepared t)) [11 0 3 5 8.2]))))

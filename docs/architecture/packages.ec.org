@@ -6,17 +6,30 @@ family and =ec ask doc dev.migrate/fix-source= for a definition. Group headings
 may have no definition. Use =--all --json= to include internal providers.
 
 * Resolve a file
-A package declares =:paths ["src"]= in =env.ec=. Each path is a classpath
-root. Follow the Clojure convention of replacing dots with directory separators
-and hyphens with underscores. A namespace may share a name with a directory.
+Under =packages/NAME/src/= the package supplies the first namespace segment.
+Keep the full name in the source declaration and in every import. For example,
+=packages/dev/src/workspace.ec= declares =(ns dev.workspace ...)=. Replace
+remaining dots with directory separators. Hyphens may use underscores.
+A file and a directory may share a name.
+A downstream package with an existing =src/NAME/= directory keeps literal
+lookup for that source root. Leave the directory out to use compact paths.
 
-| Namespace         | File relative to the package |
-|-------------------+------------------------------|
-| datom             | src/datom.ec                 |
-| datom.index       | src/datom/index.ec           |
-| datom.store.fjall | src/datom/store/fjall.ec     |
-| dev.build         | src/dev/build.ec             |
-| dev.build.nix     | src/dev/build/nix.ec         |
+| Namespace         | File                              |
+|-------------------+-----------------------------------|
+| datom             | packages/datom/src/datom.ec       |
+| datom.index       | packages/datom/src/index.ec       |
+| datom.store.fjall | packages/datom/src/store/fjall.ec |
+| dev.workspace     | packages/dev/src/workspace.ec     |
+| dev.build.nix     | packages/dev/src/build/nix.ec     |
+| ui.edit           | packages/ui/src/edit.ec           |
+| ui.edit.document  | packages/ui/src/edit/document.ec  |
+| clojure.string    | packages/ec/lib/clojure/string.ec |
+
+A package that supplies other namespace families declares =:paths ["src" "lib"]=.
+The optional =lib/= directory resolves full names just like ordinary project
+and application roots. For example, =dev.test= lives at =packages/dev/src/test.ec=
+and the separate =test= provider lives at =packages/dev/lib/test.ec=.
+Use =ec ask modules --all --json= to inspect the actual providers.
 
 An =index.ec= file defines an actual =index= namespace segment. It has no
 special loader behavior. The reader also accepts literate =.ec.org= files.
@@ -77,8 +90,8 @@ Pass the profile as the third argument to =scripts/package-enchant=.
 | standard | Public libraries, their selected providers and Enchant Edit |
 | full     | All package source trees, including historical providers, and Enchant Edit |
 
-The =:install= map in each package manifest lists paths relative to =src=.
-An omitted profile copies the package source tree. All profiles use the
+The =:install= map in each package manifest lists paths relative to the package directory.
+An omitted profile copies every declared source root. All profiles use the
 same executable. Optional native workers remain separate. Full includes
 providers requiring other targets or earlier host services. It is a source
 inventory and does not guarantee that every provider can run natively.

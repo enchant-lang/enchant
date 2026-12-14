@@ -64,7 +64,7 @@ Keep three identities separate. A command names the business request across retr
 :PROPERTIES:
 :CUSTOM_ID: ordered-decisions
 :END:
-Use [[../../packages/datom/src/datom/replica/apply.bl][datom.replica.apply]] as the starting point. It requires the next position, records the entry and receipt with the transaction, syncs before returning and recognizes an exact replay. It expects an authoritative log upstream. An exact replay includes the original position. A front end must resolve a retried command to its existing position *before* assigning it another. Two leaders cannot independently choose position 18.
+Use [[../../packages/datom/src/replica/apply.bl][datom.replica.apply]] as the starting point. It requires the next position, records the entry and receipt with the transaction, syncs before returning and recognizes an exact replay. It expects an authoritative log upstream. An exact replay includes the original position. A front end must resolve a retried command to its existing position *before* assigning it another. Two leaders cannot independently choose position 18.
 
 Start with a single fenced writer. For automatic host failover, put agreement on an ordered log behind the same interface, using an established implementation of [[https://www.usenix.org/conference/atc14/technical-sessions/presentation/ongaro][Raft]]. Only apply committed commands. Include the reducer version and a canonical encoding of all decision inputs. Compare business state using stable identifiers across replicas. Local entity allocations and transaction times can differ. Stop on incompatible reducer versions. An upgrade is an ordered migration with a retained replay path.
 

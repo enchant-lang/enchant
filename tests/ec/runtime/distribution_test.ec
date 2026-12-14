@@ -12,7 +12,7 @@
            (try (dist/packages :app {:app ["a"]}
                   #(assoc (get manifests %) :deps {'a {:local/root "../a"}}))
                 (catch _ :cycle))))
-(assert (= ["ec"] (dist/sources :minimal {:install {:minimal ["ec"]}})))
-(assert (= ["."] (dist/sources :full {:install {:minimal ["ec"]}})))
+(assert (= ["src"] (dist/sources :minimal {:install {:minimal ["src"]}})))
+(assert (= ["src" "lib"] (dist/sources :full {:paths ["src" "lib"] :install {:minimal ["src"]}})))
 (assert (= :refused (try (dist/sources :minimal {:install {:minimal ["src/../secrets"]}})
                          (catch _ :refused))))

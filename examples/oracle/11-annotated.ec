@@ -158,10 +158,10 @@
 ;     silent — the shape, not the annotation, decides which variables exist.
 ;
 ; Where to look:
-;   packages/logic/src/system/core.ec        declared-sorts / field-sort — the DECLARED
+;   packages/logic/lib/system/core.ec        declared-sorts / field-sort — the DECLARED
 ;                                  lane and the two loud failure modes;
 ;                                  state-shape — where a declared sort is applied,
 ;                                  once, for every init shape;
 ;                                  verify-process's `:emit` and `:defs`
-;   packages/logic/src/system/smt.ec         of-node-funs — the translator's declared-
+;   packages/logic/lib/system/smt.ec         of-node-funs — the translator's declared-
 ;                                  function lane (define-fun, not inline)

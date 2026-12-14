@@ -221,7 +221,7 @@
 
 ; ── bl-ANF emission helpers (PLAN-086 E2) ────────────────────────────────────
 ;
-; compile-node and the compile-* family emit bl-ANF nodes (packages/compiler/src/anf.ec),
+; compile-node and the compile-* family emit bl-ANF nodes (packages/compiler/lib/anf.ec),
 ; not Elixir-quoted trees. The host modules the runtime calls live at fixed
 ; atoms; anf-list builds a LIST VALUE node (a cons chain) from a list of nodes.
 
@@ -546,7 +546,7 @@
   (or (String/starts_with? s "java.") (String/starts_with? s "javax.") (String/starts_with? s "clojure.lang.")))
 
 (defn- java-manifest
-  "Ask the interop manifest (`packages/dev/src/java/manifest.ec`) a question by name.
+  "Ask the interop manifest (`packages/dev/lib/java/manifest.ec`) a question by name.
    Artifact construction interprets its selected declarations as compiler
    data. Ordinary runtime compilation loads the manifest on first use."
   [fname args]
@@ -5109,7 +5109,7 @@
       ; — and a value has no :meta wrapper to keep. Re-wrapping it here built
       ; `{:meta, <value>, pos}`, which the compiler then read as a FORM and
       ; crashed on: `list_to_tuple` receiving an evaluated list is exactly how
-      ; BUG-090 surfaced (packages/compiler/src/ns_interface.ec:108). A value passes
+      ; BUG-090 surfaced (packages/compiler/lib/ns_interface.ec:108). A value passes
       ; through untouched — it is not a node, so there is no position to keep.
       ;; "unchanged" is claimed only where rebuilding would give back an equal
       ;; node: a 3-element wrapper around an unchanged node.

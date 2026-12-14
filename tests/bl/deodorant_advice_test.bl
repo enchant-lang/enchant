@@ -59,7 +59,7 @@
     (is (= [19 33 60 96] (lines f)) "every fixed sleep; :19's comment is not an allowance")))
 
 (deftest the-real-browser-page-library
-  (let [path "packages/browser/src/browser/page.ec"
+  (let [path "packages/browser/src/page.ec"
         source (String/split (File/read! path) "\n")
         reported (mapv (fn [f] (String/trim (nth source (dec (:line f))))) (adv/advise path))
         pacing ["(Process/sleep 120)" "(Process/sleep (quot duration-ms steps))"

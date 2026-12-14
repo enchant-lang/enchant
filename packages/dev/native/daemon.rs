@@ -135,7 +135,7 @@ fn boot_mcp_repl(repo_root: &Path) -> Result<ReplState, String> {
     if let Some(env_bl) = crate::discover_env_bl(repo_root) {
         crate::apply_env_bl(&mut st.rt, &env_bl);
     }
-    st.rt.eval_source(include_bytes!("../../ec/src/ec/system/realm/remote.ec"))?;
+    st.rt.eval_source(include_bytes!("../../ec/src/system/realm/remote.ec"))?;
     let (res, _, _) = st.eval_code(EMBEDDED_MCP_EC_NS, None);
     res.map_err(|e| format!("boot ec MCP helper namespace failed: {}", e))?;
     st.rt.set_current_ns("user".to_string());
@@ -1326,7 +1326,7 @@ pub fn run_pure_enchant_entry(
 
 /// Entrypoint for `ec mcp [--index PATH] [--root DIR] [--self-test] [--legacy]`.
 /// Serves the pure-Enchant stateful project-realm MCP JSON-RPC 2.0 server over stdio
-/// (`packages/dev/src/dev/mcp/server.ec`), with `--legacy` fallback to the static Rust MCP loop.
+/// (`packages/dev/src/mcp/server.ec`), with `--legacy` fallback to the static Rust MCP loop.
 pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
     let mut index_path: Option<PathBuf> = None;
     let mut root = default_root.to_path_buf();
@@ -1352,7 +1352,7 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
     if self_test {
         run_mcp_stdio_self_test(&root)?;
         let core_p = crate::discover_core_bl(None);
-        if root.join("packages/dev/src/dev/mcp/server.ec").is_file() {
+        if root.join("packages/dev/src/mcp/server.ec").is_file() {
             let check_code = format!(
                 "(require [dev.mcp.server :as mcp])
                  (let [s (mcp/new-server {:?} {{:socket \"/tmp/ec-mcp-selftest-none.sock\"}})
@@ -1369,11 +1369,11 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
 
     if !legacy {
         let core_p = crate::discover_core_bl(None);
-        let has_ec_mcp = root.join("packages/dev/src/dev/mcp/server.ec").is_file()
+        let has_ec_mcp = root.join("packages/dev/src/mcp/server.ec").is_file()
             || core_p
                 .parent()
                 .and_then(|p| p.parent())
-                .map(|p| p.join("../packages/dev/src/dev/mcp/server.ec").is_file())
+                .map(|p| p.join("../packages/dev/src/mcp/server.ec").is_file())
                 .unwrap_or(false);
         if has_ec_mcp {
             let boot_code = format!(

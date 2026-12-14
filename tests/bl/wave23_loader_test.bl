@@ -106,7 +106,7 @@
     (File/rm_rf! dir)))
 
 (deftest a-priv-library-loads-when-nothing-on-the-load-path-shadows-it
-  ; An empty high-priority dir leaves the real packages/compiler/src/rewrite.ec as the only
+  ; An empty high-priority dir leaves the real packages/compiler/lib/rewrite.ec as the only
   ; provider.
   (let [dir (tmpdir "priv")]
     (at-global
@@ -129,7 +129,7 @@
         (with-load-dirs (list dir)
           (fn []
             (eval "(ns w23.privskipapp (:require [optics]))")
-            ; The real packages/ec/src/optics.ec won the require past the decoy.
+            ; The real packages/ec/lib/optics.ec won the require past the decoy.
             (is (= 42 (eval "(optics/view (optics/in :a) {:a 42})")))
             (is (not (BeamLisp.Env/loaded_ns? "optics.different")))))))
     (File/rm_rf! dir)))

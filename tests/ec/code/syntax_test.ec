@@ -35,11 +35,11 @@
 (let [s (str "\"" (apply str (repeat 400 "ab\\\"c ")) "\" (after)")
       t (sx/read-tree s)]
   (check! "very long strings read whole" (and (sx/balanced? t) (= 2 (count (sx/forms t 0)))) (sx/errors t)))
-(let [src (ec.io.files/read "packages/ui/src/ui/render/terminal.ec") t (sx/read-tree src)]
+(let [src (ec.io.files/read "packages/ui/src/render/terminal.ec") t (sx/read-tree src)]
   (check! "a real file reads balanced" (sx/balanced? t) (take 3 (sx/errors t))))
 
 (println "== reading again after an edit")
-(let [src (ec.io.files/read "packages/ui/src/ui/render/terminal.ec")
+(let [src (ec.io.files/read "packages/ui/src/render/terminal.ec")
       t (sx/read-tree src)
       tops (sx/forms t 0)
       ;; edits inside forms: insert a symbol, a list, delete an atom

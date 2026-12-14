@@ -1,5 +1,5 @@
 {:name "dev"
- :paths ["src"]
+ :paths ["src" "lib"]
  :deps {auth {:local/root "../auth"}
         integrations {:local/root "../integrations"}
         ec {:local/root "../ec"}
@@ -8,11 +8,11 @@
         datom {:local/root "../datom"}
         logic {:local/root "../logic"}
         ui {:local/root "../ui"}}
- :install {:standard ["bl/ask.ec.org"
-                      "bl/oracle.ec.org"
-                      "code"
-                      "dev"
-                      "mcp"
-                      "sci"
-                      "vm/index.ec"
-                      "vm/ports.ec"]}}
+ :install {:standard ["lib/bl/ask.ec.org"
+                      "lib/bl/oracle.ec.org"
+                      "lib/code"
+                      "src"
+                      "lib/mcp"
+                      "lib/sci"
+                      "lib/vm/index.ec"
+                      "lib/vm/ports.ec"]}}

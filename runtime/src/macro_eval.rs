@@ -25,19 +25,40 @@ use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 
+/// In packages/<name>/src the package supplies the first namespace segment.
+/// Other roots (including package lib/ and application src/) stay literal.
+fn package_prefix(root: &Path) -> Option<&str> {
+    if root.file_name()? != "src" { return None; }
+    let package = root.parent()?;
+    if package.parent()?.file_name()? != "packages" { return None; }
+    let name = package.file_name()?.to_str()?;
+    // Existing downstream projects with src/<name>/ keep literal lookup.
+    (!root.join(name).is_dir()).then_some(name)
+}
+
 /// Source roots relative to the runtime in a checkout or distribution.
 pub const PACKAGE_ROOTS: &[&str] = &[
     "packages/ec/src",
+    "packages/ec/lib",
     "packages/compute/src",
+    "packages/compute/lib",
     "packages/compiler/src",
+    "packages/compiler/lib",
     "packages/logic/src",
+    "packages/logic/lib",
     "packages/datom/src",
+    "packages/datom/lib",
     "packages/auth/src",
+    "packages/auth/lib",
     "packages/integrations/src",
     "packages/ui/src",
+    "packages/ui/lib",
     "packages/ecvm/src",
+    "packages/ecvm/lib",
     "packages/dev/src",
+    "packages/dev/lib",
     "packages/gen/src",
+    "packages/gen/lib",
     "packages/browser/src",
     "packages/scenario/src",
     "packages/gateway/src",
@@ -1414,7 +1435,15 @@ impl EvalRuntime {
         // x 2 spellings x 8 extensions (~2000 statx for a 10-module program).
         let rels: Vec<&String> = if rel_alt == rel_base { vec![&rel_base] } else { vec![&rel_base, &rel_alt] };
         for root in &w.load_paths {
+            let prefix = package_prefix(root);
             for rel in rels.iter().copied() {
+                let rel = match prefix {
+                    Some(name) if rel != name => match rel.split_once('/') {
+                        Some((head, rest)) if head == name && rest != name => rest,
+                        _ => continue,
+                    },
+                    _ => rel.as_str(),
+                };
                 if let Some(parent) = root.join(rel).parent() {
                     if parent != root.as_path() && !parent.is_dir() {
                         continue;
@@ -1464,19 +1493,19 @@ impl EvalRuntime {
         let compat_bytes = compat_owned.as_deref().unwrap_or(EMBEDDED_COMPAT_EC.as_bytes());
         for (name, bytes) in [
             ("compat.ec", compat_bytes),
-            ("ec.core.time", include_bytes!("../../packages/ec/src/ec/core/time.ec").as_slice()),
-            ("ec.core.collections.map", include_bytes!("../../packages/ec/src/ec/core/collections/map.ec").as_slice()),
-            ("ec.core.numbers", include_bytes!("../../packages/ec/src/ec/core/numbers.ec").as_slice()),
-            ("ec.data.bytes", include_bytes!("../../packages/ec/src/ec/data/bytes.ec").as_slice()),
-            ("ec.data.codec", include_bytes!("../../packages/ec/src/ec/data/codec.ec").as_slice()),
-            ("ec.core.functions", include_bytes!("../../packages/ec/src/ec/core/functions.ec").as_slice()),
-            ("ec.system.process", include_bytes!("../../packages/ec/src/ec/system/process.ec").as_slice()),
-            ("ec.system", include_bytes!("../../packages/ec/src/ec/system.ec").as_slice()),
-            ("ec.system.timer", include_bytes!("../../packages/ec/src/ec/system/timer.ec").as_slice()),
-            ("ec.data.sorted", include_bytes!("../../packages/ec/src/ec/data/sorted.ec").as_slice()),
-            ("ec.data.store.format", include_bytes!("../../packages/ec/src/ec/data/store/format.ec").as_slice()),
-            ("ec.data.store", include_bytes!("../../packages/ec/src/ec/data/store.ec").as_slice()),
-            ("datom.wal", include_bytes!("../../packages/datom/src/datom/wal.ec").as_slice()),
+            ("ec.core.time", include_bytes!("../../packages/ec/src/core/time.ec").as_slice()),
+            ("ec.core.collections.map", include_bytes!("../../packages/ec/src/core/collections/map.ec").as_slice()),
+            ("ec.core.numbers", include_bytes!("../../packages/ec/src/core/numbers.ec").as_slice()),
+            ("ec.data.bytes", include_bytes!("../../packages/ec/src/data/bytes.ec").as_slice()),
+            ("ec.data.codec", include_bytes!("../../packages/ec/src/data/codec.ec").as_slice()),
+            ("ec.core.functions", include_bytes!("../../packages/ec/src/core/functions.ec").as_slice()),
+            ("ec.system.process", include_bytes!("../../packages/ec/src/system/process.ec").as_slice()),
+            ("ec.system", include_bytes!("../../packages/ec/src/system.ec").as_slice()),
+            ("ec.system.timer", include_bytes!("../../packages/ec/src/system/timer.ec").as_slice()),
+            ("ec.data.sorted", include_bytes!("../../packages/ec/src/data/sorted.ec").as_slice()),
+            ("ec.data.store.format", include_bytes!("../../packages/ec/src/data/store/format.ec").as_slice()),
+            ("ec.data.store", include_bytes!("../../packages/ec/src/data/store.ec").as_slice()),
+            ("datom.wal", include_bytes!("../../packages/datom/src/wal.ec").as_slice()),
         ] {
             let mut ra = ReaderArena::new();
             let forms = Reader::read_all(bytes, &mut ra).map_err(|e| format!("{name}: {}", e.msg))?;

@@ -59,7 +59,7 @@ use crate::{atom, error_reply, make_binary, make_vector, ok_reply, opt_atom, ref
 /// Why a value was refused, in the terms the caller has: what the node IS
 /// (`:kind`), where it starts (`:where`), and enough of it to recognise
 /// (`:text`). The MESSAGE stays one line and stays factual; what to do about a
-/// refusal is policy, and policy lives in `packages/dev/src/nix.ec`.
+/// refusal is policy, and policy lives in `packages/dev/lib/nix.ec`.
 struct Refused {
     message: String,
     kind: Option<SyntaxKind>,

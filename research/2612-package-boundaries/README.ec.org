@@ -116,7 +116,7 @@ The atlas removes self-opens and the two baseline files from this evidence layer
 The bundle preserves all 12,176 entry-to-file observations in =opens.csv=.
 
 Even an empty =eval :loaded= opened =runtime/bootstrap/core.ec= and
-=packages/ui/src/ui/render/wasm_abi.js=. The latter comes from the eager
+=packages/ui/src/render/wasm_abi.js=. The latter comes from the eager
 =live.app/client-js= definition in =runtime/bootstrap/compat/host.ec= at
 line 1799. Read that asset when activating the web renderer. Check empty
 startup again before moving the file.

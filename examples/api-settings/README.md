@@ -62,8 +62,8 @@ See [the weather fixture](../../tests/ec/api/access_test.ec) for a service added
 export ENCHANT_CORE_BL="$PWD/runtime/bootstrap/core.ec"
 ./bin/ec test tests/ec/ui/portable_browse_test.ec
 ./bin/ec test tests/ec/api
-./bin/ec gate packages/integrations/src/integrations/preview.ec packages/gateway/src/gateway/demo.ec
-./bin/ec verify --deep packages/integrations/src/integrations/preview.ec packages/gateway/src/gateway/demo.ec
+./bin/ec gate packages/integrations/src/preview.ec packages/gateway/src/demo.ec
+./bin/ec verify --deep packages/integrations/src/preview.ec packages/gateway/src/demo.ec
 # Optional browser check with Playwright installed and Chromium on PATH
 CHROMIUM="$(command -v chromium)" node examples/api-settings/check.cjs
 ```

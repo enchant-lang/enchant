@@ -6,8 +6,8 @@
     (when (not= 0 (ec.core.collections.tuple/element-at-1 2 result))
       (s/fail "Editorial worker failed" {:output (ec.core.collections.tuple/element-at-1 1 result)}))
     (ec.core.collections.tuple/element-at-1 1 result)))
-(def sources ["examples/scene-renderer/scene_demo/editorial.ec" "packages/ui/src/scene/core.ec"
-              "packages/ui/src/scene/atelier.ec" "packages/ui/src/scene/material.ec" "packages/ec/src/live/hiccup.ec"
+(def sources ["examples/scene-renderer/scene_demo/editorial.ec" "packages/ui/lib/scene/core.ec"
+              "packages/ui/lib/scene/atelier.ec" "packages/ui/lib/scene/material.ec" "packages/ec/lib/live/hiccup.ec"
               "examples/scene-renderer/editorial.ec" "examples/scene-renderer/raster.py"
               "examples/scene-renderer/preview.html"])
 (let [args (clojure.io/current-command-line-args)

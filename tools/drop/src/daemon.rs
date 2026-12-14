@@ -1129,7 +1129,7 @@ enum FrameErr {
 }
 
 /// The interval at which the warm VM beats while a request runs, in seconds.
-/// This is the CONTRACT with the VM side (`packages/dev/src/vm/net.ec`): if the VM's
+/// This is the CONTRACT with the VM side (`packages/dev/lib/vm/net.ec`): if the VM's
 /// interval changes, change it here too. A beat resets the client's per-frame
 /// read, so it is what keeps a long, silent command from looking lost.
 #[cfg(unix)]
@@ -1783,7 +1783,7 @@ mod tests {
     /// The stall deadline must sit well above the VM's heartbeat: a beat resets
     /// the per-frame read, so if the deadline were shorter than the interval a
     /// healthy VM would be declared unresponsive between beats. This is the
-    /// CONTRACT with `packages/dev/src/vm/net.ec`.
+    /// CONTRACT with `packages/dev/lib/vm/net.ec`.
     #[cfg(unix)]
     #[test]
     fn the_stall_timeout_outlasts_the_daemons_heartbeat() {

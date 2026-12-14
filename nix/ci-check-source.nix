@@ -7,7 +7,7 @@ let
   root = /. + source;
   roots = builtins.filter (name: builtins.pathExists (root + "/${name}")) [
     ".gitignore" ".github" "AGENTS.md" "README.md" "README.bl.org" "examples" "bin" "nix" "scripts"
-    "test" "priv" "native" "tools/drop" "tools/build-backends" "packages/dev/src/dev/build"
+    "test" "priv" "native" "tools/drop" "tools/build-backends" "packages/dev/src/build"
     "docs" "research" "packages/browser/src" "packages/browser/test" "env.bl" "bl.lock" "flake.nix" "flake.lock"
     "rust-toolchain" "rust-toolchain.toml"
   ];

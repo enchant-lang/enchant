@@ -11,7 +11,7 @@
 ; between processes, read without going through any gen_server. There is no cache
 ; process, no message, no invalidation protocol. The lookup is one ETS read.
 ;
-; The ledger (packages/compiler/src/system/ledger.ec) records WHO answered every decision —
+; The ledger (packages/compiler/lib/system/ledger.ec) records WHO answered every decision —
 ; `:oracle`, `:native-witness`, or `:memo` — which is how this example can prove the
 ; second ask never reached the solver.
 ; ─────────────────────────────────────────────────────────────────────────────
@@ -89,10 +89,10 @@
 ; checker you run on every save and one you run before a release.
 ;
 ; Where to look:
-;   packages/logic/src/oracle.ec        obligation/2 — the text IS the identity, hashed;
+;   packages/logic/lib/oracle.ec        obligation/2 — the text IS the identity, hashed;
 ;                             ask/2 — memo first, `:memo` recorded in the ledger;
 ;                             memo-on!/memo-off!/with-memo — the policy switch
-;   packages/compiler/src/system/ledger.ec  record and the tier histogram
+;   packages/compiler/lib/system/ledger.ec  record and the tier histogram
 ;
 ; Honest limit: the memo covers `ask`. The engine's per-transition loops use
 ; `scoped` inside a session (cheaper per question, and stateful), so they are not

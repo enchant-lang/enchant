@@ -9,7 +9,7 @@
     (= p "/favicon.ico") {:status 204 :resp-body ""}
     (= p "/garden.svg") (asset (paths/resolve-file "assets/garden.svg") "image/svg+xml")
     (some #{p} ["/inter-400.woff2" "/inter-600.woff2" "/ibm-plex-mono-400.woff2" "/newsreader-500.woff2" "/newsreader-italic-400.woff2"])
-    (asset (app/resolve-asset (str "packages/ui/src/ui/edit/assets/fonts" p)) "font/woff2")
+    (asset (app/resolve-asset (str "packages/ui/src/edit/assets/fonts" p)) "font/woff2")
     :else nil))
 (defn serve! [data port queries]
   (let [catalog (assoc data :themes appearance/choices :actions surface/actions)
@@ -22,8 +22,8 @@
                :tenant (fn [_ _] "default") :intents-only? true
                :seed-datoms [[:add :book :catalog catalog]]
                :view screen :on-event handle
-               :client-files ["packages/dev/src/dev/notebook/evaluation.ec" "packages/dev/src/dev/source/change.ec" "packages/dev/src/dev/source/selection.ec"
-                              "packages/dev/src/dev/source/flow.ec" "packages/dev/src/dev/source/rehearsal.ec" (paths/resolve-file "src/editor/notebook/components.ec") (paths/resolve-file "src/editor/notebook/patterns.ec") (paths/resolve-file "src/editor/workspace/patterns.ec") (paths/resolve-file "src/editor/workspace.ec")]})]
+               :client-files ["packages/dev/src/notebook/evaluation.ec" "packages/dev/src/source/change.ec" "packages/dev/src/source/selection.ec"
+                              "packages/dev/src/source/flow.ec" "packages/dev/src/source/rehearsal.ec" (paths/resolve-file "src/editor/notebook/components.ec") (paths/resolve-file "src/editor/notebook/patterns.ec") (paths/resolve-file "src/editor/workspace/patterns.ec") (paths/resolve-file "src/editor/workspace.ec")]})]
     (println (:url server))
     (loop [] (ec.system.process/sleep 500) (recur))))
 

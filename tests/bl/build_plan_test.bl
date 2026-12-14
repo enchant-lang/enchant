@@ -96,7 +96,7 @@
   (let [root (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd))
         ;; The sources the SDK build plans (build/namespace-sources): a `^:js`
         ;; declaration stays source for its target, and a JS twin may share its
-        ;; BEAM namespace's name (packages/compiler/src/js/twin/bl/json.ec is `bl.json`).
+        ;; BEAM namespace's name (packages/compiler/lib/js/twin/bl/json.ec is `bl.json`).
         files (sort (filter (fn [p] (selection/beam-source? (File/read! p) p))
                             (Path/wildcard (Path/join root "priv/**/*.bl"))))
         nodes (Enum/to_list

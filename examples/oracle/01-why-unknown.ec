@@ -2,7 +2,7 @@
 ;
 ; ── what you need to know first ──────────────────────────────────────────────
 ; z3 is a separate OS process. This runtime talks to it over a pipe — an Erlang
-; `port` — and keeps a small POOL of them behind gen_servers (packages/logic/src/z3pool.ec).
+; `port` — and keeps a small POOL of them behind gen_servers (packages/logic/lib/z3pool.ec).
 ; A question is: build SMT-LIB text, send it down the pipe, read ONE WORD back:
 ; `sat`, `unsat`, or `unknown`.
 ;
@@ -89,9 +89,9 @@
 ; Where to look:
 ;   lib/beam_lisp/z3_port.ex   raw_reason/3 + extract_reason/1 — the ask, and the
 ;                              parse that refuses to guess
-;   packages/logic/src/oracle.ec         why-kw/1 — the wire's words as keywords, with an
+;   packages/logic/lib/oracle.ec         why-kw/1 — the wire's words as keywords, with an
 ;                              unrecognised reason passed through verbatim
-;   packages/logic/src/z3.ec             :why rides on every verdict record, with :status
+;   packages/logic/lib/z3.ec             :why rides on every verdict record, with :status
 ;
 ; The BEAM lesson: a blocking, non-deterministic, sometimes-silent external
 ; process is a normal thing to own from a gen_server. What was missing was not

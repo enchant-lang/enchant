@@ -37,7 +37,7 @@ class MotionTests(unittest.TestCase):
             folder=Path(name);(folder/'motion.json').write_text(json.dumps(value))
             (folder/'paper.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512"><rect width="512" height="512" fill="#eee7d3"/></svg>')
             args=argparse.Namespace(folder=folder,rsvg=os.environ.get('SCENE_RSVG','rsvg-convert'),selected='0,1',film=True,
-                camera_worker=ROOT/'examples/scene-renderer/camera_worker.py',text_worker=ROOT/'packages/ui/src/scene/text_worker.py',raster_worker=ROOT/'examples/scene-renderer/raster.py')
+                camera_worker=ROOT/'examples/scene-renderer/camera_worker.py',text_worker=ROOT/'packages/ui/lib/scene/text_worker.py',raster_worker=ROOT/'examples/scene-renderer/raster.py')
             worker.run(args);report=json.loads((folder/'motion-report.json').read_text())
             self.assertEqual(report['media']['nb_read_frames'],'2')
             self.assertNotEqual(report['frame_hashes']['0'],report['frame_hashes']['1'])

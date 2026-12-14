@@ -101,8 +101,8 @@ class SealedProfiles(unittest.TestCase):
         selection = PROFILE['plan'](['unit-metadata'])
         self.assertIn('java.manifest', selection['roots'])
         source = '\n'.join((ROOT / path).read_text() for path in
-                           ['packages/compiler/src/compiler.ec', 'packages/compiler/src/anf.ec',
-                            'packages/compiler/src/lower.ec', 'packages/compiler/src/expand.ec'])
+                           ['packages/compiler/src/compiler.ec', 'packages/compiler/lib/anf.ec',
+                            'packages/compiler/lib/lower.ec', 'packages/compiler/lib/expand.ec'])
         fixed = set(re.findall(r'BeamLisp.Loader/ensure_loaded "([^"]+)"', source))
         self.assertTrue(fixed)
         self.assertTrue(fixed.issubset(selection['roots']))
@@ -140,7 +140,7 @@ class SealedProfiles(unittest.TestCase):
         self.assertIn('reload.source-guard', affected['roots'])
         # These fixed lazy loads avoid require cycles. Keep the initialization
         # receiver closed over every such generation preparation provider.
-        source = (ROOT / 'packages/compiler/src/reload/generation.ec').read_text()
+        source = (ROOT / 'packages/compiler/lib/reload/generation.ec').read_text()
         fixed = re.findall(r'BeamLisp.Loader/ensure_loaded "([^"]+)"', source)
         self.assertTrue(fixed)
         self.assertTrue(set(fixed).issubset(affected['roots']))

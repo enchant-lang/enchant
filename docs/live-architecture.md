@@ -30,7 +30,7 @@ The one idea, before the diagrams:
                                 ▼
                           priv/lib/datom/  (the log-structured database)
                           priv/lib/auth.bl (the guard + the authorizer)
-                          packages/ui/src/ui/   (tokens, box, ui — the design system)
+                          packages/ui/src/   (tokens, box, ui — the design system)
 ```
 
 Nothing in the view layer knows about sockets; nothing in the socket layer
@@ -266,9 +266,9 @@ names the *intent*, never the actor. A check-in cannot lie about who checked in.
 ```
   concept in the loop          file                       key symbol
   ─────────────────────        ──────────────────────     ─────────────────────
-  brand as a value             packages/ui/src/ui/design/tokens.bl         install-theme!, tok, sx
-  layout algebra               packages/ui/src/ui/layout.bl           box, col, row, grid
-  accessible components        packages/ui/src/ui/ui.bl            button, field, card…
+  brand as a value             packages/ui/src/design/tokens.bl         install-theme!, tok, sx
+  layout algebra               packages/ui/src/layout.bl           box, col, row, grid
+  accessible components        packages/ui/src/ui.bl            button, field, card…
   view → HTML                  priv/lib/live/hiccup.bl        hiccup->html
   minimal patches              priv/lib/live/diff.bl          diff, apply-ops
   bind view ↔ conn (the loop)  priv/lib/live/socket.bl        defview, deflive,

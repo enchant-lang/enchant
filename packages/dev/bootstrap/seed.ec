@@ -493,12 +493,12 @@
    FUNCTIONS-ONLY — no `:struct-fields`, no `:behaviour`, no `:macro-exports` —
    so each carries the bare `{:module, :source}` pair and produces exactly the
    option list it did before. `Supervisor` (`supervisor.bl`) is the tree-builder
-   `rt.bl`'s `supervise`/`worker` rows bind by VALUE and `packages/ec/src/proc/super.ec`
+   `rt.bl`'s `supervise`/`worker` rows bind by VALUE and `packages/ec/lib/proc/super.ec`
    calls directly; `BeamLisp.Supervisor` is ALSO the name the OTP application
    registers its top supervisor under, so the atom names a module a running
    application already owns — the mapping changes which beam answers that atom,
    never the registered process name. `Z3Port` (`z3_port.bl`) is the
-   subprocess-protocol driver `packages/logic/src/z3pool.ec` drives over a port; because a
+   subprocess-protocol driver `packages/logic/lib/z3pool.ec` drives over a port; because a
    port delivers its answers to the process that OWNS it, the module is
    FUNCTIONS, not a process, and the pool's `defserver` owns the port. Neither is
    reached while the boot tier is interned, so the append needs no ordering
@@ -1512,7 +1512,7 @@
         boot (str root "/runtime/bootstrap") hosts (host-sources (str root "/priv/host"))
         selections (vec (concat
                      (map #(generation-selection % nil) (Path/wildcard (str boot "/*.bl")))
-                     [(generation-selection (str root "/packages/ec/src/multi.ec") nil)]
+                     [(generation-selection (str root "/packages/ec/lib/multi.ec") nil)]
                      (map #(generation-selection (:source %) %) hosts)))
         providers (boot-inventory (list "Core" "Sugar") (BeamLisp.Bootstrap/seed_dir))
         _ (when (seq (:errors providers))

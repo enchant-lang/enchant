@@ -22,9 +22,9 @@
             (:warnings dw)))
 
 ; ── FP rate + precision on the real store corpus ───────────────────────
-(def stores [["packages/datom/src/datom/store-map.bl" "datom.store-map"]
-             ["packages/datom/src/datom/store-overlay.bl" "datom.store-overlay"]
-             ["packages/datom/src/datom/store-ets.bl" "datom.store-ets"]])
+(def stores [["packages/datom/src/store-map.bl" "datom.store-map"]
+             ["packages/datom/src/store-overlay.bl" "datom.store-overlay"]
+             ["packages/datom/src/store-ets.bl" "datom.store-ets"]])
 
 (doall
   (map (fn [[path ns]]

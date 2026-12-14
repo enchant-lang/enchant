@@ -41,7 +41,7 @@
         (recur (rest lines) fname (into acc hits))))))
 
 (deftest core-and-rt-read-struct-fields-only-through-allowed-functions
-  (let [all (concat (sites "packages/compiler/src/rt.ec") (sites "runtime/bootstrap/core.ec"))
+  (let [all (concat (sites "packages/compiler/lib/rt.ec") (sites "runtime/bootstrap/core.ec"))
         bad (remove (fn [[_ f field]] (contains? (first (get allowed f [#{}])) field)) all)]
     (is (< 0 (count all)) "the scan finds the known sites (it is not vacuous)")
     (is (empty? bad)
@@ -49,6 +49,6 @@
              (join "\n" (map (fn [[p f field]] (str "  " p " " f " " field)) bad))))))
 
 (deftest every-allowance-is-still-used
-  (let [used (set (map second (concat (sites "packages/compiler/src/rt.ec") (sites "runtime/bootstrap/core.ec"))))]
+  (let [used (set (map second (concat (sites "packages/compiler/lib/rt.ec") (sites "runtime/bootstrap/core.ec"))))]
     (doseq [f (keys allowed)]
       (is (contains? used f) (str f " no longer reads struct fields: drop its allowance")))))

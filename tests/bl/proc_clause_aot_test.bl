@@ -11,7 +11,7 @@
 ; call was present from source and GONE from the beam: the vocabulary came back
 ; empty, and every clause of that bundle died with `unknown clause` in a tree
 ; that loads fine from source (measured 2026-09-20: `bl build`, then
-; `(proc/registered-clauses)` → `[]`, and `packages/ec/src/proc/table.ec`'s
+; `(proc/registered-clauses)` → `[]`, and `packages/ec/lib/proc/table.ec`'s
 ; `(registry …)` clause failed to expand at load).
 ;
 ; The fix makes `extend-clause!` a MACRO whose expansion is a `def`, and a value

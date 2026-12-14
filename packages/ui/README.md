@@ -51,6 +51,6 @@ their behavior. If Smell flags unqualified kit imports, use an explicit
 
 See [Studio](../../examples/studio/app.ec) for editable fields and
 [Connections](../../examples/api-settings/settings.ec) for account selection.
-[Layout](../../packages/ui/src/ui/render/engine/layout.ec) consumes the component descriptions.
+[Layout](../../packages/ui/src/render/engine/layout.ec) consumes the component descriptions.
 The older `ui.render.desktop.webview` WebView adapter depends on Wry. The native desktop
 and editor use UI independently of that adapter.

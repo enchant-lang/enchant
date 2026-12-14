@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {EditorState} from '@codemirror/state';
-import {applySourceChanges,normalizeSource} from '../../packages/ui/src/ui/edit/source-changes.mjs';
+import {applySourceChanges,normalizeSource} from '../../packages/ui/src/edit/source-changes.mjs';
 function edit(source,changes){
  const before=EditorState.create({doc:source}),transaction=before.update({changes}),edits=[];
  transaction.changes.iterChanges((from,to,_fromB,_toB,text)=>edits.push({from,to,text:text.toString()}));
