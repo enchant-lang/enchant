@@ -1,0 +1,95 @@
+#+title: Which publisher survived the power cut?
+#+date: 2026-12-14
+
+* Where agreement belongs
+
+People can change different facts while disconnected. A grouped query
+can incorporate the resulting differences as it sees them. Giving two
+workers permission to publish the same next output is a different
+operation. Once an external observer acts on it, converging later cannot
+undo the duplicate. Keep independent edits available. Require agreement
+at the point that transfers publication authority.
+
+This extends [[file:25-generation-switch.ec.org][the durable switch]]. The caller still uses start!, prepare!,
+recover! and read!. Only the directory changes. The existing fences
+still protect each output and the caller still has to check disclosure.
+
+* Protocol
+
+I used [[https://lamport.azurewebsites.net/pubs/paxos-simple.pdf][Lamport, Paxos Made Simple, sections 2.2–2.3]] for the rule
+on adopting an accepted value. Each ordered directory revision is a
+separate decision. A proposer first checks its predecessor and proposes
+only its immediate successor. It requests promises above the highest
+number it observed. Two voters must promise and two must accept.
+Each voter synchronizes its promise or its vote and high revision before
+answering. Every pair in a fixed group of three shares a voter with
+every other pair.
+
+Two proposers may pick the same number. Each voter grants a promise
+strictly once at that number. Only one proposer can collect two such
+grants. This relies on synchronous authenticated exchanges without
+replay. An accept must match the current promise and cannot change a
+value already accepted under that number. On retry the proposer must
+adopt the highest accepted value among the new promises. Failure to
+receive a majority leaves the result unknown. Repeated collisions can
+require backoff and a stable proposer.
+
+The highest revision seen by a reader may have one vote. Resolve it
+before use. If both heads already have the same revision, accepted
+number and value, the two replies themselves establish the decision.
+Compare a pin for that revision directly. Check an older pin against
+its original slot. Keep the history for now.
+
+Use datom.replica.ballot/group with a fixed name and three distinct
+members. Provision each separate durable store once with enroll!.
+A directory can contain two or three endpoints. A single endpoint
+cannot read or advance the route. The remote path binds the group,
+voter and output stream through private sockets and a dedicated
+mutually authenticated TLS relay mode. Keep coordinator credentials
+away from untrusted API clients.
+
+* Experiments
+
+#+begin_src sh
+ec test test/ec/datom/ballot_test.ec test/ec/datom/generation_test.ec
+ec run examples/datom-live/generation.ec
+ec run examples/datom-live/switch-cost.ec
+DATOM_QUORUM=1 ec run examples/datom-live/switch-cost.ec
+#+end_src
+
+Both focused files passed after the read change (12.14 seconds, 58.1 MB
+reported by the runner). The bounded model quantifier exercised nine
+ordered pairs of original and recovery majorities. Both successful
+accept replies were lost. After reopening the stores a competing
+value failed, the original decision survived and the next revision
+succeeded. In two other schedules the original second vote arrived
+late. Seeing the lone vote forced adoption. Missing it permitted the
+competing value. Every pair then recovered the same choice within
+each schedule. These are finite executions. They leave arbitrary
+concurrent histories open for formal verification.
+
+The local example recovered a waiting Calendar change as free −1,
+busy +1 and rejected the previous writer. The relay limits test also
+exercised malformed and oversized frames.
+
+* What a switch costs
+
+Six switches per row with a one-output prefix. Each column is a
+separate median in milliseconds. Preparation starts after copying.
+Finish includes fencing. Retry uses the earlier decision. Same local
+filesystem, 50% of one CPU, 220 MiB cap, serial runs on work. The
+three-voter directory stops at two successful local responses.
+
+| Run                 | Prepare | Finish | Retry |
+|---------------------+---------+--------+-------|
+| Single before       |   54.64 |  70.63 | 16.18 |
+| Majority before     |  130.10 | 158.76 | 30.47 |
+| Single after        |   53.85 |  71.43 | 11.27 |
+| Majority after      |  120.01 | 144.50 | 19.85 |
+
+A pinned read of an agreed head now performs exactly two voter calls
+(previously six). The second majority run included a 1567.536 ms
+completion and a 622.346 ms preparation. Host I/O pressure was high.
+The single directory also varied. Use the call count as the regression
+check. These timings cannot establish tail latency, network costs or
+a speed ratio against Fjall.

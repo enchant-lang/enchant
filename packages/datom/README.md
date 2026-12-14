@@ -186,11 +186,41 @@ are eligible and when it can delete a retired store.
 ### Recover an interrupted publisher switch
 
 Run `ec run examples/datom-live/generation.ec` to lose the retirement
-reply, reopen the stores and finish the switch. Run
-`ec run examples/datom-live/switch-cost.ec` to time six switches.
+reply, reopen the stores and finish with a different voting pair.
+Time six switches with `ec run examples/datom-live/switch-cost.ec` and
+repeat with `DATOM_QUORUM=1 ec run examples/datom-live/switch-cost.ec`.
+Both timing modes use local disks.
 
-Use `datom.dbsp.generation` as `route`. Each directory is a dedicated
-durable Datom connection with `route/schema`. The host supplies a map
+Use `datom.dbsp.generation` as `route`. Choose the directory at
+provisioning. For one host use a dedicated durable connection with
+`route/schema`. For a replicated directory use `datom.replica.ballot`
+as `b` and provision three durable connections with `b/schema`.
+For example, given open connections named west, central and east,
+
+```clojure
+(def voters (b/group "schedule" ["west" "central" "east"]))
+(b/enroll! west voters "west")
+(b/enroll! central voters "central")
+(b/enroll! east voters "east")
+(def directory
+  (b/directory voters [(b/local west "west") (b/local central "central")
+                       (b/local east "east")]))
+```
+
+Each voter keeps its own identity, promises and accepted decisions.
+Keep all three names fixed even when supplying just two endpoints.
+A single reachable voter returns `:no-quorum`. Retry after restoring
+connectivity or backing off competing proposers. A timeout leaves the
+outcome unknown. Even a read may finish a partial decision.
+
+For remote voters, see [the three-guest test](../../nix/datom-peers.nix).
+Pair `b/remote` and `b/serve!` through private sockets and the relay's
+`--ballots` mode with pinned mutual TLS and `b/endpoint` as the stream.
+Authorize only trusted coordinators. Never cache replies, clone or
+roll back a voter, reuse a lost identity, or switch directory modes
+on a running stream. Membership changes require a separate migration.
+
+The host supplies a map
 from trusted names to open output connections. Keep the directory and
 the named stores at their original paths. Distinct paths do not establish
 independent failure domains.
@@ -223,9 +253,10 @@ Inspect `route/status!` for pending work. A lost reply or sync error
 requires recovery. Never assume the previous owner is safe on timeout.
 The directory records one initial entry and two entries per resolved
 proposal. Protect it from rollback and gate its use with the host's
-membership authority. This is a controlled switch on a host with access
-to both stores. It cannot elect a leader across independent directories
-or repair a lost directory by itself.
+membership authority. Voting protects the routing decision.
+The coordinator still needs access to both output stores during a
+switch. Replicate output separately. Directory history currently grows
+with the number of switches.
 
 ### What a confirmation covers
 
