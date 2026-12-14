@@ -50,7 +50,9 @@
     (mapv (fn [column] (nth (sort (mapv #(nth % column) rows)) mid)) [0 1 2])))
 (def size (case (ec.sys/env "DATOM_ROWS") "384" 384 "1536" 1536 96))
 (def width (quot size 6))
-(def cases [[:fresh width] [:fresh size] [:checked width] [:checked size]])
+(def cases (if (= "1" (ec.sys/env "DATOM_FRESH_ONLY"))
+             [[:fresh width] [:fresh size]]
+             [[:fresh width] [:fresh size] [:checked width] [:checked size]]))
 (defn trial []
   (mapv (fn [[mode width]] (run mode size width)) cases))
 (def trials (case (ec.sys/env "DATOM_TRIALS") "3" 3 "9" 9 1))

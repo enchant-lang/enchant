@@ -189,6 +189,8 @@ ec run examples/datom-live/throughput.ec
 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
 # Run the larger matched workload. DATOM_ROWS also accepts 1536.
 DATOM_ROWS=384 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
+# Use only for benchmarking prevalidated new facts.
+DATOM_FRESH_ONLY=1 DATOM_ROWS=1536 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
 ec run examples/datom-live/placement.ec
 # Require Vulkan to apply the second grouped count change.
 DATOM_GROUPED_GPU=1 ec run examples/datom-live/grouped.ec
@@ -205,6 +207,7 @@ reopens the store and checks every field in a query outside the timers. The fres
 new facts. Use the checked path for ordinary edits. Placement times the
 same signed changes on CPU and, where available, Vulkan. It prints
 microseconds and checks every answer against a separate calculation.
-See the [384-row comparison](../../research/connected-datom-consistency/journal/34-wal-replay.ec.org)
+See [indexed writes at two sizes](../../research/connected-datom-consistency/journal/35-indexed-writes.ec.org),
+the [384-row comparison](../../research/connected-datom-consistency/journal/34-wal-replay.ec.org)
 and the [measurement journal](../../research/connected-datom-consistency/journal/15-performance.ec.org)
 for the workload, resource limits and comparison with the legacy SDK.
