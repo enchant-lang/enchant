@@ -24,6 +24,13 @@
   (let [base (group name members)]
     (assoc base :window limit :id (a/digest ["publication.window.v1" (:id base) limit]))))
 
+(defn count-group
+  "Dedicated private join voters. Keep a bounded batch history and
+   alternating checkpoints for state recovery."
+  [name members limit]
+  (let [base (window-group name members limit)]
+    (assoc base :movable true :id (a/digest ["movable.window.v1" (:id base)]))))
+
 (defn gateway-group
   "Provision a dedicated gateway directory. Each revision carries the
    entire fence. Keep the latest decision and room for one proposal."
@@ -34,6 +41,7 @@
 (defn- check-group [g]
   (let [{:keys [name members window]} g]
     (a/check (= g (cond (:gateway g) (gateway-group name members)
+                        (:movable g) (count-group name members window)
                         window (window-group name members window)
                         :else (group name members)))
              :invalid-membership)))
@@ -64,7 +72,8 @@
   (a/check (contains? (set (:members group)) name) :invalid-member)
   (let [pin (cond-> [(:id group) name]
               (:window group) (conj (:window group))
-              (:gateway group) (conj :gateway))]
+              (:gateway group) (conj :gateway)
+              (:movable group) (conj :movable))]
     (synced! c
       (fn [db]
         (let [old (get-state db "identity")
@@ -99,7 +108,47 @@
           (assoc reply :tail tail)
           (recur j more))))))
 
-(defn respond!
+;; Position n is copied before proposing n+1. A newer checkpoint can
+;; reuse this bank only after the intervening bank has become current.
+(def ^:private piece-size 8192)
+
+(defn- piece! [c {:keys [group voter op stream revision digest part data] :as request}]
+  (a/check (and (a/label? stream) (positive? revision) (int? part) (<= 0 part)
+                (string? digest) (re-matches #"[a-f0-9]{64}" digest)
+                (or (= op :fetch-count)
+                    (and (string? data) (<= 1 (ec.data.bytes/size data) piece-size)))) :invalid-checkpoint)
+  (synced! c
+    (fn [db]
+      (let [pin (get-state db "identity") storage (:store c) width (get pin 2)
+            _ (a/check (and (= :movable (get pin 3)) (= group (first pin)) (= voter (second pin))
+                            (= pin (store/-get storage (meta-key "identity")))) :wrong-voter)
+            _ (a/check (zero? (mod revision width)) :invalid-checkpoint)
+            bank (mod (quot revision width) 2)
+            key (meta-key (str "counts/" stream "/" bank "/" part))
+            old (store/-get storage key)
+            same (and (= revision (:revision old)) (= digest (:digest old)))
+            reply {:request (a/digest request)}]
+        (if (= op :fetch-count)
+          ;; An empty response still participates in the read quorum.
+          (assoc reply :state {:data (when same (:data old))})
+          (do
+            (a/check (or (< (get old :revision 0) revision) (and same (= data (:data old))))
+                     :checkpoint-conflict)
+            (when-not same
+              (store/put-all storage [[key {:revision revision :digest digest :data data}]]))
+            (assoc reply :state true)))))))
+
+(defn- count-value? [stream revision width value]
+  (let [base (* width (quot (dec revision) width))
+        image (:checkpoint value) head (:head image)]
+    (and (= :movable.v1 (:publication value))
+         (= stream (first (:batch value))) (= revision (second (:batch value)))
+         (if (zero? base) (nil? image)
+           (and (= base (:position head)) (= stream (:stream head))
+                (= (:plan value) (:plan head)) (positive? (:bytes image))
+                (string? (:digest image)) (re-matches #"[a-f0-9]{64}" (:digest image)))))))
+
+(defn- vote!
   "Trusted peer handler. The authenticated host must authorize this
    coordinator for the directory before invoking the handler."
   [c {:keys [group voter op stream revision number value through] :as request}]
@@ -119,7 +168,9 @@
             _ (a/check (and (= group (first pin)) (= voter (second pin))) :wrong-voter)
             limit (get pin 2)
             _ (when (and limit (= op :accept))
-                (if (= :gateway (get pin 3))
+                (case (get pin 3)
+                  :movable (a/check (count-value? stream revision limit value) :wrong-subscription)
+                  :gateway
                   (a/check (and (contains? #{:gateway.v1 :gateway.v2 :gateway.v3} (:kind value))
                                 (= stream (:stream value)) (contains? value :owner)
                                 (not (contains? value :publication))) :wrong-gateway)
@@ -160,6 +211,13 @@
           expired (assoc :expired true)
           (and through next) (inspect-more through lookup stream limit))))))
 
+(defn respond!
+  "Handle a request from a coordinator authorized for this voter and stream."
+  [c request]
+  (if (contains? #{:stage-count :fetch-count} (:op request))
+    (piece! c request)
+    (vote! c request)))
+
 (defn local [c name]
   (let [path (:path (store/identity-of (:store c)))]
     (a/check (string? path) :unknown-store)
@@ -177,7 +235,8 @@
                   (= (count names) (count (distinct names)))
                   (= (count keys) (count (distinct keys)))) :invalid-membership)
     (cond-> {:ballot/group (:id group) :peers peers}
-      (:window group) (assoc :ballot/window (:window group)))))
+      (:window group) (assoc :ballot/window (:window group))
+      (:movable group) (assoc :ballot/movable true))))
 
 (defn- round! [directory message]
   (let [ask (fn [peer]
@@ -196,6 +255,43 @@
           (a/check (seq remaining) :no-quorum)
           (let [pair (ask (first remaining))]
             (recur (rest remaining) (if pair (conj answers pair) answers))))))))
+
+(defn- piece-request [directory {:keys [head bytes digest]}]
+  (let [width (:ballot/window directory) n (:position head)]
+    (a/check (and (:ballot/movable directory) (positive? n) (zero? (mod n width))
+                  (positive? bytes) (a/label? (:stream head))) :invalid-checkpoint)
+    {:stream (:stream head) :revision n :digest digest}))
+
+(defn stage-count!
+  "Sync every piece of an already chosen count prefix on two voters.
+   Only a later ballot carrying the descriptor makes this image current."
+  [directory {:keys [expected payload]}]
+  (let [request (assoc (piece-request directory expected) :op :stage-count)
+        size (:bytes expected)]
+    (a/check (and (string? payload) (= size (count payload) (ec.data.bytes/size payload))
+                  (= (:digest expected) (a/digest payload))) :bad-checkpoint)
+    (loop [offset 0]
+      (when (< offset size)
+        (let [end (min size (+ offset piece-size))]
+          (round! directory (assoc request :part (quot offset piece-size) :data (subs payload offset end)))
+          (recur end))))
+    expected))
+
+(defn fetch-count!
+  "Reassemble a private checkpoint using its quorum-confirmed descriptor."
+  [directory expected]
+  (let [request (assoc (piece-request directory expected) :op :fetch-count)
+        size (:bytes expected)]
+    (loop [offset 0 pieces []]
+      (if (= offset size)
+        (let [payload (str/join "" pieces)]
+          (a/check (= (:digest expected) (a/digest payload)) :bad-checkpoint)
+          payload)
+        (let [answers (round! directory (assoc request :part (quot offset piece-size)))
+              data (some #(get-in % [:state :data]) answers)
+              n (min piece-size (- size offset))]
+          (a/check (and (string? data) (= n (ec.data.bytes/size data))) :resnapshot-required)
+          (recur (+ offset n) (conj pieces data)))))))
 
 (defn- highest [states]
   (reduce (fn [best state] (if (> (:accepted state) (:accepted best)) state best))

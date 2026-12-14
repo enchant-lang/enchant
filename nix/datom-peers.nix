@@ -772,7 +772,8 @@ in pkgs.testers.runNixOSTest {
             f"test ! -e {root}/chosen-east && test ! -e {root}/chosen-east-cache && datom-fixture chosen-west"
         )
         print(recovered)
-        assert "West recovered four matches and published two without East" in recovered
+        assert "West restored checkpoint 1 from voters" in recovered
+        assert "West recovered four matches and published two without East. Desk two gained 96." in recovered
     with subtest("resume the retired count window without its former host"):
         result = follower.succeed(f"test ! -e {counts_dir}/east && datom-fixture window-finish")
         print(result)

@@ -1,6 +1,6 @@
 (ns datom.change.dbsp.publication
   "Quorum-published private count changes. Each decision holds one
-   importable row. Workers append only after a majority accepts it.
+   output row or input batch. Workers append after a majority accepts it.
    Use a dedicated voter stream and a fenced output cache per worker."
   (:require [datom.change.dbsp.subscription :as sub] [datom.change.dbsp.totals :as totals]
             [datom.change.dbsp.movable :as m] [datom.change.dbsp.counts :as counts]
@@ -143,14 +143,50 @@
                       (= revision (second batch))) :wrong-subscription)
         {:stream stream :plan id :position revision :receipt (a/digest batch)}))))
 
+(defn- checked-base [directory plan state]
+  (let [width (:ballot/window directory)
+        required (* width (quot (dec (:revision state)) width))
+        image (:checkpoint state) head (:head image)]
+    (a/check (if (zero? required) (nil? image)
+               (and (= (:stream plan) (:stream head)) (= (:id plan) (:plan head))
+                    (= required (:position head)))) :bad-checkpoint)
+    image))
+
+(defn- proposal! [directory plan out prior before state]
+  (if-not (:ballot/movable directory)
+    state
+    (let [n (:position before) width (:ballot/window directory)
+          expected (when prior
+                     (if (zero? (mod n width))
+                       (ballot/stage-count! directory (counts/checkpoint! out (:groups plan) before))
+                       (checked-base directory plan prior)))
+          proposal (cond-> state expected (assoc :checkpoint expected))]
+      (checked-base directory plan proposal)
+      (a/check (<= (ec.data.bytes/size (ec.data.bytes/term-encode proposal)) 8192) :output-too-large)
+      proposal)))
+
+(defn seed-counts!
+  "Provision a fresh counts/schema cache from the checkpoint named by
+   a count-group majority. Then follow! the remaining chosen batches.
+   A new head may require a newer base during a long transfer."
+  [directory plan out token limit]
+  (a/check (and (:ballot/movable directory) (= (:stream token) (:stream plan))
+                (= plan (counts/plan (:stream plan) (:groups plan)))
+                (int? limit) (>= limit (:ballot/window directory))) :invalid-plan)
+  (let [state (ballot/latest! directory (:stream plan) nil)
+        _ (batch-pin directory plan state)
+        expected (when state (checked-base directory plan state))
+        payload (when expected (ballot/fetch-count! directory expected))]
+    (counts/seed! out token (:groups plan) expected payload limit)))
+
 (defn count-worker
-  "Attach one fenced local count cache to a dedicated private ballot/group
+  "Attach one fenced local count cache to a dedicated private ballot/group or ballot/count-group
    stream. All voters must be trusted with the inputs. Use follow! until
    pending is zero before proposing a batch and after an unknown outcome.
    Only results returned by these operations are confirmed. Check disclosure
    separately. Never use a direct local writer on this cache."
   [directory plan out token workers target]
-  (a/check (and (:ballot/group directory) (nil? (:ballot/window directory))
+  (a/check (and (:ballot/group directory) (or (nil? (:ballot/window directory)) (:ballot/movable directory))
                 (= (:stream plan) (:stream token))
                 (= plan (counts/plan (:stream plan) (:groups plan)))) :invalid-plan)
   (a/check (contains? #{:cpu :gpu :auto} target) :invalid-target)
@@ -185,7 +221,8 @@
                         confirm (fn [before after]
                                   (let [build (fn [prior]
                                                 (a/check (= before (batch-pin directory plan prior)) :not-caught-up)
-                                                (when (not= before after) state))
+                                                (when (not= before after)
+                                                  (proposal! directory plan out prior before state)))
                                         [prior chosen] (ballot/advance! directory stream build)]
                                     (= after (batch-pin directory plan (or chosen prior)))))]
                     (answer ((:commit-after! @live) batch target confirm) 0)))]

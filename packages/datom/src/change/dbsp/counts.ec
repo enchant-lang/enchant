@@ -196,7 +196,10 @@
         db (log/committed-db! conn stream n)
         _ (check-window! db stream plan n n)
         _ (verify-pin db stream plan head)
-        view (restore db stream plan groups 1 n)
+        ;; Equivalent workers must stage the same bytes even if a local
+        ;; eight-batch snapshot records a GPU result or CPU fallback.
+        view (update (restore db stream plan groups 1 n) :totals
+                     #(assoc (dissoc % :fallback) :target :cpu))
         [batch _] (row db stream plan n)
         payload (wire/encode-wire [(:frame (m/freeze view)) batch])]
     {:expected {:head head :bytes (ec.data.bytes/size payload) :digest (a/digest payload)}
