@@ -3,6 +3,7 @@
   (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.apply :as log] [datom.change.dbsp.movable :as m]
             [datom.change.dbsp.counts :as counts] [datom.change.dbsp.transfer :as transfer]
+            [datom.change.dbsp.generation :as route] [datom.replica.ballot :as ballot]
             [ec.system.cluster :as wire]))
 
 (defn open-store [root name]
@@ -107,7 +108,7 @@
     (try
       (assert (= confirmed (:head expected)))
       (assert (= confirmed (transfer/pull-count-checkpoint! db token [1] expected
-                             (str root "/restore.sock") 3)))
+                             (str root "/restore.sock") 4)))
       (let [copy (counts/resume! db token [1] 2 confirmed)]
         (assert (= head (pull! root copy head 8)))
         (assert (= [12] (get-in ((:view copy)) [:totals :totals])))
@@ -117,7 +118,88 @@
 
 (def dir (ec.sys/env "DATOM_QUERY_DIR"))
 (defn pins [] (wire/decode-wire (ec.io.files/read (str dir "/pins"))))
+(def voters (ballot/group "windows" ["east" "fresh" "witness"]))
+(def plan (counts/plan "appointments" [1]))
+(defn link [name]
+  (str (or (ec.sys/env "DATOM_WINDOW_DIR") dir) "/window-" name))
+
+(defn voter [name]
+  (let [db (d/connect-with (disk/open (link name) {:layout :paged-ranges}) ballot/schema)]
+    (ballot/enroll! db voters name)
+    db))
+
+(defn witness! []
+  (let [db (voter "witness")
+        [ok listener] (ec.io.net/listen-unix (link "voter.sock") :line)]
+    (assert (= :ok ok))
+    (ec.io.files/write (link "id") (ballot/endpoint voters "witness" "appointments"))
+    (loop []
+      (ballot/serve! db voters "witness" "appointments" listener)
+      (recur))))
+
+(defn rotate! [phase]
+  (let [name (if (contains? #{"reserve" "pending" "finish"} phase) "fresh" "east")
+        vote (voter name)
+        directory (ballot/directory voters [(ballot/local vote name)
+                    (ballot/remote voters "witness" "appointments" (link "peer.sock"))])
+        out (d/connect-with (disk/open (str dir "/" name) {:layout :paged-ranges}) counts/schema)
+        head (:head (pins))
+        state (route/status! directory plan)
+        old (get-in state [:active :token])]
+    (try
+      (case phase
+        "offer"
+        (let [writer (log/handoff! out "appointments" 0 nil name)
+              start (route/start! directory plan name out writer)]
+          (assert (= head (:floor start)))
+          (route/offer! directory plan start out "fresh"))
+        "reserve"
+        (let [importer (log/handoff! out "appointments" 0 nil name)]
+          (route/reserve! directory plan state name out importer)
+          (assert (= :writer-fenced (try (counts/current-pin! out importer plan)
+                                         (catch e (:kind (ex-data e)))))))
+        "cut"
+        (let [handoff log/handoff!]
+          (with-redefs [log/handoff!
+                        (fn [db stream n previous owner]
+                          (let [token (handoff db stream n previous owner)]
+                            (when (= previous old)
+                              (ec.io.files/write (link "retired") "synced")
+                              (ec.system.process/sleep 180000))
+                            token))]
+            (route/retire! directory plan state out)))
+        "pending"
+        (do
+          (assert (= head (get-in state [:pending :cut])))
+          (assert (= :handoff-pending (try (route/recover! directory plan {name out})
+                                           (catch e (:kind (ex-data e))))))
+          (println "Destination refused promotion without a retirement decision."))
+        "retry"
+        (do
+          (assert (= :writer-fenced (try (counts/current-pin! out old plan)
+                                         (catch e (:kind (ex-data e))))))
+          (assert (= "fresh" (get-in (route/retire! directory plan state out) [:active :name])))
+          (println "Recovered retirement. East remains fenced."))
+        "finish"
+        (let [chosen (route/recover! directory plan {name out})
+              _ (assert (= [4 head] [(:revision chosen) (:floor chosen)]))
+              live (counts/resume! out (get-in chosen [:active :token]) [1] 3 head)
+              batch (m/batch (:join ((:view live))) [[1 13 1]] [])
+              commit #((:commit! live) batch :cpu)]
+          (assert (= 13 (:position (commit))))
+          (assert (= 13 (:position (commit))))
+          (assert (= [13] (get-in ((:view live)) [:totals :totals])))
+          (println "Replacement published batch 13 once with East offline.")))
+      (finally (d/close! out) (d/close! vote)))))
+
 (case (ec.sys/env "DATOM_QUERY_PHASE")
+  "window-witness" (witness!)
+  "window-offer" (rotate! "offer")
+  "window-reserve" (rotate! "reserve")
+  "window-cut" (rotate! "cut")
+  "window-pending" (rotate! "pending")
+  "window-retry" (rotate! "retry")
+  "window-finish" (rotate! "finish")
   "seed-counts" (prepare! dir)
   "serve-counts" (serve! dir (pins))
   "replace-counts" (replace! dir (pins))

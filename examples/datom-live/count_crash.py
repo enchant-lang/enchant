@@ -33,3 +33,16 @@ if __name__ == "__main__":
                 with worker(root, "replace-counts", "recover-counts.ec") as fresh:
                     if fresh.wait(timeout=90) != 0:
                         raise RuntimeError("Checkpoint restore failed")
+
+    (root / "window-peer.sock").symlink_to("window-voter.sock")
+    with worker(root, "window-witness", "recover-counts.ec") as witness:
+        wait_for(root / "window-id", witness)
+        for stage in ("offer", "reserve", "cut", "pending", "retry", "finish"):
+            with worker(root, f"window-{stage}", "recover-counts.ec") as host:
+                if stage == "cut":
+                    wait_for(root / "window-retired", host, witness)
+                    host.kill()
+                    if host.wait(timeout=10) != -signal.SIGKILL:
+                        raise RuntimeError("Expected SIGKILL after retirement")
+                elif host.wait(timeout=60) != 0:
+                    raise RuntimeError(f"Count rotation failed at {stage}")

@@ -7,8 +7,8 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
-    if [[ "$PHASE" = *-counts ]]; then
-      export DATOM_QUERY_PHASE="$PHASE" DATOM_QUERY_DIR="$RELAY_DIR/counts"
+    if [[ "$PHASE" = *-counts || "$PHASE" = window-* ]]; then
+      export DATOM_QUERY_PHASE="$PHASE" DATOM_QUERY_DIR="$RELAY_DIR/counts" DATOM_WINDOW_DIR="$RELAY_DIR"
       exec ./bin/ec run examples/datom-live/recover-counts.ec
     fi
     if [[ "$PHASE" = group-* ]]; then
@@ -111,7 +111,7 @@ in pkgs.testers.runNixOSTest {
   };
   nodes.witness = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 ];
+    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 4062 4063 ];
     environment.systemPackages = [ pkgs.nodejs pkgs.chromium ];
     virtualisation.memorySize = pkgs.lib.mkForce 1792;
   };
@@ -734,5 +734,30 @@ in pkgs.testers.runNixOSTest {
         assert len(histories[0]) == 64 and histories[0] == histories[1]
     with subtest("compare individual and shared publication on the guest disk"):
         print(follower.succeed("TMPDIR=/var/lib/relay DATOM_TIMINGS=1 datom-fixture group-measure"))
+    with subtest("lose power after retiring a count window before its directory decision"):
+        source.succeed("systemctl stop count-source")
+        start_witness("window", 4062)
+        source.succeed(f"sync {root}/window-witness.pem {counts_dir}/pins {root} && datom-fixture window-offer")
+        follower.succeed("datom-fixture window-reserve")
+        source.succeed("systemd-run --unit=retiring $(which datom-fixture) window-cut")
+        source.wait_for_file(f"{root}/window-retired", timeout=edit_timeout)
+        source.succeed("systemctl is-active --quiet retiring")
+        source.crash()
+        assert "refused promotion" in follower.succeed("datom-fixture window-pending")
+        source.start()
+        source.wait_for_unit("multi-user.target")
+        endpoint = witness.succeed(f"cat {root}/window-id").strip()
+        assert len(endpoint) == 64 and endpoint.isalnum()
+        source.succeed(
+            f"rm -f {root}/window-peer.sock && systemd-run --unit=window-peer $(which datom-relay) pull --ballots "
+            f"--stream {endpoint} --host witness --port 4062 --socket {root}/window-peer.sock "
+            f"--cert {root}/node.pem --key {root}/node.key --peer {root}/window-witness.pem"
+        )
+        source.wait_for_file(f"{root}/window-peer.sock", timeout=edit_timeout)
+        assert "East remains fenced" in source.succeed("datom-fixture window-retry")
+        source.crash()
+        result = follower.succeed(f"test ! -e {counts_dir}/east && datom-fixture window-finish")
+        print(result)
+        assert "published batch 13 once" in result
   '';
 }
