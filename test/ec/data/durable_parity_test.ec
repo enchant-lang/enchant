@@ -114,5 +114,20 @@
                         (ec.data.bytes/pack [:u8 (if (= :put tag) 1 2)
                                              :u32 (ec.data.bytes/size k) :u32 (ec.data.bytes/size (or v ""))
                                              :bytes k :bytes (or v "")])) ops)))]
-    (assert (zero? (ec.data.bytes/compare ref (d/batch-payload ops))))
+    (assert (zero? (ec.data.bytes/compare ref (d/edit-payload (mapv d/op-form ops)))))
     (assert (zero? (ec.data.bytes/compare ref (old/batch-payload ops))))))
+
+;; The same key crosses the 4096-edit insertion window. A reader of the
+;; old format must see the final values in the original operation order.
+(let [dir (tmp) h (d/open dir)
+      ops (into (vec (repeat 4094 [:put "a" "old"]))
+                [(tuple :put "b" "old") [:put "c" "old"]
+                 (tuple :del "a") [:delete "b"] [:put "c" ""] [:put "a" ":ec.data.durable/tombstone"]])
+      expected [["a" ":ec.data.durable/tombstone"] ["c" ""]]]
+  (assert (= (count ops) (d/commit! h ops true)))
+  (assert (= expected (d/range h nil nil)))
+  (d/close h)
+  (let [reader (old/open dir)]
+    (assert (= expected (mapv vec (old/range reader nil nil))))
+    (old/close reader))
+  (ec.io.fs/rm-rf dir))

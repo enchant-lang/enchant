@@ -330,12 +330,12 @@
 
 ;; Let the native byte concatenation walk header/key/value segments.
 ;; Bound the number of segment vectors while preserving WAL order.
-(defn- pack-row [[tag k v]]
-  (if (= tag :put)
+(defn- pack-row [[k v]]
+  (if (not= v TOMB)
     [(ec.data.bytes/pack [:u8 OP-PUT :u32 (ec.data.bytes/size k) :u32 (ec.data.bytes/size v)]) k v]
     [(ec.data.bytes/pack [:u8 OP-DEL :u32 (ec.data.bytes/size k) :u32 0]) k]))
 
-(defn- batch-payload [ops]
+(defn- edit-payload [ops]
   (let [n (count ops) head (ec.data.bytes/pack [:u32 n])]
     (if (<= n 256)
       (cat-bytes [head (mapv pack-row ops)])
@@ -347,14 +347,16 @@
 
 (def ^:private batch-window 4096)
 
-(defn- apply-ops [tree ops]
-  (if (< (count ops) 256)
-    (reduce (fn [t [tag k v]] (tree-put t k (if (= :put tag) v TOMB))) tree ops)
-    (loop [t tree i 0]
-      (if (= i (count ops)) t
-        (let [end (min (+ i batch-window) (count ops))
-              edits (mapv (fn [[tag k v]] [k (if (= tag :put) v TOMB)]) (subvec ops i end))]
-          (recur (batch/put-batch t edits) end))))))
+(defn- apply-ops [tree edits]
+  (let [n (count edits)]
+    (cond
+      (< n 256) (reduce (fn [t [k v]] (tree-put t k v)) tree edits)
+      (<= n batch-window) (batch/put-batch tree edits)
+      :else
+      (loop [t tree i 0]
+        (if (= i n) t
+          (let [end (min (+ i batch-window) n)]
+            (recur (batch/put-batch t (subvec edits i end)) end)))))))
 
 ;; Prepend while decoding. Reverse each window exactly once before
 ;; applying it, so the last write wins within and across windows.
@@ -669,12 +671,13 @@
           false)))))
 
 (defn- op-form
-  "[:put k v] or [:delete k nil] from a vector or tuple operation."
+  "Normalize once for WAL encoding and tree insertion. Values are always
+   byte buffers, so the private tombstone cannot collide with a put."
   [op]
   (let [n (count op) tag (when (pos? n) (nth op 0))]
     (cond
-      (and (= tag :put) (>= n 3)) [:put (raw-bytes (nth op 1)) (raw-bytes (nth op 2))]
-      (and (contains? #{:del :delete} tag) (>= n 2)) [:delete (raw-bytes (nth op 1)) nil]
+      (and (= tag :put) (>= n 3)) [(raw-bytes (nth op 1)) (raw-bytes (nth op 2))]
+      (and (contains? #{:del :delete} tag) (>= n 2)) [(raw-bytes (nth op 1)) TOMB]
       :else (corrupt! :invalid-operation))))
 
 (defn commit!
@@ -692,7 +695,7 @@
            (if (and guard (not (same? (raw-get st (nth guard 0)) (nth guard 1))))
              nil
              (do
-               (write-locked! h OP-BATCH (batch-payload ops) sync?
+               (write-locked! h OP-BATCH (edit-payload ops) sync?
                        (fn [t] (apply-ops t ops)))
                (count ops)))))))))
 
