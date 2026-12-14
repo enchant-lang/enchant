@@ -293,6 +293,7 @@
   ([store schema datoms extra-ops counter]
    (let [admission (format/check! store)
          datoms (vec datoms)
+         _ (when counter (format/check-side-key! (first counter) true))
          extra (format/checked-extra-ops extra-ops)
          extra (if (= :empty admission) (into [[:put format/KEY format/CURRENT]] extra) extra)
          indexed? (and counter (satisfies? datom.store/IndexedCounterBatch store))

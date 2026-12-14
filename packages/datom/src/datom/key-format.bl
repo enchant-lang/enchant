@@ -47,13 +47,35 @@
      (refuse! found :unsupported-descriptor))
     CURRENT))) st)
 
+(defn check-side-key!
+  "Guard the physical keyspace before side operations join the index batch.
+   The transaction counter may only be written by the guarded counter step."
+  [k counter?]
+  ;; The durable store normalizes both UTF-8 strings and raw buffers
+  ;; to bytes. Term equality can distinguish two forms of the same key.
+  (when-not (ec.lang.types/binary? k)
+    (throw (ex-info "Expected a binary store key" {:kind :invalid-store-key})))
+  (let [n (ec.str/byte-size k)
+        tag (when (pos? n) (ec.data.bytes/u8 k 0))]
+    (cond
+      (and tag (<= 1 tag 4))
+      (throw (ex-info "Side operation overlaps a covering index" {:kind :reserved-index-key}))
+      (and (= 0 tag) (= 2 n))
+      ;; The two-byte metadata keys are NUL followed by k for
+      ;; format, e for entity allocation and t for transaction allocation.
+      (let [code (ec.data.bytes/u8 k 1)]
+        (cond
+          (= (ec.data.bytes/u8 KEY 1) code)
+          (throw (ex-info "Index format metadata is reserved for the storage upgrade protocol"
+                          {:kind :reserved-index-format-key}))
+          (or (= 101 code) (and (= 116 code) (not counter?)))
+          (throw (ex-info "Counter metadata is reserved for allocation"
+                          {:kind :reserved-counter-key})))))))
+
 (defn checked-extra-ops
- "Materialize once. Transaction side operations cannot publish, erase or
-  relabel index format, including through host list/tuple operation forms."
- [ops]
- (mapv (fn [operation]
-         (let [op (store/checked-op operation)]
-          (when (ec.lang.compare/= KEY (get op 1))
-            (throw (ex-info "Index format metadata is reserved for the storage upgrade protocol"
-                     {:kind :reserved-index-format-key})))
-          op)) ops))
+  "Validate and materialize once, including host list and tuple forms."
+  [ops]
+  (mapv (fn [operation]
+          (let [op (store/checked-op operation)]
+            (check-side-key! (get op 1) false)
+            op)) ops))

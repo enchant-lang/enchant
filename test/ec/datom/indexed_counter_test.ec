@@ -1,6 +1,6 @@
 (ns datom.indexed-counter-test
   (:require [datom.store :as store] [datom.store-durable :as disk]
-            [datom.tx :as tx] [datom.schema :as schema] [datom.index :as index]
+            [datom.conn :as conn] [datom.tx :as tx] [datom.schema :as schema] [datom.index :as index]
             [datom.key-format :as format] [datom.value-codec :as codec]
             [ec.data.durable :as wal]))
 
@@ -43,7 +43,27 @@
                                  (commit h ops sync? guard))]
         (assert (= :reserved-index-format-key
                    (refusal #(index/write-datoms s layout facts [[:delete format/KEY]] counter))))
+        ;; All three metadata keys have a valid UTF-8 spelling and
+        ;; an unequal raw-buffer spelling. Both occupy one physical key.
+        (doseq [[key kind] [[format/KEY :reserved-index-format-key]
+                            [conn/ENTITY-COUNTER-KEY :reserved-counter-key]
+                            [conn/TX-COUNTER-KEY :reserved-counter-key]]
+                k [key (ec.data.bytes/part key 0 2)]
+                op [[:put k 5] (list :delete k) (tuple :put k 2)]
+                guard [nil counter]]
+          (assert (= kind (refusal #(index/write-datoms s layout facts [op] guard)))))
+        (doseq [[_ k _] (index/put-ops layout (nth facts 2))
+                op [[:delete k] [:put k "changed"]]]
+          (assert (= :reserved-index-key
+                     (refusal #(index/write-datoms s layout facts [op] counter)))))
+        (doseq [k [format/KEY (ec.data.bytes/part format/KEY 0 2)
+                   conn/ENTITY-COUNTER-KEY (second (first ordered))]]
+          (assert (contains? #{:reserved-index-key :reserved-index-format-key :reserved-counter-key}
+                    (refusal #(index/write-datoms s layout facts [] [k nil 1])))))
+        (assert (= :invalid-store-key
+                   (refusal #(index/write-datoms s layout facts [[:delete [0 107]]] counter))))
         (assert (empty? @seen))
+        (assert (empty? (store/-range s nil nil)))
         (index/write-datoms s layout facts side counter)
         (assert (= [[expect true ["sequence" nil]]] @seen))
         (assert (= :counter-changed (refusal #(index/write-datoms s layout facts side counter))))
