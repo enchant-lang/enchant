@@ -36,6 +36,7 @@ DATOM_MIRROR_BENCH=1 ec run examples/datom-live/mirror.ec
 ec run examples/datom-live/takeover.ec
 ec run examples/datom-live/window.ec
 ec run examples/datom-live/window-replay.ec
+DATOM_ROTATIONS=1 ec run examples/datom-live/window-replay.ec
 ec run examples/datom-live/confirmed-device.ec
 # Optional, requires Vulkan
 DATOM_GROUPED_GPU=1 ec run examples/datom-live/confirmed-device.ec
