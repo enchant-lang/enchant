@@ -223,12 +223,12 @@
                                   (str "child " (pr-str id) ": a pool is (pool target n)"
                                        " — got " (pr-str target))
                                   clause)])
-                 (when (not (and (int? size) (>= size 1)))
+                 (when-not (and (int? size) (>= size 1))
                    [(clause-error :bad-pool-size
                                   (str "child " (pr-str id) ": a pool needs a positive"
                                        " worker count — got " (pr-str size))
                                   clause)])
-                 (when (not (empty? more))
+                 (when-not (empty? more)
                    [(clause-error :pool-options
                                   (str "child " (pr-str id) ": a pool takes no init arg"
                                        " or options — its sub-tree is one child")

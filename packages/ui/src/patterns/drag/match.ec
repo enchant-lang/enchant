@@ -171,7 +171,7 @@
                              (map? guard-res) (not= false (:ok? guard-res))
                              :else true)
                  g-noop? (and (map? guard-res) (true? (:noop? guard-res)))
-                 g-reason (if (map? guard-res) (:reason guard-res) (when (not g-ok?) "Unavailable"))
+                 g-reason (if (map? guard-res) (:reason guard-res) (when-not g-ok? "Unavailable"))
                  verb (str (eval-field (:verb rule) c r mods (or (:verb r) (:label r) "Drop")))
                  tone (or (kw (eval-field (:tone rule) c r mods (:tone r))) :accent)
                  action (when (and g-ok? (not g-noop?))
@@ -180,7 +180,7 @@
               :noop? g-noop?
               :reason g-reason
               :verb (if (and (not g-ok?) (some? g-reason) (not (= "" g-reason))) g-reason verb)
-              :tone (if (not g-ok?) :neutral tone)
+              :tone (if-not g-ok? :neutral tone)
               :effect (:effect r)
               :action action})))))))
 

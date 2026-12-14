@@ -19,7 +19,7 @@
                   (= kind :rotate) (rotate value)
                   (= kind :scale) [(first value) 0 0 (second value) 0 0]
                   :else (s/fail "Unknown transform operation" {:operation op}))]
-      (when (not (every? s/finite? n)) (s/fail "Invalid transform" {:operation op}))
+      (when-not (every? s/finite? n) (s/fail "Invalid transform" {:operation op}))
       (multiply n m))) identity ops))
 (defn bounds [m box]
   (let [[x y w h] box

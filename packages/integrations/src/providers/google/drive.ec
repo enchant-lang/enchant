@@ -292,7 +292,7 @@
   (let [req (content-request item max-bytes)]
     (if (contains? req :refused) req
       (let [a (conn/access! c)]
-        (if (not (cred/good? a)) a
+        (if-not (cred/good? a) a
           (let [r (integrations.providers.http/get-bytes (:url req) (cred/bearer (cred/ok a)) (:limit req))]
             (cond
               (contains? r :ok) {:ok (:ok r) :mime (:as req)}

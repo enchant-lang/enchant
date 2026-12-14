@@ -24,7 +24,7 @@
                 :quality "2x Lanczos / canonical Pango outlines / paper tile v1" :seed 73}
       revision (digest (interop/->json identity)) final-dir (str out "/" revision)
       dir (str out "/.pending-" revision "-" (System/pid))]
-  (when (not (File/dir? final-dir))
+  (when-not (File/dir? final-dir)
     (File/mkdir_p! (str dir "/font")) (File/mkdir_p! (str dir "/sources"))
     (doseq [[p bytes] fonts] (File/write! (str dir "/font/" p) bytes))
     (doseq [[p bytes] captured] (File/write! (str dir "/sources/" (replace-str p "/" "__")) bytes))

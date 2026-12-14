@@ -248,7 +248,7 @@
   ;; the loser of that race raised "name is already taken", and the pool it had
   ;; just started was left running unregistered forever — which is how a check
   ;; ended up calling a nil registry.
-  (when (not (up?))
+  (when-not (up?)
     ;; `start`, not `start-link`: the keeper must outlive whoever asked for a
     ;; solver. Several callers can be inside this branch at once, so the loser of
     ;; the registration race stops the keeper it made — exactly one pool survives.

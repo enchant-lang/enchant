@@ -179,5 +179,5 @@
                                {:stroke "#a7a18a" :stroke-width 3 :stroke-dasharray "7 15"})]
                   (mapv (fn [p] (plate prepared p)) plates))})
 (defn frame-plan [t]
-  (when (not (and (s/finite? t) (<= 0 t) (< t duration))) (s/fail "Atlas time outside its finite film" {:time t}))
+  (when-not (and (s/finite? t) (<= 0 t) (< t duration)) (s/fail "Atlas time outside its finite film" {:time t}))
   (let [pose (camera/sample camera-track t)] {:time t :camera pose :matrix (camera/matrix pose viewport)}))

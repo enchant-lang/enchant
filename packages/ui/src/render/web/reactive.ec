@@ -178,7 +178,7 @@
                                [{:op :group-sum-patch :group grp :total gtot}]
                                [])
                        html  (render-patches-html patch)]
-                   (when (not (empty? patch))
+                   (when-not (empty? patch)
                      (ec.pubsub/broadcast topic {:op :live/dbsp-patches :tx (:tx txr) :patches patch}))
                    {:status    200
                     :resp-body (ec.data.json/encode {:tx        (:tx txr)
@@ -193,7 +193,7 @@
                      (let [new-v (get body "value")
                            snap  (ui-app/snapshot a)
                            res   (lens/apply-lens-spec spec (:world snap) new-v)]
-                       (if (not (:ok res))
+                       (if-not (:ok res)
                          {:status    422
                           :resp-body (ec.data.json/encode {:ok false :error "invariant-violation"})}
                          (let [txr (ui-app/transact! a (:tx res))]

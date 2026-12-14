@@ -244,7 +244,7 @@
                     token (when-not (:end? p) (crypto/strong_rand_bytes 24))
                     saved (or (:end? p) (cache/put! :datom.text.backfill token context
                                                          {:position (:last p) :through captured-through :expires (+ now 300000)}))]
-                (if (not saved) {:status :refused :reason :cursor-capacity}
+                (if-not saved {:status :refused :reason :cursor-capacity}
                   (do (when (seq ops) (store/-commit st ops))
                     {:status (if (:end? p) :exact :incomplete)
                      :after token :rows (count (:datoms p)) :bytes (:bytes p)

@@ -12,7 +12,7 @@
         events (:steps (scenario/scenario id {} events))]
     (when (or (empty? id) (empty? events))
       (throw (ex-info "A demo scene needs a name and events" {:scene id})))
-    (when (not (or (:say opts) (:audio opts)))
+    (when-not (or (:say opts) (:audio opts))
       (throw (ex-info "A demo scene needs narration or local audio" {:scene id})))
     (mapv (fn [event i]
             (when (:scenario.demo/scene (meta event))
@@ -61,7 +61,7 @@
         _ (when (or (not (number? spacing)) (<= spacing 0))
             (throw (ex-info "step-seconds must be positive" {:scene id})))
         indices (vec (range start (inc end)))
-        _ (when (not (contains? #{:sequence :end} (get opts :capture :sequence)))
+        _ (when-not (contains? #{:sequence :end} (get opts :capture :sequence))
             (throw (ex-info "capture must be :sequence or :end" {:scene id})))
         sequence? (= :sequence (get opts :capture :sequence))
         before? (and sequence? (> start 1))
@@ -245,7 +245,7 @@
   "Run this source's ordinary registered tests under bl run. During bl test
    declaration, leave execution to the test command. Failures raise."
   [ns]
-  (when (not (BeamLisp.TestRT/declaring?))
+  (when-not (BeamLisp.TestRT/declaring?)
     (let [result (BeamLisp.TestRT/run_ns ns)]
       (BeamLisp.TestRT/print_summary result)
       (when (> (+ (:fail result) (:error result)) 0)

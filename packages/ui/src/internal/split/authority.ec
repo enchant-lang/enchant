@@ -206,7 +206,7 @@
   [a w proposal]
   (let [contract (:contract a)
         board-now (fn [] (wire-snapshot contract (:state w)))]
-    (if (not (proposal-shape-ok? proposal))
+    (if-not (proposal-shape-ok? proposal)
       [w (refused -1 :malformed-proposal (:revision w) (board-now)) nil nil]
       (let [req (:request proposal)
             who (person a (:actor proposal))]

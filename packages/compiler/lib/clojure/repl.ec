@@ -50,7 +50,7 @@
   (let [f (rn/node-form node)]
     (when (= :list (rn/node-tag f))
       (let [items (rn/node-items f)
-            head (when (not (empty? items)) (rn/node-form (first items)))]
+            head (when-not (empty? items) (rn/node-form (first items)))]
         (when (and (= :symbol (rn/node-tag head))
                    (starts-with? (rn/node-name head) "def"))
           (some (fn [item]

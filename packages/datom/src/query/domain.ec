@@ -147,7 +147,7 @@
       (when (and (some? (:lifecycle a)) (not (contains? lcs (:lifecycle a))))
         (fail! (str (:ident a) " follows lifecycle " (:lifecycle a) ", which is not declared") {:attr (:ident a)})))
     (doseq [e entity-order]
-      (when (not (some :key (get by-entity e)))
+      (when-not (some :key (get by-entity e))
         (fail! (str e " has no key attribute") {:entity e})))
     (doseq [op (keys intents)]
       (let [it (get intents op)]
@@ -178,7 +178,7 @@
    together. Refuses two intents with one name."
   [nm & ds]
   (let [ops (mapcat (fn [d] (keys (:intents d))) ds)]
-    (when (not (= (count ops) (count (distinct ops))))
+    (when-not (= (count ops) (count (distinct ops)))
       (fail! "two domains declare the same intent" {:intents ops}))
     {:name nm
      :entities (into [] (distinct (mapcat :entities ds)))

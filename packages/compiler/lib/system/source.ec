@@ -171,7 +171,7 @@
                   (let [orig   (typed/->tuple [:list items])
                         grew?  (if (contains? bound hname) orig
                                  (compiler/macroexpand-1 orig ns-str))]
-                    (if (not (identical? grew? orig))
+                    (if-not (identical? grew? orig)
                       (walk-calls-at caller ns-str grew? acc next-id hint depth bound)
                       (let [p (node-pos node)
                             line (if (nil? p) (if (nil? hint) 0 (:line hint)) (:line p))

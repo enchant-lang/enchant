@@ -240,7 +240,7 @@ Nothing here infers an answer it could read. The image kind is asked (=vm.image/
 
 (defn- lock-line []
   (let [p "bl.lock"]
-    (if (not (File/exists? p))
+    (if-not (File/exists? p)
       {:ok false :detail "absent (no bl.lock in this tree)"}
       (let [n (count (filter (fn [l] (includes? l "[:dep "))
                              (String/split (File/read! p) "\n")))]

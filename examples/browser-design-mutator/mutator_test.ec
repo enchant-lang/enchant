@@ -6,7 +6,7 @@
     (throw (ex-info (str "FAIL " label ": expected " (pr-str expected) " got " (pr-str actual)) {}))))
 
 (defn assert-true [label v]
-  (when (not v)
+  (when-not v
     (throw (ex-info (str "FAIL " label ": expected truthy") {}))))
 
 ;; 1. Parse key:value output (including <think> stripping & bullets)

@@ -53,7 +53,7 @@
               attr (nth d 1)
               val (nth d 2)
               added? (nth d 3)]
-          (if (not added?)
+          (if-not added?
             (if (nil? val)
               (recur (+ i 1) (dissoc acc eid))
               (let [cur (get acc eid)]
@@ -176,7 +176,7 @@
                   val (nth d 2)
                   added? (nth d 3)
                   cur (or (get ov eid) (get base eid) {:id eid})]
-              (if (not added?)
+              (if-not added?
                 (if (nil? val)
                   (recur (+ i 1) (assoc ov eid :branch/retracted))
                   (recur (+ i 1) (assoc ov eid (dissoc cur attr))))

@@ -134,7 +134,7 @@
         passthrough (dissoc opts :name :label :value :error :hint :multiline :type :style)
         input-attrs (merge {:class (if (get opts :style) (str input-cls " " (t/sx (get opts :style))) input-cls)
                             :id id :name (name-str nm) :value value}
-                           (when (not multiline) {:type (get opts :type "text")})
+                           (when-not multiline {:type (get opts :type "text")})
                            (when (not= described "") {:aria-describedby described})
                            (when error {:aria-invalid "true"})
                            passthrough)]

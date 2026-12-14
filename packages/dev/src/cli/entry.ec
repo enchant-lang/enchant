@@ -29,7 +29,7 @@
         (if (nil? path)
           (println "usage: ec-mini verify <file.ec>")
           (let [src (ec.io.files/read path)]
-            (if (not (string? src))
+            (if-not (string? src)
               (println (str "ec-mini verify: cannot read " path))
               (let [rep (verify/audit-source path src)]
                 (verify/print-report! rep {:palette :workstation}))))))

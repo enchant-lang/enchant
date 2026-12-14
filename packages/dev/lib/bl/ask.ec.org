@@ -238,7 +238,7 @@ Writing facts into a store is the slow half of a question --- tens of seconds fo
         ; set is rebuilt every run. Inline for the same reason `bl.search` is (see
         ; the note there — a helper in `codebase` or `bl.cache` cycles the AOT build).
         (try (BeamLisp.AOT/ensure_loaded "datom.store.fjall") (catch e nil))
-        (if (not (datom.store.fjall/available?))
+        (if-not (datom.store.fjall/available?)
           (let [conn (codebase/connect-codebase)]
             {:conn conn :nss (index! conn sigs paths)})
           (let [path (set-store-path (set-hash paths) root)]

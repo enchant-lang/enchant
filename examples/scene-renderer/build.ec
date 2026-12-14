@@ -20,7 +20,7 @@
         dir (str out "/.pending-" revision "-" (System/pid))
         fps 30
         count (* film/duration fps)]
-    (when (not (File/dir? final-dir))
+    (when-not (File/dir? final-dir)
     (File/mkdir_p! (str dir "/font"))
     (File/write! (str dir "/font/DejaVuSans.ttf") font)
     (File/write! (str dir "/sources.edn") (pr-str captured))

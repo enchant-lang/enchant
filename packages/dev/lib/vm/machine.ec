@@ -257,7 +257,7 @@
       (web/json conn 403 {"error" "missing or wrong x-bl-token"})
       :else
       (let [r (inv/resolve (inv/rows {}) id)]
-        (if (not (contains? r :ok))
+        (if-not (contains? r :ok)
           (web/json conn 404 {"error" (str "no VM matches " id)})
           (let [s (inv/stop! (:ok r) {})]
             (if (contains? s :ok)

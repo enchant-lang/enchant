@@ -403,7 +403,7 @@
           state0 (reduce (fn [m n] (assoc m n (get seed n))) empty-state (into [] names))]
       (loop [state state0 delta seed rounds 1]
         (let [any-delta (some (fn [n] (seq (get delta n))) (into [] names))]
-          (if (not any-delta)
+          (if-not any-delta
             [state rounds]
             ; apply rules with self-invocations reading the delta. For each
             ; rule we run once per recursive predicate that could feed it,
@@ -427,7 +427,7 @@
                                 {}
                                 (into [] names))
                   any-fresh (some (fn [n] (seq (get fresh n))) (into [] names))]
-              (if (not any-fresh)
+              (if-not any-fresh
                 [state rounds]
                 (recur (reduce (fn [m n] (assoc m n (into (get m n) (get fresh n))))
                                state (into [] names))

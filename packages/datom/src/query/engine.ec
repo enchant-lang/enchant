@@ -280,7 +280,7 @@
    row, which is what makes a PRE-BOUND `?e` filter (the entity must both
    be a near neighbour AND already agree with what upstream clauses bound)."
   [bindings out-terms values]
-  (if (not (= (count out-terms) (count values)))
+  (if-not (= (count out-terms) (count values))
     nil
     (reduce (fn [acc i]
               (if (nil? acc)
@@ -1169,7 +1169,7 @@
             ; the resulting relations into evaluation.
             in-forms (:in-forms prepared)
             supplied (into [] (or inputs '()))
-            _ (when (not (= (count in-forms) (count supplied)))
+            _ (when-not (= (count in-forms) (count supplied))
                 (throw (ex-info "wrong number of query inputs"
                                 {:expected (count in-forms)
                                  :given (count supplied)
@@ -1260,7 +1260,7 @@
                       (when (and (keyword? a) (nil? (relation/relation a)))
                         (if (= 2 (count c))
                           ;; `[?e :attr]` -> each entity appears once iff cardinality-one
-                          (when (not (datom.schema/many? sch a))
+                          (when-not (datom.schema/many? sch a)
                             (validity/count-datoms db :aevt a))
                           (let [raw-v (get c 2)
                                 v-bound? (and (compiler.datalog.parse/variable? raw-v)

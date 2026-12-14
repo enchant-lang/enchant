@@ -59,7 +59,7 @@
    Returns {:ok text} | {:error {:truncated usage}} | {:error reason}."
   [json-str]
   (let [parsed (try (ec.data.json/decode json-str) (catch _ nil))]
-    (if (not (map? parsed))
+    (if-not (map? parsed)
       {:error "invalid-json"}
       (let [choices (get parsed "choices")]
         (if (or (nil? choices) (not (sequential? choices)) (= (count choices) 0))

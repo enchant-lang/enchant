@@ -527,7 +527,7 @@
    the first paint a new connection gets — and diff from that tree on. A
    detached session ships nothing (its next attach ships the delta)."
   [state]
-  (if (not (get state :attached? true))
+  (if-not (get state :attached? true)
     state
     (let [t0 (now-us)
           r (project state :remount)

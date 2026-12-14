@@ -14,8 +14,8 @@
 
 (defn run [args st]
  (let [verb (first args) path (second args)]
-  (if (not (and (= 2 (count args)) (contains? #{"check" "emit" "run" "pack"} verb)
-                (or (not (contains? #{"emit" "pack"} verb)) (:out st))))
+  (if-not (and (= 2 (count args)) (contains? #{"check" "emit" "run" "pack"} verb)
+                (or (not (contains? #{"emit" "pack"} verb)) (:out st)))
    (u/usage-error "usage: bl world check|run MANIFEST.bl | emit MANIFEST.bl --out FILE.beam | pack ARTIFACT_DIR --out DIR")
    (if (= "pack" verb)
     (do (u/emit st (package-runtime! (u/resolve path) (u/resolve (:out st))) pr-str) 0)

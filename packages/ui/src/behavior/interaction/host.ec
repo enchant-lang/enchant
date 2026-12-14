@@ -365,7 +365,7 @@
   (let [detail (.-detail e)
         phase (when detail (.-phase detail))
         existing (.getElementById doc "loom-fault")]
-    (if (not phase)
+    (if-not phase
       (when existing (.remove existing))
       (when-not existing
         (let [stack (.createElement doc "section")

@@ -507,7 +507,7 @@
     (let [parts (split-dots name)
           tail (lists/last parts)
           prefix (join "." (butlast parts))]
-      (if (not (uppercase-first? tail))
+      (if-not (uppercase-first? tail)
         nil
         (do (try (BeamLisp.Loader/ensure_loaded prefix) (catch e nil))
             (if (BeamLisp.Env/bound? prefix tail) [prefix tail] nil))))))

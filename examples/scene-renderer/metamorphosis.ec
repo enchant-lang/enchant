@@ -12,7 +12,7 @@
     (ec.core.collections.tuple/element-at-1 1 result)))
 (let [args (clojure.io/current-command-line-args) out (Path/expand (or (first args) "/tmp/bl-metamorphosis"))
       mode (or (second args) "review")
-      _ (when (not (contains? #{"review" "film"} mode)) (scene/fail "Choose review or film" {}))
+      _ (when-not (contains? #{"review" "film"} mode) (scene/fail "Choose review or film" {}))
       captured (mapv (fn [p] [p (File/read! p)]) sources)
       fonts (mapv (fn [p] [p (File/read! (str "examples/scene-renderer/assets/fonts/" p))])
                   ["DMSans.ttf" "InstrumentSerif-Regular.ttf" "InstrumentSerif-Italic.ttf" "PatrickHand-Regular.ttf"
@@ -24,7 +24,7 @@
                 :quality "cached native vector paths / world-local paper / opaque 1080p BGRA"}
       revision (digest (interop/->json identity)) final-dir (str out "/" revision)
       dir (str out "/.pending-" revision "-" (System/pid))]
-  (when (not (File/dir? final-dir))
+  (when-not (File/dir? final-dir)
     (File/mkdir_p! (str dir "/font")) (File/mkdir_p! (str dir "/sources"))
     (doseq [[p bytes] fonts] (File/write! (str dir "/font/" p) bytes))
     (doseq [[p bytes] captured] (File/write! (str dir "/sources/" (replace-str p "/" "__")) bytes))

@@ -301,7 +301,7 @@
   (if (= 0 (:n r))
     []
     (let [d (:dim r)]
-      (when (not (= (:dim query) d))
+      (when-not (= (:dim query) d)
         (throw (ex-info "query dimension does not match the resident index"
                         {:query-dim (:dim query) :index-dim d})))
       (mapv (fn [pair] [(ec.core.collections.tuple/element-at-1 1 pair) (ec.core.collections.tuple/element-at-1 2 pair)])
@@ -322,7 +322,7 @@
   (if (= 0 (:n pc))
     []
     (let [d (:dim pc)]
-      (when (not (= (:dim query) d))
+      (when-not (= (:dim query) d)
         (throw (ex-info "query dimension does not match the packed corpus"
                         {:query-dim (:dim query) :corpus-dim d})))
       (mapv (fn [pair] [(ec.core.collections.tuple/element-at-1 1 pair) (ec.core.collections.tuple/element-at-1 2 pair)])
@@ -358,10 +358,10 @@
    place that misalignment is catchable."
   [dvecs d]
   (doseq [dv dvecs]
-    (when (not (= (:dim dv) d))
+    (when-not (= (:dim dv) d)
       (throw (ex-info "embeddings have mixed dimensionality"
                       {:expected d :found (:dim dv)})))
-    (when (not (= (ec.str/byte-size (:body dv)) (* d 4)))
+    (when-not (= (ec.str/byte-size (:body dv)) (* d 4))
       (throw (ex-info "embedding body length does not match its dimensionality"
                       {:dim d :expected-bytes (* d 4)
                        :actual-bytes (ec.str/byte-size (:body dv))})))))

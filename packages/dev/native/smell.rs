@@ -855,7 +855,12 @@ impl Source {
         }
         let xs = self.kids(id);
         let head = self.head(id);
-        if matches!(head, "quote" | "comment") || (!migrate && head == "syntax-quote") {
+        // Pattern declarations contain source as data, including the very forms
+        // the simplifier is looking for. A qualified macro has the same contract.
+        let form = head.rsplit('/').next().unwrap_or(head);
+        if matches!(head, "quote" | "comment")
+            || (!migrate && matches!(form, "syntax-quote" | "defsmell" | "deftextsmell" | "defrule"))
+        {
             return Ok(());
         }
         if migrate {
@@ -1127,6 +1132,14 @@ pub fn transform(path: &Path, src: &str, migrate: bool) -> Result<String, String
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preserve_rewriter_patterns() {
+        let rules = "(defsmell neg :safe (if (not ?p) ?a ?b) => (if-not ?p ?a ?b))\n(rewrite/defrule neg (when (not ?p) ?a))";
+        let source = format!("{rules}\n(if (not ready) a b)");
+        let fixed = transform(Path::new("rules.ec"), &source, false).unwrap();
+        assert_eq!(fixed, format!("{rules}\n(if-not ready a b)"));
+    }
+
     fn upgrade(s: &str) -> String {
         let p = Path::new("app.ec");
         let v = transform(p, s, true).unwrap();

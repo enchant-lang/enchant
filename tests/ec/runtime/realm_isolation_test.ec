@@ -9,7 +9,7 @@
     (throw (str "FAIL " label ": expected " expected " got " actual))))
 
 (defn assert-true! [label cond]
-  (when (not cond)
+  (when-not cond
     (throw (str "FAIL " label ": expected truthy"))))
 
 (defn assert-denied! [label thunk]

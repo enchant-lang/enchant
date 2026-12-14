@@ -636,7 +636,7 @@
                                                     :col (get w :col)})
                                                  (get r :warnings)))}
                         (proof-coverage r))]
-        (if (not (= want-repair true))
+        (if-not (= want-repair true)
           base
           (let [rp (sys/repair-process port node)]
             (assoc base :repairs

@@ -30,16 +30,16 @@
 (doseq [[name bytes] font-bytes] (File/write! (str font-dir "/" name) bytes))
 (defn config-from-json [value]
   (let [cards (get value "cards") theme (get value "theme") cue (get value "cue") step (get value "step") seed (get value "seed")]
-    (when (not (and (vector? cards) (<= 1 (count cards) 4))) (scene/fail "Choose one to four cards" {}))
-    (when (not (contains? #{"warm" "blueprint"} theme)) (scene/fail "Unknown style" {}))
-    (when (not (and (scene/finite? cue) (<= 0 cue) (<= cue 4) (scene/finite? step) (<= 0 step) (<= step 1)
-                    (integer? seed) (<= 0 seed) (< seed 100000))) (scene/fail "Invalid cue, spacing, or seed" {}))
+    (when-not (and (vector? cards) (<= 1 (count cards) 4)) (scene/fail "Choose one to four cards" {}))
+    (when-not (contains? #{"warm" "blueprint"} theme) (scene/fail "Unknown style" {}))
+    (when-not (and (scene/finite? cue) (<= 0 cue) (<= cue 4) (scene/finite? step) (<= 0 step) (<= step 1)
+                    (integer? seed) (<= 0 seed) (< seed 100000)) (scene/fail "Invalid cue, spacing, or seed" {}))
     {:title (get value "title") :subtitle (get value "subtitle") :theme (if (= theme "blueprint") :blueprint :warm)
      :seed seed :cue cue :step step
      :cards (mapv (fn [card]
         (let [id (get card "id") title (get card "title") body (get card "body")]
-          (when (not (and (string? id) (<= 1 (count id) 64) (not (includes? id "/"))
-                          (string? title) (string? body))) (scene/fail "Each card needs a stable id and text" {}))
+          (when-not (and (string? id) (<= 1 (count id) 64) (not (includes? id "/"))
+                          (string? title) (string? body)) (scene/fail "Each card needs a stable id and text" {}))
           {:id id :title title :body body})) cards)}))
 (defn command! [args]
   (let [result (System/cmd "python3" (to-list args) (list (tuple :stderr_to_stdout true)))]
@@ -48,14 +48,14 @@
   (let [config (config-from-json (get request "config"))
         k (get request "frame")
         revision (digest (interop/->json {:code code-id :config config}))]
-    (when (not (and (integer? k) (<= 0 k) (< k 144))) (scene/fail "Frame must be between 0 and 143" {}))
+    (when-not (and (integer? k) (<= 0 k) (< k 144)) (scene/fail "Frame must be between 0 and 143" {}))
     (let [prepared (if (= revision (:revision state)) (:prepared state)
                      (postcard/prepare config {:previous (:prepared state) :font-dir font-dir :worker (str snapshot "/priv__lib__scene__text_worker.py")}))
           frame (postcard/frame prepared (scene/frame-time k 24 1))
           dir (str out "/" revision) preview (str dir "/preview")
           png (str preview "/" k ".png")]
       (File/mkdir_p! preview)
-      (when (not (File/regular? png))
+      (when-not (File/regular? png)
         (File/write! (str preview "/" k ".svg") (scene/svg (:scene frame)))
         (command! [(str snapshot "/examples__scene-renderer__raster.py") "raster" preview "--start" (str k)
                    "--count" "1" "--font-dir" font-dir "--font" (str font-dir "/InstrumentSerif-Regular.ttf")
@@ -97,8 +97,8 @@
         :stop nil)))))
 (defn admit-export [state request]
   (let [revision (get request "revision") config (config-from-json (get request "config"))]
-    (when (not (and (:prepared state) (= revision (:revision state))
-                    (= revision (digest (interop/->json {:code code-id :config config})))))
+    (when-not (and (:prepared state) (= revision (:revision state))
+                    (= revision (digest (interop/->json {:code code-id :config config}))))
       (scene/fail "Preview this exact edit before exporting it" {}))
     (cond
       (= "ready" (:state (job revision))) {:ok true :job (dissoc (job revision) :path)}

@@ -135,7 +135,7 @@
              (loop [i 0]
                (when (< i (count lines))
                  (let [ln (nth lines i)]
-                   (when (not (empty? ln))
+                   (when-not (empty? ln)
                      (swap! items conj {:x ix :y (+ iy (* i lh) y-off) :text ln
                                         :argb fg-u32 :size gl-size :scale scale :clip iclip})))
                  (recur (inc i)))))

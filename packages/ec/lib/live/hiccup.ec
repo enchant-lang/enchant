@@ -214,8 +214,8 @@
    (the result of `table-section`) as the HTML parser places them."
   [section children]
   (let [in-table (= section "table")]
-    (if (not (some (fn [c] (let [t (child-tag c)] (or (cell? t) (and in-table (= t "tr")))))
-                   children))
+    (if-not (some (fn [c] (let [t (child-tag c)] (or (cell? t) (and in-table (= t "tr")))))
+                   children)
       children
       (let [flush-row (fn [st]
                         (if (nil? (:row st)) st

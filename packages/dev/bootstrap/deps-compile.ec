@@ -245,7 +245,7 @@
    REPORTED rather than hidden."
   [dir]
   (let [mix (Path/join dir "mix.exs")]
-    (if (not (File/exists? mix))
+    (if-not (File/exists? mix)
       {:ok? false :why "no mix.exs"}
       (let [tmp (Path/join (System/tmp_dir) (str "bl-project-" (ec.system/unique-id) ".exs"))]
         (try
@@ -367,7 +367,7 @@
    so an Elixir module that calls into it at compile time finds it loaded."
   [dir e]
   (let [erl (if (empty? (sources-of dir :erlang)) {:ok? true :modules []} (compile-erlang! dir e))]
-    (if (not (:ok? erl))
+    (if-not (:ok? erl)
       erl
       (do (Code/prepend_path (ebin-dir e))
           (let [ex (compile-elixir! dir e)]
@@ -413,7 +413,7 @@
       (let [ad (app-dir e)]
         (File/mkdir_p! ad)
         (let [ours (c/owned? ad) acq (if ours {:ok? true} (c/acquire! ad (str "bl deps compile " name)))]
-          (if (not (:ok? acq))
+          (if-not (:ok? acq)
             (wait-for e wait-ms)
             (try
               (let [tool (tool-of dir)
@@ -451,7 +451,7 @@
                                                    (compile-erlang! dir e)
                                                    (compile-mixed! dir e))))
                              (catch ex {:ok? false :why (why-of ex)})))]
-                  (if (not (:ok? r))
+                  (if-not (:ok? r)
                     {:name name :vsn vsn :state :failed :why (:why r)}
                     (let [mods (ar/modules-in (ebin-dir e))
                           wr (write-app! e mods apps (:mod pr) (:env pr))]

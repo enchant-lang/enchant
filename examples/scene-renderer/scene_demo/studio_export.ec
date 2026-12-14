@@ -12,7 +12,7 @@
         dir (str root "/.pending-" (System/pid))
         worker (str snapshot "/examples__scene-renderer__raster.py")]
     (status! context revision {:state "rendering" :frames 144 :completed nil})
-    (when (not (File/dir? final-dir))
+    (when-not (File/dir? final-dir)
       (File/mkdir_p! dir)
       (File/write! (str dir "/provenance.json")
         (interop/->json {:revision revision :code-id code-id :config (:config prepared)

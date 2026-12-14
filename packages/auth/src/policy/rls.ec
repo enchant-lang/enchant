@@ -209,7 +209,7 @@
         tmpl (get allow :clauses)
         mode (or mode :contains)
         coll? (and set? (= mode :collection) (= 1 (count specs)))
-        _ (when (not (or set? tmpl))
+        _ (when-not (or set? tmpl)
             (throw (ex-info "rls/scope: :allow needs :set or :clauses" {:allow allow})))
         tvars (if tmpl
                 (into [] (remove (fn [v] (= v '?key)) (distinct (mapcat parse/all-variables tmpl))))
@@ -274,7 +274,7 @@
    top-level + conjunctive ⇒ monotone even when the caller uses
    or/not/or-join. Throws if :var is not a variable of the query."
   [query {:keys [var via allow mode]}]
-  (when (not (contains? (variables query) var))
+  (when-not (contains? (variables query) var)
     (throw (ex-info "rls/scope: :var is not a variable of the query" {:var var})))
   (scope-parts query [{:var var :via via}] allow mode))
 
@@ -310,7 +310,7 @@
   (vec (keep (fn [f]
                (when (and (list? f) (= (symbol "pull") (first f)))
                  (let [pat (last f)]
-                   (when (not (pull-safe? attrs pat))
+                   (when-not (pull-safe? attrs pat)
                      (str "pull pattern may read scoped attributes: " (pr-str f))))))
              find)))
 
@@ -406,7 +406,7 @@
                      ["a `%` rules input is not provably scope-safe (pass :rules in the policy; they must not name scoped attributes)"]
                      [])
                    (keep (fn [[v a]]
-                           (when (not (contains? top-bound v))
+                           (when-not (contains? top-bound v)
                              (str "scoped entity " v " (" a ") is bound only inside a negation/disjunction")))
                          nested)))]
     (if (seq why)

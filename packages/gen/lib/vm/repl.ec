@@ -404,7 +404,7 @@
       pname
       (let [r (try (Integer/parse (last parts)) (catch _e nil))
             numeric? (and (ec.core.types/tuple? r) (= "" (ec.core.collections.tuple/element-at-1 2 r)))]
-        (if (not numeric?)
+        (if-not numeric?
           pname
           (let [base (join "_" (butlast parts))]
             (if (= base "whole") "_" base)))))))
@@ -460,7 +460,7 @@
   [nsname name defs]
   (let [entries (if (map? defs) (get defs name) nil)
         als (if (empty? entries) (list) (clause-arglists name entries))]
-    (if (not (empty? als))
+    (if-not (empty? als)
       (join " " (distinct als))
       ;; no compiled clause — ask the VALUE (a core prim, a macro, a `def`
       ;; holding a fn). peek does not materialize a per-env def.
@@ -666,7 +666,7 @@
                    sid (if reattached want (call SERVER [:new (:env vm) root]))]
                ;; prime the completion index on mint only: a reattached row's
                ;; index is as fresh as its last eval left it
-               (if (not reattached) (index-rebuild-async sid (get-session sid)))
+               (if-not reattached (index-rebuild-async sid (get-session sid)))
                [:push [[:text (bl.json/encode {"kind" "hello" "session" sid
                                                "ns" (if reattached (:ns row) "user")
                                                "reattached" reattached})]] sid]))

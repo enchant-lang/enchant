@@ -23,7 +23,7 @@
   []
   (let [o (deref policy-override)
         env (contains? #{"1" "true"} (System/get_env "BEAM_LISP_RELOAD"))]
-    (if (not (nil? o))
+    (if-not (nil? o)
       o
       (or env (image/mutable?)))))
 

@@ -28,7 +28,7 @@
                 :frames count :fps [24 1] :quality "2x Lanczos / outlined Pango / paper tile v1"}
       revision (digest (interop/->json identity))
       final-dir (str out "/" revision) dir (str out "/.pending-" revision "-" (System/pid))]
-  (when (not (File/dir? final-dir))
+  (when-not (File/dir? final-dir)
     (File/mkdir_p! (str dir "/font"))
     (File/mkdir_p! (str dir "/sources"))
     (doseq [[p bytes] font-bytes] (File/write! (str dir "/font/" p) bytes))

@@ -12,7 +12,7 @@
 (ns wry-hello
   (:require [wry]))
 
-(when (not (wry/available?))
+(when-not (wry/available?)
   (println "wry backend not available (no WebKitGTK / no display?) — exiting")
   (System/halt 0))
 

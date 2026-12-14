@@ -278,7 +278,7 @@
   "The request body parsed as JSON: `[:ok value conn]` or `[:bad status reason conn]`."
   [conn]
   (let [ct (first (String/split (String/downcase (or (web/req-header conn "content-type") "")) ";"))]
-    (if (not (= "application/json" (String/trim ct)))
+    (if-not (= "application/json" (String/trim ct))
       [:bad 415 :content-type-refused conn]
       (let [r (ec.core.functions/apply Conn :read_body (list conn (list (tuple :length max-body) (tuple :read_length max-body))))
             tag (ec.core.collections.tuple/element-at-1 1 r)]
@@ -375,7 +375,7 @@
       [:split/refused why] (send-json conn 503 {:ok false :reason why})
       [:split/opened]
         (let [c (current m)]
-          (if (not (map? c))
+          (if-not (map? c)
             (unavailable conn)
             (let [hello (merge {:digest (:digest a) :revision (:revision c) :board (:board c)
                                 :recent (:recent c) :history (:history c)}
@@ -399,7 +399,7 @@
       :else
         (let [j x conn y
               user (if (map? j) (get j "user") nil)]
-          (if (not (and (string? user) (<= 1 (count user)) (<= (count user) 64)))
+          (if-not (and (string? user) (<= 1 (count user)) (<= (count user) 64))
             (send-json conn 400 {:ok false :reason :malformed-login})
             (let [p (core/call (:auth m) [:login {:user user}] :split/login authority-timeout-ms)]
               (cond
@@ -432,7 +432,7 @@
   (if (= 0 (core/history-size (:app m)))
     (send-json conn 404 {:ok false :reason :not-found})
     (let [raw (get (ec.core.functions/apply (ec.data.codec/string-to-atom "Elixir.URI") :decode_query (list (web/query conn))) "revision")]
-      (if (not (and (string? raw) (<= 1 (count raw)) (<= (count raw) 9) (chars-in? raw digit?)))
+      (if-not (and (string? raw) (<= 1 (count raw)) (<= (count raw) 9) (chars-in? raw digit?))
         (send-json conn 400 {:ok false :reason :malformed-revision})
         (let [k (ec.data.codec/parse-integer raw)
               p (core/call (:auth m) [:peek {:revision k}] :split/peek authority-timeout-ms)]

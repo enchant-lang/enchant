@@ -352,7 +352,7 @@ The gates themselves:
     (u/usage-error "usage: bl override apply PATCH.bl")
     (let [patch-path (u/resolve (first args))
           patch-dir (u/dirname patch-path)]
-      (if (not (File/exists? patch-path))
+      (if-not (File/exists? patch-path)
         (u/usage-error (str "bl override apply: no such patch: " (first args)))
         (let [result (run-patch patch-path)
               files (:files result)
@@ -377,7 +377,7 @@ The gates themselves:
                                  [path old]))
                              nss))
                 logical-fails (u/to-list (verify-logical files))]
-            (if (not (empty? logical-fails))
+            (if-not (empty? logical-fails)
               (do
                 (u/io-err "bl override apply: LOGICAL verification failed — rolling back:")
                 (u/each (fn [f] (u/io-err (str "  " f))) logical-fails)

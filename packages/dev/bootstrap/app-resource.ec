@@ -188,7 +188,7 @@
    → `{:ok? true :path}` or `{:ok? false :why}`, the same shape `write!` answers."
   [project ebin]
   (let [r (of-project project)]
-    (if (not (:ok? r))
+    (if-not (:ok? r)
       r
       (write! (Path/join ebin (str (:name r) ".app"))
               (:name r) (:vsn r) (modules-in ebin) (:applications r) (:mod r) (:env r)))))

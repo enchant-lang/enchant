@@ -239,7 +239,7 @@
         w-buf-0   (conj init-w inv-sc)
         info      (compute.gpu/info)
         gpu?      (:available info)]
-    (if (not gpu?)
+    (if-not gpu?
       {:gpu? false :d-in d-in :hidden hidden :n-weights n-w :weights init-w}
       (let [b-data (compute.gpu/alloc-ssbo packed)
             b-w    (compute.gpu/alloc-ssbo w-buf-0)

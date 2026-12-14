@@ -341,7 +341,7 @@
       (if (= t "") fallback (trim-word-safe t max-len)))))
 
 (defn- pick-enum [v allowed fallback]
-  (if (not (string? v))
+  (if-not (string? v)
     fallback
     (let [lo    (str-lower (strip-quotes v))
           exact (some (fn [opt] (when (= opt lo) opt)) allowed)]

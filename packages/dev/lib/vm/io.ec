@@ -112,12 +112,12 @@
   (ec.core.functions/apply :persistent_term :get (list PT-ORIGINAL :undefined)))
 
 (defn- publish-proxy! [pid]
-  (when (not (= :undefined (ets/whereis PROXIES)))
+  (when-not (= :undefined (ets/whereis PROXIES))
     (ets/insert PROXIES (tuple pid)))
   pid)
 
 (defn- unpublish-proxy! [pid]
-  (when (not (= :undefined (ets/whereis PROXIES)))
+  (when-not (= :undefined (ets/whereis PROXIES))
     (ets/delete PROXIES pid))
   :ok)
 

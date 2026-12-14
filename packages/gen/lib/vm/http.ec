@@ -243,7 +243,7 @@
 
 (defn- intent [conn opts]
   (let [[body conn] (web/read-body* conn)]
-    (if (not (token-ok? conn opts))
+    (if-not (token-ok? conn opts)
       (web/json conn 403 {"error" "missing or wrong x-bl-token"})
       (let [parsed (try (bl.json/decode body) (catch e nil))
             name (if (map? parsed) (get parsed "name") nil)]
@@ -277,7 +277,7 @@
 ;; ── MCP over HTTP ───────────────────────────────────────────────────────────
 
 (defn- mcp [conn opts]
-  (if (not (token-ok? conn opts))
+  (if-not (token-ok? conn opts)
     ;; the same rule as every other write: the page's token says THIS came from
     ;; the owner. Loopback is not a trust boundary — any page can POST to it.
     (web/json conn 403 {"error" "missing or wrong x-bl-token"})

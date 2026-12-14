@@ -311,7 +311,7 @@
  (let [definition (:definition-context context)]
   (s/map-identifiers (s/from-node reader (:use-context context))
    (fn [node]
-    (if (not (String/contains? (str (:value node)) "/")) node
+    (if-not (String/contains? (str (:value node)) "/") node
      (let [selected (assoc node :context definition)
            result (b/resolve (:selection state) selected (:phase state) 1073741823)]
       (case (:status result)

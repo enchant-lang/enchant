@@ -103,7 +103,7 @@
   (fn [db mode bounds args]
     (let [f (get bounds :e) r (get bounds :v)
           anc (fn [x] (let [as (ancestors db x)]
-                        (if (not live?) as
+                        (if-not live? as
                           (if (dead? db x) []
                             (into [] (take-while (fn [a] (not (dead? db a))) as))))))]
       (cond

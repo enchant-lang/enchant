@@ -243,7 +243,7 @@
               target (if (> (count parts) 1) (second parts) "")
               qs (second (String/split target "?"))
               params (if (some? qs) (parse-query qs) {})]
-          (if (not (contains? params "code"))
+          (if-not (contains? params "code")
             (do (respond! conn "200 OK" "Not connected"
                           (str (get params "error") " — " (get params "error_description")))
                 {:error :declined
@@ -497,7 +497,7 @@
   ([cfg params pending] (finish-web! cfg params pending post-form!))
   ([cfg params pending post!]
    (let [missing (absent-keys cfg WEB-CONFIG-KEYS)]
-     (if (not (empty? missing))
+     (if-not (empty? missing)
        {:error :missing-config :keys missing}
        (let [params (callback-params params)
              state (get params "state")]

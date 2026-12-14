@@ -167,7 +167,7 @@
      `[:db.purge/attribute e a]`             → `[:attr eid a]`   (one attribute)
    `e` may be a lookup ref, resolved against `db`."
   [db form]
-  (if (not (vector? form))
+  (if-not (vector? form)
     nil
     (let [op (get form 0)]
       (cond

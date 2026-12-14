@@ -224,7 +224,7 @@
  [30.1 [1175 995]] [31.3 [750 995]] [31.9 [1515 995]] [32.5 [1175 995]] [34 [1175 995]]
  [35.1 [170 792]] [37 [170 792]] [39 [150 687]] [49.9 [150 687]] [51.7 [1721 71]] [60 [1721 71]]]))
 (defn frame [prepared t]
- (when (not (and (s/finite? t) (<= 0 t) (< t duration))) (s/fail "Hello film time outside [0,60)" {:time t}))
+ (when-not (and (s/finite? t) (<= 0 t) (< t duration)) (s/fail "Hello film time outside [0,60)" {:time t}))
  (let [art (artwork prepared t) [z x y roll] (if (and (>= t 29) (< t 38)) [1 960 540 0] (score/sample screen-score t))
        ;; The camera follows the actual selected object during the material dive.
        [sx sy] (:seed art) base-map (g/transform [[:scale [1.0625 1.0625]] [:translate [465 128]]])

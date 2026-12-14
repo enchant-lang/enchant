@@ -141,7 +141,7 @@
                                       (fn [] (prepare-measured policy (first (:production-values policy))
                                          (fn [] (BeamLisp.Loader/read_source entry)) dependencies
                                          (fn [n]
-                                           (when (not (admission/live? request))
+                                           (when-not (admission/live? request)
                                              (throw (ex-info "Development warm-up owner/budget ended" {})))
                                            (admitted! n (admission/with-request request (fn [] (BeamLisp.Loader/ensure_loaded n))))
                                            (Process/sleep 1)) false)))]

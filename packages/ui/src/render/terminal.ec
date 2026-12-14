@@ -665,7 +665,7 @@
                            (reset! nodes-a nodes)
                            (reset! prev-g grid)
                            (reset! last-rev rev)
-                           (when (not (empty? ansi))
+                           (when-not (empty? ansi)
                              ;; Synchronized Output (BSU/ESU) for flicker-free frames
                              (ec.tty/write (str ESC "[?2026h" ansi ESC "[?2026l"))))))))
         sf-map   {:kind :tui

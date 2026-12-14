@@ -118,7 +118,7 @@
    silent by nature: the tick simply keeps its old shape and nobody notices."
   [opts]
   (doseq [k (keys opts)]
-    (when (not (some (fn [known] (= known k)) (concat KNOWN-OPTS CLAUSE-OPTS)))
+    (when-not (some (fn [known] (= known k)) (concat KNOWN-OPTS CLAUSE-OPTS))
       (throw (ex-info (str "tick: unknown option " k " — known: "
                            (join " " (map (fn [x] (str x)) (concat KNOWN-OPTS CLAUSE-OPTS))))
                       {:option k :known KNOWN-OPTS}))))
@@ -152,7 +152,7 @@
    Pure, so a test answers 'when does the next tick land?' without waiting."
   [period opts now]
   (check-opts! opts)
-  (when (not (and (ec.core.types/integer? period) (> period 0)))
+  (when-not (and (ec.core.types/integer? period) (> period 0))
     (throw (ex-info (str "tick: period must be a positive integer of ms, got " period)
                     {:period period})))
   (let [anchor (get opts :anchor :self)
@@ -317,7 +317,7 @@
     (let [opt-forms (vec (take pi tail))
           params (nth tail pi)
           body (nth tail (- (count tail) 1))]
-      (when (not (and (= 1 (count params)) (symbol? (first params))))
+      (when-not (and (= 1 (count params)) (symbol? (first params)))
         (throw (ex-info (str where ": the tick's params vector holds exactly one symbol — the state")
                         {:params params})))
       [(if (and (= 1 (count opt-forms)) (map? (first opt-forms)))
@@ -329,7 +329,7 @@
 (defn- check-opt-forms!
   [opts where]
   (doseq [k (keys opts)]
-    (when (not (some (fn [known] (= known k)) (concat KNOWN-OPTS CLAUSE-OPTS)))
+    (when-not (some (fn [known] (= known k)) (concat KNOWN-OPTS CLAUSE-OPTS))
       (throw (ex-info (str where ": unknown option " k " — known: "
                            (join " " (map (fn [x] (str x)) (concat KNOWN-OPTS CLAUSE-OPTS))))
                       {:option k :known KNOWN-OPTS}))))

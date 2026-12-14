@@ -498,7 +498,7 @@
     (if (or (nil? m) (not (contains? m :sorts)))
       {}
       (let [f (typed/node-form (:sorts m))]
-        (if (not (= :map (typed/node-tag f)))
+        (if-not (= :map (typed/node-tag f))
           (throw (ex-info (str "system.core: ^{:sorts …} must be a map of variable → sort; got a "
                                (name (typed/node-tag f)))
                           {:sorts (:sorts m)}))
@@ -917,7 +917,7 @@
     (cond
       (= tg :vector)
         (let [elems (into [] (typed/node-items f))]
-          (if (not (= (count elems) (count svars))) nil
+          (if-not (= (count elems) (count svars)) nil
             (build (map (fn [v e] [v e]) svars elems))))
       (= tg :map)
         (let [fm (into {} (map (fn [pair]
@@ -1540,7 +1540,7 @@
                 ; the proof that the default did not move, so the deeper question
                 ; is a separate branch, not a generalization of this loop.
                 k1? (= k 1)
-                k-res (when (not k1?)
+                k-res (when-not k1?
                         (k-induction-check k svars sorts inputs input-sort ts decls
                                            prelude inv-smt
                                            (if init-plain? [] (init-equations svars init-exprs))
@@ -2284,7 +2284,7 @@
   (let [sm (model/system-model node)
         clauses (:transitions sm)
         colls (collection-vars-any clauses)]
-    (if (not (= 1 (count colls)))
+    (if-not (= 1 (count colls))
       {:name (:name sm) :holds nil :checked false
        :reason "content check needs exactly one collection field"}
       (let [coll (first (into [] colls))

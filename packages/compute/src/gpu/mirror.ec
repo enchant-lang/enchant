@@ -98,7 +98,7 @@
                  {:db/id :sim/params :scale cur-sc}
                  :scale identity identity valid-scale?)
         pb     (img/putback proj new-scale)]
-    (if (not (:ok pb))
+    (if-not (:ok pb)
       {:ok false :error :invariant-violation}
       (let [txr (img/transact @(:image mirror)
                               (conj (:tx pb) [:add :sim/params :bias new-bias]))
@@ -205,7 +205,7 @@
         w       (img/as-of @(:image mirror) (:tx-id txr))
         scale   (or (get-in w [:sim/params :scale]) 1.0)
         bias    (or (get-in w [:sim/params :bias]) 0.0)]
-    (if (not (:gpu? mirror))
+    (if-not (:gpu? mirror)
       {:tx (:tx-id txr) :dirty-count cnt :groups 0 :gpu? false :dma-us 0.0 :dispatch-us 0.0}
       (let [ss      (:ssbos mirror)
             groups  (max 1 (quot (+ cnt 63) 64))

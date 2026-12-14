@@ -2382,7 +2382,7 @@
   [children deadline wait reason]
   (if (rt-sup-all-down? children)
     (ec.system.process/exit reason)
-    (if (not (host/lt (host/now) deadline))
+    (if-not (host/lt (host/now) deadline)
       (do
         (rt-sup-force-kill children)
         (ec.system.process/exit reason))

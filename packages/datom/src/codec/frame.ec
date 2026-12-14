@@ -73,7 +73,7 @@
     false))
 
 (defn- require-explorer! []
-  (when (not (available?)) (throw (ex-info "datom.codec.frame needs Explorer — add {:explorer, \"~> 0.12\"} to your deps to use q-df/pull->df (datom/q itself needs no DataFrame library)"
+  (when-not (available?) (throw (ex-info "datom.codec.frame needs Explorer — add {:explorer, \"~> 0.12\"} to your deps to use q-df/pull->df (datom/q itself needs no DataFrame library)"
                     {:missing :explorer}))))
 
 ; ── naming ──────────────────────────────────────────────────────────────────

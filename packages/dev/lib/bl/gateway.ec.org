@@ -102,7 +102,7 @@ The gateway itself is =vm.gateway=: it reads =Host:=, looks the name up in the p
    is running, because a question about a missing service is a failure to the
    shell that asked it."
   [_args _st]
-  (if (not (running?))
+  (if-not (running?)
     (do
       (println "bl vm: gateway not running")
       (println (if (installed?)
@@ -206,7 +206,7 @@ The gateway itself is =vm.gateway=: it reads =Host:=, looks the name up in the p
   "Stop the running gateway. Returns 0 when it is down,
    1 when none was running."
   [_args _st]
-  (if (not (running?))
+  (if-not (running?)
     (do (println "bl vm: gateway not running") 1)
     (do
       (if (and (installed?) (systemctl?))

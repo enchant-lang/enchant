@@ -22,7 +22,7 @@
      (a/annotation (str id "-caption") x 228 27 caption {:text-anchor "middle"})]))
 
 (defn scene [t]
-  (when (not (and (s/finite? t) (<= 0 t) (< t duration)))
+  (when-not (and (s/finite? t) (<= 0 t) (< t duration))
     (s/fail "Editorial film time outside [0,4)" {:time t}))
   (let [intro (a/stagger t 0 0.15 0.8)
         p1 (a/stagger t 1 0.24 0.7) p2 (a/stagger t 2 0.24 0.7)

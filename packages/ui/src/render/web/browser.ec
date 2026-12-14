@@ -93,7 +93,7 @@
             (swap! STATE assoc :tree next-tree :last-ops 1)
             (dom/dispatch-event! "live:mount" (str eff-tx)))
           (let [ops (diff/diff old-tree next-tree)]
-            (when (not (empty? ops))
+            (when-not (empty? ops)
               (dom/apply-patches! (diff/wire-ops ops ec.html/render))
               (dom/dispatch-event! "live:patch" (str (count ops))))
             (swap! STATE assoc :tree next-tree :last-ops (count ops))))))))
@@ -110,7 +110,7 @@
                     (and allow-catchup? (> (:synced-tx st) 0))))
        (let [to-send (:pending st)
              since   (:synced-tx st)]
-         (when (not (empty? to-send))
+         (when-not (empty? to-send)
            (swap! STATE (fn [cur]
                           (let [cap (or (:max-pending cur) 1024)
                                 inf (if (> (count to-send) cap)
@@ -330,7 +330,7 @@
       (send-intent! (:intent eff) (:payload eff)))
     (if (and (:datoms eff) (not (empty? (:datoms eff))))
       (commit-local! (:datoms eff))
-      (when (not (:navigate eff))
+      (when-not (:navigate eff)
         (render-and-patch!)))
     (when (:reveal-id eff) (dom/dispatch-event! "live:reveal" (:reveal-id eff)))
     (when (:focus-id eff) (dom/dispatch-event! "live:focus" (:focus-id eff)))
@@ -384,7 +384,7 @@
   (let [ops (or (:ops msg) [])]
     (when (and (:style msg) (not= (:style msg) ""))
       (dom/set-style! (:style msg)))
-    (when (not (empty? ops))
+    (when-not (empty? ops)
       (dom/apply-patches! ops))
     (swap! STATE assoc :last-ops (count ops))
     (dom/dispatch-event! "live:patch" (str (count ops)))
@@ -458,7 +458,7 @@
     (save-pending! (:storage-key cur) (:pending cur)))
   (dom/dispatch-event! "live:denied" (str (:why msg)))
   (render-and-patch!)
-  (when (not (empty? (:pending @STATE)))
+  (when-not (empty? (:pending @STATE))
     (flush-pending!))
   msg)
 

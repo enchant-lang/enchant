@@ -172,7 +172,7 @@
     (let [tbl (cache-table)
           k (cache-key root-pub token)
           hit (if (some? k) (ets/lookup tbl k) '())]
-      (if (not (empty? hit))
+      (if-not (empty? hit)
         (ec.core.collections.tuple/element-at-1 2 (first (to-list hit)))
         (when (crypto/verify root-pub token)
           (let [prepared (decode-token token)]

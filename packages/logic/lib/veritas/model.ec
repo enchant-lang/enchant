@@ -219,7 +219,7 @@
               {:ok true :steps i :state state2}
               {:ok false :at i :broke bad :kind :eventually :state state2}))
           (let [cmd (first h)]
-            (if (not (pre-ok? m state cmd))
+            (if-not (pre-ok? m state cmd)
               {:ok false :at i :kind :pre :broke (first cmd) :state state}
               (let [res (try {:v (run-cmd m sys state cmd)} (catch e {:error e}))]
                 (if (contains? res :error)

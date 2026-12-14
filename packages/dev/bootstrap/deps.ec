@@ -175,7 +175,7 @@
    lock already holds are kept: they are not hex's to choose."
   [dir declared transport]
   (let [r (resolve declared transport)]
-    (if (not (:ok? r))
+    (if-not (:ok? r)
       r
       (let [kept (vec (remove (fn [e] (= :hex (:source e))) (:deps (read-lock dir))))
             entries (vec (concat kept (:entries r)))]

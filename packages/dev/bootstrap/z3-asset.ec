@@ -263,7 +263,7 @@
                     {:ok? false :why (str "the zip will not extract: " (pr-str ex))})
                 (let [files (map (fn [f] (ec.data.bytes/from-iolist f)) (ec.core.collections.tuple/element-at-1 2 ex))
                       sr (strip-root! staging files)]
-                  (if (not (:ok? sr))
+                  (if-not (:ok? sr)
                     (do (File/rm_rf! staging) sr)
                     (do
                       (prune! staging)

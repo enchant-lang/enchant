@@ -190,7 +190,7 @@
                     (if tones-ok 0.15 0.0)
                     (if wcag-ok 0.25 0.0)
                     (if oomph-ok 0.20 0.0)
-                    (if (not cliche?) 0.10 0.0))]
+                    (if-not cliche? 0.10 0.0))]
     {:ok?            (and gaps-ok type-ok tones-ok wcag-ok oomph-ok (not cliche?))
      :score          score
      :gaps_ok        gaps-ok

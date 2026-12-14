@@ -98,21 +98,21 @@
   ([root build] (connect-hello* root build (paths/shared? root (or build (paths/build-id)))))
   ([root build shared]
   (let [ep (paths/endpoints root (or build (paths/build-id)) shared)]
-    (if (not (contains? ep :ok))
+    (if-not (contains? ep :ok)
       {:error :no_endpoints}
       (let [em (:ok ep)]
-        (if (not (File/exists? (:sock em)))
+        (if-not (File/exists? (:sock em))
           {:error :no_socket}
           (let [token (File/read! (:token em))
                 c (do-connect (:sock em))]
-            (if (not (contains? c :ok))
+            (if-not (contains? c :ok)
               {:error (:error c)}
               (let [sock (:ok c)]
                 (gen_tcp/send sock (ec.core.functions/apply :ec.data.bytes :term-encode
                                      (list (tuple :bl 1 :hello {:tree (paths/hello-fingerprint root (:build em) (:shared em)) :token token
                                                                 :build (:build em)}))))
                 (let [f (recv-frame sock)]
-                  (if (not (contains? f :ok))
+                  (if-not (contains? f :ok)
                     (do (gen_tcp/close sock) {:error (:error f)})
                     (let [frame (:ok f) tag (elem frame 2)]
                       (cond
@@ -127,7 +127,7 @@
    went quiet). Callers decide what each means for them (see `outcome`)."
   [sock id]
   (let [f (recv-frame sock)]
-    (if (not (contains? f :ok))
+    (if-not (contains? f :ok)
       f
       (let [frame (:ok f) tag (elem frame 2)]
         (cond
@@ -220,7 +220,7 @@
    `await-retired`). Returns an exit code, or the connection error."
   [root]
   (let [c (connect-hello root)]
-    (if (not (contains? c :ok))
+    (if-not (contains? c :ok)
       c
       (let [sock (:ok c)
             pid (get (:ready c) :pid)
@@ -265,7 +265,7 @@
       (gen_tcp/send sock (ec.core.functions/apply :ec.data.bytes :term-encode (list (tuple :bl 1 :control id op))))
       (let [text (loop [acc ""]
                    (let [f (recv-frame sock)]
-                     (if (not (contains? f :ok))
+                     (if-not (contains? f :ok)
                        nil
                        (let [frame (:ok f) tag (elem frame 2)]
                          (cond

@@ -84,8 +84,8 @@
 
 (defn- validate [term]
   ;; term is an Erlang tuple {:bl, 1, tag, ...}
-  (if (not (and (ec.core.types/tuple? term) (>= (ec.core.collections.tuple/size term) 3)
-                (= :bl (elem term 0)) (= VERSION (elem term 1))))
+  (if-not (and (ec.core.types/tuple? term) (>= (ec.core.collections.tuple/size term) 3)
+                (= :bl (elem term 0)) (= VERSION (elem term 1)))
     {:error :unknown_frame}
     (let [tag (elem term 2)]
       (cond

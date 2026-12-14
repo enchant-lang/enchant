@@ -38,7 +38,7 @@
                          frame  {:op      :live/dbsp-patches
                                  :tx      (:tx-id txr)
                                  :patches patches}]
-                     (when (not (empty? patches))
+                     (when-not (empty? patches)
                        (ec.pubsub/broadcast (:topic st) frame))
                      [frame (assoc st :image (:image txr) :view v2)])
 
@@ -46,7 +46,7 @@
                    (let [projected (nth req 1)
                          new-val   (nth req 2)
                          pb        (img/putback projected new-val)]
-                     (if (not (:ok pb))
+                     (if-not (:ok pb)
                        [pb st]
                        (let [txr   (img/transact (:image st) (:tx pb))
                              frame {:op :live/putback-committed :tx (:tx-id txr) :datoms (:tx pb)}]

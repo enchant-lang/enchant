@@ -99,7 +99,7 @@
   "Exact set of attributes a pull `pattern` can read, or `:all` if wildcarded
    or unbounded (fail closed)."
   [pattern]
-  (if (not (vector? pattern))
+  (if-not (vector? pattern)
     :all
     (reduce
       (fn [acc el]
@@ -124,7 +124,7 @@
                     :all
                     (let [k (key entry)
                           sub (val entry)]
-                      (if (not (keyword? k))
+                      (if-not (keyword? k)
                         :all
                         (let [a (if (reverse-attr? k) (forward-attr k) k)
                               acc3 (conj acc2 a)]
@@ -154,7 +154,7 @@
         :else
           (do
             (doseq [a pat-attrs] (marks/record-attr! sid a))
-            (when (not (some (fn [k] (contains? pat-attrs k)) (keys fct)))
+            (when-not (some (fn [k] (contains? pat-attrs k)) (keys fct))
               (when-let [anchor (first (keys fct))]
                 (marks/record-attr! sid anchor))))))))
 
@@ -557,7 +557,7 @@
   [db ref]
   (let [attr (get ref 0)
         v (get ref 1)]
-    (if (not (datom.schema/unique? (datom.db/schema-of db) attr))
+    (if-not (datom.schema/unique? (datom.db/schema-of db) attr)
       (throw (ex-info "a lookup ref needs a :db/unique attribute"
                       {:attr attr :ref ref}))
       (let [hits (datom.db/datoms db :avet attr v)]

@@ -659,7 +659,7 @@
                       :else (u/resolve "build"))
                 acquired (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "claim" "acquire!") (list out "bl build"))
                 held (:held acquired)]
-            (if (not (:ok? acquired))
+            (if-not (:ok? acquired)
               (do (u/io-err (str "bl build: " out " is already being built by pid "
                                  (:pid held) " (since " (:at held) ") — not waiting"))
                   1)
@@ -1196,7 +1196,7 @@
   [name task st]
   (u/each (fn [d] (BeamLisp.Env/add_search_path d)) (:paths task))
   (let [argv (concat (or (:args task) []) (or (:args st) []) (or (:dd st) []))]
-    (if (not (File/regular? (:run task)))
+    (if-not (File/regular? (:run task))
       (do (u/io-err (str "bl " name ": no such file: " (:run task)))
           1)
       (if (:watch task)
@@ -1275,7 +1275,7 @@
               ;; message is better than a crash inside the error path.
               (try (let [st __STACKTRACE__
                          text (trace/format-frames st)]
-                     (if (not (empty? text))
+                     (if-not (empty? text)
                        (u/io-err text)))
                    (catch _ nil))
               1))))))
@@ -1315,7 +1315,7 @@
     (if (some? orig)
       (or (= orig :terminated) (= orig :epipe))
       (let [m (try (ex-message e) (catch _ nil))]
-        (if (not (string? m))
+        (if-not (string? m)
           false
           (or (includes? m ":terminated") (includes? m ":epipe")))))))
 

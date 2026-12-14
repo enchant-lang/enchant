@@ -129,9 +129,9 @@
         insp (ec.anf/inspect src)
         summ (first (:summaries insp))
         wits (get-in insp [:deep :witnesses])]
-    (when (not (:pure summ))
+    (when-not (:pure summ)
       (throw (str "compute.simd/compile-defn->avx2: refused impure defn " (:name summ))))
-    (when (not (empty? wits))
+    (when-not (empty? wits)
       (throw (str "compute.simd/compile-defn->avx2: refused defn with concolic witnesses: " wits)))
     (let [form   (read-string src)
           fname  (nth (vec form) 1)

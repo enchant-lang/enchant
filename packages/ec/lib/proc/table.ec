@@ -140,7 +140,7 @@
   "The ETS table for `nm`, or nil when it does not exist."
   [nm]
   (let [t (tid-of nm)]
-    (when (not (missing? t)) t)))
+    (when-not (missing? t) t)))
 
 (defn live? [nm] (some? (tid nm)))
 
@@ -149,7 +149,7 @@
    invariant nobody can read is a comment."
   [nm]
   (let [t (tid-of nm)]
-    (when (not (missing? t)) (ec.core.functions/apply :ets :info (list t :owner)))))
+    (when-not (missing? t) (ec.core.functions/apply :ets :info (list t :owner)))))
 
 ;; ── the heir ────────────────────────────────────────────────────────────
 ;;

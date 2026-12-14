@@ -139,7 +139,7 @@
   "ACL (+ first-seen group membership) facts for `item` as transaction items;
    [] when ACLs are off or the fetch failed."
   [k db ref item]
-  (if (not (acl-on? k)) []
+  (if-not (acl-on? k) []
     (let [ctx (:acl-ctx k) as-of (:as-of ctx)
           r ((:acl (:feed k)) (:get k) (:key item))]
       (if (contains? r :error)
@@ -368,7 +368,7 @@
                 lost (atom 0)
                 extra (fn [db]
                         (let [gone (if resync?
-                                     (into [] (keep (fn [key] (when (not (contains? listed key)) (eid db key))) before))
+                                     (into [] (keep (fn [key] (when-not (contains? listed key) (eid db key))) before))
                                      [])]
                           (reset! lost (count gone))
                           (into (into (mapv (fn [e] [:db/add e :file/gone true]) gone)
@@ -508,7 +508,7 @@
    {:error :acl-disabled}. M1 holds by construction: only keys inside the roots'
    live closure are fetched or written."
   [k opts]
-  (if (not (acl-on? k)) {:error :acl-disabled}
+  (if-not (acl-on? k) {:error :acl-disabled}
     (let [k (with-ctx k) c (:conn k)
           now-ms (or (:now opts) (now))
           cutoff (- now-ms (or (:older-than-ms opts) 0))

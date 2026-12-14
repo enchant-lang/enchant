@@ -170,7 +170,7 @@
 
 ;; ── mount ─────────────────────────────────────────────────────────────
 
-(when (not (d/available?))
+(when-not (d/available?)
   (println "wry backend not available (no WebKitGTK / no display?) — exiting")
   (System/halt 0))
 

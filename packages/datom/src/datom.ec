@@ -488,7 +488,7 @@
       (let [tbl (memo-table)
             ek [ckey cache-key]
             hit (ets/lookup tbl ek)
-            entry (when (not (empty? hit)) (ec.core.collections.tuple/element-at-1 2 (first (to-list hit))))]
+            entry (when-not (empty? hit) (ec.core.collections.tuple/element-at-1 2 (first (to-list hit))))]
         (if (and (some? entry)
                  (let [cur-stamp (datom.change.cache-validity/read-stamp
                                    db (:attrs entry) {:prove-empty? true})]

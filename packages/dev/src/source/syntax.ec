@@ -209,8 +209,8 @@
       (let [a (:start fnode) new-end (+ (:end fnode) delta)
             sub (read-tree (subs src a new-end))
             sroot (get (:nodes sub) 0)]
-        (if (not (and (= 1 (count (:children sroot))) (empty? (:errors sub))
-                      (let [c (get (:nodes sub) (first (:children sroot)))] (and (= 0 (:start c)) (= (:len sub) (:end c))))))
+        (if-not (and (= 1 (count (:children sroot))) (empty? (:errors sub))
+                      (let [c (get (:nodes sub) (first (:children sroot)))] (and (= 0 (:start c)) (= (:len sub) (:end c)))))
           (read-tree src)
           (let [old-ids (subtree-ids nodes fid)
                 base (reduce dissoc nodes old-ids)

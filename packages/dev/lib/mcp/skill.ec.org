@@ -146,7 +146,7 @@ The front-matter is the skill's identity card: =name= and =description= are how 
    the `version:` line of its SKILL.md, or nil when there is no skill there."
   [dir]
   (let [path (str dir "/SKILL.md")]
-    (if (not (File/regular? path))
+    (if-not (File/regular? path)
       nil
       (let [line (some (fn [l]
                          (if (starts-with? l "version: ")

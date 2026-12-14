@@ -305,8 +305,8 @@
             body (vec (drop 1 parts))
             tail-form (when (> (count body) 0) (last-form body))
             head-forms (vec (take (- (count body) 1) body))]
-        (when (not (and (list? tail-form) (= 'ok (first tail-form))
-                       (contains? #{2 3} (count tail-form))))
+        (when-not (and (list? tail-form) (= 'ok (first tail-form))
+                       (contains? #{2 3} (count tail-form)))
           (throw (ex-info (str where ": init must end with (ok state) or (ok state timeout) — a clause"
                                 " contributes a slice of that state, and this is"
                                 " where the merge happens")

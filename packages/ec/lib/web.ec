@@ -211,7 +211,7 @@
    keep-alive connection is parsed from the leftover bytes (a 400).
    A urlencoded body falls back to form-params (its conn is unchanged)."
   [conn]
-  (if (not (String/starts_with? (content-type-of conn) "multipart/form-data"))
+  (if-not (String/starts_with? (content-type-of conn) "multipart/form-data")
     [(form-params conn) conn]
     (loop [conn conn acc {}]
       (let [res (ec.core.functions/apply Conn :read_part_headers (list conn (list)))

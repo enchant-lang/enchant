@@ -1,7 +1,7 @@
 (ns scene.motion (:require [scene.core :as s] [scene.geometry :as g]))
 (defn tween [opts t]
   (let [start (get opts :at 0) duration (get opts :duration 0.6)]
-    (when (not (and (s/finite? t) (s/finite? start) (s/finite? duration) (>= duration 0)))
+    (when-not (and (s/finite? t) (s/finite? start) (s/finite? duration) (>= duration 0))
       (s/fail "Invalid finite tween" {:options opts :time t}))
     (let [p (s/progress t start duration)] (if (= :linear (:ease opts)) p (s/ease p)))))
 (defn enter [opts node] (assoc-in node [:opts :enter] opts))

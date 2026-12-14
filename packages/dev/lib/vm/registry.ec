@@ -179,7 +179,7 @@
   ([role] (publish! role {}))
   ([role opts]
    (let [d (ensure-dir)]
-     (if (not (contains? d :ok))
+     (if-not (contains? d :ok)
        d
        (let [pid (os-pid)
              build (paths/build-id)
@@ -209,7 +209,7 @@
    are not records are returned with :record nil so a caller can sweep them."
   []
   (let [d (ensure-dir)]
-    (if (not (contains? d :ok))
+    (if-not (contains? d :ok)
       (to-list [])
       (let [dir (:ok d)
             lr (ec.core.functions/apply :file :list_dir (list (ec.data.bytes/to-list dir)))]

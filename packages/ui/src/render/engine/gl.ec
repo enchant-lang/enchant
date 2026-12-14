@@ -114,7 +114,7 @@
 (defn measure-node
   "Compute intrinsic `[w h]` in dp for `node` constrained to `avail-w`."
   [node avail-w]
-  (if (not (map? node))
+  (if-not (map? node)
     [0.0 0.0]
     (let [t (node-type node)
           p (or (:props node) {})

@@ -74,7 +74,7 @@
    call (a redirect read, a download) share it."
   [c f]
   (let [a (access! c)]
-    (if (not (cred/good? a))
+    (if-not (cred/good? a)
       a
       (let [r (f (cred/bearer (cred/ok a)))]
         (if (and (= :error (first (keys r)))
@@ -112,7 +112,7 @@
                           (if (nil? token) [] [[next-key nil]]
                               [["pageToken" token]])))
               r (get! c u)]
-          (if (not (cred/good? r))
+          (if-not (cred/good? r)
             {:error (get r :error) :got (count items)}
             (let [page (cred/ok r)
                   got (to-list (get page items-key))

@@ -55,7 +55,7 @@
 (defn frame
   ([prepared t] (frame prepared t nil))
   ([prepared t selected]
-   (when (not (and (s/finite? t) (<= 0 t) (< t duration))) (s/fail "Postcard time outside [0,6)" {:time t}))
+   (when-not (and (s/finite? t) (<= 0 t) (< t duration)) (s/fail "Postcard time outside [0,6)" {:time t}))
    (let [{:keys [config theme base]} prepared
          sampled (motion/sample base t {:explanation (:cue config)})
          index (layout/index sampled)

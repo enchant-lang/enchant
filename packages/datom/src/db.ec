@@ -305,7 +305,7 @@
   [db e]
   (if (vector? e)
     (let [attr (get e 0) v (get e 1)]
-      (if (not (datom.schema/unique? (schema-of db) attr))
+      (if-not (datom.schema/unique? (schema-of db) attr)
         (throw (ex-info "a lookup ref needs a :db/unique attribute"
                         {:attr attr :ref e}))
         (let [hits (datoms db :avet attr v)]

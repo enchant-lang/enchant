@@ -12,9 +12,9 @@
 (defn ref [id] (str "url(#" id ")"))
 
 (defn validate [m]
-  (when (not (and (string? (:id m)) (not (empty? (:id m)))))
+  (when-not (and (string? (:id m)) (not (empty? (:id m))))
     (throw (ex-info "Material needs a stable id" {:material m})))
-  (when (not (contains? #{:paper :halftone :hatch :grid} (:kind m)))
+  (when-not (contains? #{:paper :halftone :hatch :grid} (:kind m))
     (throw (ex-info "Unsupported scene material" {:material m})))
   (when (and (not= :paper (:kind m))
              (not (and (number? (:spacing m)) (> (:spacing m) 0))))

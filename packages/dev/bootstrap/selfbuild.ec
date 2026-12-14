@@ -158,7 +158,7 @@
           checked (seed/check {:root root})
           manifest (BeamLisp.Bootstrap/manifest)
           seed-dir (BeamLisp.Bootstrap/seed_dir)]
-      (if (not (and (:ok? checked) (BeamLisp.Bootstrap/key_matches? manifest)))
+      (if-not (and (:ok? checked) (BeamLisp.Bootstrap/key_matches? manifest))
         (with-error acc (str "compiler floor is not current: " (pr-str checked)))
         (do
           ;; Clear namespace outputs copied from a development image. Only the
@@ -638,7 +638,7 @@
 
       (some? bin)
       (let [ours (c/owned? stage) acquired (if ours {:ok? true} (c/acquire! stage bin)) other (:held acquired)]
-       (if (not (:ok? acquired))
+       (if-not (:ok? acquired)
         (with-error base (str "another self-build holds the staging root " stage
                               " (pid " (:pid other) ", since " (:at other) ")"))
         (do (try

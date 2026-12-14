@@ -37,7 +37,7 @@
       state)))
 
 (defn offer [state key revision weight]
-  (if (not (admissible? weight))
+  (if-not (admissible? weight)
     {:accepted? false :clear? false :evict [] :state state}
     (let [state (ordered-state state)
           old (get-in state [:entries key])

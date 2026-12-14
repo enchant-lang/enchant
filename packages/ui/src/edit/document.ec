@@ -90,7 +90,7 @@
         changed (replace-blocks doc from to next)
         structural (not= (mapv :id old) (mapv :id next))
         _ (when (and structural (not (tree-valid? (:blocks changed)))) (r/fail "invalid-tree"))
-        changed (if (not structural)
+        changed (if-not structural
                   (assoc changed :blocks (with-meta (:blocks changed) (meta (:blocks doc))))
                   (prepare changed))]
     {:document changed :mapping mapping :changed (vec (distinct (concat (map :id old) (map :id next))))

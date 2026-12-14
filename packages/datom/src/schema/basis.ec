@@ -158,7 +158,7 @@
       (try (durable-retractions store) (catch _ nil))
       (let [ek (t2 ckey :__retractions__)
             hit (ets/lookup TABLE ek)]
-        (if (not (empty? hit))
+        (if-not (empty? hit)
           (ec.core.collections.tuple/element-at-1 2 (first (to-list hit)))
           (let [d (try (durable-retractions store) (catch _ nil))]
             (ets/insert TABLE (t2 ek d))

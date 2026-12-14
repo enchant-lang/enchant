@@ -60,7 +60,7 @@
    or nil. Reads the resolved [mod fun] the compiler emitted."
   [node v]
   (let [node (ir/arith-bif node)]
-  (if (not (= :remote (:op node)))
+  (if-not (= :remote (:op node))
     nil
     (let [k [(:mod node) (:fun node)] args (:args node)]
       (cond
@@ -242,7 +242,7 @@
         ranking (filter wf-on-all? (range nvars))]
     (if (empty? recurs)
       {:status :accepted :detail "no recur — trivially terminating"}
-      (if (not (empty? ranking))
+      (if-not (empty? ranking)
         {:status :accepted
          :detail (str "ranking variable: " (var-at (first ranking))
                       " (well-founded on every recur)")}
@@ -392,7 +392,7 @@
   ; ir/arith-bif hands back the BIF over the original operands (same unwrap
   ; measure-dir does); without it every `(- p k)` reads as an :if, not a step.
   (let [node (ir/arith-bif node)]
-  (if (not (= :remote (:op node)))
+  (if-not (= :remote (:op node))
     nil
     (let [k [(:mod node) (:fun node)] args (:args node)
           vn (fn [a] (when (= :var (:op a)) (:name a)))]

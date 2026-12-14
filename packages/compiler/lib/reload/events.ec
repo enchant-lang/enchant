@@ -26,7 +26,7 @@
   [ev]
   (let [pids (deref subscribers)
         alive (filter (fn [p] (ec.system.process/alive? p)) pids)]
-    (when (not (= (count alive) (count pids)))
+    (when-not (= (count alive) (count pids))
       (let [dead (remove (fn [p] (ec.system.process/alive? p)) pids)]
         (swap! subscribers (fn [current] (reduce disj current dead)))))
     (doseq [p alive] (ec.system.process/send p [:reload/event ev]))))

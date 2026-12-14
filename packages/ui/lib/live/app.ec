@@ -322,7 +322,7 @@
   (when (and (string? id) (pos? (count id)))
     (let [tbl (ssr-table)
           taken (ets/take tbl id)]
-      (when (not (empty? taken))
+      (when-not (empty? taken)
         (let [entry (ec.core.collections.tuple/element-at-1 2 (first (to-list taken)))]
           (when (<= (ec.core.time/monotonic-time :millisecond) (:expires entry))
             entry))))))

@@ -96,7 +96,7 @@
   (try (not (empty? (ets/lookup TABLE READY-KEY))) (catch _ false)))
 
 (defn- table []
-  (when (not (table-ready?))
+  (when-not (table-ready?)
     ;; A first reader is not the lifetime owner of a VM-wide optional cache.
     ;; The unlinked Agent owns the table, not its contents or query execution.
     (let [started (Agent/start (fn [] :cache-owner) (list (t2 :name OWNER)))
@@ -106,7 +106,7 @@
       (Agent/update pid
         (env/convey
           (fn [state]
-            (when (not (table-ready?))
+            (when-not (table-ready?)
               (when (= :undefined (ets/info TABLE))
                 (ets/new TABLE (to-list [:set :public :named_table
                                          (t2 :read_concurrency true)
@@ -193,7 +193,7 @@
   (loop []
     (when (> (current-total) (get-budget))
       (let [rows (filterv (fn [r] (not= (r-key r) keep-key)) (entry-rows))]
-        (when (not (empty? rows))
+        (when-not (empty? rows)
           (let [victim (reduce (fn [a b] (if (< (r-atime a) (r-atime b)) a b))
                                (first rows) (rest rows))]
             (evict-row! victim)
@@ -520,7 +520,7 @@
 (defn set-budget!
   "Set the derived-column byte budget and evict LRU under the publication fence."
   [bytes]
-  (when (not (and (int? bytes) (>= bytes 0)))
+  (when-not (and (int? bytes) (>= bytes 0))
     (throw (ex-info "cache budget must be a nonnegative integer" {:reason :invalid-cache-budget})))
   (publication (fn [] (table) (ets/insert TABLE (t2 BUDGET-KEY bytes)) (evict-to-budget! nil)))
   bytes)

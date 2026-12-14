@@ -164,7 +164,7 @@
         facts (when (and row-info (not= :insert (:mode st))) (views/facts (:views st) t row-info))
         callers (views/callers (:views st) nm)
         change (get (views/changes (:views st)) nm)
-        live (when (not (ed/dirty? st)) (hist/live-since (:hist st) (hist/digest (:src st))))
+        live (when-not (ed/dirty? st) (hist/live-since (:hist st) (hist/digest (:src st))))
         ret (when (and (:ret-tag facts) (not= "Unknown" (:ret-tag facts))) (:ret-tag facts))]
     (col {:gap (if compact? 6 10)}
       (row {:gap 8 :align :center}

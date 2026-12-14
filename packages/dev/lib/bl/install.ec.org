@@ -155,7 +155,7 @@ Doom enables a module by naming it in the =doom!= form. The wiring edits =init.e
    :already | {:wired path} | {:error msg}."
   [doomdir]
   (let [path (str doomdir "/init.el")]
-    (if (not (File/regular? path))
+    (if-not (File/regular? path)
       {:error (str "no init.el in " doomdir)}
       (let [content (File/read! path)]
         (if (includes? content "beamlisp")
@@ -906,7 +906,7 @@ The target table is the one representation: a name, a summary, the runner. =--ch
    directory). Both are read here, and `:cached` is reported rather than hidden:
    a second `bl install z3` that re-downloaded 50 MB would be a bug."
   [target r]
-  (if (not (= true (:ok? r)))
+  (if-not (= true (:ok? r))
     [{:name target :ok false
       :detail (str (or (:why r) "failed") " — run: bl install " target)}]
     (cond
@@ -960,7 +960,7 @@ The target table is the one representation: a name, a summary, the runner. =--ch
    run `mix bl.z3.fetch` used to do at the end of a fetch."
   [_arg]
   (let [bin (Path/join (BeamLisp.Tiers/priv_root) "z3/bin/z3")]
-    (if (not (File/exists? bin))
+    (if-not (File/exists? bin)
       [{:name "z3" :ok false :detail "absent — run: bl install z3"}]
       (let [r (try (System/cmd bin (list "--version")) (catch e [nil 1 (str e)]))]
         [{:name "z3" :ok (= 0 (second r))

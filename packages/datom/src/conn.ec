@@ -838,7 +838,7 @@
                               (contains? #{nil application-id} (get-in cell [:guard-creator :application-id])))
                 (throw (ex-info "Declared connection is not owned" {:kind :stale-owned-store})))))
           matches (vec (keep (fn [[store cell]]
-           (when (not (contains? #{:datom.conn/guard-admissions :datom.conn/store-openings :datom.conn/migration-policies} store))
+           (when-not (contains? #{:datom.conn/guard-admissions :datom.conn/store-openings :datom.conn/migration-policies} store)
             (let [path (:path store) creator (:guard-creator cell)
                   explicit? (contains? explicit store) same? (= application-id (:application-id creator))]
              ;; Root containment is a refusal boundary, never creator authority.

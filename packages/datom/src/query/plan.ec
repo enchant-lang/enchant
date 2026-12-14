@@ -80,7 +80,7 @@
    query language that only understood one would be quietly demanding
    the author guess which."
   [clause]
-  (if (not (compiler.datalog.parse/predicate-clause? clause))
+  (if-not (compiler.datalog.parse/predicate-clause? clause)
     nil
     (let [form (get clause 0)
           op (first form)

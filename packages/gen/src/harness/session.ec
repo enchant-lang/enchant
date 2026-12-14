@@ -386,9 +386,9 @@
         edited (filter (fn [[p m]] (not= m (get before p))) (or after {}))
         notes (keep (fn [[p _]]
                       (let [open (try (adv/open (adv/advise (str root "/" p))) (catch _ []))]
-                        (when (not (empty? open)) (advice-text p open))))
+                        (when-not (empty? open) (advice-text p open))))
                     edited)]
-    (when (not (empty? notes))
+    (when-not (empty? notes)
       (keep! [:post sid "advice" [{:kind :prose :text (join "\n" notes)}]]))))
 
 (defn- run-turn

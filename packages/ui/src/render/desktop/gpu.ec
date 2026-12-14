@@ -30,7 +30,7 @@
 (defn classify-org-lines [lines] (ed/classify-org-lines lines))
 
 (defn- draw-text-modern! [fb-id x y text argb metrics ir [cx cy cw ch]]
-  (when (not (empty? (str (or text ""))))
+  (when-not (empty? (str (or text "")))
     (let [[fk px _] (layout/font-spec-for metrics ir)]
       (ec.gfx/draw-text-aa fb-id x y (str text) argb fk px cx cy cw ch))))
 
@@ -173,7 +173,7 @@
              (loop [i 0]
                (when (< i (count lines))
                  (let [ln (nth lines i)]
-                   (when (not (empty? ln))
+                   (when-not (empty? ln)
                      (ec.gfx/draw-text-aa fb-id ix (+ iy (* i lh) y-off) ln fg-u32 fk px icx icy icw ich)
                      (swap! texts-log conj {:text ln})))
                  (recur (inc i)))))
@@ -204,7 +204,7 @@
                  (ec.gfx/rounded-rect fb-id x0 (+ iy (theme/scale-px 1 sc)) (max 2 (- x1 x0))
                                       (max (theme/scale-px 14 sc) (- ih (theme/scale-px 2 sc))) (theme/scale-px 3 sc)
                                       sel-argb 0 0 icx icy icw ich)))
-             (when (not (empty? shown))
+             (when-not (empty? shown)
                (ec.gfx/draw-text-aa fb-id (- ix hpx) (+ iy y-off) shown t-argb fk px icx icy icw ich)
                (swap! texts-log conj {:text shown}))
              (when (and focused? caret-on?)
@@ -305,7 +305,7 @@
                      rh (:h vr)]
                  (when (and (> (+ ry rh) iy) (< ry (+ iy ih)))
                    (let [txt (:text vr)]
-                     (when (not (empty? txt))
+                     (when-not (empty? txt)
                        (let [sh     (:shaped vr)
                              ly-off (quot (max 0 (- rh (:height sh))) 2)
                              l-fg   (theme/rgb->argb (or (get-in th [:inks (:ink vr)]) (get-in th [:inks :text])))]

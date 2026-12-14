@@ -2266,7 +2266,7 @@
       (if (or (<= room 0) (empty? cs))
         (do (arm st) st)
         (let [job (first cs)]
-          (if (not (partition-free? job busy))
+          (if-not (partition-free? job busy)
             (recur st (vec (rest cs)) room busy (conj excluded (:db/id job)))
             (let [entry (launch! st job (if policy {:dispatch policy :server (:server q0) :busy busy :excluded excluded} {}))]
               (if (nil? entry)

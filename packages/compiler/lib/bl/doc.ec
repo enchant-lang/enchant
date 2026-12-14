@@ -286,7 +286,7 @@
             r    (run-doc doc opts)
             text (write-results doc (:results r))
             drift (not= text (File/read! path))]
-        (when (not (get opts :check? false))
+        (when-not (get opts :check? false)
           (File/write path text))
         {:path    path
          :ns      (:ns doc)

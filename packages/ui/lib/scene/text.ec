@@ -1,7 +1,7 @@
 (ns scene.text (:require [scene.core :as s] [interop]))
 (defn block [opts text]
   (when (nil? (:id opts)) (s/fail "Text nodes need a local semantic id" {}))
-  (when (not (string? text)) (s/fail "Text content must be a string" {:id (:id opts)}))
+  (when-not (string? text) (s/fail "Text content must be a string" {:id (:id opts)}))
   {:node :text :opts opts :text text :wrap false})
 (defn paragraph [opts text] (assoc (block opts text) :wrap true))
 (defn measure!

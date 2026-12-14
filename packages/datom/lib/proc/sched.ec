@@ -151,13 +151,13 @@
   ([opts where] (check-opts! opts where KNOWN-OPTS))
   ([opts where known]
   (doseq [k (keys opts)]
-    (when (not (known? k known))
+    (when-not (known? k known)
       (throw (ex-info (str where ": unknown option " k " — known: "
                            (join " " (map (fn [x] (str x)) known))
                            (option-hint k))
                       {:option k :known known}))))
   (when (some? (get opts :catch-up))
-    (when (not (known? (get opts :catch-up) KNOWN-CATCH-UP))
+    (when-not (known? (get opts :catch-up) KNOWN-CATCH-UP)
       (throw (ex-info (str where ": unknown :catch-up " (get opts :catch-up)
                            " — use " (join " " (map (fn [x] (str x)) KNOWN-CATCH-UP)))
                       {:catch-up (get opts :catch-up)}))))
@@ -629,7 +629,7 @@
                       (conj acc (->tx (:server st) sid (get (:schedules st) sid)
                                       (- (inc (count acc))))))
                     [] (keys (:schedules st)))]
-    (when (not (empty? txs))
+    (when-not (empty? txs)
       (datom/transact! (conn) txs)))
   st)
 
@@ -857,7 +857,7 @@
                         run (get d :run)
                         a (first v)
                         b (second v)]
-                    (when (not (string? run))
+                    (when-not (string? run)
                       (throw (ex-info (str where ": :run must be a \"namespace/verb\""
                                            " string")
                                       {:decl d})))
@@ -1093,7 +1093,7 @@
   (let [h (first e)
         freq (keyword (name h))
         tail (vec (rest e))]
-    (when (not (known? freq KNOWN-FREQS))
+    (when-not (known? freq KNOWN-FREQS)
       (throw (ex-info (str where ": unknown schedule " (name h) " — use "
                            (join " " (map (fn [x] (str x)) KNOWN-FREQS)))
                       {:entry e :freq freq})))

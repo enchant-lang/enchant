@@ -79,7 +79,7 @@
                       (progress t (+ (:at b) 0.3) 0.9) (:color b))]) branches))
             [(flower t)]))))
 (defn scene [prepared t]
-  (when (not (and (s/finite? t) (<= 0 t) (< t duration))) (s/fail "Growth time outside [0,12)" {:time t}))
+  (when-not (and (s/finite? t) (<= 0 t) (< t duration)) (s/fail "Growth time outside [0,12)" {:time t}))
   (let [active (clip/sample schedule t)
         growing (first (filter (fn [v] (= :plant (:content v))) active))
         plant-time (if growing (:local-time growing) (if (>= t 9.5) 6 0))

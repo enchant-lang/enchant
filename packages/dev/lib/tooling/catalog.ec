@@ -844,7 +844,7 @@
           "Generated from a datalog query over the showcase source. Each example is the live function; its docs are the same form.")
         ;; the search box filters demos within a group; the Self dashboard has
         ;; none to filter, so it is hidden there.
-        (when (not self?)
+        (when-not self?
           (b/box {:style {:margin-top (t/space :2) :max-width "320px"}}
             [:input {:type "text" :value query
                      :placeholder "filter this group…"

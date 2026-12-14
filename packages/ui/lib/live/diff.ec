@@ -148,7 +148,7 @@
    classes concatenate (shorthand first, then :class), an explicit :id wins.
    A tag without shorthand returns `attrs` itself."
   [tag attrs]
-  (if (not (shorthand? tag))
+  (if-not (shorthand? tag)
     attrs
     (let [sh (hiccup/parse-tag tag)
           c (get attrs :class)

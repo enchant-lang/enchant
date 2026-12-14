@@ -296,7 +296,7 @@
 (defn- guard-duplicates! [ns signatures]
   (let [names (map first signatures)
         dupes (->> names frequencies (filter (fn [kv] (> (second kv) 1))) (map first))]
-    (when (not (empty? dupes))
+    (when-not (empty? dupes)
       (throw (ex-info (str "defnative in " ns ": "
                            (names-str dupes)
                            " declared more than once") {:ns ns})))))
@@ -306,7 +306,7 @@
                           (let [r (BeamLisp.Env/fetch "core" name)]
                             (and (ec.core.types/tuple? r) (= :ok (elem r 0)))))
                         (map first signatures))]
-    (when (not (empty? clashes))
+    (when-not (empty? clashes)
       (throw (ex-info (str "defnative in " ns ": " (names-str clashes) " would shadow core.\n"
                            "\n"
                            "A native name binds for the whole namespace, so the failure would\n"

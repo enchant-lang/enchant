@@ -81,7 +81,7 @@
 ;; A walk that cannot reach an independent, text-level count of "defserver" has
 ;; to FAIL the program. The instrument's whole point is that a cheerful zero can
 ;; never exit green: this is the assertion the count is measured against.
-(when (not (:ok report))
+(when-not (:ok report)
   (throw (ex-info (str "z3 stats: coverage failed — " (pr-str (:coverage report))) {})))
 
 ; ── what just happened (measured, not estimated) ───────────────────────────

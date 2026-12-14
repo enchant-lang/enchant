@@ -101,7 +101,7 @@
          accept-pid (ec.system.process/spawn
                       (fn []
                         (loop []
-                          (when (not @stop?)
+                          (when-not @stop?
                             (let [ar (ec.io.net/accept lsock 100)]
                               (when (= (first ar) :ok)
                                 (let [csock (second ar)

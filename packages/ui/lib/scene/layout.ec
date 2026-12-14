@@ -8,14 +8,14 @@
 (defn scope [parent opts] (if (some? (:id opts)) (conj parent (id-part (:id opts))) parent))
 (defn key-of [path] (join "/" path))
 (defn width-of [node available]
-  (when (not (and (s/finite? available) (> available 0)))
+  (when-not (and (s/finite? available) (> available 0))
     (s/fail "Invalid available layout width" {:width available}))
   (let [w (get (:opts node) :width available)]
-    (when (not (and (s/finite? w) (> w 0))) (s/fail "Layout requires positive width" {:id (:id (:opts node)) :width w}))
+    (when-not (and (s/finite? w) (> w 0)) (s/fail "Layout requires positive width" {:id (:id (:opts node)) :width w}))
     w))
 (defn content-width [node available]
   (let [w (width-of node available) p (get (:opts node) :padding 0)]
-    (when (not (and (s/finite? p) (>= p 0) (> w (* 2 p))))
+    (when-not (and (s/finite? p) (>= p 0) (> w (* 2 p)))
       (s/fail "Padding exceeds available content width" {:id (:id (:opts node)) :width w :padding p}))
     (- w (* 2 p))))
 (defn typography [node theme]
@@ -25,7 +25,7 @@
     (merge defaults (select-keys opts [:family :size :line-height :weight :italic]))))
 (defn child-width [node available]
   (let [w (content-width node available) n (count (:children node)) gap (get (:opts node) :gap 0)]
-    (when (not (and (s/finite? gap) (>= gap 0))) (s/fail "Invalid layout gap" {:gap gap}))
+    (when-not (and (s/finite? gap) (>= gap 0)) (s/fail "Invalid layout gap" {:gap gap}))
     (if (and (= :row (:node node)) (> n 0)) (/ (- w (* gap (- n 1))) n) w)))
 (defn requests
   "Collect a batch after propagating width constraints. Local semantic ids are
@@ -76,8 +76,8 @@
                                :else {:d (g/path-data (:commands opts))}))
             [bx by bw bh] box
             ink [(- bx (/ stroke 2)) (- by (/ stroke 2)) (+ bw stroke) (+ bh stroke)]]
-        (when (not (and (s/finite? h) (> h 0) (s/finite? stroke) (>= stroke 0)
-                       (every? s/finite? box) (>= bw 0) (>= bh 0)))
+        (when-not (and (s/finite? h) (> h 0) (s/finite? stroke) (>= stroke 0)
+                       (every? s/finite? box) (>= bw 0) (>= bh 0))
           (s/fail "Invalid picture geometry" {:id id}))
         (when (and (= kind :path) (nil? (:bounds opts)))
           (s/fail "Structured path needs conservative bounds" {:id id}))

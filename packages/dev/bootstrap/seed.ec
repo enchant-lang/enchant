@@ -1019,7 +1019,7 @@
    the beam's bytes carry no key. An older keyed beam keeps the attribute
    comparison."
   [name ebin compiler-key build-key]
-  (if (not (shim? name))
+  (if-not (shim? name)
     nil
     (let [want (expected-key (ns-of name) compiler-key build-key)
           got (stamp (Path/join ebin name))]

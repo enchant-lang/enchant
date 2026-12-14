@@ -33,7 +33,7 @@
  ;; SDK-owned companions; arbitrary supplied callable modules still decline.
  (doseq [n ["sugar" "compiler" "lower" "anf"]]
   (let [module (Module/concat (list :Elixir.BeamLisp.Ns.Body (Macro/camelize n)))]
-   (when (not (Code/ensure_loaded? module))
+   (when-not (Code/ensure_loaded? module)
     (throw (ex-info "Canonical package compiler body unavailable" {:module module})))))
  (BeamLisp.AOT/local_package_authority))
 (defn replayable?
@@ -48,11 +48,11 @@
  "Discover actual live source bytes once, refusing dependencies on the entry."
  [entry-source extra-roots]
  (let [[entry roots] (graph/header entry-source)]
-  (when (not (namespace? entry)) (throw (ex-info "Application entry has no valid namespace" {})))
+  (when-not (namespace? entry) (throw (ex-info "Application entry has no valid namespace" {})))
   (loop [pending (seq (concat roots extra-roots)) units {}]
    (if (empty? pending) units
     (let [n (first pending)]
-     (when (not (namespace? n)) (throw (ex-info "Invalid application dependency namespace" {:namespace n})))
+     (when-not (namespace? n) (throw (ex-info "Invalid application dependency namespace" {:namespace n})))
      (when (and (not (contains? units n)) (>= (count units) 10000))
       (throw (ex-info "Application dependency closure exceeds package bound" {:limit 10000})))
      (when (= n entry) (throw (ex-info "Application dependency reaches executable entry" {:namespace n})))
@@ -104,9 +104,9 @@
     (throw (ex-info (str "Application package runtime identity mismatch: " (pr-str fields)
                         " modules=" (pr-str modules))
                     {:kind :application-package :fields fields}))))
-  (when (not (and (map? manifest) (contains? #{1 2} (:format manifest))
+  (when-not (and (map? manifest) (contains? #{1 2} (:format manifest))
                  (= actual (:runtime manifest))
-                 (shape? manifest) (= (:files manifest) (inventory root))))
+                 (shape? manifest) (= (:files manifest) (inventory root)))
    (throw (ex-info "Application package identity or inventory mismatch" {:kind :application-package})))
   (when (and (= 2 (:format manifest)) (not (realm-manifest? manifest)))
     (throw (ex-info "Invalid realm package authority" {:kind :application-package-realm})))
@@ -154,7 +154,7 @@
   (when (:segment context) (BeamLisp.Env/put_key (tuple :realm_local n) (:segment context))))
  (BeamLisp.AOT/with_source_snapshot (fn []
  (reduce (fn [result [n unit]]
-           (if (not (:artifact? unit)) result
+           (if-not (:artifact? unit) result
             (let [path (BeamLisp.Loader/source_path n)
                   emitted (BeamLisp.AOT/compile_source (:source unit)
                             (list (tuple :file path) (tuple :output_dir ebin)))
@@ -349,7 +349,7 @@
      (throw (ex-info (str "Application package compilation failed: " (pr-str (vec (take 3 (:errors result))))) result)))
     ;; Build bookkeeping is not needed at runtime and is not shipped.
     (doseq [path (Path/wildcard (str ebin "/*"))]
-     (when (not (String/ends_with? path ".beam")) (File/rm! path)))
+     (when-not (String/ends_with? path ".beam") (File/rm! path)))
     (File/write! (str stage "/manifest.term")
      (ec.data.bytes/term-encode (assoc manifest :files (inventory stage))))
     (verify! stage)
@@ -382,8 +382,8 @@
   (when (if realm (not (and (= 2 (:format manifest)) (= realm (:realm manifest))))
              (not= 1 (:format manifest)))
     (throw (ex-info "Application package realm identity mismatch" {:kind :application-package-realm})))
-  (when (not (and (= (:entry-hash manifest) (digest entry-source))
-                 (= (:roots manifest) (vec (sort (distinct roots))))))
+  (when-not (and (= (:entry-hash manifest) (digest entry-source))
+                 (= (:roots manifest) (vec (sort (distinct roots)))))
    (throw (ex-info "Application package entry/root mismatch" {:kind :application-package})))
   (doseq [n (:namespaces manifest)]
    (let [live (BeamLisp.Loader/source_content n)

@@ -457,7 +457,7 @@
     (if (empty? pending)
       acc
       (let [report (apply! conn (first pending))]
-        (if (not (contains? #{:applied :already-applied} (:status report)))
+        (if-not (contains? #{:applied :already-applied} (:status report))
           (conj acc report)
           (recur (rest pending) (conj acc report)))))))
 

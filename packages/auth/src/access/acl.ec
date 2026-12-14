@@ -270,7 +270,7 @@
         old (if (and (number? item-ref) (pos? item-ref))
               (mapv (fn [a] [a (val-of db a :acl/key)]) (holders db item-ref :acl/item))
               [])
-        drops (into [] (keep (fn [[a k]] (when (not (contains? want k)) [:db/retractEntity a])) old))
+        drops (into [] (keep (fn [[a k]] (when-not (contains? want k) [:db/retractEntity a])) old))
         rows (mapcat (fn [g]
                        (let [id (identity-tx (:grantee g))]
                          [id {:db/id (fresh-tempid)
@@ -297,7 +297,7 @@
         old (if (some? ge)
               (mapv (fn [e] [e (val-of db e :member/key)]) (holders db ge :member/of))
               [])
-        drops (into [] (keep (fn [[e k]] (when (not (contains? want k)) [:db/retractEntity e])) old))]
+        drops (into [] (keep (fn [[e k]] (when-not (contains? want k) [:db/retractEntity e])) old))]
     (into (into [{:db/id gid :ident/key group-key :ident/kind :group
                   :member/complete? (= true complete?) :member/as-of as-of}]
                 drops)

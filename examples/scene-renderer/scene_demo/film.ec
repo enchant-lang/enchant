@@ -5,7 +5,7 @@
 (defn label [id x y size text]
   {:id id :kind :text :attrs {:x x :y y :font-size size :fill "#183b42"} :text text})
 (defn scene [t]
-  (when (not (and (s/finite? t) (>= t 0) (< t duration)))
+  (when-not (and (s/finite? t) (>= t 0) (< t duration))
     (s/fail "Time outside film [0,12)" {:time t}))
   (let [section (cond (< t 4) 0 (< t 8) 1 :else 2)
         local (- t (* section 4))

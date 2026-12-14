@@ -356,7 +356,7 @@
           [:span "Click Inject ÷ 0 Bug below, then Auto-Fix in a Hardware-MPK sandbox."]]]]
 
        ;; 2. Live Proof-Gated Dual-Silicon Formula
-       [:section {:class (if (not f-ok?) "panel alert" "panel")}
+       [:section {:class (if-not f-ok? "panel alert" "panel")}
         [:div {:class "phead"}
          [:div
           [:h2 "Proof-Gated Dual-Silicon Code"]
@@ -440,7 +440,7 @@
             px    (/ (+ (double gx) 0.5) 16.0)
             py    (/ (+ (double gy) 0.5) 16.0)
             pid   (str "u" id)]
-        {:locals (if (not (:connected? st)) {:seq id :did-offline? true} {:seq id})
+        {:locals (if-not (:connected? st) {:seq id :did-offline? true} {:seq id})
          :datoms [[:add :canvas/pts pid {:id pid :x px :y py :c brush}]]})
 
       (= term "preset-rings")

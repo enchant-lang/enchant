@@ -206,7 +206,7 @@
 
 (defn- validate-datoms-against-lenses [lenses world datoms]
   (reduce (fn [acc d]
-            (if (not (:ok acc))
+            (if-not (:ok acc)
               acc
               (let [op (first d)
                     e  (nth d 1)
@@ -344,7 +344,7 @@
                              [st1 t] (ensure-tenant st spec base-topic tk)
                              prev-w  (img/current-world (:image t))
                              chk     (validate-datoms-against-lenses (:lenses st1) prev-w datoms)]
-                         (if (not (:ok chk))
+                         (if-not (:ok chk)
                            [{:ok false :why (:why chk)} st1]
                            (let [txr (img/transact (:image t) datoms)
                                  v2  (projection/step-dbsp-datoms (:view t) prev-w datoms dattr depfx)
@@ -365,7 +365,7 @@
                              chk     (if (and (:intents-only? spec) (not (empty? datoms)))
                                        {:ok false :why "use-named-intents"}
                                        (validate-datoms-against-lenses (:lenses st1) prev-w datoms))]
-                         (if (not (:ok chk))
+                         (if-not (:ok chk)
                            [{:ok false :why (:why chk)} st1]
                            (let [missing (img/deltas-since (:image t) since)
                                  t2      (if (empty? datoms)
@@ -407,11 +407,11 @@
                            (let [prev-w (img/current-world (:image t))
                                  res    (try (ifn prev-w payload me)
                                              (catch e {:ok false :why (str e)}))]
-                             (if (not (:ok res))
+                             (if-not (:ok res)
                                [{:ok false :why (or (:why res) "intent-denied")} st1]
                                (let [datoms (vec (or (:datoms res) []))
                                      chk    (validate-datoms-against-lenses (:lenses st1) prev-w datoms)]
-                                 (if (not (:ok chk))
+                                 (if-not (:ok chk)
                                    [{:ok false :why (:why chk)} st1]
                                    (let [t2     (if (empty? datoms)
                                                   t

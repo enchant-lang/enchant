@@ -41,7 +41,7 @@
    defs, contracts, and call edges into `graph`."
   [graph mod-id source-str]
   (let [res (ec.anf/analyze-source source-str)]
-    (if (not (:ok res))
+    (if-not (:ok res)
       res
       (let [defs-map (index-defs-map (:defs res))
             callees (set (:callees res))]
@@ -78,7 +78,7 @@
      - Computes exact blast radius (dependent modules + live views to hot-patch)."
   [graph mod-id new-source]
   (let [res (ec.anf/analyze-source new-source)]
-    (if (not (:ok res))
+    (if-not (:ok res)
       {:safe? false :reason :syntax-error :error (:error res)}
       (let [st @(:graph/state graph)
             old-mod (get-in st [:modules mod-id])
@@ -135,7 +135,7 @@
    If unsafe, reject without mutating `graph`."
   [graph mod-id new-source]
   (let [prop (propose-hot-edit graph mod-id new-source)]
-    (if (not (:safe? prop))
+    (if-not (:safe? prop)
       (assoc prop :reloaded? false)
       (do
         (register-module! graph mod-id new-source)

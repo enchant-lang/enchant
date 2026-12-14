@@ -60,7 +60,7 @@ The live-reload engine needs the =:file_system= dependency, which ships in dev a
   (if (empty? args)
     (u/usage-error "usage: bl monitor DIR")
     (let [dir (u/resolve (first args))]
-      (if (not (File/dir? dir))
+      (if-not (File/dir? dir)
         (u/usage-error (str "bl monitor: not a directory: " (first args)))
         (do (u/register-paths st)
             (BeamLisp.Loader/ensure_loaded "reload")

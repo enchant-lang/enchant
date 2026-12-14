@@ -84,7 +84,7 @@
   "Names in the runtime dir ending `ext` — [{:file :base}], or []."
   [ext]
   (let [rd (paths/runtime-dir)]
-    (if (not (contains? rd :ok))
+    (if-not (contains? rd :ok)
       (to-list [])
       (let [dir (:ok rd)
             lr (ec.core.functions/apply :file :list_dir (list (ec.data.bytes/to-list dir)))]
@@ -410,6 +410,6 @@
         dead (mapcat (fn [files] (map (fn [f] (:file f)) files))
                      (filter group-dead? (endpoint-groups)))
         all (to-list (distinct (concat stale dead)))]
-    (when (not (:dry-run opts))
+    (when-not (:dry-run opts)
       (doseq [f all] (File/rm f)))
     {:removed all :dry-run (boolean (:dry-run opts))}))

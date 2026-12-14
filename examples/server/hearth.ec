@@ -186,7 +186,7 @@
       (let [id (slugify nm)
             exists (seq (datom/q '[:find ?e :in $ ?rid :where [?e :room/id ?rid]]
                                  (datom/db conn) id))]
-        (when (not exists)
+        (when-not exists
           [{:db/id -1 :room/id id :room/name id}])))))
 
 (sock/deflive board-socket

@@ -68,7 +68,7 @@
    nothing rather than crashing the pass."
   [node]
   (let [f (typed/node-form node)]
-    (if (not (= :vector (typed/node-tag f)))
+    (if-not (= :vector (typed/node-tag f))
       []
       (let [items (typed/node-items f)]
         (loop [i 0 acc []]

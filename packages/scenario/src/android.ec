@@ -233,7 +233,7 @@
   (spawn
     (fn []
       (loop [k 0]
-        (when (not @stop)
+        (when-not @stop
           (let [path (str "/sdcard/scenario-rec-" k ".mp4")]
             (swap! segments conj path)
             (adb! w ["shell" "screenrecord" "--time-limit" limit path] (+ 20 (String/to_integer limit)))

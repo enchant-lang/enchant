@@ -54,7 +54,7 @@
   (let [f (rn/node-form node)]
     (when (= :list (rn/node-tag f))
       (let [items (rn/node-items f)]
-        (when (not (empty? items))
+        (when-not (empty? items)
           (let [h (rn/node-form (first items))]
             (when (= :symbol (rn/node-tag h)) (rn/node-name h))))))))
 

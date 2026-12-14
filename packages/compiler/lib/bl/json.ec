@@ -323,7 +323,7 @@
     (let [known (to-list (BeamLisp.Record/fields_of record-type))
           declared (if (= fields :all-fields) known (to-list fields))
           unknown (filter (fn [f] (not (some (fn [k] (= k f)) known))) declared)]
-      (when (not (empty? unknown))
+      (when-not (empty? unknown)
         (throw (ex-info (str "bl.json/declare-wire! " (wire-name record-type)
                              ": no such field " (pr-str (first unknown))
                              ", the record has " (pr-str known))

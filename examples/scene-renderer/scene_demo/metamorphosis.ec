@@ -81,7 +81,7 @@
         glyph (get runs "glyph") [x y w h] (:logical glyph) [ix iy iw ih] (:ink glyph)]
     {:shaping (dissoc shaped :runs) :runs runs
      :assets (merge
-       (into {} (mapv (fn [[id run]] [(str "text/" id) (merge {:commands (:commands run) :fill ink} (when (not (contains? #{"glyph" "function"} id)) {:halo "#eee7d3" :halo-width 2.5}))]) runs))
+       (into {} (mapv (fn [[id run]] [(str "text/" id) (merge {:commands (:commands run) :fill ink} (when-not (contains? #{"glyph" "function"} id) {:halo "#eee7d3" :halo-width 2.5}))]) runs))
        (into {} (mapv (fn [i] [(str "leaf/" i) {:commands leaf :fill (nth palette i) :stroke ink :width 1.1 :hatch true}]) (range 6)))
        {"seed" {:commands (circle 15) :fill "#d66f53" :stroke ink :width 1.2}
         "component" {:commands (circle 33) :fill "#e6c66e" :stroke ink :width 1}
@@ -110,7 +110,7 @@
         local (g/transform [[:translate [0 (- 0 baseline)]] [:scale [scale scale]] [:rotate angle] [:translate at]])]
     {:id id :asset (str "text/" text) :matrix (g/multiply cam local)}))
 (defn frame [prepared t]
-  (when (not (and (s/finite? t) (<= 0 t) (< t duration))) (s/fail "Metamorphosis time outside [0,48)" {:time t}))
+  (when-not (and (s/finite? t) (<= 0 t) (< t duration)) (s/fail "Metamorphosis time outside [0,48)" {:time t}))
   (let [nodes (posed t) index (into {} (mapv (fn [node] [(:id node) node]) nodes))
         pose (focus t index (camera/sample camera-track t)) cam (camera/matrix pose [1920 1080])
         seed (:at (get index (key 0))) [sx sy] seed [ax ay] (:at (get index (key 31))) [bx by] (:at (get index (key 47)))

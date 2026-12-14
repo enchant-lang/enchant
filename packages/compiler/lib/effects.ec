@@ -58,7 +58,7 @@
       (= tag :list)
         (let [items (typed/node-items node)
               head  (typed/node-form (first items))]
-          (if (not (= :symbol (typed/node-tag head)))
+          (if-not (= :symbol (typed/node-tag head))
             (reduce (fn [e x] (eff-join e (eff-walk effects env x))) :pure items)
             (let [hname (typed/node-name head)]
               (cond

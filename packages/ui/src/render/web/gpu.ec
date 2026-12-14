@@ -168,7 +168,7 @@
                        snap   (ui-app/snapshot a)
                        spec   (get lenses "alert-threshold")
                        pb     (lens/apply-lens-spec spec (:world snap) new-th)]
-                   (if (not (:ok pb))
+                   (if-not (:ok pb)
                      {:status    422
                       :resp-body (ec.data.json/encode {:ok false :status 422 :error "invariant-violation"})}
                      (let [txr (ui-app/transact! a (:tx pb))]

@@ -861,7 +861,7 @@
   (if (nil? guard)
     all-tags
     (let [g (node-form guard)]
-      (if (not (= :list (node-tag g)))
+      (if-not (= :list (node-tag g))
         #{}
         (let [its (node-items g)
               h   (node-form (first its))]
@@ -887,11 +887,11 @@
   (if (nil? guard)
     cur
     (let [g (node-form guard)]
-      (if (not (= :list (node-tag g)))
+      (if-not (= :list (node-tag g))
         cur
         (let [its (node-items g)
               h   (node-form (first its))]
-          (if (not (= :symbol (node-tag h)))
+          (if-not (= :symbol (node-tag h))
             cur
             (let [hn (node-name h)]
               (cond

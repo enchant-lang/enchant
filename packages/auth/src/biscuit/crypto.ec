@@ -303,7 +303,7 @@
    is the append-only guarantee that makes attenuation monotonic."
   [token data]
   (let [proof (:proof token)]
-    (if (not (contains? proof :secret))
+    (if-not (contains? proof :secret)
       (throw (ex-info "cannot append to a sealed token" {:token-proof (keys proof)}))
       (let [prev-priv (:secret proof)
             kp (keypair)

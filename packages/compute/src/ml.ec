@@ -74,7 +74,7 @@
   "Shape-checked AVX2 FMA dense layer `Y = X[m,k] · W[k,n]`, with optional fused ReLU."
   [x w m k n apply-relu?]
   (let [chk (check-matmul-vram [m k] [k n] 8 67108864)]
-    (when (not (:ok chk))
+    (when-not (:ok chk)
       (throw (str "compute.ml/dense-forward-avx2: " chk)))
     (let [y (compute.ml/matmul x w m k n)]
       (if apply-relu? (compute.ml/relu y) y))))

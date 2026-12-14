@@ -125,7 +125,7 @@
 ; ─────────────────────────────────────────────────────────────────────────────
 
 (defn walk-refs [node acc]
-  (if (not (ir/node? node)) acc
+  (if-not (ir/node? node) acc
     (let [own (cond
                 (= :remote (:op node)) (conj acc [:remote (:mod node) (:fun node)])
                 (= :global (:op node)) (conj acc [:global (:ns node) (:name node)])

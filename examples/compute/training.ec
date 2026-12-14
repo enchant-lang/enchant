@@ -100,7 +100,7 @@
                                snap   (ui-app/snapshot a)
                                spec   (get wasm-train-lenses "learning-rate")
                                pb     (lens/apply-lens-spec spec (:world snap) new-lr)]
-                           (if (not (:ok pb))
+                           (if-not (:ok pb)
                              {:status    422
                               :resp-body (ec.data.json/encode {:ok false :status 422 :error "lr-out-of-bounds"})}
                              (let [txr (ui-app/transact! a (:tx pb))]

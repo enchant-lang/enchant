@@ -129,5 +129,5 @@
   (println "\n-- loom transform gallery --")
   (println "  open: http://127.0.0.1:4051\n"))
 
-(when (not (Process/get :loom.catalog/indexing))
+(when-not (Process/get :loom.catalog/indexing)
   (main))

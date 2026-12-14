@@ -9,7 +9,7 @@
     (throw (str "FAIL " label ": expected " expected " got " actual))))
 
 (defn assert-true! [label cond]
-  (when (not cond)
+  (when-not cond
     (throw (str "FAIL " label ": expected truthy"))))
 
 ;; 1. TAG_IMMORTAL read-only constant pool (zero atomic RC on Clone/Drop!)

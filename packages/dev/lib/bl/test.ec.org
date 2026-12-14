@@ -190,7 +190,7 @@ Report in both directions: ward's report for a human (a glyph line per file, the
    ask it for helpers, and Mix used to compile it; with no Mix, the runner does."
   []
   (let [support (Path/wildcard "tests/support/*.ex")]
-    (when (not (empty? support))
+    (when-not (empty? support)
       (let [out "/tmp/bl-test-support"]
         (File/mkdir_p! out)
         (Kernel.ParallelCompiler/compile_to_path

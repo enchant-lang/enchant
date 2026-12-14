@@ -41,7 +41,7 @@
   "Allocate a native x86_64 `GenPinnedConstant` tunable parameter pinned initially at `init-val`."
   [param-name init-val safe-lo safe-hi]
   (let [cert (certify-bound param-name init-val safe-lo safe-hi)]
-    (if (not (:proved cert))
+    (if-not (:proved cert)
       (throw (str "compiler.tune: initial value " init-val " outside [" safe-lo ", " safe-hi "]"))
       {:name    param-name
        :handle  (compiler.jit/specialize-const init-val)
@@ -68,7 +68,7 @@
                   cur))
         opt-i (int (+ opt-f 0.5))
         cert  (certify-bound (:name tunable) opt-i lo hi)]
-    (if (not (:proved cert))
+    (if-not (:proved cert)
       {:ok false :reason :kernel-rejected :candidate opt-i}
       (let [gen (compiler.jit/update-const! (:handle tunable) opt-i)]
         (reset! (:val tunable) opt-i)

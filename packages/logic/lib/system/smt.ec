@@ -159,13 +159,13 @@
 ; The recognizer matches the STRUCTURAL shape (the let-var appearing as test AND
 ; as one branch), so it survives the compiler's gensym renames.
 (defn- scaffold [ctx node]
-  (if (not (= :let (:op node)))
+  (if-not (= :let (:op node))
     :no
     ; the and/or/=> reconstruction below matches the structural shape, so it
     ; survives the compiler's gensym renames. (A canonical :arith never reaches
     ; here — it is not a :let; translate-node hands it to t-remote directly.)
     (let [nm (:name node) body (:body node)]
-      (if (not (= :if (:op body)))
+      (if-not (= :if (:op body))
         :no
         (let [test (:test body) then (:then body) els (:else body)
               is-var? (fn [n] (and (= :var (:op n)) (= nm (:name n))))]
@@ -241,9 +241,9 @@
       (fn [m form]
         (try
           (let [f (typed/node-form form)]
-            (if (not (and (= :list (typed/node-tag f))
+            (if-not (and (= :list (typed/node-tag f))
                           (contains? #{"defn" "defn-"}
-                                     (typed/node-name (typed/node-form (first (typed/node-items f)))))))
+                                     (typed/node-name (typed/node-form (first (typed/node-items f))))))
               m
               (let [its (into [] (typed/node-items f))
                     nm (typed/node-name (typed/node-form (second its)))]
@@ -468,7 +468,7 @@
     ; single-key map literal {:tag v} → payload ctor call
     (= :map (:op node))
       (let [pairs (:pairs node)]
-        (if (not (= 1 (count pairs))) :untranslatable
+        (if-not (= 1 (count pairs)) :untranslatable
           (let [pair (first pairs)
                 khead (first pair)
                 ;; The compiler normalizes every map key with this fixed RT

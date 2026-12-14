@@ -69,7 +69,7 @@
              :else [-4.9 -4.8 8.4 1 0 0 0])]
    {:id id :rect [x y w 1] :gesture [z bend phase shear] :ink ink :plane (if (contains? #{"signature" "edition"} id) "front" "back")}))
 (defn sample [t]
- (when (not (and (s/finite? t) (<= 0 t) (< t duration))) (s/fail "Showcase time outside [0,30)" {:time t}))
+ (when-not (and (s/finite? t) (<= 0 t) (< t duration)) (s/fail "Showcase time outside [0,30)" {:time t}))
  (let [weights (mapv (fn [v] (max 0 v)) (score/sample geometry t)) total (reduce + 0 weights)
        [light woven spectral emission r g b] (score/sample stock t)
        light (clamp light 0 1) finish (blend t 24 2.25)

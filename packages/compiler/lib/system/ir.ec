@@ -334,7 +334,7 @@
    are opaque data, even when a quoted map happens to contain :op. Collections
    are rebuilt eagerly so the checked descriptor never receives lazy children."
   [f n]
-  (if (not (node? n)) n
+  (if-not (node? n) n
     (let [rebuilt (if (= :lit (:op n)) n
                     (reduce (fn [m field]
                               (if (= field :ann) m

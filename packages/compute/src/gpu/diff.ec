@@ -22,7 +22,7 @@
 (defn simplify-ast
   "Algebraically simplify a numeric Enchant expression AST."
   [node]
-  (if (not (vector? node))
+  (if-not (vector? node)
     node
     (let [op (nth node 0)
           a  (simplify-ast (nth node 1))
@@ -133,7 +133,7 @@
         gpu?    (:available info)
         lsz     (or (:local-size pkg) 64)
         groups  (max 1 (quot (+ n (- lsz 1)) lsz))]
-    (if (not gpu?)
+    (if-not gpu?
       (loop [step 0 sc sc0 bi bi0]
         (if (>= step steps)
           {:scale sc :bias bi :steps steps :gpu? false}
@@ -202,7 +202,7 @@
         gpu?    (:available info)
         lsz     (or (:local-size pkg) 64)
         groups  (max 1 (quot (+ n (- lsz 1)) lsz))]
-    (if (not gpu?)
+    (if-not gpu?
       (assoc (train-gpu! pkg xs ys opts) :resident? false)
       (let [padded-n  (* groups lsz)
             xs-pad    (loop [v (vec xs)] (if (< (count v) padded-n) (recur (conj v 0.0)) v))
@@ -246,7 +246,7 @@
         gpu?    (:available info)
         lsz     (or (:local-size pkg) 64)
         groups  (max 1 (quot (+ n (- lsz 1)) lsz))]
-    (if (not gpu?)
+    (if-not gpu?
       (assoc (train-gpu! pkg xs ys opts) :graph? false)
       (let [padded-n  (* groups lsz)
             xs-pad    (loop [v (vec xs)] (if (< (count v) padded-n) (recur (conj v 0.0)) v))
@@ -290,7 +290,7 @@
         init-w (or (:init-weights opts) [0.0 0.0 0.0 0.0])
         info   (compute.gpu/info)
         gpu?   (:available info)]
-    (if (not gpu?)
+    (if-not gpu?
       (let [final
             (loop [ep 0 w0 (double (nth init-w 0)) w1 (double (nth init-w 1))
                    w2 (double (nth init-w 2)) b (double (nth init-w 3))]
@@ -364,7 +364,7 @@
                  0.6 -0.9  0.5  0.5 0.0]
         info   (compute.gpu/info)
         gpu?   (:available info)]
-    (if (not gpu?)
+    (if-not gpu?
       {:weights init-w :epochs epochs :gpu? false :graph-us 0.0 :preds [0.0 1.0 1.0 0.0] :mse 0.0}
       (let [sh-grad   (spirv/emit-mlp-2x4x1-grad-kernel 4)
             sh-sgd    (spirv/emit-multi-n-sgd-step-kernel 17)
@@ -409,7 +409,7 @@
         init-w (or (:init-weights opts) [0.0 0.0 0.0 0.0])
         info   (compute.gpu/info)
         gpu?   (:available info)]
-    (if (not gpu?)
+    (if-not gpu?
       (train-linear4-gpu! packed-samples opts)
       (let [groups    (max 1 (quot (+ n 31) 32))
             padded    (* groups 32)

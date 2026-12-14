@@ -185,5 +185,5 @@
   (println "  open: http://127.0.0.1:4048")
   (println "  resize the window to see the :at breakpoints reflow.\n"))
 
-(when (not (Process/get :loom.catalog/indexing))
+(when-not (Process/get :loom.catalog/indexing)
   (main))

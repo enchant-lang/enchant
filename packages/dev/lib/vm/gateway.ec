@@ -445,7 +445,7 @@
   "The port the live gateway answers on, or nil. A gateway in THIS process
    answers for itself (persistent_term); otherwise the endpoint file does."
   []
-  (if (not (nil? (Process/whereis OWNER)))
+  (if-not (nil? (Process/whereis OWNER))
     (ec.core.functions/apply :persistent_term :get (list PT-PORT nil))
     (let [e (endpoint)] (if (contains? e :ok) (get (:ok e) :port) nil))))
 
@@ -621,7 +621,7 @@
              (ca/ensure-started)
              ;; register as THE gateway of this node; a prior ephemeral one (a
              ;; test) may still hold the name, so replace it.
-             (when (not (nil? (Process/whereis OWNER)))
+             (when-not (nil? (Process/whereis OWNER))
                (ec.core.functions/apply :ec.system.process :unregister (list OWNER)))
              (ec.system.process/register OWNER (ec.system.process/self))
              (ec.core.functions/apply :persistent_term :put (list PT-PORT gw-port))

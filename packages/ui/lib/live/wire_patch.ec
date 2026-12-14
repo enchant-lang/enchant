@@ -14,7 +14,7 @@
   (let [n (count s)]
     (loop [i 0 dirty? false]
       (if (>= i n)
-        (if (not dirty?)
+        (if-not dirty?
           s
           (loop [j 0 acc []]
             (if (>= j n)
@@ -99,7 +99,7 @@
                   attr (nth d 1)
                   val (nth d 2)
                   added? (nth d 3)]
-              (if (not added?)
+              (if-not added?
                 (if (nil? val)
                   (recur (+ i 1) (conj acc (str "R|" eid "\n")))
                   (let [hole (get attr->hole attr)]

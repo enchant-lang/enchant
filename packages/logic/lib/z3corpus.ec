@@ -331,7 +331,7 @@
       :counts (counts-of machines)
       :ledger (ledger-of (vec (drop start (trail))))
       :files (count fs)
-      :unreadable (vec (keep (fn [fr] (when (not (:readable fr)) (:file fr))) per))
+      :unreadable (vec (keep (fn [fr] (when-not (:readable fr) (:file fr))) per))
       :failures (vec (mapcat
                        (fn [fr] (map (fn [x] (assoc x :file (:file fr))) (:failures fr)))
                        per))

@@ -51,7 +51,7 @@
   "Validate and apply a local editable lens putback at 0 ms offline latency."
   [rep projected new-val]
   (let [pb (img/putback projected new-val)]
-    (if (not (:ok pb))
+    (if-not (:ok pb)
       {:ok false :error :invariant-violation}
       (let [r (apply-local! rep (:tx pb))]
         {:ok true :tx (:tx r) :datoms (:tx pb)}))))

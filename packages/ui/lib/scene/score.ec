@@ -4,15 +4,15 @@
    Sampled Catmull–Rom tangents keep motion running through interior keys.
    Values are not clamped: bounded channels need an explicit admission policy."
   [keys]
-  (when (not (and (vector? keys) (>= (count keys) 2))) (s/fail "Score needs at least two keys" {}))
+  (when-not (and (vector? keys) (>= (count keys) 2)) (s/fail "Score needs at least two keys" {}))
   (let [size (count (:value (first keys)))]
-    (when (not (and (> size 0) (every? (fn [k] (and (s/finite? (:at k))
+    (when-not (and (> size 0) (every? (fn [k] (and (s/finite? (:at k))
                        (vector? (:value k)) (= size (count (:value k))) (every? s/finite? (:value k)))) keys)
-                   (every? (fn [[a b]] (< (:at a) (:at b))) (partition 2 1 keys))))
+                   (every? (fn [[a b]] (< (:at a) (:at b))) (partition 2 1 keys)))
       (s/fail "Score keys need increasing finite times and equal finite vectors" {})))
   {:keys keys :version 1})
 (defn sample [track t]
-  (when (not (s/finite? t)) (s/fail "Score time must be finite" {}))
+  (when-not (s/finite? t) (s/fail "Score time must be finite" {}))
   (let [keys (:keys track) end (- (count keys) 1)]
     (cond (<= t (:at (first keys))) (:value (first keys))
           (>= t (:at (last keys))) (:value (last keys))

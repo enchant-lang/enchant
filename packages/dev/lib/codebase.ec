@@ -261,7 +261,7 @@
    executable half. Returns nil for a shape that is not a map at all (a stray
    ^{:instr true} is not an instruction)."
   [ns-str name id frag]
-  (if (not (map? frag))
+  (if-not (map? frag)
     nil
     (let [fact {:db/id id
                 :instr/id (str (or (get frag :id) (str ns-str "/" name)))
