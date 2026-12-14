@@ -1,6 +1,6 @@
 (ns datom.count-product-test
   (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
-            [datom.query.live :as live] [dev.verify.model :as model]))
+            [datom.index.derived :as derived] [datom.query.live :as live] [dev.verify.model :as model]))
 
 (def schema (into live/schema
               [{:db/ident :desk/job :db/valueType :db.type/long :db/index true}
@@ -122,5 +122,11 @@
               (assert (= [38 1] (:factors large)))
               (assert (pos? (:pages large)))
               (assert (live/verify! large (d/db c)))))))
+      ;; Hints retain entity IDs, so excision must clear these as well.
+      (let [t (d/basis-t (d/db c))
+            hint #(derived/get-record (:store c) [:datom.recent/v1 :desk/job (mod t 32)])]
+        (assert (= [234] (get (hint) 2)))
+        (d/excise! c [[:entity 234]])
+        (assert (nil? (hint))))
       (finally (d/close! c))))
   (finally (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs"))))

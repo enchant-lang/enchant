@@ -461,6 +461,21 @@ summary. A fresh summary from a later basis of that origin also suffices.
 After a source crash, its synced database can rebuild an unpublished
 summary. Offline updates reach other readers only after delivery.
 
+For a busy fixed desk, try =ec run examples/datom-live/count-product.ec=.
+Declare =:live/track true= on each indexed long that should support quick
+local catch-up. Small commits add one private record per tracked attribute
+with a previous transaction pointer and touched entity IDs. Treat these
+IDs as source data. They stay out of the published counts. Excision clears
+the affected slots. Discard old views after physical history removal.
+
+Each attribute has 32 slots selected by transaction number modulo 32.
+Catch-up follows at most 32 entity changes per side. It probes both
+signs at the requested desk in AVET. An overwritten slot, a missing
+link, a marker newer than the snapshot or a gap beyond the budget
+falls back to a paged scan of that side. A sparse change can collide
+even when intervening writes touched only other attributes. The local
+optimization leaves the cross-origin consistency rules unchanged.
+
 Local commits and summary merges work without voter access. Reading
 or advancing the chosen vector requires two voters. =product/read!= can
 return partial progress for recovery. =product/rows= refuses missing
