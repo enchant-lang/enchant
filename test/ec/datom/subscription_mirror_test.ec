@@ -15,6 +15,26 @@
     (if-let [row (sub/next-change! c feed cursor)]
       (recur (:cursor row) (conj rows row)) rows)))
 
+(defn poll [out after serve owner epoch]
+  (let [socket (str root ".return") [status listener] (ec.io.net/listen-unix socket :line)]
+    (assert (= :ok status))
+    (try
+      (let [job (Task/async (fn [] (serve listener)))
+            result (try (transfer/confirmed-change! out feed after owner epoch socket)
+                        (catch e (:kind (ex-data e))))]
+        [result (Task/await job 15000)])
+      (finally (ec.io.net/close listener) (ec.io.fs/rm-rf socket)))))
+
+(defn substitute [reply]
+  (fn [listener]
+    (let [[status socket] (ec.io.net/accept listener)]
+      (try
+        (assert (= status :ok))
+        (ec.io.net/recv socket 0 15000)
+        (ec.io.net/send socket (wire/encode-wire reply))
+        :sent
+        (finally (ec.io.net/close socket))))))
+
 (let [src (open "src" a/schema) view (open "view" g/schema)
       out (open "out" sub/schema) mirror (open "backup" sub/schema)
       owner (log/handoff! out "inbox" 0 nil "old")
@@ -53,6 +73,21 @@
                   (assert (= :interrupted (refused #(accept page))))))
               (assert (= 1 (high)))
               (assert (= [(first original)] (pages mirror)))
+              (let [serve #(transfer/serve-ack! mirror token feed %)
+                    first-ack (:cursor (first original))
+                    ack-stream (transfer/ack-stream feed "copy" 1)
+                    fake (fn [stream cursor]
+                           (poll out nil (substitute {:stream stream :cursor cursor}) "copy" 1))]
+                (assert (= [(first original) :sent] (poll out nil serve "copy" 1)))
+                (assert (= [nil :sent] (poll out first-ack serve "copy" 1)))
+                (doseq [[peer epoch] [["copy" 2] ["other" 1]]]
+                  (let [[denial response] (poll out nil serve peer epoch)]
+                    (assert (= :invalid-request (:error response)))
+                    (assert (= :relay-unavailable denial))))
+                (assert (= [:invalid-frame :sent] (fake (:id feed) first-ack)))
+                (assert (= [:invalid-frame :sent]
+                           (fake (transfer/ack-stream (sub/plan q "inbox" ["busy"]) "copy" 1) first-ack)))
+                (assert (= [:diverged :sent] (fake ack-stream (assoc first-ack :prefix "other")))))
               (let [socket (str root ".sock") [status listener] (ec.io.net/listen-unix socket :line)]
                 (assert (= :ok status))
                 (try
@@ -81,8 +116,10 @@
           backup (open "backup" sub/schema)]
       (try
         (assert (= expected (pages backup)))
+        (assert (= (:cursor (last expected)) (sub/mirror-cursor! backup token feed)))
         ;; Old publisher is closed. Fence the importer before taking over.
         (let [promoted (log/handoff! backup "inbox" 3 token "new")]
+          (assert (= :writer-fenced (refused #(sub/mirror-cursor! backup token feed))))
           (assert (= :writer-fenced (refused #(sub/accept-page! backup token feed page))))
           (assert (= :writer-fenced (refused #(sub/accept-page! backup token feed (sub/page! backup feed 3 1)))))
           (observe "four" [["next" :owner :put "Ada"]])

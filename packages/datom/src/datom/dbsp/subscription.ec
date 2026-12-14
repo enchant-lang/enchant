@@ -189,3 +189,15 @@
   (let [db (log/committed-db! out (:stream sub) (:position ack))]
     (check-cursor db sub ack)
     (next-at db sub after (:position ack))))
+
+(defn mirror-cursor!
+  "Return the synced tip of a private mirror still held by this importer.
+   Never infer the current fence from an incoming request."
+  [mirror token sub]
+  (check-plan sub)
+  (let [stream (:stream sub)
+        db (log/committed-db! mirror stream 0)
+        pin (current/lookup-fields db [:replica/stream stream] [:replica/fence])
+        n (log/position db stream)]
+    (a/check (and (map? token) (= token (:replica/fence pin))) :writer-fenced)
+    {:position n :prefix (get (:input (record-at db sub n)) :prefix (:id sub))}))

@@ -2,7 +2,7 @@
   "Pull one verified projection page over a private Unix socket. A trusted
    host binds each socket to a single stream and authenticated TLS peer."
   (:require [datom.dbsp.replica :as replica] [datom.dbsp.subscription :as sub] [datom.replica.apply :as log]
-            [ec.runtime.cluster :as cluster] [clojure.string :as str]))
+            [datom.replica.attributes :as a] [ec.runtime.cluster :as cluster] [clojure.string :as str]))
 
 (def ^:private max-frame 1048576)
 
@@ -96,3 +96,31 @@
     (require! (and (= after (:after page)) (vector? (:rows page))
                    (<= (count (:rows page)) limit)) :invalid-frame)
     (sub/accept-page! mirror token plan page)))
+
+(defn ack-stream
+  "Pin this separate return stream to the mirror certificate. Provision
+   the expected importer name and epoch from trusted membership."
+  [plan owner epoch]
+  (require! (and (string? owner) (re-matches #"[A-Za-z0-9_.-]{1,128}" owner)
+                 (int? epoch) (<= 1 epoch 9223372036854775807)) :invalid-member)
+  (a/digest ["counts.ack.v1" (:id plan) owner epoch]))
+
+(defn serve-ack!
+  "Respond once on the mirror's private listener after local sync."
+  [mirror token plan listener]
+  (let [stream (ack-stream plan (:owner token) (:epoch token))]
+    (serve-frame! listener stream
+      (fn [after limit]
+        (require! (and (zero? after) (= 1 limit)) :invalid-request)
+        [{:stream stream :cursor (sub/mirror-cursor! mirror token plan)} 1]))))
+
+(defn confirmed-change!
+  "Poll a pinned mirror and read at most one private change covered
+   by its reply. The host chooses the endpoint, owner and epoch. Do
+   not expose those arguments to callers or fall back on local reads."
+  [out plan after owner epoch socket-path]
+  (let [stream (ack-stream plan owner epoch)
+        reply (fetch! socket-path stream 0 1)]
+    (require! (and (map? reply) (= #{:stream :cursor} (set (keys reply)))
+                   (= stream (:stream reply))) :invalid-frame)
+    (sub/confirmed-change! out plan after (:cursor reply))))
