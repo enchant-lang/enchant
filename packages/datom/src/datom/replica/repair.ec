@@ -26,6 +26,19 @@
   (some (fn [row] (when (d/datom-added? row) (d/datom-tx row)))
         (d/datoms (d/history db) :eavt e attr value)))
 
+;; Endpoints are hex digests. Reserve a disjoint namespace in the same
+;; unique index for cuts inside a run of already accepted edits. Each
+;; immutable marker binds source, ordinal and chain in a single datom.
+(defn- cut-key [key i chain]
+  (str "cut/" (a/digest [key i chain])))
+
+(defn- receipt-tx [db e key cut]
+  (if-let [tx (assertion-tx db e :sync/through (:high cut))]
+    (when (= tx (assertion-tx db e :sync/chain (:prefix cut))) tx)
+    (let [marker (cut-key key (:high cut) (:prefix cut))]
+      (when-let [row (first (d/datoms db :avet :sync/source marker))]
+        (d/datom-tx row)))))
+
 (defn check-receipt!
   "Verify that this receiver had accepted a specific source cut by
    local slot n. Requires a synced snapshot and an intact local log."
@@ -34,12 +47,12 @@
         row (current/lookup-fields db [:sync/source key] [:sync/through])
         e (:db/id row)]
     (a/check (and e (int? (:high cut)) (<= 1 (:high cut) (:sync/through row))
-                  (string? (:prefix cut))) :unverified-cut)
+                  (string? (:prefix cut)) (re-matches #"[a-f0-9]{64}" (:prefix cut))) :unverified-cut)
     ;; The same transaction must assert both the ordinal and chain.
     ;; The current cursor can already have moved on.
-    (let [tx (assertion-tx db e :sync/through (:high cut))
+    (let [tx (receipt-tx db e key cut)
           top (:high (a/head db p))]
-      (a/check (and tx (= tx (assertion-tx db e :sync/chain (:prefix cut)))) :unverified-cut)
+      (a/check tx :unverified-cut)
       (a/check (and (int? n) (<= 0 n top)) :invalid-position)
       ;; Slot n+1 is the first event omitted by the worker. A receipt
       ;; at or after that transaction may depend on an omitted event.
@@ -62,7 +75,7 @@
       (let [e (nth edits j)]
         (if (= e (a/event db (:id e))) (recur (inc j)) j)))))
 
-(defn- receive! [target p key high start end edit]
+(defn- receive! [target p key high start end edit interior]
   ;; A nil edit moves only the source cursor over a run of exact
   ;; receipts. New work still commits one edit with its cursor.
   (conn/serialized! target
@@ -72,7 +85,15 @@
             {:keys [tx result]} (if edit (a/acceptance db p edit) {:tx []})
             cursor {:db/id -3 :sync/source key :sync/observed-high high
                     :sync/through (first end) :sync/chain (second end)}]
-        (d/transact! target (conj tx cursor))
+        ;; At most 63 markers. Commit them with the final cursor so a
+        ;; crash cannot leave evidence for an uncommitted repair.
+        (d/transact! target
+          (if (empty? interior) (conj tx cursor)
+            (into (conj tx cursor)
+                  (mapv (fn [j]
+                        {:db/id (- -4 j)
+                         :sync/source (cut-key key (+ (first start) j 1) (nth interior j))})
+                      (range (count interior))))))
         (store/sync! (:store target))
         (:delta result)))))
 
@@ -159,7 +180,7 @@
       (a/check (and (= 1 (count edits)) (= chain (:sync/prefix last-row))
                     (= (first edits) (:sync/edit last-row))) :diverged)
       (a/check (= fetch (resolve name epoch)) :revoked)
-      (receive! target p key high start [n chain] nil)
+      (receive! target p key high start [n chain] nil [])
       (finish! target p key [n chain] high resolve name epoch fetch)
       {:through n :pending (- high n) :bytes bytes :skipped (- n i)})))
 
@@ -189,7 +210,8 @@
                   next [(+ i k) (nth prefixes k)]
                   _ (doseq [_ (range j k)]
                       (a/check (= fetch (resolve name epoch)) :revoked))
-                  delta (receive! target p key high cursor next (when fresh? (nth edits j)))]
+                  delta (receive! target p key high cursor next (when fresh? (nth edits j))
+                                  (subvec prefixes (inc j) k))]
               (recur k next (if fresh? (conj acc delta) (into acc (repeat (- k j) [])))))))]
     (finish! target p key end high resolve name epoch fetch)
     {:through (first end) :pending (- high (first end)) :bytes bytes :changes deltas}))

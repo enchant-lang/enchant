@@ -25,7 +25,10 @@
             steps (- (d/basis-t (d/db dst)) start)
             runs (count (filter #(not (contains? known (dec %))) early))
             prior (mapv #(contains? known %) [0 1 2])]
-        (and (= steps (+ runs (- 3 (count early))))
+        (and (every? (fn [i]
+                       (r/check-receipt! (d/db dst) p "west" 1
+                         {:high i :prefix (a/prefix-at (d/db src) p i)} 3)) [1 2 3])
+             (= steps (+ runs (- 3 (count early))))
              (= prior (mapv empty? (:changes result)))
              (= 3 (:through result) (:sync/through (position dst)) (:high (a/head (d/db dst) p)))
              (= (:prefix (a/head (d/db src) p)) (:sync/chain (position dst)))
@@ -60,6 +63,13 @@
     (let [dst (open "restart")]
       (try
         (assert (= 2 (:sync/through (position dst))))
+        (let [cut {:high 1 :prefix (a/prefix-at (d/db src) p 1)}
+              verify (fn [epoch cut n] (r/check-receipt! (d/db dst) p "west" epoch cut n))]
+          (assert (verify 1 cut 2))
+          (assert (= :behind (refused #(verify 1 cut 1))))
+          (assert (= :unverified-cut (refused #(verify 2 cut 2))))
+          (assert (= :unverified-cut (refused #(verify 1 (assoc cut :high 2) 2))))
+          (assert (= :unverified-cut (refused #(verify 1 (assoc cut :prefix (a/digest ["forged"])) 2)))))
         (let [reply (pull dst (fn [_ _] serve))]
           (assert (= 1 (count (:changes reply))))
           (assert (= 3 (:through reply)))
