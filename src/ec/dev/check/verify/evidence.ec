@@ -6,6 +6,8 @@
 
 (def required [:schema :plan :policy :target :assumptions :verifier])
 
+(def profile {:target "integer-model" :assumptions "n >= 0" :verifier "guard.v1"})
+
 (defn- require! [ok]
   (when-not ok (throw (ex-info "Incomplete verification input" {}))))
 
@@ -30,13 +32,17 @@
     (and (list? form) (vector? (nth form 2 nil)) (list? body)
          (list? (second body)) (list? (nth body 2 nil))
          (:transitive-closed? node) (empty? (:transitive-effects node))
-       (= (get-in node [:defn :form])
-          (list 'defn (get-in node [:defn :sym]) '[n]
-                (list 'if (list '>= 'n (:guard term)) (list '+ 'n (:delta term)) 'n))))))
+         (= form
+            (list 'defn (get-in node [:defn :sym]) '[n]
+                  (list 'if (list '>= 'n (:guard term)) (list '+ 'n (:delta term)) 'n))))))
 
 (defn- check [ws spec]
   (let [root (:root spec) term (:term spec) node (get (:graph ws) root)
-        eligible (and node (= 1 (get-in ws [:multiplicity root])) (every? #(let [v (get spec %)] (and (string? v) (seq v))) required)
+        eligible (and node (= 1 (get-in ws [:multiplicity root]))
+                      (= profile (select-keys spec (keys profile)))
+                      (= (into #{:root :term} required) (set (keys spec)))
+                      (map? term)
+                      (every? #(let [v (get spec %)] (and (string? v) (seq v))) required)
                       (= #{:guard :delta :bindings} (set (keys term))) (exact? node term))
         result (if eligible (admission/check-counter term) {:modality :unknown :reason :binding})]
     {:spec spec :basis (basis ws root) :result result}))

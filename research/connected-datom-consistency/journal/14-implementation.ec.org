@@ -303,3 +303,12 @@ and three batches integrated to exactly the fresh audit projection.
 Removing all negative weights failed that comparison as intended.
 The byte budget counts encoded batches and excludes framing. Storing
 changes increases write volume and retention, especially for wide sets.
+
+* Proof scope
+
+A nonempty target label alone was too permissive. Require the exact
+supported target, assumption and verifier revision. Reject unrecognized
+claims. Negative tests for Vulkan i32, arbitrary signed inputs, an
+unreviewed verifier and an extra linearizability claim all blocked.
+A device agreement test cannot convert an integer theorem into a proof
+of machine arithmetic.

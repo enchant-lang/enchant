@@ -1,7 +1,7 @@
 (ns datom.evidence-test
   (:require [ec.dev.check.verify.evidence :as e]))
-(def spec {:root "desk/reserve" :schema "1" :plan "1" :policy "1" :target "int"
-           :assumptions "nonnegative" :verifier "1" :term {:guard 2 :delta -2 :bindings []}})
+(def spec {:root "desk/reserve" :schema "1" :plan "1" :policy "1" :target "integer-model"
+           :assumptions "n >= 0" :verifier "guard.v1" :term {:guard 2 :delta -2 :bindings []}})
 (def files {"a" "(ns desk) (defn reserve [n] (if (>= n 2) (+ n -2) n))"
             "b" "(ns b) (defn f [n] n)" "c" "(ns c) (defn f [n] n)"})
 (def specs {:law spec})
@@ -39,3 +39,10 @@
   (let [changed (e/advance base bad {})]
     (assert (= #{:law} (:outstanding changed)))
     (assert (not (e/audit changed (merge files bad) specs)))))
+
+;; Recognition of the original source form cannot establish an unmodeled target.
+(doseq [extra [{:target "vulkan-i32"} {:assumptions "any n"} {:verifier "unknown"}
+               {:additional-claim :linearizable}]]
+  (let [manifest {:law (merge spec extra)} next (e/advance base {} manifest)]
+    (assert (= #{:law} (:outstanding next)))
+    (assert (not (e/audit next files manifest)))))
