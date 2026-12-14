@@ -2,7 +2,7 @@
 
 See [the live query tour](../../examples/datom-live/README.md) for maintained queries, browser projections and CPU or GPU execution.
 
-For private replicated data, start with [the six runnable examples](../../examples/datom-live/README.md#follow-a-write-all-the-way-to-an-answer).
+For private replicated data, start with [the runnable examples](../../examples/datom-live/README.md#follow-a-write-all-the-way-to-an-answer).
 Use `datom.replica.attributes` for opt-in merge rules, `datom.replica.repair`
 for bounded catch-up and `datom.replica.routing` for a durable session
 outbox. Use `datom.dbsp.movable` for sealed integer joins and grouped
@@ -18,6 +18,23 @@ Choose one API per database directory.
 
 For indexed Datom stores, [check a copy before rollout](../../docs/datom-index-key-format.md#check-a-native-store-before-rollout).
 See [native checkpoint layouts and recovery](../../docs/datom-range-layouts.md) for incremental checkpoints.
+
+## Interrupted attribute repair
+
+Run `ec run examples/datom-live/resume.ec` to see a partial page survive
+restart. Each accepted edit advances the authenticated source cursor in
+the same transaction. A duplicate from a second source advances that
+source's cursor without duplicating the local change log. Resume with
+the same identity and epoch. An honest source serving different history
+at an accepted position returns `:diverged`. Investigate before authorizing
+a new epoch. The prefix check cannot prove a remote party is truthful.
+
+A round can fail after committing some edits. Consume
+`datom.replica.attributes/changes!` from a saved local cursor for a
+durable view. A successful round's `:changes` only covers that call.
+When upgrading a receiver interrupted under the earlier protocol, let it
+finish repair against the original trusted source before replacing that
+source. Older commits cannot retroactively bind their missing cursors.
 
 ## Writable peers
 

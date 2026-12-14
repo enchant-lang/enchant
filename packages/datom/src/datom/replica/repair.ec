@@ -22,19 +22,25 @@
         i (get row :sync/through 0)]
     [[i (get row :sync/chain (:version p))] (get row :sync/observed-high i)]))
 
-(defn- checkpoint! [target p key start high next]
-  ;; Recheck under the writer even for an empty reply. Another pull may
-  ;; have observed a longer source or advanced this cursor during IO.
+(defn- check-position! [db p key start high]
+  (let [[current minimum] (position db p key)]
+    (a/check (= start current) :cursor-changed)
+    (a/check (<= minimum high) :source-regressed)))
+
+(defn- receive! [target p key high start e]
+  ;; A mid-page interruption must never leave an unpinned edit. If
+  ;; another peer already delivered it, only this source cursor moves.
   (conn/serialized! target
     (fn []
-      (let [[i chain] next
-            [current minimum] (position (d/db target) p key)]
-        (a/check (= start current) :cursor-changed)
-        (a/check (<= minimum high) :source-regressed)
-        (when (or (< minimum high) (not= current next))
-          (d/transact! target [{:db/id -1 :sync/source key :sync/observed-high high
-                                :sync/through i :sync/chain chain}])
-          (store/sync! (:store target)))))))
+      (let [db (d/db target)
+            _ (check-position! db p key start high)
+            {:keys [tx result]} (a/acceptance db p e)
+            i (inc (first start)) chain (a/digest [(second start) (:id e)])
+            cursor {:db/id -3 :sync/source key :sync/observed-high high
+                    :sync/through i :sync/chain chain}]
+        (d/transact! target (conj tx cursor))
+        (store/sync! (:store target))
+        [[i chain] (:delta result)]))))
 
 (defn- page [db p key i hash high limit budget]
   ;; Fetch each row once. Probe prefixes 1, 2, 4, ... then bisect the
@@ -74,8 +80,8 @@
         (page db p key i hash high limit budget)))))
 
 (defn round!
-  "Fetch at most one bounded page. A failure before advancing the cursor
-   leaves any applied prefix safely replayable. Resolver returns a stable
+  "Fetch at most one bounded page. Each accepted edit commits its
+   source cursor in the same transaction. Resolver returns a stable
    endpoint for this identity until its authorization changes."
   [target p resolve name epoch limit budget]
   (let [key (endpoint p name epoch)
@@ -97,18 +103,17 @@
                       (or (= high i) (seq edits))
                       (= through (reduce (fn [h e] (a/digest [h (:id e)])) hash edits))) :bad-page)
         (doseq [e edits] (a/validate! p e))
-        ;; Record the new floor before a partial application can survive
-        ;; failure. Check membership again after the checkpoint sync.
-        (when (> high minimum)
+        (let [[end deltas]
+              (reduce (fn [[cursor acc] e]
+                        (a/check (= fetch (resolve name epoch)) :revoked)
+                        (let [[next delta] (receive! target p key high cursor e)]
+                          [next (conj acc delta)]))
+                      [start []] edits)]
           (a/check (= fetch (resolve name epoch)) :revoked)
-          (checkpoint! target p key start high start))
-        (let [next (+ i (count edits))
-              deltas (mapv (fn [e]
-                             (a/check (= fetch (resolve name epoch)) :revoked)
-                             (:delta (a/accept! target p e))) edits)]
-          (a/check (= fetch (resolve name epoch)) :revoked)
-          (checkpoint! target p key start high [next through])
-          {:through next :pending (- high next) :bytes (size frame) :changes deltas})))))
+          ;; Even an empty response can race another worker.
+          (conn/serialized! target
+            (fn [] (check-position! (d/db target) p key end high)))
+          {:through (first end) :pending (- high (first end)) :bytes (size frame) :changes deltas})))))
 
 (defn progress
   "Maintain one signed progress row per discovered peer. Unknown lag is

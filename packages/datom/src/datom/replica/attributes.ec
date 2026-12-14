@@ -178,31 +178,37 @@
                 (do (check (seq batches) :budget-too-small) done)
                 (recur {:high i :prefix prefix} (conj batches batch) size)))))))))
 
+(defn acceptance
+  "Plan one edit on the current writer basis. The caller must commit :tx
+   in that same turn. Tempid -3 is reserved for the repair cursor."
+  [db p {:keys [id ops] :as e}]
+  (validate! p e)
+  (let [{:keys [high prefix]} (head db p) prior (event db id)]
+    (if prior
+      (do (check (= prior e) :id-conflict)
+          {:tx [] :result {:id id :duplicate true :delta []}})
+      (let [_ (check (< high 100000000) :history-limit)
+            i (inc high) h (digest [prefix id])
+            cells (mapv #(calculate db p id %) ops)
+            delta (difference cells)
+            rows (mapv (fn [j] (assoc (:cell (nth cells j)) :db/id (- -10 j))) (range (count cells)))
+            drops (for [{:keys [old value eid]} cells :when (and (some? old) (nil? value))]
+                    [:db/retract eid :sync/value old])
+            tx (into (conj rows
+                           {:db/id -1 :sync/scope (:scope p) :sync/version (:version p)
+                            :sync/high i :sync/prefix h}
+                           {:db/id -2 :sync/id id :sync/edit e :sync/change delta
+                            :sync/slot (str (:scope p) "/" i) :sync/prefix h}) drops)]
+        {:tx tx :result {:id id :position i :delta delta}}))))
+
 (defn accept!
   "One private transaction per envelope. Exact retries return an empty delta.
    The stream limit ensures the signed accumulator stays inside the integer domain."
-  [c p {:keys [id nonce ops] :as e}]
-  (check (and (store/durable? (:store c)) (= e (envelope p nonce ops))) :invalid-envelope)
+  [c p e]
+  (check (store/durable? (:store c)) :invalid-envelope)
   (conn/serialized! c
     (fn []
-      (let [db (d/db c) {:keys [high prefix]} (head db p) prior (event db id)
-            result
-            (if prior
-              (do (check (= prior e) :id-conflict) {:id id :duplicate true :delta []})
-              (let [_ (check (< high 100000000) :history-limit)
-                    i (inc high) h (digest [prefix id])
-                    cells (mapv #(calculate db p id %) ops)
-                    delta (difference cells)
-                    rows (mapv (fn [j] (assoc (:cell (nth cells j)) :db/id (- -10 j))) (range (count cells)))
-                    drops (for [{:keys [old value eid]} cells :when (and (some? old) (nil? value))]
-                            [:db/retract eid :sync/value old])
-                    tx (into (conj rows
-                                   {:db/id -1 :sync/scope (:scope p) :sync/version (:version p)
-                                    :sync/high i :sync/prefix h}
-                                   {:db/id -2 :sync/id id :sync/edit e :sync/change delta
-                                    :sync/slot (str (:scope p) "/" i) :sync/prefix h}) drops)
-                    report (d/transact! c tx)]
-                {:id id :position i :report report
-                 :delta delta}))]
+      (let [{:keys [tx result]} (acceptance (d/db c) p e)
+            reply (if (seq tx) (assoc result :report (d/transact! c tx)) result)]
         (store/sync! (:store c))
-        result))))
+        reply))))

@@ -90,13 +90,15 @@
   (assert (= [-1] (mapv first (:delta removed)))))
 
 ;; Lose the receiver between two edits. The source must not be able to
-;; advertise a shorter history on reopen, even at the original cursor.
-(let [source (open "sender") receiver (open "receiver")
+;; shrink or substitute its first edit on reopen, even at the same height.
+(let [source (open "sender") fork (open "fork") receiver (open "receiver")
       handler (r/serve source p "sender" 1)
       interrupt (fn [_ _] (when (zero? (:high (a/head (d/db receiver) p))) handler))]
   (try
     (doseq [n [1 2]]
       (a/accept! source p (a/prepare (d/db source) p (str n) [["job" :hours :add n]])))
+    (doseq [n [10 20]]
+      (a/accept! fork p (a/prepare (d/db fork) p (str n) [["job" :hours :add n]])))
     (try
       (assert (refused? :revoked #(r/round! receiver p interrupt "sender" 1 2 8192)))
       (assert (= 1 (:value (a/inspect (d/db receiver) p "job" :hours))))
@@ -105,13 +107,18 @@
           short (fn [[key i hash _ _]] (wire/encode-wire [key i hash i [] hash]))
           pump (fn [f] (r/round! again p (fn [_ _] f) "sender" 1 2 8192))]
       (try
+        (let [cursor (d/entity (d/db again) [:sync/source (r/endpoint p "sender" 1)])]
+          (assert (= [1 2] [(:sync/through cursor) (:sync/observed-high cursor)])))
         (assert (refused? :source-regressed #(pump short)))
+        (assert (refused? :diverged #(pump (r/serve fork p "sender" 1))))
+        (assert (= 1 (:value (a/inspect (d/db again) p "job" :hours))))
         (assert (= 0 (:pending (pump handler))))
         (assert (= 3 (:value (a/inspect (d/db again) p "job" :hours))))
         (finally (d/close! again))))
     (finally
       (d/close! source)
-      (doseq [suffix ["sender" "receiver"] ext ["" ".blobs"]]
+      (d/close! fork)
+      (doseq [suffix ["sender" "receiver" "fork"] ext ["" ".blobs"]]
         (ec.io.fs/rm-rf (str root suffix ext))))))
 
 ;; A delayed empty page must not certify a stale cut after another
