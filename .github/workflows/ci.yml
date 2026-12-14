@@ -205,6 +205,22 @@ jobs:
         run: |
           cargo test --locked --release --manifest-path runtime/Cargo.toml --bin enchant-native --test cli --test language_regressions
           cargo test --locked --release --manifest-path runtime/kernel/Cargo.toml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare Chromium for the Datom WASM join on ARM64
+        run: |
+          set -euo pipefail
+          # Use the repository's locked browser revision, outside the SDK tree.
+          browser="$RUNNER_TEMP/datom-browser"
+          mkdir -p "$browser"
+          cp tools/editor-host/package{,-lock}.json "$browser/"
+          cd "$browser"
+          npm ci --ignore-scripts --no-fund --no-audit
+          node node_modules/playwright/cli.js install --with-deps --no-shell chromium
+          chrome=$(node -p "require('playwright').chromium.executablePath()")
+          "$chrome" --version
+          echo "CHROME_BIN=$chrome" >> "$GITHUB_ENV"
       - name: Run portable Enchant tests and CLI checks
         run: |
           set -euo pipefail

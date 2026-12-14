@@ -8,9 +8,11 @@
              :routes [["/" (fn [_] [:main "local projection"])]]}
             {:port 0 :ip (tuple 127 0 0 1)})]
   (try
-    (let [[out code] (ec.sys/cmd "node" ["tests/browser/datom-join.cjs" (:url srv)])]
-      (println out)
-      (assert (= 0 code)))
+    (let [[out code] (ec.sys/cmd "node" ["tests/browser/datom-join.cjs" (:url srv)]
+                        {:stderr_to_stdout true})]
+      (when-not (zero? code)
+        (throw (ex-info "Chromium WASM join failed" {:exit code :output out})))
+      (println out))
     (finally (app/stop! srv))))
 
 ;; The device sees only synthetic dense slot indices and projected codes.
