@@ -1,0 +1,122 @@
+* Count the matches without materializing every pair
+14 December 2026 · =bb205ba59= and =beacda984= · merged 0.70 at =ff1283da0=
+
+** Which work can disappear?
+A task assigned to an office joins every available slot there. A dashboard
+needs the number of options. A booking screen may need every pair. Both
+views can keep the same private bags and consume the same sealed input.
+
+Let L and R be the sums of the two bags at a key. A left row with weight
+w participates w times for each right occurrence. The total is L times R.
+For a batch changing both inputs, the signed change is
+
+#+begin_example
+(L + dL)(R + dR) - LR = dL R + L dR + dL dR
+#+end_example
+
+[[file:../../../packages/datom/src/change/dbsp/movable.ec][advance-counts]] computes the difference of products on touched keys only.
+The implementation still validates each individual value's support,
+including when a batch changes membership without changing the total.
+The receipt advances in that case too. This is the same finite-difference
+rule as [[file:../../../packages/datom/src/change/dbsp/movable.ec][advance-view]], specialized to an equijoin and multiplicity.
+It cannot replace arbitrary pair filters or distinct counts.
+
+For each touched key the count path scans its old and new bags. It emits
+one signed update even if thousands of pair weights change. Total work
+still includes indexing the declared groups and validating the input batch.
+Every touched key must have a declared group. Checkpoints keep the bags,
+so the next batch can produce pair changes again. A consumer needing the
+whole pair set at the switch must explicitly call =rows=.
+
+The join worker results now pass through =(transduce (mapcat identity) ...)=
+directly into the installer. This avoids a separate flattened collection
+in the source. No independent runtime gain has been isolated for this change.
+
+** A wide integer is one update
+At the 256-value support bound each side can weigh 2,560,000 at one key.
+The first version divided a large change into signed 32-bit edits for
+the existing device interface. The maximum product generated 3,052 edits
+for one key. The original 256-row experiment took 419,889 microseconds
+to advance. The same experiment with one wide edit took 19,794. These
+are single live REPL measurements on work. The input had weight 10,000
+per value on both sides. Both checkpoints were 7,421 bytes and restored
+onto three workers with exactly 6,553,600,000,000 matches.
+
+The wide CPU path reserves B = 2^62 - 1 for existing totals and limits
+each edit to floor(B / max(1, n)), where n includes both additions and
+removals. Every partial sum is bounded by 2B in absolute value even if
+all edits land in one group. This deliberately rejects some safe inputs
+outside the required domain. Device plans keep their original signed
+32-bit validation and conservative check of intermediate sums.
+A GPU request that needs wide arithmetic reports CPU fallback.
+
+A second REPL case used 16 keys with 256 values on each side, 4,096 rows
+per input. Advancing took 329,452 microseconds and produced a 61,093 byte
+checkpoint with 1,048,576 matches after repartition. This workload is
+bounded by the current sealed batch limits. It does not measure sustained
+storage throughput.
+
+** Reproduction
+#+begin_src sh
+DATOM_MOVE_TIMINGS=1 ec run examples/datom-live/move-query.ec
+DATOM_MOVE_GPU=1 ec run examples/datom-live/browser-move.ec
+ec test tests/ec/datom/movable_test.ec tests/ec/datom/totals_test.ec
+#+end_src
+
+The example feeds identical inputs to a pair-producing and a count-only
+replica. The count replica takes over after restoring on three workers.
+The optional timing section warms both paths and alternates their order.
+Each trial starts from the same empty state. It measures CPU computation
+including validation and aggregation, excluding storage and network I/O.
+In the initial local six trials at half a CPU the medians were 20,550
+and 812 microseconds for 32 values on each side. This is a change in
+requested output. The full path returns 1,024 signed pairs in addition
+to totals. The compact path returns the same totals with no pairs.
+
+The bounded checker exhausts the 81 old and new weight combinations for
+a single left and right value in the range 0 through 2. Separate tests
+compare 16 multivalue batches across worker changes, reject stale inputs,
+replay duplicates, switch to pair output and exercise the arithmetic limits.
+
+** Installed runtime validation
+While testing, =origin/main= moved to =832ca84d6= and Enchant 0.70.
+The comparison reported seven missing APIs before merging the new ECVM
+sources. After the merge the ECVM tree matched main. The manual was
+regenerated in a temporary location and matched the tracked copy,
+including Drive and Gmail login. Both migration checks were clean.
+The branch retained nine warnings and zero errors. Lint on six changed
+Enchant files had no findings.
+
+The combined browser test exceeded the local 220 MiB cap. The isolated
+movable and totals files passed locally. The full tests ran on the
+remote builder. Results included the following.
+
+| Remote check | 0.69 at beacda984 | 0.70 at ff1283da0 |
+|--------------+-------------------+-------------------|
+| Full suite   | 195/195 in 86.48 s | 195/195 in 51.26 s |
+| Installed API | 14/14 in 13.30 s | 14/14 in 13.86 s |
+| New imports | 39/39 | 39/39 |
+| ECVM package | outside this run | 5/5 |
+
+The 0.70 installed CPU example reported the following microseconds.
+
+| Trial | Pair output | Count only |
+|-------+-------------+------------|
+| 1 | 14201 | 916 |
+| 2 | 13696 | 1108 |
+| 3 | 14177 | 910 |
+| 4 | 13326 | 1092 |
+| 5 | 13439 | 895 |
+| 6 | 13339 | 1057 |
+| Median | 13567.5 | 986.5 |
+
+The ratio of medians was 13.75 for this workload. The installed examples
+also switched from a single CPU worker to a three-worker replica, then
+separately ran a Vulkan to Chromium WASM to Vulkan round trip with totals
+[2 0], [2 1] and [1 0] in key order. Vulkan ran on llvmpipe. This checks
+the device protocol and result verification. Hardware acceleration is
+still unmeasured. The previous three-guest power-loss rehearsal was on
+0.69. The ECVM package tests run without KVM.
+
+Remote results were =qnzbkjw7v6y9m39lc38g2fpjfqp2dqaz-datom-main-qualification=
+and =qa9mbka99vn1z1zw5ppvn2jmg0dkb8gc-datom-main-qualification=.
