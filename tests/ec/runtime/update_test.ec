@@ -104,3 +104,30 @@
   (assert (true? (:json cfg))))
 (assert (:usage? (u/parse-args ["--bogus"] false)))
 (assert (:usage? (u/parse-args ["--version"] false)))
+
+;; Cached update notification helpers for agents & MCP
+(let [tmp (str (ec.sys/tmp-dir) "/ec-update-cache-test-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      env {"XDG_CACHE_HOME" tmp}]
+  (try
+    (u/write-update-cache! env
+      {"schema_version" 1
+       "checked_at" 100
+       "update_available" true
+       "latest_tag" "v2026.99"
+       "latest_rev" "cccccccccccccccccccccccccccccccccccccccc"
+       "current_version" "0.69.0-111111111111"
+       "release_url" "https://example.test/releases/tag/v2026.99"})
+    (let [info (u/cached-update-info {:pkg-version "0.69.0" :build-version "0.69.0-111111111111"
+                                      :git-rev "1111111111111111111111111111111111111111"} env)]
+      (assert (= "v2026.99" (get info "latest_tag")))
+      (assert (= "ec update" (get info "command")))
+      (assert (clojure.string/includes? (get info "notice") "v2026.99")))
+    ;; Already on matching rev -> suppressed
+    (assert (nil? (u/cached-update-info {:pkg-version "0.69.0" :build-version "0.69.0-cccccccccccc"
+                                         :git-rev "cccccccccccccccccccccccccccccccccccccccc"} env)))
+    ;; Opt-out & CI -> suppressed
+    (assert (nil? (u/cached-update-info {:pkg-version "0.69.0"} (assoc env "ENCHANT_NO_UPDATE_CHECK" "1"))))
+    (assert (nil? (u/cached-update-info {:pkg-version "0.69.0"} (assoc env "CI" "true"))))
+    (finally
+      (try (ec.io.files/rm-rf tmp) (catch _ nil)))))
+

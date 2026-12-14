@@ -485,7 +485,7 @@
    {:name "update"
     :group :images
     :summary "Check for new Enchant releases and self-update in place"
-    :description "Checks GitHub Releases for a newer Enchant release, verifies SHA-256 checksums against SHA256SUMS, smoke-tests the downloaded binary, and atomically updates `ec`, its runtime libraries, and the ec(1) manual page. Pass `--check` to inspect available updates without modifying the installation. Interactive sessions also check periodically in the background (disable with ENCHANT_NO_UPDATE_CHECK=1)."
+    :description "Checks GitHub Releases for a newer Enchant release, verifies SHA-256 checksums against SHA256SUMS, smoke-tests the downloaded binary, and atomically updates `ec`, its runtime libraries, and the ec(1) manual page. Pass `--check` to inspect available updates without modifying the installation. Both humans and AI agents are notified automatically when a new version is available (via MCP `initialize.instructions`, `enchant_repl_status`, `ec --version --json`, `ec help --json`, and CLI stderr notices; disable with ENCHANT_NO_UPDATE_CHECK=1)."
     :usage "{cli} update [OPTIONS]"
     :supports-json true
     :options [{:short nil :long "--check"   :arg nil       :description "Check for a newer version without installing"}

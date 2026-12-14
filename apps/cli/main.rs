@@ -1413,9 +1413,7 @@ fn main() {
     if want_version {
         let j = global_json || cli::has_json_flag(&args[1..]);
         cli::print_version(&cli_name, j);
-        if !j {
-            install::maybe_notify_update(&cli_name);
-        }
+        install::maybe_notify_update(&cli_name);
         return;
     }
 
@@ -1429,12 +1427,12 @@ fn main() {
             cli::print_command_help(&cli_name, cmd)
         } else {
             cli::print_root_help(&cli_name);
-            install::maybe_notify_update(&cli_name);
             Ok(())
         };
         if let Err(e) = r {
             emit_cli_error(&e, j, 2);
         }
+        install::maybe_notify_update(&cli_name);
         return;
     }
 
@@ -1462,15 +1460,14 @@ fn main() {
         if let Err(e) = r {
             emit_cli_error(&e, j, 2);
         }
+        install::maybe_notify_update(&cli_name);
         return;
     }
 
     if cmd == "version" {
         let j = global_json || cli::has_json_flag(raw_sub_args);
         cli::print_version(&cli_name, j);
-        if !j {
-            install::maybe_notify_update(&cli_name);
-        }
+        install::maybe_notify_update(&cli_name);
         return;
     }
 
@@ -1980,6 +1977,32 @@ fn main() {
             std::process::exit(1);
         }
         emit_cli_error(&e, any_json, code);
+    }
+
+    if matches!(
+        cmd,
+        "tasks"
+            | "task"
+            | "test"
+            | "probe"
+            | "check"
+            | "lint"
+            | "verify"
+            | "fix"
+            | "migrate"
+            | "smell"
+            | "gate"
+            | "ask"
+            | "search"
+            | "similar"
+            | "clones"
+            | "index"
+            | "overlap"
+            | "radar"
+            | "drift"
+            | "install"
+    ) {
+        install::maybe_notify_update(&cli_name);
     }
 }
 

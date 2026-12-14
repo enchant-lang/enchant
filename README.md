@@ -26,7 +26,7 @@ ec update --check
 ec update
 ```
 
-Interactive terminal sessions also check periodically in the background (once every 24 hours, without delaying startup) and print a notice when a newer release is available. Set `ENCHANT_NO_UPDATE_CHECK=1` to disable automatic checks.
+Enchant checks periodically in the background (once every 24 hours, without delaying startup) and automatically notifies both terminal users and AI agents (via `ec mcp` `initialize.instructions`, `enchant_repl_status`, `ec --version --json`, `ec help --json`, and CLI stderr notices) when a newer release is available. Set `ENCHANT_NO_UPDATE_CHECK=1` to disable automatic checks and notices.
 
 ## Install with Nix
 

@@ -1036,18 +1036,15 @@ pub fn cmd_update(args: &[String], global_json: bool) -> Result<(), String> {
     }
 }
 
-fn stderr_is_tty() -> bool {
-    #[cfg(unix)]
-    {
-        extern "C" {
-            fn isatty(fd: i32) -> i32;
-        }
-        unsafe { isatty(2) != 0 }
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
+pub struct CachedUpdate {
+    pub latest_tag: String,
+    pub latest_rev: String,
+    pub current_version: String,
+    pub release_url: String,
+}
+
+fn update_checks_disabled() -> bool {
+    env_truthy("ENCHANT_NO_UPDATE_CHECK") || env::var_os("CI").is_some_and(|v| !v.is_empty())
 }
 
 fn update_cache_file() -> Option<PathBuf> {
@@ -1102,18 +1099,18 @@ fn rev_prefix_matches(a: &str, b: &str) -> bool {
             || b.to_ascii_lowercase().starts_with(&a.to_ascii_lowercase()))
 }
 
-fn format_update_notice(
+fn parse_cached_update(
     cache_json: &str,
-    cli_name: &str,
     pkg_version: &str,
     build_version: &str,
     git_rev: &str,
-) -> Option<String> {
+) -> Option<CachedUpdate> {
     if json_bool_field(cache_json, "update_available") != Some(true) {
         return None;
     }
     let latest_tag = json_str_field(cache_json, "latest_tag").filter(|s| !s.is_empty())?;
     let latest_rev = json_str_field(cache_json, "latest_rev").unwrap_or("");
+    let release_url = json_str_field(cache_json, "release_url").unwrap_or("");
     let short_rev = build_version.split_once('-').map(|(_, r)| r).unwrap_or("");
 
     if (!git_rev.is_empty() && rev_prefix_matches(git_rev, latest_rev))
@@ -1123,8 +1120,25 @@ fn format_update_notice(
         return None;
     }
 
+    Some(CachedUpdate {
+        latest_tag: latest_tag.to_string(),
+        latest_rev: latest_rev.to_string(),
+        current_version: build_version.to_string(),
+        release_url: release_url.to_string(),
+    })
+}
+
+fn format_update_notice(
+    cache_json: &str,
+    cli_name: &str,
+    pkg_version: &str,
+    build_version: &str,
+    git_rev: &str,
+) -> Option<String> {
+    let u = parse_cached_update(cache_json, pkg_version, build_version, git_rev)?;
     Some(format!(
-        "note: Enchant {latest_tag} is available (current: {build_version}). Run `{cli_name} update` to upgrade."
+        "note: Enchant {} is available (current: {}). Run `{cli_name} update` to upgrade.",
+        u.latest_tag, u.current_version
     ))
 }
 
@@ -1138,24 +1152,52 @@ fn env_truthy(key: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Zero-latency passive version check for interactive TTY sessions.
-/// Reads the local update cache (never blocks on network) and spawns a detached
-/// background refresh at most once per 24 hours.
-pub fn maybe_notify_update(cli_name: &str) {
-    if !stderr_is_tty() || !cli::stdout_is_tty() {
-        return;
+/// Read the local update cache (zero network I/O) and return metadata if a newer
+/// Enchant release is available for the currently running binary.
+pub fn cached_update_info() -> Option<CachedUpdate> {
+    if update_checks_disabled() {
+        return None;
     }
-    if env_truthy("ENCHANT_NO_UPDATE_CHECK") || env::var_os("CI").is_some_and(|v| !v.is_empty()) {
+    let cache_p = update_cache_file()?;
+    let text = fs::read_to_string(&cache_p).ok()?;
+    parse_cached_update(
+        &text,
+        env!("CARGO_PKG_VERSION"),
+        cli::VERSION,
+        env!("EC_GIT_REV"),
+    )
+}
+
+/// Return a single-line update notice for humans and agents when a newer release
+/// is known in the local update cache.
+pub fn cached_update_notice(cli_name: &str) -> Option<String> {
+    let u = cached_update_info()?;
+    Some(format!(
+        "Update available: Enchant {} is available (current: {}). Run `{cli_name} update` to upgrade.",
+        u.latest_tag, u.current_version
+    ))
+}
+
+/// Spawn a detached background update check at most once per 24 hours without
+/// blocking the caller. Skips CI, explicit opt-outs, and ephemeral temp homes.
+pub fn maybe_refresh_update_cache() {
+    if update_checks_disabled() {
         return;
     }
     let Some(cache_p) = update_cache_file() else {
         return;
     };
+    if !env_truthy("ENCHANT_UPDATE_CHECK_FORCE") && cache_p.starts_with(env::temp_dir()) {
+        return;
+    }
     let interval_secs: u64 = env::var("ENCHANT_UPDATE_CHECK_INTERVAL_HOURS")
         .ok()
         .and_then(|s| s.trim().parse::<u64>().ok())
         .map(|h| h.saturating_mul(3600))
         .unwrap_or(86_400);
+    if interval_secs == 0 {
+        return;
+    }
 
     let now_secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1163,29 +1205,13 @@ pub fn maybe_notify_update(cli_name: &str) {
         .unwrap_or(0);
 
     let existing = fs::read_to_string(&cache_p).ok();
-    if let Some(ref text) = existing {
-        if let Some(msg) = format_update_notice(
-            text,
-            cli_name,
-            env!("CARGO_PKG_VERSION"),
-            cli::VERSION,
-            env!("EC_GIT_REV"),
-        ) {
-            eprintln!("\n{msg}");
-        }
-    }
-
-    if interval_secs == 0 {
-        return;
-    }
-
     let last_checked = existing
         .as_deref()
         .and_then(|s| json_u64_field(s, "checked_at"))
         .unwrap_or(0);
 
     if now_secs.saturating_sub(last_checked) >= interval_secs {
-        // Stamp checked_at immediately so concurrent interactive sessions do not stampede.
+        // Stamp checked_at immediately so concurrent CLI/agent sessions do not stampede.
         if existing.is_none() {
             let stub = format!(
                 "{{\"schema_version\":1,\"checked_at\":{now_secs},\"update_available\":false}}\n"
@@ -1202,6 +1228,22 @@ pub fn maybe_notify_update(cli_name: &str) {
                 .spawn();
         }
     }
+}
+
+/// Zero-latency passive version check for both interactive terminals and AI agents.
+/// Prints a 1-line notice to stderr (never corrupting stdout JSON) when a newer
+/// release is cached, and refreshes the cache in the background at most once per 24 hours.
+pub fn maybe_notify_update(cli_name: &str) {
+    if update_checks_disabled() {
+        return;
+    }
+    if let Some(u) = cached_update_info() {
+        eprintln!(
+            "note: Enchant {} is available (current: {}). Run `{cli_name} update` to upgrade.",
+            u.latest_tag, u.current_version
+        );
+    }
+    maybe_refresh_update_cache();
 }
 
 #[cfg(test)]

@@ -306,6 +306,122 @@ class InstallAndSelfUpdateTest(unittest.TestCase):
                 self.assertTrue(cache_data["update_available"])
                 self.assertEqual(cache_data["latest_tag"], "v2026.51")
 
+                # 3b. Agents are told proactively (without running `ec update --check`)!
+                agent_env = dict(env)
+                agent_env.pop("ENCHANT_NO_UPDATE_CHECK", None)
+
+                # Non-TTY `ec --version --json` includes structured `update_available` + stderr notice
+                ver_j = subprocess.run(
+                    [str(ec_bin), "--version", "--json"],
+                    cwd=home,
+                    env=agent_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                vj = json.loads(ver_j.stdout)
+                self.assertEqual(vj["update_available"]["latest_tag"], "v2026.51")
+                self.assertEqual(vj["update_available"]["command"], "ec update")
+                self.assertIn("v2026.51", ver_j.stderr)
+
+                # Non-TTY `ec help --json` includes structured `update_available` + stderr notice
+                help_j = subprocess.run(
+                    [str(ec_bin), "help", "--json"],
+                    cwd=home,
+                    env=agent_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                hj = json.loads(help_j.stdout)
+                self.assertEqual(hj["update_available"]["latest_tag"], "v2026.51")
+                self.assertIn("v2026.51", help_j.stderr)
+
+                # Non-TTY dev CLI command (`ec ask modules --json`) keeps stdout valid JSON and notifies on stderr
+                ask_j = subprocess.run(
+                    [str(ec_bin), "ask", "modules", "--json"],
+                    cwd=home,
+                    env=agent_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertTrue(json.loads(ask_j.stdout)["ok"])
+                self.assertIn("v2026.51", ask_j.stderr)
+
+                # User code execution (`ec eval`) does NOT pollute stderr
+                ev_quiet = subprocess.run(
+                    [str(ec_bin), "eval", "(+ 40 2)"],
+                    cwd=home,
+                    env=agent_env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertEqual(ev_quiet.stdout.strip(), "42")
+                self.assertNotIn("v2026.51", ev_quiet.stderr)
+
+                # MCP (`ec mcp`) proactively injects notice into `initialize.instructions` and `enchant_repl_status`
+                mcp_reqs = (
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "initialize",
+                            "params": {"protocolVersion": "2024-11-05"},
+                        }
+                    )
+                    + "\n"
+                    + json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 2,
+                            "method": "tools/call",
+                            "params": {"name": "enchant_repl_status", "arguments": {}},
+                        }
+                    )
+                    + "\n"
+                )
+                mcp_run = subprocess.run(
+                    [str(ec_bin), "mcp", "--root", str(home)],
+                    cwd=home,
+                    env=agent_env,
+                    input=mcp_reqs,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                mcp_lines = [json.loads(line) for line in mcp_run.stdout.splitlines() if line.strip()]
+                self.assertGreaterEqual(len(mcp_lines), 2)
+                self.assertIn("v2026.51", mcp_lines[0]["result"]["instructions"])
+                status_payload = json.loads(mcp_lines[1]["result"]["content"][0]["text"])
+                self.assertEqual(status_payload["update_available"]["latest_tag"], "v2026.51")
+
+                # Legacy MCP (`ec mcp --legacy`) also injects notice into `initialize.instructions`
+                legacy_mcp = subprocess.run(
+                    [str(ec_bin), "mcp", "--legacy", "--root", str(home)],
+                    cwd=home,
+                    env=agent_env,
+                    input=mcp_reqs.splitlines()[0] + "\n",
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                legacy_init = json.loads(legacy_mcp.stdout.strip())
+                self.assertIn("v2026.51", legacy_init["result"]["instructions"])
+
+                # Opt-out (`ENCHANT_NO_UPDATE_CHECK=1`) suppresses notices cleanly
+                ver_optout = subprocess.run(
+                    [str(ec_bin), "--version", "--json"],
+                    cwd=home,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                self.assertNotIn("update_available", json.loads(ver_optout.stdout))
+                self.assertEqual(ver_optout.stderr.strip(), "")
+
                 # 4. Self-update in place!
                 upd = subprocess.run(
                     [str(ec_bin), "update", "--json"],

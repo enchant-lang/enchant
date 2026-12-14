@@ -262,6 +262,47 @@
       (write-atomic-file! p (str (ec.data.json/encode data) "\n") mode-file)
       (catch _ nil))))
 
+(defn- truthy-env? [env k]
+  (when-let [v (env-get env k)]
+    (contains? #{"1" "true" "yes" "on"} (s/lower-case v))))
+
+(defn cached-update-info
+  "Return cached update metadata when a newer Enchant release is available, or nil."
+  ([] (cached-update-info nil nil))
+  ([local-info] (cached-update-info local-info nil))
+  ([local-info env]
+   (when-not (or (truthy-env? env "ENCHANT_NO_UPDATE_CHECK")
+                 (some? (env-get env "CI")))
+     (when-let [c (read-update-cache env)]
+       (when (and (map? c) (true? (get c "update_available")))
+         (let [latest-tag (non-blank (get c "latest_tag"))
+               latest-rev (non-blank (get c "latest_rev"))
+               pkg-ver    (non-blank (:pkg-version local-info))
+               build-ver  (or (non-blank (:build-version local-info))
+                              (non-blank (get c "current_version")))
+               git-rev    (or (non-blank (:git-rev local-info))
+                              (extract-short-rev build-ver))
+               already?   (or (and git-rev latest-rev (rev-match? git-rev latest-rev))
+                              (and pkg-ver latest-tag
+                                   (= (s/replace latest-tag #"^v" "") pkg-ver)))]
+           (when (and latest-tag (not already?))
+             {"latest_tag" latest-tag
+              "latest_rev" latest-rev
+              "current_version" build-ver
+              "release_url" (get c "release_url")
+              "command" "ec update"
+              "notice" (str "Update available: Enchant " latest-tag
+                            (when build-ver (str " (current: " build-ver ")"))
+                            ". Let the user know and offer to run `ec update` to upgrade.")})))))))
+
+(defn cached-update-notice
+  "Return a concise update notice string when a newer Enchant release is cached, or nil."
+  ([] (cached-update-notice nil nil))
+  ([local-info] (cached-update-notice local-info nil))
+  ([local-info env]
+   (when-let [info (cached-update-info local-info env)]
+     (get info "notice"))))
+
 ;; ── Target & Argument Resolution ────────────────────────────────────────────
 
 (defn- parent-dir [path]
