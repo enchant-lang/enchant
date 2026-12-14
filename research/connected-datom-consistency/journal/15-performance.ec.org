@@ -316,3 +316,23 @@ now runs the warm trial above. The default remains one round. Checked
 all twelve printed median fields against independent Python calculations
 from the raw lines. This verification used 40% CPU and 180 MiB, so
 its times should be kept separate from the 75% comparison.
+
+* Remote confirmation of the new file suite and replacement protocol
+
+The local headless run hit its five-minute limit at half a core.
+The remote build from 74ee851be passed 82/82 headless files in 61.74 s
+and 11/11 runtime files in 8.69 s. The additional warm trial example
+was validated locally. Builder outputs were
+=nzvh92gq475q5a5ba1hmf0mnb9qbg0g7-datom-live= and
+=mlvvvv7wqwnjr53ncxqiwadg8z1qx7zp-datom-runtime=.
+
+The 299-value integer oracle, directory corruption and reuse, restore
+including two blobs and WAL, 180 orders and 1260 restart checks, TLS
+partition and conflict resolution, signed replay, interrupted responses
+and repartition passed. Each of the six reinstated peers refused a new
+version acknowledged while it was stale. Median ms for writes with a
+lost reply, an offline third store and a stale third store were 73.49,
+33.12 and 32.58. The slowest of 196 verified recovery reads took
+1.55 ms rounded up. The 77 crash points and 32 injected errors passed.
+The 1 GiB test loaded in 16.792 s, updated and checkpointed in 28 ms
+and verified all 32768 rows in 7.580 s.
