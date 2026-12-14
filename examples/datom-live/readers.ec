@@ -11,10 +11,12 @@
 ;; principals, scopes or grant lifetimes. Only tickets stay in the host.
 (def root (store/fresh-path ".readers"))
 (def p desk/assignments)
+(def reachable? (atom true))
+(def checks (atom 0))
 (defn open [name schema]
   (d/connect-with (disk/open (str root name) {:layout :paged-ranges}) schema))
 
-(defn dashboard [dir name tasks facts view ledger computes]
+(defn dashboard [dir name tasks facts view ledger ask computes]
   (let [host (desk/bind-host ledger)
         graph (rel/graph host desk/people desk/stages)
         resolve (gate/resolver dir "feed" p "dispatch" name tasks)
@@ -24,7 +26,8 @@
     (desk/approve! ledger host)
     (when (= "east" name)
       (gate/bind-grants! dir "feed" p "dispatch" ledger host (desk/reads)))
-    (public/queued-workload ledger host graph resolve last project
+    (public/queued-workload ledger host graph
+                            (gate/require-grants dir "feed" p "dispatch" resolve ask 1000) last project
                             {"free" 1 "busy" 2} 60000 #(desk/sample tasks))))
 
 (defn reader []
@@ -113,19 +116,29 @@
         (check! all 2 [[2 1] [1 2]])
         (println "East withheld the late answer. All four readers resumed on West.")
         (when bench? (measure! next-box))
+        ;; Lose the original ledger for just the second delivery.
+        ;; All four tickets still share one private projection.
+        (offer! next-box all)
+        (check! [(first all)] 3 [[2 1] [1 2]])
+        (reset! reachable? false)
+        (check! [(second all)] 3 [])
+        (reset! reachable? true)
+        (check! (subvec all 2) 3 [[2 1] [1 2]])
+        (println "One of four readers lost contact with the grant ledger. Only that view cleared.")
         (desk/assign! west "move" "visit" "Ada")
         (offer! next-box all)
-        (check! fast 3 [[2 0] [1 3]])
+        (check! fast 4 [[2 0] [1 3]])
         (let [current (gate/current! right "feed" p "dispatch")]
           (assert (= (:tenure owner) (:tenure current)))
           (retire-from-east! left ledgers)
           (assert (= (assoc current :owner nil :revision (inc (:revision current)))
                      (gate/current! right "feed" p "dispatch"))))
-        (check! slow 3 [])
+        (check! slow 4 [])
         (offer! next-box fast)
-        (check! fast 4 [])
-        (assert (= [(if bench? 18 3) 8] [@computes @desk/calls]))
+        (check! fast 5 [])
+        (assert (= [(if bench? 19 4) (if bench? 38 14) 8] [@computes @checks @desk/calls]))
         (println "Withdrawal reached all readers. DBSP computations" @computes
+                 "Grant checks" @checks
                  "Mock provider calls across both offices" @desk/calls)))))
 
 (let [names ["a" "b" "c"] group (vote/gateway-group "desk" names)
@@ -138,8 +151,10 @@
       facts (mapv #(open (str % "-facts") a/schema) offices)
       views (mapv #(open (str % "-view") g/schema) offices)
       ledgers [(east-ledger) (access/open-ledger)]
+      source (gate/grant-source left "feed" p "dispatch" (first ledgers))
+      ask (fn [request] (swap! checks inc) (when @reachable? (source request)))
       box (fn [dir i] (partial dashboard dir (nth offices i) (nth tasks i)
-                              (nth facts i) (nth views i) (nth ledgers i)))]
+                              (nth facts i) (nth views i) (nth ledgers i) ask))]
   (try
     (doseq [i (range 3)] (vote/enroll! (nth voters i) group (nth names i)))
     (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)}) api/call desk/reply]

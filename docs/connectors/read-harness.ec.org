@@ -416,7 +416,44 @@ lost witness request. Both ledgers show an allowed Calendar request, yet
 West clears a previously computed answer. The voters see no Calendar
 details. The host must still learn of the revocation and record it in
 the consent ledger. While East lacks a majority, West may continue serving
-if its own checks pass. Opening a fresh stream requires new provisioning.
+if its own checks pass and it uses only the ownership resolver. Opening
+a fresh stream requires new provisioning.
+
+** Withhold a result while the original ledger is unreachable
+:PROPERTIES:
+:CUSTOM_ID: check-original-grants
+:END:
+Use this mode when every office must consult the same original approval
+before sharing a result. Bind the stream as above. Keep the monitor for
+permanent closure and wrap the resolver on *every* serving host.
+
+#+begin_src enchant
+;; At the trusted ledger, serve this handler with exchange/serve-page!
+(def source (integrations.sync.ownership/grant-source
+              directory stream policy scope ledger))
+;; At each host, pass guarded in the authority position of queued-workload
+;; or warm-workload!. For an in-process ledger, use source directly as ask.
+(def ask (datom.replica.exchange/page-client private-path 1000))
+(def guarded (integrations.sync.ownership/require-grants
+               directory stream policy scope resolve ask 1000))
+#+end_src
+
+Pin the route to the original ledger on non-rollback storage. Use a private
+Unix socket or an authenticated relay with a bounded transport deadline.
+The random challenge detects a reply from a previous ticket. Anyone who
+can impersonate the endpoint could answer it. Keep the socket private.
+The final argument rejects replies that take at least that many milliseconds.
+It cannot interrupt a blocking transport.
+
+Each ticket checks the original binding, even when readers share one DBSP
+computation. A failed check consumes the ticket and emits a clear. A fresh
+ticket can recover after contact returns if the same approval still holds.
+The check observes a ledger snapshot. A change after that observation can
+race an in-flight reply. Disconnected displays still need local expiry.
+
+Run =DATOM_GATEWAY_FAIL=recover-grant ec run examples/datom-live/gateways.ec=.
+West takes ownership, clears twice and protects a fourth edit before East
+restarts. Add =DATOM_BROWSER_TEST=1= to exercise Chromium and worker replay.
 
 ** Promote a standby after lost contact
 :PROPERTIES:
