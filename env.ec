@@ -19,7 +19,7 @@
          "packages/browser/src"
          "packages/scenario/src"
          "packages/gateway/src"
-         "apps/workbench/src"
+         "apps/editor/src"
          "runtime/bootstrap"]
  :aliases
  {:examples {:extra-paths ["examples"]}

@@ -93,8 +93,8 @@ mod gl_ec;
 mod fd_ec;
 #[path = "../../packages/ui/native/web_ec.rs"]
 mod web_ec;
-#[path = "../../apps/workbench/native/workbench.rs"]
-mod workbench;
+#[path = "../../packages/dev/native/commands.rs"]
+mod dev_commands;
 #[path = "../../runtime/src/macro_eval.rs"]
 mod macro_eval;
 #[path = "../../runtime/src/closure_edges.rs"]
@@ -1002,7 +1002,7 @@ fn cmd_api(core: &Path, args: &[String]) -> Result<(), String> {
     let priv_dir = core.parent().and_then(Path::parent)
         .ok_or_else(|| format!("api: missing runtime directory for {}", core.display()))?;
     let script = if args.first().is_some_and(|cmd| cmd == "settings") {
-        priv_dir.join("../apps/workbench/src/workbench/commands/api.ec")
+        priv_dir.join("../packages/dev/src/dev/connections/cli.ec")
     } else {
         priv_dir.join("../packages/gateway/src/gateway/main.ec")
     };
@@ -1633,7 +1633,7 @@ fn main() {
         }
         "test" => {
             let core_p = discover_core_bl(core_override.as_deref());
-            workbench::cmd_test(&sub_args, &core_p)
+            dev_commands::cmd_test(&sub_args, &core_p)
         }
         "serve" => {
             let mut script_paths = extra_paths.clone();
@@ -1678,11 +1678,11 @@ fn main() {
         "memory" | "mem" => mem_cli::run(&sub_args, &discover_core_bl(core_override.as_deref()), &extra_paths),
         "watch" => {
             let core_p = discover_core_bl(core_override.as_deref());
-            workbench::cmd_watch(raw_sub_args, Path::new("."), &core_p)
+            dev_commands::cmd_watch(raw_sub_args, Path::new("."), &core_p)
         }
         "probe" => {
             let core_p = discover_core_bl(core_override.as_deref());
-            workbench::cmd_probe(&sub_args, &core_p)
+            dev_commands::cmd_probe(&sub_args, &core_p)
         }
         "check" => {
             if sub_args.iter().all(|a| a.starts_with('-')) {
@@ -1703,7 +1703,7 @@ fn main() {
         "verify" => analysis::verify::cmd_verify(&sub_args),
         "gate" => {
             let core_p = discover_core_bl(core_override.as_deref());
-            workbench::cmd_gate(&sub_args, Path::new("."), &core_p)
+            dev_commands::cmd_gate(&sub_args, Path::new("."), &core_p)
         }
         "nix" => {
             let core = discover_core_bl(core_override.as_deref());

@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {FormDraft} from '../../apps/workbench/src/live/edit/form-draft.mjs';
-import {TextDraftStore} from '../../apps/workbench/src/live/edit/text-draft.mjs';
+import {FormDraft} from '../../packages/ui/src/ui/edit/form-draft.mjs';
+import {TextDraftStore} from '../../packages/ui/src/ui/edit/text-draft.mjs';
 const memory=()=>{const values=new Map();return {getItem:k=>values.get(k)||null,setItem:(k,v)=>values.set(k,v),removeItem:k=>values.delete(k)};};
 const model=(basis='b1',confirmed={title:'Original',EMAIL:'old@test'})=>({basis,'confirmed-basis':basis,confirmed,values:{},fields:[{key:'title',path:['title']},{key:'EMAIL',path:['properties','EMAIL']}]});
 const storage=()=>{const data=memory(),tabs=memory();tabs.setItem('enchant.edit.tab','tab');return new TextDraftStore('actor/doc/object/form',data,tabs);};

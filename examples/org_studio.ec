@@ -20,7 +20,7 @@
   (:require [clojure.string  :as str]
             [ui.input.org :as org]
             [ui.render.input    :as km]
-            [live.edit.model :as model]
+            [ui.edit.model :as model]
             [ui.render.session      :as live]
             [ui.patterns    :as motifs]
             [ui.components     :as p]

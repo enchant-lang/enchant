@@ -9,9 +9,9 @@
   (:require [clojure.string :as str]
             [dev.source.syntax :as sx]
             [dev.source.org :as org]
-            [workbench.editor :as ed]
-            [workbench.editor.analysis :as views]
-            [workbench.editor.lessons :as lessons]))
+            [editor :as ed]
+            [dev.source.analysis :as views]
+            [dev.source.explain :as lessons]))
 
 (def pass (atom 0))
 (def fail (atom 0))

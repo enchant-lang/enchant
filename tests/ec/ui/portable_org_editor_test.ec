@@ -885,7 +885,7 @@
 
 (assert! "the document and its editable projection preserve CRLF, Unicode and trailing blank lines"
          (let [source "* TODO Old :tag:\r\nRésumé 🌿\r\n\r\n"]
-           (and (= ["* TODO Old :tag:\r" "Résumé 🌿\r" "\r" ""] (live.edit.model/lines source))
+           (and (= ["* TODO Old :tag:\r" "Résumé 🌿\r" "\r" ""] (ui.edit.model/lines source))
                 (= "* TODO Old :tag:\r\nRenamed 🌿\r\n\r\n" (ui.input.org/replace-words source 1 "Renamed 🌿")))))
 
 (let [calls (atom [])]

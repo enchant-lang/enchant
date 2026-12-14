@@ -1,5 +1,5 @@
-(ns live.edit.annotations-test
-  (:require [live.edit.annotations :as a] [live.edit.extensions :as e]))
+(ns ui.edit.annotations-test
+  (:require [ui.edit.internal.annotations :as a] [ui.edit.extensions :as e]))
 (deftest declarations-derive-browser-roots-and-native-functions
   (let [entries (a/discover "editor.functions")
         descriptor (a/descriptor "editor.functions")

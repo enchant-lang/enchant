@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {choiceLabel} from '../../apps/workbench/src/live/edit/parameter-labels.mjs';
+import {choiceLabel} from '../../packages/ui/src/ui/edit/parameter-labels.mjs';
 test('an empty choice has a label without reserving a workflow value',()=>{
   assert.equal(choiceLabel({'empty-label':'No state'},''),'No state');
   assert.equal(choiceLabel({'empty-label':'No state'},'None'),'None');

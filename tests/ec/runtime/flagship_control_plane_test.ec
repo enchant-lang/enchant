@@ -1,10 +1,11 @@
+(ec.sys/add-load-path ".")
 (ns test.ec.system.flagship-control-plane-test
   (:require [dev.cluster           :as dist]
             [compute.gpu.diff       :as gdiff]
             [compute.gpu.sidecar    :as sc]
             [compute.simd           :as simd]
             [ui.render.web.gpu.dom     :as gdom]
-            [workbench.dashboard.training :as tb]
+            [examples.compute.training :as tb]
             [dev.test]))
 
 ;; ============================================================================
@@ -22,7 +23,7 @@
 ;;                   + Vulkan 1.1+ `OpGroupNonUniformFAdd` warp-shuffle regressor
 ;;     4. Pillar V   (`dev.cluster` F36): Hardware-MPK-sealed (`pkeys 1/2/3`) non-IID
 ;;                   3-shard TCP 2PC federated GPU learning + 32-event HLC DAG
-;;     5. Pillar III (`ui.render.web.gpu.dom` + `workbench.dashboard.training` F24+F35): Live
+;;     5. Pillar III (`ui.render.web.gpu.dom` + `examples.compute.training` F24+F35): Live
 ;;                   `io_uring` SSR + `OpAtomicIAdd` HTML patches + validated
 ;;                   `/putback` steering (422/200) + `/as-of/:tx` time-travel!
 ;; ============================================================================

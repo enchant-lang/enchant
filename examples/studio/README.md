@@ -37,7 +37,7 @@ Choose **Theme** for Garden, Loom, Ledger, Reactor or Pebble. Each supports ligh
 Run the same browser workspace from the repository root with your own file.
 
 ```sh
-./bin/ec run examples/enchant_edit.ec -- --target web --port 4189 --file examples/enchant_edit/pricing.ec
+./bin/ec run apps/editor/src/editor/main.ec -- --target web --port 4189 --file apps/editor/examples/pricing.ec
 examples/studio/run node 4188 --file examples/studio/garden.ec.org
 ```
 
@@ -78,7 +78,7 @@ After saving the default practice document, run `examples/studio/checkpoint`. In
 
 | Owner | Contract used here |
 | --- | --- |
-| Enchant and Omega | omega.document-source/index calls bl.doc.spans, assigns cell IDs and computes the outline. Omega's heading model interprets workflows from prose. live.edit.model retains physical endings. |
+| Enchant and Omega | omega.document-source/index calls bl.doc.spans, assigns cell IDs and computes the outline. Omega's heading model interprets workflows from prose. ui.edit.model retains physical endings. |
 | Enchanted Skills | dossier.registry supplies the catalogue, templates, cell enums and allowed statuses. dossier.attrs reads headers and patches answers. |
 | Team Machine Next | machine.spanned locates attributes, checkbox tokens and pipe cells in bytes. Convert at the row boundary into editor codepoints before producing a splice. |
 | Harness | gen.harness.document creates named cells, headings and escaped steer text. A recorded result remains visible alongside its cell. |

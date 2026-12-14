@@ -1,6 +1,6 @@
 (ns studio.check
- (:require [dev.source.flow :as flow] [workbench.editor.surface :as surface]
-           [studio.atlas :as atlas] [workbench.editor.rehearsal :as r] [studio.app :as app] [studio.document :as d] [clojure.string :as str]
+ (:require [dev.source.flow :as flow] [editor.internal.surface :as surface]
+           [studio.atlas :as atlas] [dev.source.rehearsal :as r] [studio.app :as app] [studio.document :as d] [clojure.string :as str]
            [dev.source.history :as hist] [ec.data.history :as image] [ui.render.session :as live]
            [ui.render.terminal :as tui] [ui.render.portable :as portable] [studio.spanned :as tm]))
 (defn check [label ok]
@@ -110,7 +110,7 @@
 (check "New blocks follow file line endings"
   (str/includes? (r/document-source (flow/insert blank-start 0 "note" nil "a\nb"))
                  "#+begin_note\r\na\r\nb\r\n#+end_note\r\n"))
-(def pricing (r/initial (surface/plain (ec.io.files/read "examples/enchant_edit/pricing.ec") "pricing.ec")))
+(def pricing (r/initial (surface/plain (ec.io.files/read "apps/editor/examples/pricing.ec") "pricing.ec")))
 (def receipt (some #(when (= "receipt" (:name %)) (:id %)) (:outline (r/current pricing))))
 (def focused (assoc pricing :cursor receipt))
 (def request {:src (r/code focused) :node receipt :action ":struct/wrap-bracket"})

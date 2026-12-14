@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {DraftStore} from '../../apps/workbench/src/live/edit/drafts.mjs';
+import {DraftStore} from '../../packages/ui/src/ui/edit/drafts.mjs';
 function memory(){const values=new Map();return {values,failWrite:null,failRemove:false,getItem:k=>values.get(k)??null,setItem(k,v){if(this.failWrite===k)throw Error('quota');values.set(k,v);},removeItem(k){if(this.failRemove)throw Error('storage denied');values.delete(k);}};}
 function fixture(run){const storage=memory(),tabs=memory();tabs.setItem('enchant.edit.tab','tab');const oldStorage=Object.getOwnPropertyDescriptor(globalThis,'localStorage'),oldTabs=Object.getOwnPropertyDescriptor(globalThis,'sessionStorage');Object.defineProperty(globalThis,'localStorage',{configurable:true,value:storage});Object.defineProperty(globalThis,'sessionStorage',{configurable:true,value:tabs});try{return run(storage,tabs);}finally{if(oldStorage)Object.defineProperty(globalThis,'localStorage',oldStorage);else delete globalThis.localStorage;if(oldTabs)Object.defineProperty(globalThis,'sessionStorage',oldTabs);else delete globalThis.sessionStorage;}}
 const checkpoint=text=>({revision:0,digest:'fixture-digest',document:{schema:2,id:'document',meta:{title:'Fixture'},blocks:[{id:'p',type:'paragraph',text,attrs:{},marks:[],wraps:[],parent:null,slot:'body'}]}});

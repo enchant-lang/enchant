@@ -16,7 +16,7 @@ const EMBEDDED_SURFACE_BL: &str = include_str!("../../ui/src/ui/render/engine/su
 const EMBEDDED_TARGETS_BL: &str = include_str!("../../ui/src/ui/render/engine/surface/targets.ec");
 const EMBEDDED_CLI_EC: &str = include_str!("../src/dev/cli.ec");
 
-/// Shared JSON string escaper used across CLI, tools, ecidx, verify, and workbench.
+/// Shared JSON string escaper used across CLI, tools, ecidx, verify, and development commands.
 pub fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
     for ch in s.chars() {

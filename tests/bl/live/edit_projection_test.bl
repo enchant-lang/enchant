@@ -1,8 +1,8 @@
-(ns live.edit.projection-test
-  (:require [live.edit.view :as view] [live.edit.model :as m] [live.edit.registry :as r]
-            [live.edit.tools :as tools] [live.edit.sync :as sync] [live.hiccup :as h]
-            [live.edit.projection :as tree] [live.edit.document :as doc]
-            [live.edit.extensions :as extensions] [live.edit.standard :as standard] [live.diff :as diff] [live.edit.store :as store] [datom] [live.socket :as socket]))
+(ns ui.edit.projection-test
+  (:require [ui.edit.compat.view :as view] [ui.edit.model :as m] [ui.edit.internal.registry :as r]
+            [ui.edit.internal.tools :as tools] [ui.edit.compat.sync :as sync] [live.hiccup :as h]
+            [ui.edit.internal.projection :as tree] [ui.edit.document :as doc]
+            [ui.edit.extensions :as extensions] [ui.edit.standard :as standard] [live.diff :as diff] [ui.edit.compat.store :as store] [datom] [live.socket :as socket]))
 (def registry (r/functions [tools/package]))
 (def document (m/document "notes" [(m/block "p1" "Hello 🍌")]))
 (def initial (sync/authority registry document))

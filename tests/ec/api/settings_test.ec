@@ -1,5 +1,5 @@
 (ns ec.api.settings-test
-  (:require [workbench.settings :as settings] [gateway.station :as station]
+  (:require [dev.connections :as settings] [gateway.station :as station]
             [gateway :as broker] [gateway.enrollment.google-calendar :as cal] [bl.json :as json]
             [credential :as cred] [credential.store :as store] [credential.flow :as flow] [clojure.string :as str]))
 

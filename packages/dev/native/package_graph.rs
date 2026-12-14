@@ -100,7 +100,7 @@ fn package_imports_are_acyclic() {
         }
     }
     visit(
-        &root.join("apps/workbench/src"),
+        &root.join("apps/editor/src"),
         root,
         &mut providers,
         &mut imports,
@@ -132,7 +132,9 @@ fn package_imports_are_acyclic() {
     assert!(!packages["gateway"].contains("integrations"));
     assert!(packages["gen"].contains("gateway"));
     assert!(packages["gen"].contains("dev"));
-    assert!(packages["workbench"].contains("ui"));
+    assert!(!packages["dev"].contains("editor"));
+    assert!(!packages["ui"].contains("editor"));
+    assert!(packages["editor"].contains("ui"));
     for graph in [&files, &packages] {
         let mut done = BTreeSet::new();
         for node in graph.keys() {

@@ -428,7 +428,7 @@ impl DaemonState {
     fn json_probe(&self, file: &str, expr: Option<&str>) -> String {
         let fpath = self.repo_root.join(file);
         let core_p = crate::discover_core_bl(Some(&self.repo_root.join("runtime/bootstrap/core.ec")));
-        match crate::workbench::probe_file_eval(&fpath, expr, &core_p, Some(2_000_000)) {
+        match crate::dev_commands::probe_file_eval(&fpath, expr, &core_p, Some(2_000_000)) {
             Ok((val, elapsed_us, defs, pure_defs, fbip_hits, _)) => format!(
                 "{{\"ok\":true,\"file\":\"{}\",\"value\":\"{}\",\"elapsed_us\":{:.1},\"defs\":{},\"pure_defs\":{},\"fbip_reuse_hits\":{}}}",
                 json_esc(file),
@@ -1379,8 +1379,8 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
             let boot_code = format!(
                 "(require [dev.mcp.server :as mcp])
                  (mcp/serve-stdio! {:?} {{:notebook (fn [root args]
-                   (require 'workbench.mcp.notebook)
-                   (workbench.mcp.notebook/request root args))}})",
+                   (require 'dev.mcp.notebook)
+                   (dev.mcp.notebook/request root args))}})",
                 root.to_string_lossy()
             );
             return run_pure_enchant_entry(&root, &core_p, &[], &boot_code);

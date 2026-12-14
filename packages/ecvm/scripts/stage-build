@@ -19,7 +19,7 @@ ssh "$host" "cd $release && mkdir -p bin init/ecvm share/enchant-native/{src,pac
 rsync -aL "$bin" "$dest/bin/enchant-native"
 rsync -a --chmod=Du+w --exclude .enchant-cache "$pkg/workspace" "$dest/"
 rsync -a --chmod=Du+w --exclude runtime/extensions/ --exclude __pycache__ "$repo/priv" "$dest/share/enchant-native/"
-rsync -a --chmod=Du+w "$repo/packages/ec/src" "$repo/apps/workbench/src" "$dest/share/enchant-native/src/"
+rsync -a --chmod=Du+w "$repo/packages/ec/src" "$dest/share/enchant-native/src/"
 (cd "$repo"; rsync -aR --chmod=Du+w packages/{auth,datom,ui}/src "$dest/share/enchant-native/")
 rsync -a --chmod=Du+w --exclude '.local' --exclude '.enchant-cache' "$repo/enchant-native/init/" "$pkg/src/" "$dest/init/"
 rsync -a --chmod=Du+w "$pkg/guest" "$pkg/scripts/"{prepare-template,build-disk} "$dest/init/ecvm/"

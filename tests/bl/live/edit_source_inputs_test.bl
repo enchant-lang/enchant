@@ -1,4 +1,4 @@
-(ns live.edit.source-inputs-test (:require [live.edit.app :as app] [env]))
+(ns ui.edit.source-inputs-test (:require [ui.edit.app :as app] [env]))
 (defn- file [root name source]
  (let [path (str root "/" name ".bl")] (File/write! path source) path))
 (defn- inputs-in [parent root namespaces]

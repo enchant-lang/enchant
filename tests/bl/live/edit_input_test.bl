@@ -1,6 +1,6 @@
-(ns live.edit.input-test
- (:require [live.edit.input :as input] [live.edit.document :as d]
-           [live.edit.extensions :as extensions] [live.edit.standard :as standard]))
+(ns ui.edit.input-test
+ (:require [ui.edit.internal.input :as input] [ui.edit.document :as d]
+           [ui.edit.extensions :as extensions] [ui.edit.standard :as standard]))
 (defn field-planner [context args]
  (when (= "field" (get-in context [:document :id]))
   (let [op (:op args) at (:from op) caret (+ at 1 (d/length (:text op)))]

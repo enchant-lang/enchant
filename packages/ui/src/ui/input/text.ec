@@ -1,10 +1,10 @@
-;; Portable source editing. live.edit.model owns text splicing and document lines.
+;; Portable source editing. ui.edit.model owns text splicing and document lines.
 ;; Each surface measures visual rows once for caret placement, selection and hit testing.
 (ns ^:native ui.input.text
   (:require [clojure.string :as str]
             [ui.input.org :as org]
             [ui.render.input :as km]
-            [live.edit.model :as model]
+            [ui.edit.model :as model]
             [ui.style.theme :as theme]
             [ui.style :as look]
             [ui.components :as parts]

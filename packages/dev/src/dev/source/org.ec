@@ -352,7 +352,7 @@
    :drawer "A drawer (:NAME: … :END:), such as PROPERTIES or LOGBOOK."})
 
 (defn card
-  "The words for node `id` of an Org tree, as workbench.editor.lessons/card gives them."
+  "The words for node `id` of an Org tree, as dev.source.explain/card gives them."
   [t id]
   (let [n (node t id) k (:kind n)
         txt (subs (:src t) (:start n) (min (:end n) (+ (:start n) 40)))]

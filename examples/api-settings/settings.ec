@@ -1,6 +1,6 @@
 (ns settings
-  (:require [clojure.string] [integrations.preview :as access] [workbench.settings.demo :as demo] [datom :as d]
-            [workbench.connections :as cx] [ui.components :as p]))
+  (:require [clojure.string] [integrations.preview :as access] [dev.connections.demo :as demo] [datom :as d]
+            [dev.connections.components :as cx] [ui.components :as p]))
 
 ;; One demo process. Scope every Datom query to this viewer and workspace.
 (defonce ledger (access/open-ledger))

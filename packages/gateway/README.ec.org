@@ -3,7 +3,7 @@
 * What to run
 
 Use =ec api serve= to start the local credential broker. Use =ec api settings=
-for the Workbench settings screen. Clients import =gateway.client=.
+for Enchant Connections. Clients import =gateway.client=.
 Loading a provider does not start a server. The gateway ships with the standard
 installation as a package. The broker process has its own lifecycle.
 
@@ -39,6 +39,6 @@ request and response traffic such as the init control socket.
 
 Keep domain schemas, pagination and remote formats in =integrations=.
 The gateway owns enrollment, credential storage, authorization, relay and
-audit. Workbench owns the interactive settings screen. The next step for
+audit. =dev.connections= owns the interactive settings screen. The next step for
 managed deployments is to test independent client and server upgrades and
 pin the capability and error contracts before exposing a remote transport.

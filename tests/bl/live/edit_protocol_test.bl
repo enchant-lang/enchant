@@ -1,5 +1,5 @@
-(ns live.edit.protocol-test (:require [live.edit.document :as m] [live.edit.protocol :as s]
-                                [live.edit.registry :as r] [live.edit.tools :as tools]))
+(ns ui.edit.protocol-test (:require [ui.edit.document :as m] [ui.edit.protocol :as s]
+                                [ui.edit.internal.registry :as r] [ui.edit.internal.tools :as tools]))
 (def registry (r/functions [tools/package]))
 (def doc (m/document "notes" [(m/block "p1" "abcdef") (m/block "p2" "مرحبا 🍌")]))
 (def initial (s/authority registry doc))

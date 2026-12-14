@@ -1,6 +1,6 @@
-(ns live.edit.reader-test
- (:require [live.edit.projection :as projection] [live.edit.document :as document]
-           [live.edit.extensions :as extensions] [live.edit.standard :as standard] [live.hiccup :as html]))
+(ns ui.edit.reader-test
+ (:require [ui.edit.internal.projection :as projection] [ui.edit.document :as document]
+           [ui.edit.extensions :as extensions] [ui.edit.standard :as standard] [live.hiccup :as html]))
 (defn interactive [_ _]
  [:form {:on-submit [:intent :write] :action "/write" :live/region {:kind "unsafe-test" :id "nested" :model {}}}
   [:button {:on-click [:intent :write] :data-ev-click "write"} "A package action"]

@@ -1,7 +1,7 @@
 ;; Source partitions are the same ones used by Omega and the literate loader.
 (ns ^:native ui.input.org
   (:require [bl.doc.spans :as spans]
-            [live.edit.model :as model]
+            [ui.edit.model :as model]
             [clojure.string :as str]))
 
 (defn- prose [line]

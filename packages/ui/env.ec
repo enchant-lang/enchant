@@ -6,7 +6,6 @@
         datom {:local/root "../datom"}
         compiler {:local/root "../compiler"}}
  :install {:standard ["live/diff.ec"
-                      "live/edit"
                       "scene"
                       "ui"
                       "ui.ec"

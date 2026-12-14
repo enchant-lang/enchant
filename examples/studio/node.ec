@@ -1,5 +1,5 @@
 (ns studio.node (:require [studio.atlas :as atlas] [studio.document :as studio]
-                         [workbench.editor.web :as web] [workbench.editor.surface :as surface] [clojure.string :as str]))
+                         [editor.web :as web] [editor.internal.surface :as surface] [clojure.string :as str]))
 (def path (or (ec.sys/env "FOLIO_FILE") "examples/studio/garden.ec.org"))
 ;; Explicit refresh only. Never execute the draft, read a requested path,
 ;; persist the catalog or put personal edits in the shared image.
@@ -14,7 +14,7 @@
   (if (str/ends-with? path ".org")
     (let [source (ec.io.files/read path)
           book (atlas/catalog source (studio/project source) path)
-          sample "examples/enchant_edit/pricing.ec"]
+          sample "apps/editor/examples/pricing.ec"]
       (web/serve! (if (= path "examples/studio/garden.ec.org")
                     (assoc book :sample (surface/plain (ec.io.files/read sample) sample)) book) port {"reread" reread}))
     (web/file! path port)))

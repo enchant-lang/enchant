@@ -1,7 +1,7 @@
-(ns live.edit.table-test
- (:require [live.edit.table :as table] [live.edit.commands :as commands] [live.edit.document :as d]
-           [live.edit.extensions :as extensions] [live.edit.standard :as standard]
-           [live.edit.protocol :as protocol] [live.edit.projection :as view] [live.hiccup :as html]))
+(ns ui.edit.table-test
+ (:require [ui.edit.table :as table] [ui.edit.commands :as commands] [ui.edit.document :as d]
+           [ui.edit.extensions :as extensions] [ui.edit.standard :as standard]
+           [ui.edit.protocol :as protocol] [ui.edit.internal.projection :as view] [live.hiccup :as html]))
 (def registry (extensions/build [standard/package]))
 (def initial (d/prepare (d/document "tables" [(d/block "intro" "A notebook.")])))
 (defn context [document block] {:document (d/prepare document) :functions (:functions registry) :selection {:anchor {:block block :offset 0} :head {:block block :offset 0}}})

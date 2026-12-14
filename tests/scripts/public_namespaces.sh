@@ -15,7 +15,7 @@ echo '(ns example.local)' >src/example/local.ec
 "$ec" ask modules ec --json >ec.json
 "$ec" ask modules dev --json >dev.json
 "$ec" ask modules ui --tree --json >ui.json
-for root in integrations gateway auth datom ecvm workbench; do
+for root in integrations gateway auth datom ecvm editor; do
   "$ec" ask modules "$root" --json >"$root.json"
 done
 "$ec" ask modules --all --json >all.json
@@ -25,9 +25,9 @@ def modules(file):
     data = json.load(open(file + '.json'))
     assert not data['errors'], data['errors']
     return {r['name']:r for r in data['results']}
-assert set(modules('roots')) == {'ec', 'ecvm', 'ui', 'datom', 'auth', 'logic', 'integrations', 'gateway', 'compiler', 'dev', 'compute', 'gen', 'scenario', 'browser', 'workbench', 'example'}
+assert set(modules('roots')) == {'ec', 'ecvm', 'ui', 'datom', 'auth', 'logic', 'integrations', 'gateway', 'compiler', 'dev', 'compute', 'gen', 'scenario', 'browser', 'editor', 'example'}
 assert set(modules('ec')) == {'ec.'+n for n in 'core data io system'.split()}
-assert set(modules('dev')) == {'dev.'+n for n in 'benchmark build cli cluster mcp migrate realm repair repl source test verify workspace'.split()}
+assert set(modules('dev')) == {'dev.'+n for n in 'benchmark build cli cluster connections mcp migrate notebook realm repair repl source test verify workspace'.split()}
 assert {'gateway.client', 'gateway.catalog', 'gateway.policy'} <= set(modules('gateway'))
 ui = modules('ui')
 assert ui['ui.render.web']['visibility'] == 'advanced'
@@ -37,17 +37,17 @@ for root, children in {
     'auth': 'access audit biscuit boundary engine factor identity policy session',
     'datom': 'blob change codec conn db index migrate offline query replica schema store time tx wal',
     'ecvm': 'control device guest hypervisor network test',
-    'workbench': 'connections dashboard editor notebook review settings workspace',
+    'editor': 'experiment notebook review view web workspace',
 }.items():
     names = modules(root)
     assert set(names) == {root + '.' + part for part in children.split()}, names
     assert all(module['doc'] for module in names.values()), names
 all_names = modules('all')
-for internal in ['workbench.editor.screen', 'workbench.editor.analysis', 'gateway.protocol', 'gateway.main']:
+for internal in ['editor.internal.components', 'dev.connections.cli', 'gateway.protocol', 'gateway.main']:
     assert all_names[internal]['visibility'] == 'internal'
-assert {'integrations.gateway.client', 'integrations.gateway.protocol', 'integrations.catalog', 'apis.wire', 'workbench.editor.views', 'workbench.editor.view', 'auth.password',
+assert {'integrations.gateway.client', 'integrations.gateway.protocol', 'integrations.catalog', 'apis.wire', 'workbench', 'workbench.editor.views', 'workbench.editor.view', 'auth.password',
         'ecvm.boot', 'datom.store-fjall'}.isdisjoint(all_names)
-assert {'ui', 'ui.internal.host', 'ecvmd', 'dev.build.nix.host', 'datom.wal', 'example.local', 'dev.migrate', 'gen.harness', 'gen.chat', 'browser.kernel', 'scenario.runner.app', 'workbench.editor'} <= all_names.keys()
+assert {'ui', 'ui.internal.host', 'ecvmd', 'dev.build.nix.host', 'datom.wal', 'example.local', 'dev.migrate', 'gen.harness', 'gen.chat', 'browser.kernel', 'scenario.runner.app', 'editor'} <= all_names.keys()
 assert {'ec.datom','ui.core','ec.code.smell','dev.agent','enchant.editor','dev.nix','ec.display'}.isdisjoint(all_names)
 PY
 

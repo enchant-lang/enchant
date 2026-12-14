@@ -65,6 +65,10 @@ the optional `nix.native` codec for editing Nix source.
 
 | Goal | Namespace family |
 | --- | --- |
+| Open the [Enchant Edit app](apps/editor/README.ec.org) | `ec run apps/editor/src/editor/main.ec` |
+| Manage connected services | `ec api settings`, `dev.connections/open!` |
+| Inspect notebook cells and preview source changes | `dev.notebook`, `dev.workspace.document` |
+| Edit and synchronize structured documents | `ui.edit.document`, `ui.edit.protocol` |
 | Connect services and query projections | `integrations`, `integrations.sync.connected` |
 | Search relations and check proofs | `logic`, `logic.proof` |
 | Work with time or handle conditions | `ec.core` |

@@ -1,6 +1,6 @@
 (ns workspace-test
-  (:require [workbench.workspace :as w] [workbench.notebook :as book]
-            [workbench.mcp.notebook :as harness] [workbench.notebook.witness :as wi] [dev.source.change :as delta]
+  (:require [dev.workspace.document :as w] [dev.notebook :as book]
+            [dev.mcp.notebook :as harness] [dev.notebook.evidence :as wi] [dev.source.change :as delta]
             [dev.mcp.server :as mcp] [clojure.string :as str]))
 (defn check [label ok]
   (when-not ok (throw (str "Failed " label)))

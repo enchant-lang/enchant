@@ -38,7 +38,7 @@ The neutral working directory keeps the checkout's `examples/errors.ec` out of t
 In the native REPL, use the host-side prototype API. The application supplies only the three fields of `request`. The trusted test harness supplies the host, role and executor.
 
 ```clojure
-(require '[integrations.preview :as a] '[workbench.settings.demo :as demo] '[datom :as d])
+(require '[integrations.preview :as a] '[dev.connections.demo :as demo] '[datom :as d])
 (def example (demo/fixture :personal (first demo/examples)))
 (def host (:host example))
 (def request (:request example))

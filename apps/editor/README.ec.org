@@ -1,0 +1,31 @@
+#+title: Enchant Edit
+
+Enchant Edit is a structural editor for Enchant and Org. Fork this directory
+to change the interaction model, keyboard commands, workspace or visual design.
+
+* Run the app
+
+From the repository root, run =./bin/ec run apps/editor/src/editor/main.ec=.
+With the standard Enchant distribution installed, copy this directory, change
+into it and run =ec -p src run src/editor/main.ec=. Pass =-- --file FILE= to
+open a document. The default example lives in =examples/pricing.ec=. Press
+=?= for the available commands. Use =-- --target gui= for a desktop window or
+=-- --target web --port 4040= for the local browser workspace.
+
+* Find the code
+
+| Change | Start here |
+|--------+------------|
+| Startup and target selection | [[file:src/editor/main.ec][editor.main]] |
+| Modal editing, keys and command descriptions | [[file:src/editor.ec][editor]] |
+| Portable screens | [[file:src/editor/view.ec][editor.view]] |
+| Browser workspace | [[file:src/editor/workspace.ec][editor.workspace]] and [[file:src/editor/web.ec][editor.web]] |
+| Notebook presentation | [[file:src/editor/notebook][editor.notebook]] |
+| Review and branch comparisons | [[file:src/editor/review.ec][editor.review]] and [[file:src/editor/experiment.ec][editor.experiment]] |
+
+For a headless project use =dev.notebook= and =dev.workspace.document=.
+The app shares bounded editing commands with notebook replay through
+=dev.source.structure=. The editor owns keyboard input, file commands and
+evaluation. =ui.edit= supplies general document editing and synchronization.
+
+See the [[file:ROADMAP.ec.org][editor roadmap]] for the planned workflow across views.

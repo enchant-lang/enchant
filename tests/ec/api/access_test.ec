@@ -1,5 +1,5 @@
 (ns ec.api.access-test
-  (:require [integrations.preview :as a] [workbench.settings.demo :as demo]
+  (:require [integrations.preview :as a] [dev.connections.demo :as demo]
             [datom :as d] [integrations.sync.observation :as obs]
             [veritas :as v] [veritas.model :as vm]))
 

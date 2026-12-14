@@ -112,7 +112,7 @@
    {:name "test"
     :group :check
     :summary "Run Enchant-native test suites with table or --json output"
-    :description "Runs named test subcommands (all, compat, clojure, clojurescript, sci, jank, jolt, harness, core, compiler, runtime, reactive, ml, workbench, list) or explicit *_test.ec paths in isolated runtimes, rendering an aligned table for humans or structured JSON for agents."
+    :description "Runs named test subcommands (all, compat, clojure, clojurescript, sci, jank, jolt, harness, core, compiler, runtime, reactive, ml, workspace, list) or explicit *_test.ec paths in isolated runtimes, rendering an aligned table for humans or structured JSON for agents."
     :usage "{cli} test [SUBCOMMAND|PATHS...] [OPTIONS]"
     :supports-json true
     :options [{:short nil  :long "--files"     :arg nil    :description "Expand every individual test file under each suite header"}
@@ -131,12 +131,12 @@
                   {:name "jank"          :description "jank (jank-lang/clojure-test-suite) suite"}
                   {:name "jolt"          :description "Jolt (jolt-lang/jolt) JVM-certified :common corpus"}
                   {:name "harness"       :description "Clojure compat harness self-tests"}
-                  {:name "core"          :description "Core Enchant CLI, tasks, and workbench suites"}
+                  {:name "core"          :description "Core Enchant CLI, tasks, and workspace suites"}
                   {:name "compiler"      :description "Compiler, verifier, and JIT suites"}
                   {:name "runtime"       :description "Runtime, actors, memory, and networking suites"}
                   {:name "reactive"      :description "DBSP, live DOM, lenses, and sync suites"}
                   {:name "ml"            :description "Tensor, autodiff, and SPIR-V/GPU suites"}
-                  {:name "workbench"     :description "Living workspace and workbench suites"}
+                  {:name "workspace"     :description "Document editing, history and workspace transactions"}
                   {:name "list"          :description "List available test subcommands and file counts"}]
     :examples ["{cli} test"
                "{cli} test compat"

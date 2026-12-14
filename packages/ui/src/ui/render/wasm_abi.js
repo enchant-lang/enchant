@@ -67,7 +67,7 @@ window.EnchantDOMPatch = function(root, op, idx, path, a, b) {
   // ── Live Region Lifecycle & Legacy `window.Live` Compatibility Bridge ────
   // Preserves `Live.connect`, `Live.registerRegion`, `Live.syncRegions`,
   // `Live.root`, `Live.ws`, and `Live.render` synchronously before any `await`
-  // so Loom shells, Omega editors (`live.edit.editor`), and app region drivers
+  // so Loom shells, Omega editors (`ui.edit.internal.editor`), and app region drivers
   // (`machine.live-doc`, etc.) mount with 0 JS errors over the WASM transport.
   const regionFactories = new Map(), regionInstances = new Map();
 

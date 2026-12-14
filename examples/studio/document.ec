@@ -1,9 +1,9 @@
 (ns studio.document
-  (:require [clojure.string :as str] [live.edit.model :as model]
+  (:require [clojure.string :as str] [ui.edit.model :as model]
             [omega.document-source :as doc] [omega.org-heading-model :as h]
             [dossier.registry :as kit] [dossier.attrs :as attrs]
             [studio.spanned :as tm] [gen.harness.document :as harness]
-            [workbench.notebook :as book] [workbench.workspace :as work]
+            [dev.notebook :as book] [dev.workspace.document :as work]
             [dev.source.transaction] [dev.source.syntax :as sx] [dev.source.ops :as ops] [dev.source.history :as hist]))
 
 (def catalogue (kit/catalogue-entries))

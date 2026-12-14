@@ -1,6 +1,6 @@
-(ns live.edit.commands-test
-  (:require [live.edit.commands :as c] [live.edit.document :as d]
-            [live.edit.extensions :as e] [live.edit.standard :as standard]))
+(ns ui.edit.commands-test
+  (:require [ui.edit.commands :as c] [ui.edit.document :as d]
+            [ui.edit.extensions :as e] [ui.edit.standard :as standard]))
 (def ext (e/build [standard/package]))
 (def doc (d/prepare (d/document "notes" [(d/block "a" "hello") (d/block "b" "world")])))
 (def context {:document doc :selection {:anchor {:block "a" :offset 0} :head {:block "a" :offset 5}}})

@@ -144,15 +144,20 @@ fn module_guide(name: &str) -> &'static str {
         "datom.replica" => "Replicate committed data",
         "datom.offline" => "Work with disconnected replicas",
         "compiler.datalog" => "Parse and analyze Datalog expressions and recursive rules",
-        "workbench.editor" => "Edit source and inspect definitions",
-        "workbench.editor.screen" => "Render the editor across terminal, native and web surfaces",
-        "workbench.editor.analysis" => "Maintain outlines, references and inferred facts across edits",
-        "workbench.workspace" => "Coordinate files and workspace state",
-        "workbench.notebook" => "Edit and evaluate notebook cells",
-        "workbench.review" => "Inspect proposed changes",
-        "workbench.dashboard" => "Monitor terminal and training activity",
-        "workbench.settings" => "Configure the workspace and service connections",
-        "workbench.connections" => "Manage workspace service connections",
+        "editor" => "Edit Enchant source and literate notebooks",
+        "editor.notebook" => "Present notebook cells and their evidence",
+        "editor.workspace" => "Navigate documents and preview changes",
+        "editor.experiment" => "Compare speculative branches",
+        "editor.review" => "Review evidence and recorded changes",
+        "editor.web" => "Serve the Enchant editor in a browser",
+        "editor.view" => "Render the editor on a portable surface",
+        "dev.workspace" => "Coordinate project revisions, transactions and document changes",
+        "dev.connections" => "Manage connected accounts and program grants",
+        "dev.notebook" => "Inspect cells, check evidence and replay structural edits",
+        "dev.workspace.document" => "Resolve document revisions and preview source changes",
+        "dev.source.analysis" => "Maintain outlines, references and inferred facts across edits",
+        "ui.edit" => "Edit and synchronize structured documents",
+        "ui.patterns.progress" => "Render grouped progress and terminal dashboards",
         "gen.harness.document" => "Read and update session transcripts",
         "gen.harness.mcp" => "Expose session tools over MCP",
         "gen.harness.repl" => "Control interactive sessions at the prompt",
@@ -201,7 +206,6 @@ fn module_guide(name: &str) -> &'static str {
         "gen.code" => "Generate and check callable functions",
         "browser" => "Control browser pages, record films or connect to Kernel",
         "scenario" => "Describe multi-user histories, check outcomes and replay demos",
-        "workbench" => "Use the editor, workspace and notebooks",
         "dev.repair" => "Verify and apply source repairs",
         _ => "",
     }
@@ -210,9 +214,8 @@ fn module_guide(name: &str) -> &'static str {
 fn visibility(name: &str, file: &str) -> &'static str {
     let root = name.split('.').next().unwrap_or("");
     let path = Path::new(file);
-    if matches!(name, "workbench.commands.api" | "workbench.experiment" | "workbench.settings.demo" | "gateway.main" | "gateway.protocol")
-        || name.starts_with("workbench.mcp.") || name.starts_with("workbench.editor.")
-        || name.starts_with("workbench.notebook.") || name.starts_with("workbench.workspace.") {
+    if matches!(name, "dev.connections.cli" | "dev.connections.demo" | "dev.connections.components"
+        | "editor.main" | "gateway.main" | "gateway.protocol") {
         return "internal";
     }
     if name == "ecvmd" && path.ends_with("packages/ecvm/src/ecvmd.ec") {

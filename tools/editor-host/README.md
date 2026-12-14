@@ -9,7 +9,7 @@ The lock is preserved from editable-projections commit
 No dependency upgrade was required for graduation. Package dev dependencies
 are retained for provenance; this build uses esbuild and the runtime adapters.
 
-Product packages can provide `:document-actions` through `live.edit.app/editor`.
+Product packages can provide `:document-actions` through `ui.edit.app/editor`.
 Each data descriptor has label/icon and an ordinary href with optional download;
 the product keeps its navigation and canonical export format. Absent this option,
 the generic editor retains its default export/source actions.
@@ -19,7 +19,7 @@ offset from actual input geometry, or null outside the canvas. Code inputs use
 CodeMirror's coordinate mapping, prose uses native caret geometry. Consumers
 must still validate the source/revision before offering an edit.
 
-`live.edit.app/source-input` provides a source CodeMirror region through the same
+`ui.edit.app/source-input` provides a source CodeMirror region through the same
 bundle. The application supplies actor/document `:resource`, current `:confirmed`
 text and `:confirmed-basis`, local `:value`/`:basis`, and a Live `:event` accepting
 `:from :value` and `:from :basis`. Saving remains an explicit application command
@@ -28,7 +28,7 @@ and remote edits; stale echoes never replace in-memory typing. The UI offers
 exact text download and explicit discard, also when writing is no longer allowed.
 `node --test tools/editor-host/text-draft.test.mjs` checks recovery boundaries.
 
-`:code-service` on `live.edit.app/editor` is an optional data descriptor with a
+`:code-service` on `ui.edit.app/editor` is an optional data descriptor with a
 same-origin `:url`, language (default beam-lisp) and application `:context`.
 The input POSTs `{operation,text,offset,context}` for completion, diagnostics and
 hover. Offsets in requests/replies are Unicode code points. Replies use
@@ -42,7 +42,7 @@ Source inputs accept optional `:accepted {:value original-input :basis current}`
 when an authoritative writer normalizes text. Exact draft value and current basis
 must both match before the input adopts canonical bytes, preserving newer typing.
 
-`live.edit.app/recovered-form` adds an effect-only recovery footer to an ordinary
+`ui.edit.app/recovered-form` adds an effect-only recovery footer to an ordinary
 Live element (a vector with attributes). Live retains native fields, input events,
 focus and patch ownership. Descriptors declare flat keys, control IDs, server
 changes paths and labels. Only attempted fields are cached; unrelated source
@@ -92,7 +92,7 @@ download. Failed explicit deletion keeps attempted values in memory and can be
 retried. Ordinary quota errors still permit durable publication of current
 writing; unreadable drafts require an explicit recovery choice.
 
-`live.edit.app/reader` renders an immutable typed document through the same
+`ui.edit.app/reader` renders an immutable typed document through the same
 registry. It creates no region or authoring authority, strips Live handlers and
 editing hooks, keeps accessible read-only task status and code fallback, and
 accepts a pure `:icon` renderer with an optional `:label`. The caller still owns
@@ -122,7 +122,7 @@ fields. Use namespaced keys. It runs once per sibling scope for each projection,
 so packages can derive numbering or other sequence data in linear time instead
 of rescanning the sequence for every block. Renderers also receive the normal
 `:text` and `:slots` values. Keep source parsing, application grants and IO out
-of these callbacks. `live.edit.projection/project` and `targets` expose the same
+of these callbacks. `ui.edit.internal.projection/project` and `targets` expose the same
 pure projection/invalidation contract for native tests and host integration.
 
 A block may declare a pure `:text-range` callback receiving `[block context]`.

@@ -5,7 +5,7 @@
             [gen.chat :as chat] [gen.code]
             [gen.harness :as harness] [gen.harness.mcp] [gen.harness.repl]
             [dev.repair] [dev.build.jobs]
-            [ui.input.text] [workbench.editor] [gateway.protocol]))
+            [ui.input.text] [dev.notebook] [dev.workspace.document] [dev.connections] [gateway.protocol]))
 
 ;; Loading the libraries must not start a browser, a provider or a session.
 (assert (= "https://example.test"
@@ -19,10 +19,10 @@
 
 (require '[compiler.targets.android :as android]
          '[dev.build.jobs.process :as jobs]
-         '[live.edit.document :as document] '[live.edit.model :as model]
+         '[ui.edit.document :as document] '[ui.edit.model :as model]
          'ecvm.hypervisor.kvm 'ecvm.device.virtio 'ecvm.control.client
          'ecvm.guest.profile 'auth.policy.authorizer 'datom.store.fjall
-         'integrations.providers.http 'workbench.editor.analysis 'workbench.editor.screen)
+         'integrations.providers.http 'dev.source.analysis 'dev.mcp.notebook)
 (assert (= "aarch64-linux-android" (:triple (android/target "arm64-v8a"))))
 (assert (= "x86_64-linux-android" (:triple (android/target "x86_64"))))
 (assert (try (android/target "unknown") false (catch _ true)))
@@ -70,3 +70,12 @@
       r (provider/invoke c schema/files {:limit 1})]
   (assert (= 1 (count @calls)))
   (assert (= 1672531200000 (get-in r [:ok 0 :modified]))))
+
+;; These requests must work in a package-only install.
+(let [source "#+begin_src enchant :id a\n(f (g x))\n#+end_src"
+      outline (dev.mcp.notebook/query source {"action" "outline"})
+      cell (dev.notebook/cell (dev.notebook/document source) "a")]
+  (assert (= "a" (get-in outline [:cells 0 :id])))
+  (assert (= "(-> x g f)" (get-in (dev.notebook/replay cell [{:command :struct/thread}])
+                                   [:final :source])))
+  (assert (= :refuted (:verdict (dev.notebook/replay cell [{:command :run/eval}])))))

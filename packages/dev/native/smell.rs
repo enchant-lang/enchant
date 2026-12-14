@@ -192,7 +192,7 @@ fn legacy_destination(ns: &str) -> Option<String> {
         "ec.api.calendar" => "gateway.enrollment.google-calendar",
         "ec.api.catalog" => "gateway.catalog",
         "ec.api.cli" => "gateway.cli",
-        "ec.api.demo" => "workbench.settings.demo",
+        "ec.api.demo" => "dev.connections.demo",
         "ec.api.dlp" => "gateway.dlp",
         "ec.api.events" => "gateway.audit",
         "ec.api.http" => "gateway.http",
@@ -200,42 +200,42 @@ fn legacy_destination(ns: &str) -> Option<String> {
         "ec.api.main" => "gateway.main",
         "ec.api.policy" => "gateway.policy",
         "ec.api.relay" => "gateway.relay",
-        "ec.api.settings" => "workbench.settings",
+        "ec.api.settings" => "dev.connections",
         "ec.api.station" => "gateway.station",
         "ec.api.wire" => "gateway.protocol",
         "ec.code" => "ec.dev.source",
         "ec.code.change" => "ec.dev.source.change",
         "ec.code.deduce" => "ec.dev.source.deduce",
-        "ec.code.desk" => "workbench.editor.desk",
+        "ec.code.desk" => "editor.workspace",
         "ec.code.edit" => "ec.dev.source.edit",
-        "ec.code.editor" => "workbench.editor",
-        "ec.code.experiment" => "workbench.editor.experiment",
+        "ec.code.editor" => "editor",
+        "ec.code.experiment" => "dev.notebook.evaluation",
         "ec.code.flow" => "ec.dev.source.flow",
         "ec.code.harness" => "ec.dev.tools.mcp.notebook",
         "ec.code.history" => "ec.dev.source.history",
-        "ec.code.lessons" => "workbench.editor.lessons",
+        "ec.code.lessons" => "dev.source.explain",
         "ec.code.logic.evidence" => "ec.dev.source.logic.evidence",
         "ec.code.logic.version-space" => "ec.dev.source.logic.version-space",
-        "ec.code.notebook" => "workbench.notebook",
+        "ec.code.notebook" => "dev.notebook",
         "ec.code.ops" => "ec.dev.source.ops",
         "ec.code.org" => "ec.dev.source.org",
-        "ec.code.parts" => "workbench.editor.parts",
-        "ec.code.rehearsal" => "workbench.editor.rehearsal",
+        "ec.code.parts" => "editor.internal.components",
+        "ec.code.rehearsal" => "dev.source.rehearsal",
         "ec.code.selection" => "ec.dev.source.selection",
         "ec.code.smell" => "ec.dev.source.smell",
         "ec.code.smell.advice" => "ec.dev.source.smell.advice",
-        "ec.code.surface" => "workbench.editor.surface",
+        "ec.code.surface" => "editor.internal.surface",
         "ec.code.syntax" => "ec.dev.source.syntax",
         "ec.code.transaction" => "ec.dev.source.transaction",
         "ec.code.verify" => "ec.dev.check.verify",
         "ec.code.verify.incremental" => "ec.dev.check.verify.incremental",
         "ec.code.verify.rules" => "ec.dev.check.verify.rules",
         "ec.code.verify.solver" => "ec.dev.check.verify.solver",
-        "ec.code.view" => "workbench.editor.screen",
-        "ec.code.views" => "workbench.editor.analysis",
-        "ec.code.web" => "workbench.editor.web",
-        "ec.code.witness" => "workbench.notebook.witness",
-        "ec.code.workspace" => "workbench.workspace",
+        "ec.code.view" => "editor.view",
+        "ec.code.views" => "dev.source.analysis",
+        "ec.code.web" => "editor.web",
+        "ec.code.witness" => "dev.notebook.evidence",
+        "ec.code.workspace" => "dev.workspace.document",
         "ec.compat.runner" => "ec.runtime.internal.compat.runner",
         "ec.compute.npu.place" => "ec.compute.backend.npu.place",
         "ec.compute.onnx" => "ec.compute.ml.onnx",
@@ -320,9 +320,9 @@ fn legacy_destination(ns: &str) -> Option<String> {
         "ec.display.scene" => "ui.render.engine.scene",
         "ec.display.session" => "ui.render.session",
         "ec.display.terminal" => "ui.render.terminal",
-        "ec.display.terminal.dashboard" => "workbench.dashboard.terminal",
+        "ec.display.terminal.dashboard" => "ui.patterns.progress",
         "ec.display.theme" => "ui.theme",
-        "ec.display.train-board" => "workbench.dashboard.training",
+        "ec.display.train-board" => "examples.compute.training",
         "ec.display.web" => "ui.render.web",
         "ec.display.web.gpu" => "ui.render.web.gpu",
         "ec.display.web.reactive" => "ui.render.web.reactive",
@@ -335,7 +335,7 @@ fn legacy_destination(ns: &str) -> Option<String> {
         "ec.surface.motif" => "ui.render.engine.surface.motif",
         "ec.surface.targets" => "ui.render.engine.surface.targets",
         "ui.box" => "ui.layout",
-        "ui.components.notebook" => "workbench.notebook.components",
+        "ui.components.notebook" => "editor.notebook.components",
         "ui.core" => "ui.catalog",
         "ui.desktop" => "ui.render.desktop.webview",
         "ui.edit" => "ui.forms.edit",
@@ -354,16 +354,16 @@ fn legacy_destination(ns: &str) -> Option<String> {
         "ui.patterns.carry" => "ui.patterns.drag",
         "ui.patterns.carry.match" => "ui.patterns.drag.match",
         "ui.patterns.command" => "ui.patterns.navigation.command",
-        "ui.patterns.connections" => "workbench.connections",
+        "ui.patterns.connections" => "dev.connections.components",
         "ui.patterns.dock" => "ui.patterns.navigation.dock",
-        "ui.patterns.editor" => "workbench.editor.patterns",
+        "ui.patterns.editor" => "editor.internal.appearance",
         "ui.patterns.entry" => "ui.patterns.input",
         "ui.patterns.entry.read" => "ui.patterns.input.read",
-        "ui.patterns.experiment" => "workbench.experiment",
-        "ui.patterns.notebook" => "workbench.notebook.patterns",
-        "ui.patterns.review" => "workbench.review",
+        "ui.patterns.experiment" => "editor.experiment",
+        "ui.patterns.notebook" => "editor.notebook.patterns",
+        "ui.patterns.review" => "editor.review",
         "ui.patterns.time" => "ui.patterns.activity",
-        "ui.patterns.workspace" => "workbench.workspace.patterns",
+        "ui.patterns.workspace" => "editor.workspace.patterns",
         "ui.presence" => "ui.patterns.collaboration",
         "ui.shape" => "ui.internal.projection",
         "ui.space" => "ui.layout.space",
@@ -1047,7 +1047,7 @@ impl Source {
 }
 pub fn package_path(old: &str) -> Option<&'static str> {
     match old {
-        "packages/enchant/src" => Some("apps/workbench/src"),
+        "packages/enchant/src" | "apps/workbench/src" => Some("apps/editor/src"),
         "packages/job-runner/src" => Some("packages/dev/src"),
         "runtime/browser-port/bl" => Some("packages/browser/src"),
         "packages/loom/src" => Some("packages/ui/src"),
@@ -1211,7 +1211,7 @@ mod tests {
     #[test]
     fn application_and_generation_moves_are_idempotent() {
         let src = "(ns demo (:require [dev.agent.harness :as harness] [enchant.editor :as editor] [harness.doc :as doc])) (harness/chat! p m) (ec.harness/chat! p m) (gen.llm/chat ms) (dev.agent/diagnose-source f) (enchant.broker.wire/encode x)";
-        let expected = "(ns demo (:require [gen.harness :as harness] [workbench.editor :as editor] [gen.harness.document :as doc])) (harness/chat! p m) (gen.harness/chat! p m) (gen.chat/chat ms) (dev.repair/diagnose-source f) (gateway.protocol/encode x)";
+        let expected = "(ns demo (:require [gen.harness :as harness] [editor :as editor] [gen.harness.document :as doc])) (harness/chat! p m) (gen.harness/chat! p m) (gen.chat/chat ms) (dev.repair/diagnose-source f) (gateway.protocol/encode x)";
         assert_eq!(upgrade(src), expected);
         assert_eq!(upgrade(expected), expected);
         assert_eq!(upgrade("(ns a (:require [harness :as h])) (h/status id)"), "(ns a (:require [gen.harness.session :as h])) (h/status id)");
@@ -1243,7 +1243,7 @@ mod tests {
     #[test]
     fn consolidate_ui() {
         let before = "(ns a (:require [ui.part :as p] [ui.parts.notebook :as n] [ui.kit :as k] [ui.components.controls :as c])) (k/button (c/button)) (ui.parts/table x) (loom.kit/badge x) (ec.core.functions/apply :ui.kit :field xs)";
-        let after = "(ns a (:require [ui.catalog :as p] [workbench.notebook.components :as n] [ui.components.controls :as k])) (k/styled-button (k/button)) (ui.components/table x) (ui.components.controls/styled-badge x) (ec.core.functions/apply :ui.components.controls :styled-field xs)";
+        let after = "(ns a (:require [ui.catalog :as p] [editor.notebook.components :as n] [ui.components.controls :as k])) (k/styled-button (k/button)) (ui.components/table x) (ui.components.controls/styled-badge x) (ec.core.functions/apply :ui.components.controls :styled-field xs)";
         assert_eq!(upgrade(before), after);
         assert_eq!(upgrade(after), after);
         assert!(transform(

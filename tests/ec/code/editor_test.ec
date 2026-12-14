@@ -5,7 +5,7 @@
 (ns editor-test
   (:require [clojure.string :as str]
             [dev.source.syntax :as sx]
-            [workbench.editor :as ed]
+            [editor :as ed]
             [dev.source.history :as hist]))
 
 (def pass (atom 0))

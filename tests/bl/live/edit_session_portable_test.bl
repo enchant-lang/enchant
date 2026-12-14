@@ -1,9 +1,9 @@
-(ns live.edit.session-portable-test (:require [bl.js :as js]))
+(ns ui.edit.session-portable-test (:require [bl.js :as js]))
 (def probe-source
  (str
   "(ns ^:js qa.edit-session-preview\n"
-  " (:require [live.edit.session :as session] [live.edit.standard :as standard]\n"
-  "           [live.edit.document :as document] [live.edit.protocol :as protocol] [live.edit.extensions :as extensions]))\n"
+  " (:require [ui.edit.session :as session] [ui.edit.standard :as standard]\n"
+  "           [ui.edit.document :as document] [ui.edit.protocol :as protocol] [ui.edit.extensions :as extensions]))\n"
   "(def checks (atom 0))\n"
   "(defn check [condition] (when-not condition (throw (ex-info \"Session preview contract failed.\" {:at @checks}))) (swap! checks inc))\n"
   "(def custom {:name \"preview-check\" :provides {:editor/commands\n"
@@ -66,7 +66,7 @@
 (deftest compiled-session-previews-private-typing-styles-and-guards-real-authority
  (let [root (str (System/tmp_dir!) "/session-preview-" (ec.system/unique-id (list :positive)))
        fixture (str root "/src") out (str root "/out")
-       library (Path/dirname (Path/dirname (Path/dirname (BeamLisp.Loader/source_path "live.edit.session"))))]
+       library (Path/dirname (Path/dirname (Path/dirname (BeamLisp.Loader/source_path "ui.edit.session"))))]
   (is (contains? (js/core-names) "re-find"))
   (try
    (File/mkdir_p! (str fixture "/qa"))

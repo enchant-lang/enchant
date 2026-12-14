@@ -1,5 +1,5 @@
-(ns live.edit.model-test
-  (:require [live.edit.model :as m] [live.edit.registry :as r] [live.edit.tools :as tools]))
+(ns ui.edit.model-test
+  (:require [ui.edit.model :as m] [ui.edit.internal.registry :as r] [ui.edit.internal.tools :as tools]))
 (def registry (r/functions [tools/package]))
 (def source (m/document "notes" [(m/block "p1" "Ship carefully 🍌.") (m/block "p2" "مرحبا é")]))
 (def highlight {:op "text/apply" :block "p1" :from 5 :to 14 :id "a1" :function "text/highlight" :args {}})

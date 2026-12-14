@@ -1,6 +1,6 @@
-(ns live.edit.authority-test
-  (:require [live.edit.authority :as a] [live.edit.document :as d] [live.edit.protocol :as p]
-            [live.edit.extensions :as e] [live.edit.standard :as standard]
+(ns ui.edit.authority-test
+  (:require [ui.edit.authority :as a] [ui.edit.document :as d] [ui.edit.protocol :as p]
+            [ui.edit.extensions :as e] [ui.edit.standard :as standard]
             [datom] [datom.store.fjall :as fjall]))
 (def ext (e/build [standard/package]))
 (def source (d/document "notes" [(d/block "a" "first") (d/block "b" "second")]))
