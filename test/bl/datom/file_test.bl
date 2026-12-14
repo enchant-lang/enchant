@@ -1,5 +1,5 @@
 ; test/bl/datom/file_test.bl — `:db.type/file`: a file is a fact, its bytes are not.
-; Run: bl test test/bl/datom/file_test.bl
+; Run: ec test test/bl/datom/file_test.bl
 ;
 ; The invariants under test:
 ;   1. a body never reaches an index (the datom holds a descriptor only)
@@ -10,7 +10,8 @@
 ;   6. GC sweeps orphans only
 
 (ns datom.file.test
-  (:require [datom] [datom.conn] [datom.file] [datom.blob] [datom.blob-ets]
+  (:require [clojure.test :refer [is deftest run-ns-report]]
+            [datom.store-opening :as opening] [datom] [datom.conn] [datom.file] [datom.blob] [datom.blob-ets]
             [datom.blob-fs] [datom.schema] [datom.store-ets] [datom.store-fjall]))
 
 (def SCHEMA
@@ -177,6 +178,9 @@
         dir (:dir (:blobs conn))
         table (:table (:store conn))]
     (datom/put-file! conn "x")
+    (is (= :store-opening-still-live
+           (try (opening/confirm-ets-closed! (:store conn)) nil
+                (catch Exception e (:kind (ex-data e))))))
     (is (= true (File/dir? dir)))
     (datom/close! conn)
     (is (= false (File/dir? dir)))
@@ -246,3 +250,6 @@
 ;; The blob PORT itself is covered by test/bl/datom/blob_test.bl — the
 ;; conformance suite every substrate passes unchanged.
 
+(let [r (run-ns-report 'datom.file.test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom file regression" r))))
