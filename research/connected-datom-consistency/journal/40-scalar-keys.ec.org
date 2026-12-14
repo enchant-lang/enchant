@@ -1,0 +1,60 @@
+#+title: Smaller ordered key encoder and fresh Fjall rerun
+#+date: 2026-12-14
+
+* Preserve ordered bytes
+
+Keep format admission and metadata handling at their original boundaries.
+Separate decimal encoding and the large integer and composite cases from
+the common scalar function. No lookup table and no change to persisted
+keys. Merely qualifying the float helper or splitting off composites
+alone had little effect. With the selected split the 4608-key mixed
+probe took about 21 ms versus 67 ms originally. It maps each i in
+[0,1152) to four keys, 10000000+i, 17i mod 103, i mod 8 and "job-" plus i.
+This result measures function structure on the native runtime. It does
+not isolate a particular compiler optimization or a transducer gain.
+
+Compared printed byte vectors against ccea80014 for versions 1 and 2.
+For i from -1024 through 1024 use i, "value-" plus i, 2^53+i and
+-2^53-i. Also exercise 13 scalar and composite cases including escaped
+NUL, UTF-8 and nested values. cmp agreed on all 16418 lines, SHA256
+1d871b1bb6d1daee9e92d06f3ff5df11657269ec2a645694243061a12ae89478.
+The ordered_scalar test pins selected bytes including the legacy
+identity distinction at 2^53+2. The 22 focused files passed in 19.89 s
+with peak RSS 104664 KiB. Coverage includes credentials and identity,
+ordered paging, counter recovery, joins, disclosure and replica transfer.
+
+* Matched durable runs
+
+#+begin_src sh
+DATOM_ROWS=384 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
+DATOM_FRESH_ONLY=1 DATOM_ROWS=1536 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
+#+end_src
+
+Use the [[file:34-wal-replay.ec.org][journal 34 setup]] and the fresh-only option from [[file:35-indexed-writes.ec.org][journal 35]].
+Run native small then large, then both sizes in the packaged Fjall SDK.
+Same Btrfs NVMe scratch filesystem, half-core quota, idle I/O priority,
+eight-row warmup and sync per transaction. Native cap 220 MiB, SDK cap
+740 MiB. Peak RSS respectively 58184 and 75512 KiB native, 543392 and
+550388 KiB SDK. Each case checked all rows after reopen. Microseconds.
+
+| Mode | Rows | Batch | Native trials | SDK trials | Native median | SDK median |
+|------+-------+-------+---------------+------------+---------------+------------|
+| Fresh | 384 | 64 | 204149 205032 184679 | 253978 276188 264744 | 204149 | 264744 |
+| Fresh | 384 | 384 | 141118 137685 134998 | 155300 164111 156968 | 137685 | 156968 |
+| Checked | 384 | 64 | 543049 682244 572865 | 5613558 3383783 3307254 | 572865 | 3383783 |
+| Checked | 384 | 384 | 497639 526474 520844 | 2989759 2845964 2644390 | 520844 | 2845964 |
+| Fresh | 1536 | 256 | 735458 690544 756293 | 734635 1464617 664859 | 735458 | 734635 |
+| Fresh | 1536 | 1536 | 683973 606542 661795 | 709867 773423 748297 | 661795 | 748297 |
+
+The six-batch large case differs by 823 µs, well inside observed noise.
+SDK had the lower median there. Native led the other five. These compare
+complete application stacks under shared load. Three trials cannot pin
+a sub-percent difference or predict performance with sustained writers.
+
+* Decision
+
+Stop tuning this microbenchmark. Prioritize a release build and a
+three-guest partition, repair and rollback run when the builder recovers.
+The latest KVM probe found 619620 KiB available for three 1 GiB guests.
+Keep the tested storage and query bounds explicit until sustained repair,
+retention and restore have been qualified.

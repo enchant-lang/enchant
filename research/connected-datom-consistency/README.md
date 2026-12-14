@@ -30,8 +30,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [indexed writes and the larger Fjall comparison](journal/35-indexed-writes.ec.org),
 [dense batches and durable comparisons](journal/36-dense-batches.ec.org),
 [monotonic reads across a move](journal/37-monotonic-reads.ec.org),
-[durable observations and transducers](journal/38-tracked-reads-and-transducers.ec.org) and
-[guarding physical index keys](journal/39-physical-keys.ec.org).
+[durable observations and transducers](journal/38-tracked-reads-and-transducers.ec.org),
+[guarding physical index keys](journal/39-physical-keys.ec.org) and
+[ordered scalar keys and a fresh Fjall comparison](journal/40-scalar-keys.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
