@@ -126,3 +126,31 @@ asymmetrically. The portable improvement is seven encodings instead of
 65 and 64 entries read instead of 128 on this input. The probe excludes
 disk, TLS, receiving and checkpoint sync. Do not apply this ratio to
 end-to-end replication.
+
+* Fixed-width value slots
+
+Use Enchant's existing =ec.data.bytes/pack= for the little-endian datom
+header. Keep the final iolist conversion. In the REPL, packing a small
+integer directly into a byte buffer gave the same byte list but a
+different equality result for valid UTF-8. Read entity, transaction and
+integer values at their offsets with =ec.data.bytes/i64=. The original
+codec remains a test oracle. A new test covers signed limits, unaligned
+integer offsets, a multibyte attribute, both assertion flags and both
+input representations. Nine codec, admission and offline checks passed.
+
+An in-process comparison against b4ed78147 encoded and decoded 1024
+datoms with integer and text payloads, first warming each version and
+then using three ABBA cycles. Verify equal payloads and round trips.
+Median of six samples at 75% CPU quota, in milliseconds:
+
+| Operation | Before | After |
+|-----------+--------+-------|
+| Encode    | 17.228 | 5.333 |
+| Decode    | 29.702 | 15.082 |
+
+Repeated the end-to-end durable workload under high IO contention.
+Fresh 16 and 96 medians changed from 393.61 and 129.29 ms to 328.06
+and 125.60 ms. Checked 16 and 96 changed from 535.68 and 201.78 ms
+to 470.37 and 216.70 ms. A single reopen took 626 ms in the latter
+run. The workload includes synchronization on the shared filesystem.
+These numbers do not establish a durable speedup or a new Fjall result.

@@ -21,6 +21,16 @@
       (is (= d (codec/decode-slot baseline)))))
 )
 
+(deftest signed-fields-at-unaligned-offsets
+  (doseq [n [-9223372036854775808 -4611686018427387904 -1 0 1 4611686018427387904 9223372036854775807]
+          op [false true]]
+    (let [d [n :job/é n n op]
+          original (codec/encode-datom-original d)
+          raw (ec.data.bytes/part original 0 (ec.data.bytes/size original))]
+      (is (= original (codec/encode-slot d)))
+      (is (= d (codec/decode-slot original)))
+      (is (= d (codec/decode-slot raw))))))
+
 (let [r (run-ns-report 'datom.binary-codec-test)]
   (assert (pos? (:total r)))
   (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))
