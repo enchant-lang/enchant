@@ -41,8 +41,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [carrying read evidence across compaction](journal/46-carry-coverage.ec.org),
 [continuous reads during replacement](journal/47-continuous-reader.ec.org),
 [reading a frequently changed key](journal/48-hot-key.ec.org),
-[a restartable replica rebuild](journal/49-paged-rebuild.ec.org) and
-[retiring acknowledged changes](journal/50-retire-changes.ec.org).
+[a restartable replica rebuild](journal/49-paged-rebuild.ec.org),
+[retiring acknowledged changes](journal/50-retire-changes.ec.org) and
+[stopping repair reads at the byte budget](journal/51-repair-budget.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

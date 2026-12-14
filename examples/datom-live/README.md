@@ -24,6 +24,7 @@ durable stores. The provider example uses local replies and simulated grants.
 ec run examples/datom-live/atomic-write.ec
 ec run examples/datom-live/attributes.ec
 ec run examples/datom-live/repair.ec
+ec run examples/datom-live/repair-budget.ec
 ec run examples/datom-live/parallel-repair.ec
 ec run examples/datom-live/shared-prefix.ec
 ec run examples/datom-live/restore.ec
@@ -73,6 +74,7 @@ ec run examples/datom-live/evidence.ec
 | [Atomic writes](atomic-write.ec) | Reject an invalid side operation, commit one valid batch and verify the counter and both indexes after reopen. |
 | [Attributes](attributes.ec) | Deliver an edit twice. Its contribution should still count once. Use a different globally unique nonce for independent contributions. |
 | [Repair](repair.ec) | Leave one endpoint disconnected. Its own writes stay visible locally. The other peers can converge with each other. |
+| [Repair budget](repair-budget.ec) | Measure exact byte limits across uneven edits. Refuse an oversized note and resume from the same cursor. |
 | [Parallel repair](parallel-repair.ec) | Compare one and two workers on four timesheets. Watch how the commit order changes while the total stays at 15 hours. |
 | [Shared prefix](shared-prefix.ec) | Rotate the source epoch. Compare a full replay with checking one boundary, then apply only the new edit. |
 | [Restore a replica](restore.ec) | Restore an older logical copy under a new name. Edit both sides, interrupt repair and reopen after compaction. |

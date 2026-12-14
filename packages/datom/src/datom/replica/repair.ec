@@ -149,27 +149,28 @@
         (:delta result)))))
 
 (defn- page [db p key i hash high limit budget]
-  ;; Fetch each row once. Probe prefixes 1, 2, 4, ... then bisect the
-  ;; first overshoot. The wire length grows monotonically with edits
-  ;; because every prefix digest is the same size.
-  (let [end (min limit (- high i))
-        encode (fn [rows n]
-                 (wire/encode-wire
-                   [key i hash high (mapv :sync/edit (subvec rows 0 n))
-                    (if (zero? n) hash (:sync/prefix (nth rows (dec n))))]))]
-    (loop [rows [] lo 0 hi (inc end) n (min 1 end) best nil]
-      (let [loaded (loop [acc rows]
-                     (if (>= (count acc) n) acc
-                       (recur (conj acc (a/entry db p (+ i 1 (count acc)))))))
-            frame (encode loaded n)
-            fits (<= (size frame) budget)
-            left (if fits n lo)
-            right (if fits hi n)
-            winner (if fits frame best)]
-        (cond
-          (<= (- right left) 1) (do (a/check winner :budget-too-small) winner)
-          (> right end) (recur loaded left right (min end (* 2 n)) winner)
-          :else (recur loaded left right (quot (+ left right) 2) winner))))))
+  ;; encode-wire is padded base64 plus one newline. An ETF vector of at
+  ;; most 64 edits keeps the same tuple header as the empty vector. Each
+  ;; edit contributes its encoded size minus the standalone version byte.
+  ;; All prefix digests occupy the same 64 bytes. Check the final frame too.
+  (let [capacity (* 3 (quot (dec budget) 4))
+        base (size (ec.data.bytes/term-encode [key i hash high [] hash]))
+        load (fn [n]
+               (current/lookup-fields db [:sync/slot (str (:scope p) "/" n)]
+                                      [:sync/edit :sync/prefix]))
+        add (fn [[edits prefix left] row]
+              (let [edit (:sync/edit row) next (:sync/prefix row)]
+                (a/check (and edit (string? next) (= 64 (size next))) :history-mismatch)
+                (let [remaining (- left (dec (size (ec.data.bytes/term-encode edit))))]
+                  (if (neg? remaining)
+                    (reduced [edits prefix left])
+                    [(conj edits edit) next remaining]))))
+        [edits prefix _] (transduce (map load) (completing add) [[] hash (- capacity base)]
+                                    (range (inc i) (inc (min high (+ i limit)))))]
+    (a/check (or (= i high) (seq edits)) :budget-too-small)
+    (let [frame (wire/encode-wire [key i hash high edits prefix])]
+      (a/check (<= (size frame) budget) :budget-too-small)
+      frame)))
 
 (defn serve
   "Return a private request handler. The host checks identity and epoch
@@ -181,8 +182,8 @@
                     (int? limit) (<= 1 limit 64)
                     (int? budget) (<= 512 budget 1048576)) :bad-request)
       (let [db (a/snapshot! c p) high (:high (a/head db p))
-            prefix (if (zero? i) (:version p) (when (<= i high) (:sync/prefix (a/entry db p i))))]
-        (a/check (and (<= i high) (= hash prefix)) :diverged)
+            prefix (when (<= i high) (a/prefix-at db p i))]
+        (a/check (and (string? prefix) (= 64 (size prefix)) (= hash prefix)) :diverged)
         (page db p key i hash high limit budget)))))
 
 (defn- fetch-page [p fetch key start minimum limit budget]
