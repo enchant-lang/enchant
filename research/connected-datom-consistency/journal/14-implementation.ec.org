@@ -312,3 +312,18 @@ claims. Negative tests for Vulkan i32, arbitrary signed inputs, an
 unreviewed verifier and an extra linearizability claim all blocked.
 A device agreement test cannot convert an integer theorem into a proof
 of machine arithmetic.
+
+* A missing tail cannot prove catch-up
+
+A source advertised three edits. A consumer accepted two. A synthetic
+second response correctly echoed the accepted prefix and claimed the
+log now ended at two. Without a remembered upper bound the consumer
+could have reported zero lag. Persist the maximum observed high position
+with the cursor. Refuse regression within the authenticated epoch.
+A replacement source must use a new epoch and replay retained history.
+
+The repair example now maintains one progress row per discovered peer.
+Unchanged samples emitted zero changes. Waiting replaced a prior zero
+lag with unknown progress. Removal retracted the peer. An empty discovery
+set supplies no evidence of catch-up. These rows describe sampled peer
+logs only. They cannot establish global quiescence or authenticate a peer.

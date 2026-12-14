@@ -26,6 +26,11 @@
     ;; Forget every in-memory cursor and retry state. Only the stores survive.
     (let [restarted (mapv start (range 3))]
       (doseq [n (range 4) tick restarted] (tick (+ 200 n)))
+      (let [sample (r/progress nil ((first restarted) 290))
+            again (r/progress sample ((first restarted) 291))]
+        (assert (:caught-up sample))
+        (assert (empty? (:delta again)))
+        (println "Stable sampled peer progress" (:rows again)))
       (println "Reconnected" (values))
       (assert (= [6 6 6] (values)))
       (assert (every? #(and (= :ok (:status %)) (zero? (:pending %))

@@ -7,6 +7,7 @@
 (def schema
   (into a/schema
     [{:db/ident :sync/source :db/valueType :db.type/string :db/unique :db.unique/identity}
+     {:db/ident :sync/observed-high :db/valueType :db.type/long}
      {:db/ident :sync/through :db/valueType :db.type/long}
      {:db/ident :sync/chain :db/valueType :db.type/string}]))
 
@@ -43,7 +44,9 @@
    endpoint for this identity until its authorization changes."
   [target p resolve name epoch limit budget]
   (let [key (endpoint p name epoch)
-        start (cursor (a/snapshot! target p) p key)
+        db (a/snapshot! target p)
+        start (cursor db p key)
+        minimum (get (d/entity db [:sync/source key]) :sync/observed-high (first start))
         [i hash] start
         fetch (resolve name epoch)]
     (a/check (and (fn? fetch) (int? limit) (<= 1 limit 64)
@@ -51,6 +54,7 @@
     (let [frame (fetch [key i hash limit budget])]
       (a/check (and (string? frame) (<= (size frame) budget)) :oversize)
       (let [[remote after from high edits through] (wire/decode-wire frame)]
+        (a/check (and (int? high) (<= minimum high)) :source-regressed)
         (a/check (and (= key remote) (= start [after from]) (vector? edits)
                       (int? high) (<= i high 100000000)
                       (<= (count edits) limit) (<= (+ i (count edits)) high)
@@ -65,9 +69,29 @@
             (conn/serialized! target
               (fn []
                 (a/check (= start (cursor (d/db target) p key)) :cursor-changed)
-                (d/transact! target [{:db/id -1 :sync/source key :sync/through next :sync/chain through}])
+                (d/transact! target [{:db/id -1 :sync/source key :sync/observed-high high
+                                      :sync/through next :sync/chain through}])
                 (store/sync! (:store target)))))
           {:through next :pending (- high next) :bytes (size frame) :changes deltas})))))
+
+(defn progress
+  "Maintain one signed progress row per discovered peer. Unknown lag is
+   distinct from a sampled zero. Forget peers when discovery removes them."
+  [previous results]
+  (let [prior (:rows previous)
+        rows (into {} (map (fn [r]
+                             [(:peer r) (select-keys r [:status :through :pending :reason])]) results))
+        peers (distinct (concat (keys prior) (keys rows)))]
+    (a/check (= (count rows) (count results)) :duplicate-peer)
+    {:rows rows
+     :delta (vec (mapcat (fn [k]
+                           (let [before (get prior k) after (get rows k)]
+                             (when-not (= before after)
+                               (cond-> []
+                                 before (conj [-1 k before])
+                                 after (conj [1 k after]))))) peers))
+     :caught-up (and (pos? (count rows))
+                     (every? #(and (= :ok (:status %)) (= 0 (:pending %))) (vals rows)))}))
 
 (defn service
   "A supervised turn per active peer. Caller owns the timer. A failed

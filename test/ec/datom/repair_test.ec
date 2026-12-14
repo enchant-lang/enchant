@@ -21,6 +21,11 @@
     (assert (refused? :bad-request #(r/round! y p resolve "x" 2 1 4096)))
     (assert (= 0 (:high (a/head (d/db y) p))))
     (assert (= 1 (:pending (fetch))))
+    ;; Same authenticated epoch, still exactly the accepted prefix, but a
+    ;; formerly advertised tail has disappeared. This cannot mean caught up.
+    (reset! allowed (fn [[key i prefix _ _]] (wire/encode-wire [key i prefix i [] prefix])))
+    (assert (refused? :source-regressed fetch))
+    (reset! allowed handler)
     (assert (= 0 (:pending (fetch))))
     (assert (empty? (:changes (fetch))))
     (assert (= 3 (:value (a/inspect (d/db y) p "x" :hours))))
@@ -64,3 +69,15 @@
     (finally
       (doseq [c [source slow fast]] (d/close! c))
       (doseq [name ["src" "single" "batch"] ext ["" ".blobs"]] (ec.io.fs/rm-rf (str root name ext))))))
+
+(let [ok {:peer ["x" 1] :status :ok :through 3 :pending 0}
+      waiting {:peer ["x" 1] :status :waiting}
+      first-view (r/progress nil [ok])
+      stalled (r/progress first-view [waiting])
+      removed (r/progress stalled [])]
+  (assert (:caught-up first-view))
+  (assert (empty? (:delta (r/progress first-view [ok]))))
+  (assert (not (:caught-up stalled)))
+  (assert (= [-1 1] (mapv first (:delta stalled))))
+  (assert (not (:caught-up removed)))
+  (assert (= [-1] (mapv first (:delta removed)))))
