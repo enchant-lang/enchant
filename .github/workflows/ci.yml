@@ -15,6 +15,34 @@ permissions:
   contents: read
 
 jobs:
+  nix-sdk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
+      - name: Check the Linux and Darwin outputs and capture the SDK tree
+        run: |
+          nix eval --impure --file tests/nix/flake-outputs.nix
+          nix flake check --no-build --all-systems
+          nix build --no-link --impure --expr 'import ./nix/sdk-source.nix { source = toString ./.; }'
+      - name: Compare the release launcher with the full checkout
+        run: |
+          cargo test --locked --release --manifest-path tools/drop/Cargo.toml --bin drop-launcher dev_reload:: -- --test-threads=1
+          cargo build --locked --release --manifest-path tools/drop/Cargo.toml --bins
+          python3 tests/scripts/test_engine_snapshot.py --launcher tools/drop/target/release/drop-launcher --reference scripts/sdk-inputs --checkout .
+      - name: Build bounded host tools on KVM-capable sandboxes
+        run: |
+          probe=$(nix build --no-link --print-out-paths --impure --file tests/nix/kvm-probe.nix)
+          if grep -qx available "$probe"; then
+            nix build --no-link --print-out-paths .#command-executor .#artifact-platform
+          else
+            echo "::notice::Skipping VM builds. Sandbox KVM probe returned $(cat "$probe")"
+          fi
+
   native:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
