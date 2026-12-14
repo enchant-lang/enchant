@@ -1,5 +1,5 @@
 (ns datom.attributes-test
-  (:require [datom :as d] [datom.replica.attributes :as a] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.replica.audit :as audit] [datom.replica.attributes :as a] [datom.store-durable :as disk]
             [ec.dev.check.verify.model :as model]))
 (def p (a/plan "ops" {:score :counter :link :set :stage :register}))
 (def q '[:find ?s ?a ?v :where [?e :sync/subject ?s] [?e :sync/attr ?a] [?e :sync/value ?v]])
@@ -31,7 +31,7 @@
                                (= 1 (count now)) (conj ["1" :stage (str i)]))]
                   (assert (:duplicate replay))
                   (assert (empty? (:delta replay)))
-                  (assert (= oracle rows (d/q q db)))
+                  (assert (= oracle rows (d/q q db) (:rows (audit/compare-cut db p))))
                   (recur now (rest pending) rows))))
             (disk/checkpoint! (:store c)))
           (finally (d/close! c))))

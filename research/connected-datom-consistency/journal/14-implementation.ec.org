@@ -264,3 +264,22 @@ A second test pinned a read, confirmed a different key inside its read
 callback and returned the old snapshot. The new exit check suppressed
 the stale success. The next read covered both keys. The routing example,
 the focused race test and the one-intent cross-process smoke passed.
+
+* Operation-context reference and migration
+
+Expanded the small-history oracle into explicit operation, observed
+parent, live contribution and conflict relations. A tag is withdrawn
+per cell. Compute the projection from the retained events without reading
+materialized state, then compare to fresh Datom queries. Rechecked all
+six orders with this additional oracle. The example exposes five live
+contributions and one conflicted owner before review.
+
+The isolated migration rehearsal accepts additive policy changes only.
+For a pinned source cut, rewrite observed hashes into the target version
+in log order. Check the already written prefix exactly on retry. Resume
+a one-event prefix, append four edits, then replay with zero new writes.
+A deletion raced with an assignment, equal counter contributions both
+counted and a late sibling reopened the resolved conflict. The old cut
+remained readable. Injecting a doubled counter into the copy failed the
+fresh check. This audit helper is limited to 4096 edits on dedicated
+stores. It retains a remapping table and is unsuitable for bulk migration.

@@ -1,5 +1,6 @@
 (ns example.attributes
-  (:require [datom :as d] [datom.replica.attributes :as a] [datom.store-durable :as disk]))
+  (:require [datom :as d] [datom.replica.audit :as audit]
+            [datom.replica.attributes :as a] [datom.store-durable :as disk]))
 (def path (str (ec.sys/tmp-dir) "/attrs-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (def p (a/plan "desk.1" {:owner :register :contacts :set :hours :counter}))
 (def c (d/connect-with (disk/open path {:layout :paged-ranges}) a/schema))
@@ -15,6 +16,9 @@
     (let [db (a/snapshot! c p [(:id west) (:id east)])]
       (println "Hours" (:value (a/inspect db p "job" :hours)))
       (println "Contacts" (:value (a/inspect db p "job" :contacts)))
+      (let [audit-cut (audit/compare-cut db p)]
+        (println "Contributions still live" (count (:live audit-cut))
+                 "Conflicts" (:conflicts audit-cut)))
       (println "Owner" (:status (a/inspect db p "job" :owner)))
       (assert (= 8 (:value (a/inspect db p "job" :hours))))
       (assert (= ["Ada"] (:value (a/inspect db p "job" :contacts))))
