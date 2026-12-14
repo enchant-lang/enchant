@@ -19,6 +19,15 @@ and pages changed or uncertain sides. This path requires retained
 history and computes counts only. Returning individual pairs needs a
 different plan. Use `verify!` only on small reference fixtures.
 
+If jobs and slots are split across independently writable stores, try
+`ec run examples/datom-live/shard-count.ec`. Each store retains its own
+facts. [datom.change.dbsp.product](src/change/dbsp/product.ec) combines
+two cardinalities per source, then multiplies the sums so a job in
+one office can match a slot in another. Reserve one stable origin for
+each disjoint shard. Never register a mirror as an additional shard.
+See [offline updates and recovery](../../docs/connectors/projection-relay.ec.org#sharded-products)
+for membership, freshness and publication requirements.
+
 For private replicated data, start with [the runnable examples](../../examples/datom-live/README.ec.org#follow-a-write-all-the-way-to-an-answer).
 Use `datom.replica.attributes` for opt-in merge rules, `datom.replica.repair`
 for bounded catch-up and `datom.replica.routing` for a durable session

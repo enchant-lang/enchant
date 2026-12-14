@@ -274,6 +274,68 @@ serving a previous result would otherwise be convenient. With no
 output majority fail closed. The [[../../examples/datom-live/partitioned-desk.ec][dispatcher]] demonstrates the
 full path locally, with a separate read halfway through a transfer.
 
+** Count jobs and slots across independent offices
+:PROPERTIES:
+:CUSTOM_ID: sharded-products
+:END:
+Run =ec run examples/datom-live/shard-count.ec=. The [[file:../../packages/datom/src/change/dbsp/product.ec][product module]]
+uses the fixed-key live count plan on each source. Use it when jobs
+and slots each belong to exactly one shard. A job in one office may
+match a slot in any office. Two copies of one job at different origins
+would contribute twice. Resolve shared ownership before this projection.
+
+#+begin_src enchant
+(require '[datom :as d] '[datom.change.dbsp.product :as product] '[datom.query.live :as live])
+(def query '[:find (count ?job) :with ?slot
+             :where [?job :job/desk 7] [?slot :slot/desk 7]])
+(def p (product/plan "dispatch" [["east" 1] ["west" 1]] query))
+#+end_src
+
+Install =product/schema= along with the indexed long attributes on
+each durable source. At provisioning, assert one =:product/origin=
+fact with that store's =[name epoch]= value. Reserve the marker for
+the trusted host. Treat it as immutable. A recovered mirror serving
+the same history uses that same identity. Never run divergent writable
+copies of one origin or reuse its epoch for a restored older backup.
+Changing scope, membership, epoch or query creates a different stream.
+Populate the replacement stream fully before routing readers to it.
+
+#+begin_src enchant
+;; On a source. saved can be nil on the first run.
+(def v (product/resume (d/db conn) p saved))
+(def local (product/sample! conn p v))
+;; For the next trusted transaction report on this connection.
+(def newer (product/sample! conn p (live/advance v report)))
+;; Offline peers can also use (product/combine p local other).
+(product/publish! directory p newer)
+(product/rows p (product/read! directory p))
+#+end_src
+
+The directory is a =ballot/cut-group= with three independent durable
+voters. A majority stores one vector containing a transaction position
+and two counts per origin. The stream supports 1 to 128 origins. Source
+positions are comparable only within one origin. A higher position can
+decrease either count. Same-position disagreement raises =:diverged=.
+When retrying a lost reply or a competing vote, send the same authenticated
+summary. A fresh summary from a later basis of that origin also suffices.
+After a source crash, its synced database can rebuild an unpublished
+summary. Offline updates reach other readers only after delivery.
+
+Local commits and summary merges work without voter access. Reading
+or advancing the chosen vector requires two voters. =product/read!= can
+return partial progress for recovery. =product/rows= refuses missing
+origins. A complete vector identifies one prefix per source. It cannot
+prove global recency or atomicity of a transfer between origins.
+Use the preceding complete-result publication protocol for coordinated
+transfers. Each origin must retain its database to resume new writes.
+The summary cannot restore the underlying facts.
+
+Only accept summaries from hosts authorized for their source identities
+and scope, including all entries of forwarded summaries. The query
+digest and origin marker do not authenticate the sender. Keep counts,
+positions and source membership private. Check grants, freshness and
+policy before disclosure.
+
 ** Read a public count snapshot
 :PROPERTIES:
 :CUSTOM_ID: read-a-public-count-snapshot
