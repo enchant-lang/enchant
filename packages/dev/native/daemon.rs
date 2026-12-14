@@ -638,17 +638,21 @@ impl DaemonState {
                     .as_str_owned()
                     .or_else(|| extract_json_str(body, "protocolVersion"))
                     .unwrap_or_else(|| "2024-11-05".to_string());
-                let instr = "Enchant REPL-First Interactive Protocol (REQUIRED for ALL Enchant development — libraries, scripts, servers, CLIs, and UI apps): \
+                let base_instr = "Enchant REPL-First Interactive Protocol (REQUIRED for ALL Enchant development — libraries, scripts, servers, CLIs, and UI apps): \
 1) Everything lives in the single persistent `repl` tool! Write and compose idiomatic Enchant expressions instead of blind edit -> batch-test -> restart loops. State (`def`, `defn`, `ns`, `*1`/`*2`/`*3`) persists across calls. \
 2) Built-in Enchant functions pre-loaded in the `ec` namespace (run `(ec/help)` anytime): `(ec/ask query [k] [pure?])`, `(ec/impact \"ns/fn\")`, `(ec/radar file)`, `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/hover file line col)`, `(ec/edit file action sym code [dry-run?])`, `(ec/probe file [expr])`, `(ec/load path)`, `(ec/ns-list)`, `(ec/vars [ns])`, `(ec/trace)`, `(ec/health)`, and `(ec/remote port expr)`. \
 3) Never ask the user to restart a running Enchant process for .ec/.ec.org changes — reload live in-place! Pass `port: 7888` to `repl` (or call `(ec/remote 7888 '(gui/reload!))`) to inspect and update running UI windows (`(gui/stats)`, `(gui/screenshot \"/tmp/ui.png\")`, `(gui/click! ...)`, `(gui/type! ...)`, `(gui/key! ...)`, `(gui/reload!)`) while preserving live state, undo history, keymap, and Wayland/network connections. Only native Rust `enchant-native` rebuilds require a restart. \
 4) Compose verification + live reload in one Enchant expression, e.g. `(when (:ok (ec/check \"app.ec\")) (ec/remote 7888 '(gui/reload!)))`, and finish with `(ec/verify file true)` and `ec gate`. Use `ec smell --json` to inspect package boundaries and breaking APIs before committing. Preview safe repairs with `ec smell --fix`.";
+                let instr = match crate::install::cached_update_notice("ec") {
+                    Some(notice) => format!("{base_instr}\n\n{notice}"),
+                    None => base_instr.to_string(),
+                };
                 format!(
                     "{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{\"protocolVersion\":\"{}\",\"serverInfo\":{{\"name\":\"enchant-native\",\"version\":\"{}\"}},\"capabilities\":{{\"tools\":{{}}}},\"instructions\":\"{}\"}}}}",
                     id,
                     json_esc(&proto),
                     json_esc(crate::cli::VERSION),
-                    json_esc(instr)
+                    json_esc(&instr)
                 )
             }
             "ping" => format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{{}}}}", id),
@@ -1329,6 +1333,8 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
         return Ok(());
     }
 
+    crate::install::maybe_refresh_update_cache();
+
     if !legacy {
         let core_p = crate::discover_core_bl(None);
         let has_ec_mcp = root.join("packages/dev/src/mcp/server.ec").is_file()
@@ -1340,10 +1346,16 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
         if has_ec_mcp {
             let boot_code = format!(
                 "(require [dev.mcp.server :as mcp])
-                 (mcp/serve-stdio! {:?} {{:notebook (fn [root args]
+                 (mcp/serve-stdio! {:?} {{:pkg-version {:?}
+                                          :build-version {:?}
+                                          :git-rev {:?}
+                                          :notebook (fn [root args]
                    (require 'dev.mcp.notebook)
                    (dev.mcp.notebook/request root args))}})",
-                root.to_string_lossy()
+                root.to_string_lossy(),
+                env!("CARGO_PKG_VERSION"),
+                crate::cli::VERSION,
+                env!("EC_GIT_REV")
             );
             return run_pure_enchant_entry(&root, &core_p, &[], &boot_code);
         }

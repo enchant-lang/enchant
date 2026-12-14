@@ -1,5 +1,6 @@
 (ns ^:native dev.mcp.server
-  (:require [dev.source.edit :as edit]
+  (:require [dev.install.update :as update]
+            [dev.source.edit :as edit]
             [dev.mcp.instructions :as instr]
             [dev.realm.host :as realm-host]))
 
@@ -151,10 +152,14 @@
   ([root] (new-server root {}))
   ([root opts]
    (let [sock-path (or (:socket opts) (str root "/.enchant/realm.sock"))]
-     {:root      root
-      :notebook  (:notebook opts)
-      :sock-path sock-path
-      :realm     (realm-host/boot-project-realm! root opts)})))
+     {:root         root
+      :notebook     (:notebook opts)
+      :sock-path    sock-path
+      :env          (:env opts)
+      :version-info {:pkg-version   (:pkg-version opts)
+                     :build-version (:build-version opts)
+                     :git-rev       (:git-rev opts)}
+      :realm        (realm-host/boot-project-realm! root opts)})))
 
 (defn- dispatch-realm-op! [srv op-map]
   (let [sp (:sock-path srv)]
@@ -168,7 +173,12 @@
 (defn- call-tool! [srv tool-name args]
   (let [a (or args {})]
     (case tool-name
-      "enchant_repl_status"     (dispatch-realm-op! srv (assoc a "op" "status"))
+      "enchant_repl_status"
+      (let [st (dispatch-realm-op! srv (assoc a "op" "status"))
+            upd (update/cached-update-info (:version-info srv) (:env srv))]
+        (if (and upd (map? st))
+          (assoc st "update_available" upd)
+          st))
       "enchant_repl_eval"       (dispatch-realm-op! srv (assoc a "op" "eval"))
       "enchant_repl_debug"      (dispatch-realm-op! srv (assoc a "op" "debug"))
       "enchant_repl_inspect"    (dispatch-realm-op! srv (assoc a "op" "inspect"))
@@ -259,13 +269,17 @@
             (case method
               "initialize"
               (let [params (or (get req "params") {})
-                    proto  (or (get params "protocolVersion") "2024-11-05")]
+                    proto  (or (get params "protocolVersion") "2024-11-05")
+                    notice (update/cached-update-notice (:version-info srv) (:env srv))
+                    base-i (instr/render-mcp-instructions)
+                    full-i (if notice (str base-i "\n\n" notice) base-i)]
                 {"jsonrpc" "2.0"
                  "id"      id
                  "result"  {"protocolVersion" proto
-                            "serverInfo"      {"name" "enchant-realm-mcp" "version" "0.2.0"}
+                            "serverInfo"      {"name"    "enchant-realm-mcp"
+                                               "version" (or (:build-version (:version-info srv)) "0.2.0")}
                             "capabilities"    {"tools" {}}
-                            "instructions"    (instr/render-mcp-instructions)}})
+                            "instructions"    full-i}})
 
               "ping"
               {"jsonrpc" "2.0" "id" id "result" {}}

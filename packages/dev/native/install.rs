@@ -950,9 +950,325 @@ pub fn cmd_install(
     )
 }
 
+const EMBEDDED_CLOJURE_STRING: &[u8] = include_bytes!("../../ec/lib/clojure/string.ec");
+const EMBEDDED_INSTALL_EC: &[u8] = include_bytes!("../src/install.ec");
+const EMBEDDED_UPDATE_EC: &[u8] = include_bytes!("../src/install/update.ec");
+
+pub fn cmd_update(args: &[String], global_json: bool) -> Result<(), String> {
+    let owned_args: Vec<String> = args.to_vec();
+    let exe_path = env::current_exe()
+        .ok()
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    let result = std::thread::Builder::new()
+        .name("ec-update".into())
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || -> Result<(bool, i32, String, String, bool), String> {
+            let mut rt = macro_eval::EvalRuntime::new(true);
+            rt.boot_standard_env(Path::new(""))?;
+            rt.eval_source(EMBEDDED_CLOJURE_STRING)?;
+            rt.eval_source(EMBEDDED_INSTALL_EC)?;
+            rt.eval_source(EMBEDDED_UPDATE_EC)?;
+
+            let f = rt
+                .resolve_symbol(value::intern_atom("dev.install.update/run-cli!"))
+                .ok_or("dev.install.update/run-cli! not found")?;
+
+            let argv_val = value::Value::vec(
+                owned_args.iter().map(|s| value::Value::string(s)).collect(),
+            );
+            let mut ctx = value::Value::empty_map();
+            ctx = ctx.map_assoc(value::Value::keyword("os"), value::Value::string(env::consts::OS));
+            ctx = ctx.map_assoc(value::Value::keyword("arch"), value::Value::string(env::consts::ARCH));
+            ctx = ctx.map_assoc(
+                value::Value::keyword("pkg-version"),
+                value::Value::string(env!("CARGO_PKG_VERSION")),
+            );
+            ctx = ctx.map_assoc(
+                value::Value::keyword("build-version"),
+                value::Value::string(cli::VERSION),
+            );
+            ctx = ctx.map_assoc(
+                value::Value::keyword("git-rev"),
+                value::Value::string(env!("EC_GIT_REV")),
+            );
+            ctx = ctx.map_assoc(value::Value::keyword("exe-path"), value::Value::string(&exe_path));
+            ctx = ctx.map_assoc(value::Value::keyword("global-json"), value::Value::bool(global_json));
+
+            let res = rt.apply_value(&f, &[argv_val, ctx])?;
+            let ok = res.map_get(&value::Value::keyword("ok")).is_truthy();
+            let exit_code = res
+                .map_get(&value::Value::keyword("exit"))
+                .as_int()
+                .unwrap_or(if ok { 0 } else { 1 }) as i32;
+            let stdout_v = res.map_get(&value::Value::keyword("stdout"));
+            let stderr_v = res.map_get(&value::Value::keyword("stderr"));
+            let json_out = res.map_get(&value::Value::keyword("json")).is_truthy();
+            let stdout = if stdout_v.is_nil() {
+                String::new()
+            } else {
+                cli::val_to_string(&stdout_v)
+            };
+            let stderr = if stderr_v.is_nil() {
+                String::new()
+            } else {
+                cli::val_to_string(&stderr_v)
+            };
+            Ok((ok, exit_code, stdout, stderr, json_out))
+        })
+        .map_err(|e| format!("update: spawn thread: {e}"))?
+        .join()
+        .map_err(|_| "update: worker thread panicked".to_string())??;
+
+    let (ok, exit_code, stdout, stderr, json_out) = result;
+    if !stdout.is_empty() {
+        println!("{stdout}");
+    }
+    if ok {
+        Ok(())
+    } else if json_out && !stdout.is_empty() {
+        std::process::exit(exit_code);
+    } else if !stderr.is_empty() {
+        Err(stderr)
+    } else {
+        Err("update failed".into())
+    }
+}
+
+pub struct CachedUpdate {
+    pub latest_tag: String,
+    pub latest_rev: String,
+    pub current_version: String,
+    pub release_url: String,
+}
+
+fn update_checks_disabled() -> bool {
+    env_truthy("ENCHANT_NO_UPDATE_CHECK") || env::var_os("CI").is_some_and(|v| !v.is_empty())
+}
+
+fn update_cache_file() -> Option<PathBuf> {
+    let base = env::var_os("XDG_CACHE_HOME")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| {
+            env::var_os("HOME")
+                .filter(|v| !v.is_empty())
+                .map(|h| PathBuf::from(h).join(".cache"))
+        })?;
+    Some(base.join("enchant").join("update-check.json"))
+}
+
+fn json_str_field<'a>(json: &'a str, key: &str) -> Option<&'a str> {
+    let pat = format!("\"{key}\"");
+    let pos = json.find(&pat)? + pat.len();
+    let rest = json[pos..].trim_start();
+    let rest = rest.strip_prefix(':')?.trim_start();
+    let rest = rest.strip_prefix('"')?;
+    let end = rest.find('"')?;
+    Some(&rest[..end])
+}
+
+fn json_bool_field(json: &str, key: &str) -> Option<bool> {
+    let pat = format!("\"{key}\"");
+    let pos = json.find(&pat)? + pat.len();
+    let rest = json[pos..].trim_start().strip_prefix(':')?.trim_start();
+    if rest.starts_with("true") {
+        Some(true)
+    } else if rest.starts_with("false") {
+        Some(false)
+    } else {
+        None
+    }
+}
+
+fn json_u64_field(json: &str, key: &str) -> Option<u64> {
+    let pat = format!("\"{key}\"");
+    let pos = json.find(&pat)? + pat.len();
+    let rest = json[pos..].trim_start().strip_prefix(':')?.trim_start();
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    digits.parse().ok()
+}
+
+fn rev_prefix_matches(a: &str, b: &str) -> bool {
+    let a = a.trim();
+    let b = b.trim();
+    a.len() >= 7
+        && b.len() >= 7
+        && (a.to_ascii_lowercase().starts_with(&b.to_ascii_lowercase())
+            || b.to_ascii_lowercase().starts_with(&a.to_ascii_lowercase()))
+}
+
+fn parse_cached_update(
+    cache_json: &str,
+    pkg_version: &str,
+    build_version: &str,
+    git_rev: &str,
+) -> Option<CachedUpdate> {
+    if json_bool_field(cache_json, "update_available") != Some(true) {
+        return None;
+    }
+    let latest_tag = json_str_field(cache_json, "latest_tag").filter(|s| !s.is_empty())?;
+    let latest_rev = json_str_field(cache_json, "latest_rev").unwrap_or("");
+    let release_url = json_str_field(cache_json, "release_url").unwrap_or("");
+    let short_rev = build_version.split_once('-').map(|(_, r)| r).unwrap_or("");
+
+    if (!git_rev.is_empty() && rev_prefix_matches(git_rev, latest_rev))
+        || (!short_rev.is_empty() && rev_prefix_matches(short_rev, latest_rev))
+        || latest_tag.trim_start_matches('v') == pkg_version
+    {
+        return None;
+    }
+
+    Some(CachedUpdate {
+        latest_tag: latest_tag.to_string(),
+        latest_rev: latest_rev.to_string(),
+        current_version: build_version.to_string(),
+        release_url: release_url.to_string(),
+    })
+}
+
+fn format_update_notice(
+    cache_json: &str,
+    cli_name: &str,
+    pkg_version: &str,
+    build_version: &str,
+    git_rev: &str,
+) -> Option<String> {
+    let u = parse_cached_update(cache_json, pkg_version, build_version, git_rev)?;
+    Some(format!(
+        "note: Enchant {} is available (current: {}). Run `{cli_name} update` to upgrade.",
+        u.latest_tag, u.current_version
+    ))
+}
+
+fn env_truthy(key: &str) -> bool {
+    env::var(key)
+        .ok()
+        .map(|v| {
+            let t = v.trim().to_ascii_lowercase();
+            matches!(t.as_str(), "1" | "true" | "yes" | "on")
+        })
+        .unwrap_or(false)
+}
+
+/// Read the local update cache (zero network I/O) and return metadata if a newer
+/// Enchant release is available for the currently running binary.
+pub fn cached_update_info() -> Option<CachedUpdate> {
+    if update_checks_disabled() {
+        return None;
+    }
+    let cache_p = update_cache_file()?;
+    let text = fs::read_to_string(&cache_p).ok()?;
+    parse_cached_update(
+        &text,
+        env!("CARGO_PKG_VERSION"),
+        cli::VERSION,
+        env!("EC_GIT_REV"),
+    )
+}
+
+/// Return a single-line update notice for humans and agents when a newer release
+/// is known in the local update cache.
+pub fn cached_update_notice(cli_name: &str) -> Option<String> {
+    let u = cached_update_info()?;
+    Some(format!(
+        "Update available: Enchant {} is available (current: {}). Run `{cli_name} update` to upgrade.",
+        u.latest_tag, u.current_version
+    ))
+}
+
+/// Spawn a detached background update check at most once per 24 hours without
+/// blocking the caller. Skips CI, explicit opt-outs, and ephemeral temp homes.
+pub fn maybe_refresh_update_cache() {
+    if update_checks_disabled() {
+        return;
+    }
+    let Some(cache_p) = update_cache_file() else {
+        return;
+    };
+    if !env_truthy("ENCHANT_UPDATE_CHECK_FORCE") && cache_p.starts_with(env::temp_dir()) {
+        return;
+    }
+    let interval_secs: u64 = env::var("ENCHANT_UPDATE_CHECK_INTERVAL_HOURS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u64>().ok())
+        .map(|h| h.saturating_mul(3600))
+        .unwrap_or(86_400);
+    if interval_secs == 0 {
+        return;
+    }
+
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let existing = fs::read_to_string(&cache_p).ok();
+    let last_checked = existing
+        .as_deref()
+        .and_then(|s| json_u64_field(s, "checked_at"))
+        .unwrap_or(0);
+
+    if now_secs.saturating_sub(last_checked) >= interval_secs {
+        // Stamp checked_at immediately so concurrent CLI/agent sessions do not stampede.
+        if existing.is_none() {
+            let stub = format!(
+                "{{\"schema_version\":1,\"checked_at\":{now_secs},\"update_available\":false}}\n"
+            );
+            let _ = write_atomic(&cache_p, stub.as_bytes(), false);
+        }
+        if let Ok(exe) = env::current_exe() {
+            let _ = Command::new(exe)
+                .args(["update", "--check", "--cache-only"])
+                .env("ENCHANT_NO_UPDATE_CHECK", "1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        }
+    }
+}
+
+/// Zero-latency passive version check for both interactive terminals and AI agents.
+/// Prints a 1-line notice to stderr (never corrupting stdout JSON) when a newer
+/// release is cached, and refreshes the cache in the background at most once per 24 hours.
+pub fn maybe_notify_update(cli_name: &str) {
+    if update_checks_disabled() {
+        return;
+    }
+    if let Some(u) = cached_update_info() {
+        eprintln!(
+            "note: Enchant {} is available (current: {}). Run `{cli_name} update` to upgrade.",
+            u.latest_tag, u.current_version
+        );
+    }
+    maybe_refresh_update_cache();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_notice_respects_matching_version_and_revision() {
+        let avail = r#"{"schema_version":1,"checked_at":100,"update_available":true,"latest_tag":"v2026.14","latest_rev":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#;
+        let msg = format_update_notice(avail, "ec", "0.69.0", "0.69.0-111111111111", "1111111111111111111111111111111111111111");
+        assert!(msg.is_some());
+        assert!(msg.unwrap().contains("v2026.14"));
+
+        // Matching git rev suppresses stale cache notice.
+        let same_rev = format_update_notice(avail, "ec", "0.69.0", "0.69.0-aaaaaaaaaaaa", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+        assert!(same_rev.is_none());
+
+        // Matching semver suppresses notice.
+        let same_ver = r#"{"schema_version":1,"checked_at":100,"update_available":true,"latest_tag":"v0.69.0","latest_rev":""}"#;
+        assert!(format_update_notice(same_ver, "ec", "0.69.0", "0.69.0", "").is_none());
+
+        // update_available=false produces no notice.
+        let none = r#"{"schema_version":1,"checked_at":100,"update_available":false,"latest_tag":"v2026.14"}"#;
+        assert!(format_update_notice(none, "ec", "0.69.0", "0.69.0", "").is_none());
+    }
 
     #[test]
     fn strip_source_ext_handles_plain_and_literate() {

@@ -1,4 +1,4 @@
-.TH "EC" "1" "" "Enchant 0.70.0" "Enchant User Manual"
+.TH "EC" "1" "" "Enchant 0.71.0" "Enchant User Manual"
 .SH NAME
 ec \- Enchant native runtime, verifier, and code\-intelligence CLI
 .SH SYNOPSIS
@@ -877,6 +877,49 @@ Examples:
   ec install \-\-dir /usr/local/bin app.ec
 .fi
 .RE
+.TP
+.B ec update [OPTIONS]
+Checks GitHub Releases for a newer Enchant release, verifies SHA\-256 checksums against SHA256SUMS, smoke\-tests the downloaded binary, and atomically updates `ec`, its runtime libraries, and the ec(1) manual page. Pass `\-\-check` to inspect available updates without modifying the installation. Both humans and AI agents are notified automatically when a new version is available (via MCP `initialize.instructions`, `enchant_repl_status`, `ec \-\-version \-\-json`, `ec help \-\-json`, and CLI stderr notices; disable with ENCHANT_NO_UPDATE_CHECK=1).
+.RS
+.TP
+.B \-\-check
+Check for a newer version without installing
+.TP
+.B \-\-version <TAG>
+Install a specific release tag (e.g. v2026.14 or latest)
+.TP
+.B \-\-channel <CHANNEL>
+Release channel: stable (default) or nightly
+.TP
+.B \-\-prefix <DIR>
+Update or install into prefix (<DIR>/bin, <DIR>/share)
+.TP
+.B \-\-dir <DIR>
+Update or install binary into <DIR> (sibling share if ending in /bin)
+.TP
+.B \-\-repo <REPO>
+Override GitHub repository (default: enchant\-lang/enchant)
+.TP
+.B \-\-force
+Reinstall even when already on the latest version
+.TP
+.B \-\-no\-man
+Skip updating the ec(1) manual page
+.TP
+.B \-\-json
+Emit structured JSON check or update report
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec update
+  ec update \-\-check
+  ec update \-\-check \-\-json
+  ec update \-\-channel nightly
+  ec update \-\-version v2026.14
+.fi
+.RE
 .SS CONNECT • editors, agents and shared sessions
 .TP
 .B ec api <command> [OPTIONS]
@@ -1154,6 +1197,12 @@ Override path to the compiled enchant\-native binary used by bin/ec.
 .TP
 .B ENCHANT_INSTALL_DIR
 Default target directory for `ec install` (overrides $XDG_BIN_HOME and ~/.local/bin).
+.TP
+.B ENCHANT_CHANNEL
+Default release channel for `ec update` (`stable` or `nightly`).
+.TP
+.B ENCHANT_NO_UPDATE_CHECK
+When set to 1/true, disables automatic background update checks and notices.
 .TP
 .B ENCHANT_BUILD_IMAGE
 Set to `1` during `ec image build` and `ec install` so scripts can skip top\-level `(main)`.
