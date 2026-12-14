@@ -93,3 +93,43 @@ completion and a 622.346 ms preparation. Host I/O pressure was high.
 The single directory also varied. Use the call count as the regression
 check. These timings cannot establish tail latency, network costs or
 a speed ratio against Fjall.
+
+* Failure injection with separate processes
+
+The first remote Nix build lost its daemon while building Enchant.
+The retry for acd25901c could not establish SSH to build. Nix evaluation
+and the embedded Python driver's syntax check passed. The three-guest
+power-cut and full datom-live runs are still outstanding for this tree.
+The earlier two-guest result in journal 25 predates voting.
+
+I exercised the fixture phases in generation.ec over loopback instead.
+I used a temporary private directory per member on tmpfs, ephemeral
+certificates, two Enchant voter processes, two pairs of pinned TLS
+relays and a replaceable coordinator. The entire process tree shared
+half a CPU, a 332 MiB cap and no swap. It took 5.17 seconds.
+
+1. Start central and east with generation-central and generation-east.
+   Pin each endpoint digest and the coordinator certificate.
+2. Start generation-start with west and central. After switch-cut
+   appeared, kill the coordinator with SIGKILL. The old fence had
+   changed and the final decision was still missing.
+3. Start generation-resume on the retained files with east and central
+   only. B won, the old writer failed, and the waiting change appeared
+   at position two. Repeating recovery returned the same decision.
+4. Kill east. Run generation-check with west and central. Revision
+   three selected B at position two. All three phases rejected a
+   single-voter read before consulting the second voter.
+
+This checks process death and channel integration. Files survived in
+memory. For disk recovery run the datom-peers and datom-live Nix
+packages sequentially on build when reachable.
+
+* Limits
+
+All voters trust the coordinator and local storage. Never restore or
+clone an old voter under a live identity. Sequential calls can wait
+for an early unavailable endpoint. A partition can block a switch.
+Both output stores still live with the coordinator in this test. The
+next recovery experiment must separate them and measure confirmed
+read progress during isolation. Independent physical failure domains,
+safe voter replacement and history reclamation remain open.
