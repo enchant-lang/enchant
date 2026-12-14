@@ -7,6 +7,10 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = office-* ]]; then
+      export DATOM_OFFICE_NODE="$2"
+      exec ./bin/ec run examples/datom-live/office-peer.ec
+    fi
     if [[ "$PHASE" = gw-* ]]; then
       export DATOM_QUERY_PHASE="''${PHASE#gw-}" DATOM_QUERY_DIR="$RELAY_DIR"
       export DATOM_GATEWAY_VM=1 DATOM_GATEWAY_FAIL=1
@@ -48,6 +52,8 @@ let
     chmod +x bin/ec
     mkdir -p examples/datom-live
     cp ${../examples/datom-live/gateways.ec} examples/datom-live/gateways.ec
+    cp ${../examples/datom-live/office.ec} examples/datom-live/office.ec
+    cp ${../examples/datom-live/office-peer.ec} examples/datom-live/office-peer.ec
     cp ${../examples/datom-live/desk.ec} examples/datom-live/desk.ec
     cp ${../examples/datom-live/mirror.ec} mirror.ec
     cp ${../examples/datom-live/publication.ec} publication.ec
@@ -94,6 +100,59 @@ in pkgs.testers.runNixOSTest {
     for sender, receiver in ((source, follower), (follower, source)):
         public = sender.succeed("base64 -w0 /var/lib/relay/node.pem")
         receiver.succeed(f"echo {public} | base64 -d > /var/lib/relay/peer.pem")
+    with subtest("resume two independently paged joins after a network break and power loss"):
+        office_dir = "/var/lib/relay"
+
+        def office_cmd(machine: QemuMachine, request: str) -> str:
+            side = "east" if machine is source else "west"
+            return machine.succeed(f"peer command {side} {request}").strip()
+
+        def office_start(machine: QemuMachine, side: str) -> str:
+            machine.succeed(
+                f"rm -f {office_dir}/{side}.control {office_dir}/office-out {office_dir}/office-pull && "
+                f"systemd-run --unit=office $(which datom-fixture) office-live {side}"
+            )
+            machine.wait_for_file(f"{office_dir}/{side}.control", timeout=timedelta(seconds=45))
+            return office_cmd(machine, "endpoint")
+
+        def office_link(machine: QemuMachine, local_key: str, other_key: str, remote: str) -> None:
+            for mode, host, suffix, stream_id in (("serve", "0.0.0.0", "out", local_key),
+                                                  ("pull", remote, "pull", other_key)):
+                machine.succeed(
+                    f"systemd-run --unit=office-{mode} $(which datom-relay) {mode} --attributes "
+                    f"--stream {stream_id} --host {host} --port 4045 --socket {office_dir}/office-{suffix} "
+                    f"--cert {office_dir}/node.pem --key {office_dir}/node.key --peer {office_dir}/peer.pem"
+                )
+            machine.wait_for_open_port(4045)
+            machine.wait_for_file(f"{office_dir}/office-pull", timeout=timedelta(seconds=30))
+
+        # Persist the deployment before testing Datom durability. No host
+        # sync between the first submitted edit and the unexpected shutdown.
+        follower.succeed("sync")
+        east_endpoint = office_start(source, "east")
+        west_endpoint = office_start(follower, "west")
+        east_cut = office_cmd(source, "seed")
+        west_cut = office_cmd(follower, "seed")
+        assert east_cut != west_cut and len(east_cut) == len(west_cut) == 64
+        office_link(source, east_endpoint, west_endpoint, "follower")
+        office_link(follower, west_endpoint, east_endpoint, "source")
+        assert office_cmd(source, "partial") == office_cmd(follower, "partial") == "8"
+        follower.crash()
+        assert office_cmd(source, "offline") == "offline"
+        follower.start()
+        follower.wait_for_unit("multi-user.target")
+        assert office_start(follower, "west") == west_endpoint
+        office_link(follower, west_endpoint, east_endpoint, "source")
+        assert office_cmd(source, east_cut) == "10"
+        assert office_cmd(follower, west_cut) == "10"
+        for machine in (source, follower):
+            assert office_cmd(machine, "settle") == "caught-up"
+        for machine in (source, follower):
+            machine.succeed("systemctl stop office-pull office-serve office")
+        east_ids = source.succeed("datom-fixture office-check east").strip()
+        west_ids = follower.succeed("datom-fixture office-check west").strip()
+        assert len(east_ids) == 64 and east_ids == west_ids
+
     source.succeed("datom-fixture source && grep -qx ok /var/lib/relay/verified-source")
     for mode, identity, port in (("serve", "node", 4040), ("serve", "other", 4041), ("truncate", "node", 4042)):
         source.succeed(f"systemd-run --unit=send-{port} $(which peer) {mode} {identity} {port}")

@@ -66,7 +66,7 @@ def fetch(identity, port, request):
 if __name__ == "__main__":
     action, identity, port, *args = sys.argv[1:]
     if action == "command":
-        assert identity in ("A", "B")
+        assert identity in ("A", "B", "east", "west")
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(30)
             sock.connect(identity + ".control")

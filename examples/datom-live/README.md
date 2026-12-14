@@ -189,7 +189,14 @@ store until a decision covers them. The query sees no disputed value.
 
 The example simulates exchange between two stores in one process.
 The [three-VM test](../../nix/datom-peers.nix) exercises actual process
-replacement and the authenticated network protocol. See the
+replacement and the authenticated network protocol. Its
+[two-office worker](office-peer.ec) shares the query and repair checks
+with the local example. The VM controller keeps each requested prefix,
+cuts power to West with two query edits processed and three remote edits
+received, then verifies both offices after recovery. Run the smaller
+version with `DATOM_BACKLOG=5 ec run examples/datom-live/two-offices.ec`.
+See the [power-loss journal](../../research/connected-datom-consistency/journal/82-office-recovery.ec.org)
+and the
 [handoff journal](../../research/connected-datom-consistency/journal/11-multi-writer.ec.org)
 for deployment limits.
 

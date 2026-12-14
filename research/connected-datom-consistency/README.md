@@ -72,8 +72,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [measuring lookup work against Fjall](journal/77-leaf-counts.ec.org),
 [measuring repeated maintenance](journal/78-maintenance.ec.org),
 [allowing writes during compaction](journal/79-online-maintenance.ec.org),
-[limiting repeat writes after a checkpoint](journal/80-checkpoint-tail.ec.org) and
-[resuming a query at an exact version](journal/81-pinned-catchup.ec.org).
+[limiting repeat writes after a checkpoint](journal/80-checkpoint-tail.ec.org),
+[resuming a query at an exact version](journal/81-pinned-catchup.ec.org) and
+[recovering a query across a VM power cut](journal/82-office-recovery.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
