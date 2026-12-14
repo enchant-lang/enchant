@@ -67,6 +67,7 @@ ec run examples/datom-live/session-history.ec
 ec run examples/datom-live/move-query.ec
 # Requires Node and Chromium. Add DATOM_MOVE_GPU=1 for Vulkan on both sides.
 ec run examples/datom-live/browser-move.ec
+ec run examples/datom-live/dispatch.ec
 ec run examples/datom-live/authorized-work.ec
 DATOM_COUNTS=1 ec run examples/datom-live/authorized-work.ec
 DATOM_COUNTS=1 DATOM_BROWSER_TEST=1 ec run examples/datom-live/authorized-work.ec
@@ -110,6 +111,7 @@ ec run examples/datom-live/evidence.ec
 | [Session history](session-history.ec) | Confirm seven increments, reopen both stores, confirm the eighth, and retry the first. Compare the serialized session record before and after. |
 | [Browser round trip](browser-move.ec) | Send synthetic numeric join inputs to Chromium WASM, check the returned checkpoint, then resume on CPU or Vulkan. The browser sees unmatched rows too. Use only data approved for that browser. |
 | [Move query](move-query.ec) | Repartition a live join, reject an old result with identical counts and apply the next edit. Set `DATOM_MOVE_GPU=1` to require Vulkan on the replacement. |
+| [Offline dispatch](dispatch.ec) | Two writable offices reconcile assignments. Join the local workload to mock People and Calendar, refresh one slot and withdraw stale or unauthorized totals. |
 | [Authorized work](authorized-work.ec) | Revoke one calendar grant during projection. Two tasks disappear together. Set `DATOM_COUNTS=1` to hand off a queued aggregate, fence the previous worker and revoke access before delivery. Set `DATOM_BROWSER_TEST=1` as well for Chromium. |
 | [Evidence](evidence.ec) | Remove a policy binding. Even a valid integer proof cannot fill that gap. |
 

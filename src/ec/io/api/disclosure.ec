@@ -24,23 +24,24 @@
     (try
       (require! (and (= q (:graph tick)) (= (set (:roots q)) (set (keys (:rows tick))))
                      (= expected (authority))))
-      (let [rows (project (:rows tick))
+      (let [[rows current?] (project (:rows tick))
             at (cc/now)]
         (require! (and (= expected (authority)) (<= (:at tick) at) (< at (:valid-until tick))))
-        {:tick tick :rows rows :at at :until (min (+ at cap) (:valid-until tick))})
+        {:tick tick :rows rows :current? current? :at at :until (min (+ at cap) (:valid-until tick))})
       (catch _ {:tick tick}))))
 
-(defn- release [ledger host q authority expected {:keys [tick rows at until]}]
+(defn- release [ledger host q authority expected {:keys [tick rows current? at until]}]
   (try
     (require! (and until (= expected (authority)) (< (cc/now) until)))
     ;; Recheck every dependency without dispatching a provider call.
     ;; Waiting for transport never extends the original display deadline.
     (let [limits (zipmap (map :provider (vals (:catalog host))) (repeat (count (:catalog host)) 0))
           fresh (rel/run-graph! ledger host q tick (:reads tick) limits)
+          local-ok (or (nil? current?) (current?))
           policy (authority)
           basis (d/basis-t (d/db ledger))
           now (cc/now)]
-      (require! (and (= policy expected) (= (:proof tick) (:proof fresh))
+      (require! (and local-ok (= policy expected) (= (:proof tick) (:proof fresh))
                      (= (:rows tick) (:rows fresh)) (= q (:graph fresh))
                      (= (:basis fresh) basis)
                      (<= (:at tick) (:at fresh) now) (<= at now) (< now until) (< now (:valid-until fresh))))
@@ -82,7 +83,7 @@
    Use a fresh authenticated stream for each worker or grant lifetime."
   [ledger host query authority select? cap]
   (let [state (atom {:rows #{} :position 0})
-        project (fn [rows] (set (filter #(select? (get rows %)) (:roots query))))
+        project (fn [rows] [(set (filter #(select? (get rows %)) (:roots query))) nil])
         emit (fn [result _]
                (let [s @state before (:rows s) after (:rows result)
                      pos (inc (:position s))]
@@ -126,23 +127,26 @@
        :edits (mapv (fn [root] [(get aliases root) (when (and live? (contains? rows root)) "ready")])
                     (sort (keys aliases)))})))
 
-(defn queued-counts
-  "Stage with budget and limits. Deliver once with the local ticket and
-   last applied position, or nil for a replacement snapshot. Superseded
-   tickets return nil. Keep the handle and tickets inside the trusted host."
-  [ledger host query authority classify materialize aliases cap]
+(defn- count-stream [ledger host query authority classify materialize aliases cap sample]
   (let [_ (browser-frame {:position 1 :until 0 :rows #{}} aliases)
         labels (vec (sort (keys aliases)))
         state (atom {:position 0 :until 0})
         project (fn [paths]
-                  (let [counts (reduce (fn [m root]
-                                        (let [k (classify (get paths root))]
-                                          (require! (contains? aliases k))
-                                          (update m k inc)))
-                                 (zipmap labels (repeat (count labels) 0)) (:roots query))
-                        chosen (materialize paths)]
+                  (let [local (when sample (sample))
+                        links (:links local)
+                        roots (if sample (vals links) (:roots query))
+                        _ (when sample
+                            (require! (and (some? (:cut local)) (map? links) (<= (count links) 64)
+                                           (every? #(contains? paths %) roots))))
+                        counts (transduce
+                                 (map (fn [root] (classify (get paths root))))
+                                 (completing (fn [m k]
+                                               (require! (contains? aliases k))
+                                               (update m k inc)))
+                                 (zipmap labels (repeat (count labels) 0)) roots)
+                        chosen (if sample (materialize paths local) (materialize paths))]
                     (require! (= counts (:counts chosen)))
-                    counts))
+                    [counts (when sample (fn [] (= local (sample))))]))
         emit (fn [{:keys [rows until]} applied]
                (let [s @state pos (inc (:position s))
                      now (cc/now)
@@ -157,6 +161,23 @@
                   :kind (cond (not valid) "clear" delta "delta" :else "snapshot")
                   :edits edits}))]
     (channel ledger host query authority project cap emit)))
+
+(defn queued-counts
+  "Stage with budget and limits. Deliver once with the local ticket and
+   last applied position, or nil for a replacement snapshot. Superseded
+   tickets return nil. Keep the handle and tickets inside the trusted host."
+  [ledger host query authority classify materialize aliases cap]
+  (count-stream ledger host query authority classify materialize aliases cap nil))
+
+(defn queued-workload
+  "Join up to 64 private assignments to authorized provider roots. The
+   trusted sample returns {:cut immutable-version :links {task root}} from
+   one basis. Refuse unresolved assignments in sample. Materialize receives
+   paths and that sample. Recheck the entire sample at delivery. Keep
+   authority specific to this client, worker and authorized task scope."
+  [ledger host query authority classify materialize aliases cap sample]
+  (require! (fn? sample))
+  (count-stream ledger host query authority classify materialize aliases cap sample))
 
 (defn count-channel
   "Host-owned channel for a reviewed aggregate. Classify each graph path

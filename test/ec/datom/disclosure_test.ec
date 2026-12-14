@@ -146,3 +146,40 @@
               {:public-gen (model/gen-elements cases) :secret-gen (model/gen-elements ["A" "B"])
                :system-fn delayed :observe-fn identity} {})]
   (assert (= :proven-bounded (:modality proof))))
+
+;; Equal totals cannot certify that the local assignments are still current.
+(defn workload [fault secret]
+  (let [initial {:cut 1 :links {"one" "visible" secret "visible"}}
+        local (atom initial)
+        tick {:proof {} :rows {"visible" [secret "free"]} :graph query
+              :reads 1 :basis 2 :at 10 :valid-until 30}
+        calls (atom 0)]
+    (with-redefs [rel/graph (fn [& _] query) rel/run-graph! (fn [& _] tick)
+                  d/db identity d/basis-t (fn [_] 2) cc/now (fn [] 12)]
+      (let [queue (public/queued-workload {} {:catalog {}} query (fn [] "ok") last
+                    (fn [_ snapshot]
+                      (swap! calls inc)
+                      {:counts {"free" (if (= fault :wrong) 1 (count (:links snapshot)))}})
+                    {"free" 7} 5
+                    (fn [] (if (= @local :error) (throw (ex-info secret {})) @local)))
+            _ (case fault
+                :missing (reset! local {:links {}})
+                :unknown (reset! local {:cut 1 :links {"one" secret}})
+                :wide (reset! local {:cut 1 :links (zipmap (range 65) (repeat 65 "visible"))})
+                nil)
+            ticket ((:stage! queue) 1 {})]
+        (case fault
+          :cut (swap! local assoc :cut 2)
+          :links (swap! local assoc :links {"one" "visible" "other" "visible"})
+          :offline (reset! local :error)
+          nil)
+        (let [result ((:deliver! queue) ticket nil)]
+          (assert (= (if (contains? #{:missing :unknown :wide} fault) 0 1) @calls))
+          (assert (= (if (= fault :ok) ["snapshot" [[7 2]]] ["clear" []])
+                     [(:kind result) (:edits result)]))
+          result)))))
+
+(let [proof (model/check-non-interference
+              {:public-gen (model/gen-elements [:ok :wrong :cut :links :offline :missing :unknown :wide])
+               :secret-gen (model/gen-elements ["A" "B"]) :system-fn workload :observe-fn identity} {})]
+  (assert (= :proven-bounded (:modality proof))))

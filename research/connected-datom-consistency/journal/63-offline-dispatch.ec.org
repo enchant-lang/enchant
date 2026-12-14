@@ -1,0 +1,61 @@
+#+title: Offline dispatch with a private People and Calendar join
+#+date: 2026-12-14
+
+* The missing input
+
+A dispatcher asks how many tasks have an available owner. One provider
+path per person can serve many tasks. Counting paths loses multiplicity.
+Fetching a calendar per assignment wastes provider budget. The local
+assignment snapshot is a second dependency that can change while a
+dashboard frame waits in a queue.
+
+[[file:../../../src/ec/io/api/disclosure.ec][queued-workload]] takes a trusted sample containing a cut and up to 64
+task-to-root links, matching the existing browser count bound. Supply a
+complete sample for the authorized task scope from one immutable basis.
+Reject unresolved conflicts in the sampler. The authority callback must
+cover the client, scope and current worker. The example uses a constant
+for a single local operator. See [[file:53-queued-disclosure.ec.org][worker fencing]] for a moving owner.
+
+For each task, classify its authorized provider path and add one to
+that group. This is the reference answer for the incremental DBSP
+materialization. Recheck the sample during delivery alongside provider
+proof and grant checks. A changed cut invalidates the queued answer
+even when all totals agree. A clear frame forces the next success to
+send a complete snapshot. Only public slot numbers and counts leave
+the host. The host retains its own private projection history. Grant
+revocation withholds output and does not erase that history.
+
+* Reproduction
+
+#+begin_src sh
+ec run examples/datom-live/dispatch.ec
+DATOM_COUNTS=1 ec run examples/datom-live/authorized-work.ec
+#+end_src
+
+[[file:../../../examples/datom-live/dispatch.ec][Dispatch]] uses two durable writable stores with in-process repair.
+They exchange task edits only. The private host computes changed
+assignments and availability, including nil retractions. Transducers
+collect changed cells and tally repeated paths without an intermediate
+label vector. Their individual speed contribution was not measured.
+
+| Event | Busy | Free | Cumulative mock calls |
+|-------+------+------+-----------------------|
+| Initial | 1 | 1 | 4 |
+| Offline edits reconciled, stale ticket cleared, new snapshot | 0 | 3 | 4 |
+| One calendar invalidation | 3 | 0 | 5 |
+| Concurrent cancel and reassignment | withheld | withheld | 5 |
+| Operator accepts cancellation | 2 | 0 | 5 |
+| Grant revoked before delivery | withheld | withheld | 5 |
+
+Dispatch took 3.06 s with peak 60,084 KiB. The earlier handoff example
+passed in 2.84 s. Nine focused API and Datom test files passed in
+14.64 s wall time with peak 62,328 KiB. Lint passed on three files.
+Half a CPU, 220 MiB cap, swap disabled for these jobs, tmpfs.
+
+[[file:../../../test/ec/datom/disclosure_test.ec][Bounded non-interference checks]] vary two private values under eight
+conditions including a changed link with equal totals, a changed cut,
+failed sampling, a wrong aggregate and an unknown provider root. The
+checks cover returned frames. Timing, traffic patterns and changes
+after the final check are outside this model. Local sampling and the
+provider ledger do not share an atomic commit. The KVM builder failed
+to connect over SSH on this run. Independent-host rehearsal remains open.
