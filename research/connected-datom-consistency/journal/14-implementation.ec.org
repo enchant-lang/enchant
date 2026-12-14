@@ -378,3 +378,23 @@ The combined TLS fixture took 18.43 s at 45% of a core under a 384 MiB
 group cap. The private command channel is strictly a test driver.
 Clients deliberately use a survivor. This does not measure automatic
 client rerouting or bound production downtime.
+
+* Do not forget an advertised tail after failure
+
+A regression test interrupted repair after edit one of two. On reopening
+the original receiver, an empty reply at position zero was accepted as
+caught up. The receiver had stored the applied edit and forgotten the
+source's higher position. The failing assertion was =:source-regressed=.
+
+Check page shape and envelope integrity before recording any floor.
+On a higher advertised position persist that observation at the old
+cursor before accepting edits. This costs one extra synced write when
+the sampled high water increases. Keep checking the resolver before
+each acceptance. Even an empty reply must recheck the cursor and floor
+in the local writer turn. A delayed empty response now fails after a
+concurrent pull advances the cursor. The checkpoint binds the received
+prefix and highest observed length. It cannot authenticate unsent content.
+
+The interrupted-reopen, delayed-response, malformed-envelope and existing
+repair tests passed. Both TLS scenarios passed again in 19.35 seconds at
+45% CPU quota. These tests include a deliberate wrong certificate.

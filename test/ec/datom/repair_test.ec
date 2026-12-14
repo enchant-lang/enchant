@@ -16,6 +16,13 @@
     (assert (refused? :revoked fetch))
     (reset! allowed (fn [req] (wire/encode-wire (assoc (wire/decode-wire (handler req)) 5 "bad"))))
     (assert (refused? :bad-page fetch))
+    ;; A syntactically plausible page with a tampered second envelope
+    ;; must neither apply its first edit nor pin an invented high water.
+    (reset! allowed (fn [req]
+                      (let [page (wire/decode-wire (handler req))]
+                        (wire/encode-wire (assoc-in (assoc page 3 99) [4 1 :nonce] "mutated")))))
+    (assert (refused? :invalid-envelope fetch))
+    (assert (nil? (d/entity (d/db y) [:sync/source (r/endpoint p "x" 1)])))
     (reset! allowed handler)
     (assert (refused? :budget-too-small #(r/round! y p resolve "x" 1 1 512)))
     (assert (refused? :bad-request #(r/round! y p resolve "x" 2 1 4096)))
@@ -81,3 +88,46 @@
   (assert (= [-1 1] (mapv first (:delta stalled))))
   (assert (not (:caught-up removed)))
   (assert (= [-1] (mapv first (:delta removed)))))
+
+;; Lose the receiver between two edits. The source must not be able to
+;; advertise a shorter history on reopen, even at the original cursor.
+(let [source (open "sender") receiver (open "receiver")
+      handler (r/serve source p "sender" 1)
+      interrupt (fn [_ _] (when (zero? (:high (a/head (d/db receiver) p))) handler))]
+  (try
+    (doseq [n [1 2]]
+      (a/accept! source p (a/prepare (d/db source) p (str n) [["job" :hours :add n]])))
+    (try
+      (assert (refused? :revoked #(r/round! receiver p interrupt "sender" 1 2 8192)))
+      (assert (= 1 (:value (a/inspect (d/db receiver) p "job" :hours))))
+      (finally (d/close! receiver)))
+    (let [again (open "receiver")
+          short (fn [[key i hash _ _]] (wire/encode-wire [key i hash i [] hash]))
+          pump (fn [f] (r/round! again p (fn [_ _] f) "sender" 1 2 8192))]
+      (try
+        (assert (refused? :source-regressed #(pump short)))
+        (assert (= 0 (:pending (pump handler))))
+        (assert (= 3 (:value (a/inspect (d/db again) p "job" :hours))))
+        (finally (d/close! again))))
+    (finally
+      (d/close! source)
+      (doseq [suffix ["sender" "receiver"] ext ["" ".blobs"]]
+        (ec.io.fs/rm-rf (str root suffix ext))))))
+
+;; A delayed empty page must not certify a stale cut after another
+;; worker has committed a longer cursor for this peer.
+(let [source (open "race-src") target (open "race-dst")
+      serve (r/serve source p "src" 1)
+      pump (fn [f] (r/round! target p (fn [_ _] f) "src" 1 1 4096))
+      delayed (fn [req]
+                (let [old (serve req)]
+                  (a/accept! source p (a/prepare (d/db source) p "late" [["job" :hours :add 9]]))
+                  (assert (= 1 (:through (pump serve))))
+                  old))]
+  (try
+    (assert (refused? :cursor-changed #(pump delayed)))
+    (assert (= 1 (:through (pump serve))))
+    (finally
+      (d/close! source) (d/close! target)
+      (doseq [suffix ["race-src" "race-dst"] ext ["" ".blobs"]]
+        (ec.io.fs/rm-rf (str root suffix ext))))))

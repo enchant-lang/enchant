@@ -26,13 +26,11 @@
 (defn interrupt! []
   ;; Pause on the second edit, after accepting the first but before
   ;; recording any page cursor. The driver kills this process.
-  (let [calls (atom 0)]
-    (pull! (fn [name epoch]
-             (when (= 3 (swap! calls inc))
-               (assert (= 5 (hours)))
-               (ec.io.fs/write (str root "/partial") "ready")
-               (ec.runtime.process/sleep 60000))
-             (resolve-peer name epoch)))))
+  (pull! (fn [name epoch]
+           (when (= 5 (hours))
+             (ec.io.fs/write (str root "/partial") "ready")
+             (ec.runtime.process/sleep 60000))
+           (resolve-peer name epoch))))
 (defn change! [name ops]
   (a/accept! c p (a/prepare (a/snapshot! c p) p (str node "-" name) ops)))
 

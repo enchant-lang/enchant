@@ -17,9 +17,24 @@
   [p name epoch]
   (a/check (and (a/label? name) (int? epoch) (pos? epoch)) :invalid-member)
   (a/digest [(:version p) name epoch]))
-(defn- cursor [db p key]
-  (let [row (d/entity db [:sync/source key])]
-    [(get row :sync/through 0) (get row :sync/chain (:version p))]))
+(defn- position [db p key]
+  (let [row (d/entity db [:sync/source key])
+        i (get row :sync/through 0)]
+    [[i (get row :sync/chain (:version p))] (get row :sync/observed-high i)]))
+
+(defn- checkpoint! [target p key start high next]
+  ;; Recheck under the writer even for an empty reply. Another pull may
+  ;; have observed a longer source or advanced this cursor during IO.
+  (conn/serialized! target
+    (fn []
+      (let [[i chain] next
+            [current minimum] (position (d/db target) p key)]
+        (a/check (= start current) :cursor-changed)
+        (a/check (<= minimum high) :source-regressed)
+        (when (or (< minimum high) (not= current next))
+          (d/transact! target [{:db/id -1 :sync/source key :sync/observed-high high
+                                :sync/through i :sync/chain chain}])
+          (store/sync! (:store target)))))))
 
 (defn serve
   "Return a private request handler. The host checks identity and epoch
@@ -47,33 +62,34 @@
   [target p resolve name epoch limit budget]
   (let [key (endpoint p name epoch)
         db (a/snapshot! target p)
-        start (cursor db p key)
-        minimum (get (d/entity db [:sync/source key]) :sync/observed-high (first start))
+        [start minimum] (position db p key)
         [i hash] start
         fetch (resolve name epoch)]
     (a/check (and (fn? fetch) (int? limit) (<= 1 limit 64)
                   (int? budget) (<= 512 budget 1048576)) :unavailable)
     (let [frame (fetch [key i hash limit budget])]
       (a/check (and (string? frame) (<= (size frame) budget)) :oversize)
-      (let [[remote after from high edits through] (wire/decode-wire frame)]
+      (let [page (wire/decode-wire frame)
+            _ (a/check (and (vector? page) (= 6 (count page))) :bad-page)
+            [remote after from high edits through] page]
         (a/check (and (int? high) (<= minimum high)) :source-regressed)
         (a/check (and (= key remote) (= start [after from]) (vector? edits)
                       (int? high) (<= i high 100000000)
                       (<= (count edits) limit) (<= (+ i (count edits)) high)
                       (or (= high i) (seq edits))
                       (= through (reduce (fn [h e] (a/digest [h (:id e)])) hash edits))) :bad-page)
+        (doseq [e edits] (a/validate! p e))
+        ;; Record the new floor before a partial application can survive
+        ;; failure. Check membership again after the checkpoint sync.
+        (when (> high minimum)
+          (a/check (= fetch (resolve name epoch)) :revoked)
+          (checkpoint! target p key start high start))
         (let [next (+ i (count edits))
               deltas (mapv (fn [e]
                              (a/check (= fetch (resolve name epoch)) :revoked)
                              (:delta (a/accept! target p e))) edits)]
           (a/check (= fetch (resolve name epoch)) :revoked)
-          (when (seq edits)
-            (conn/serialized! target
-              (fn []
-                (a/check (= start (cursor (d/db target) p key)) :cursor-changed)
-                (d/transact! target [{:db/id -1 :sync/source key :sync/observed-high high
-                                      :sync/through next :sync/chain through}])
-                (store/sync! (:store target)))))
+          (checkpoint! target p key start high [next through])
           {:through next :pending (- high next) :bytes (size frame) :changes deltas})))))
 
 (defn progress
