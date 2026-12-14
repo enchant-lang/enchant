@@ -1,0 +1,99 @@
+#+title: 127. Who wakes West, and who can count as the second copy?
+#+date: 2026-12-14
+
+* Split the questions
+[[file:126-restore-while-writing.ec.org][126]] provisioned a spare after a crash and used a controller signal
+to start recovery. Production needs a replacement ready before the
+outage. It also needs to distinguish three kinds of evidence.
+
+| Question | Evidence | Consequence |
+|----------+----------+-------------|
+| Should West attempt recovery? | Missed contact including a final confirmation | Read the quorum |
+| Can West extend the last result? | Chosen row, durable source prefix and any repair receipt | Prepare the next private result |
+| Is that result backed up? | Enough independent domains cover the exact proposed input | Submit a proposal to the voters |
+
+A partition can produce false suspicion. The old host may still be
+writing. A retry can lose to a different proposal. For API disclosure
+the gateway additionally needs an authorized tenure and valid grants.
+None of these checks grants ownership of an external API operation.
+
+* One detector for two consumers
+In =372ccb0ca= the consecutive-miss counter moved from
+[[file:../../../packages/integrations/src/sync/ownership.ec][integrations.sync.ownership/standby]] into
+[[file:../../../packages/datom/src/replica/routing.ec][datom.replica.routing/failure-detector]]. A supervised caller drives
+it serially. The last probe can use a separate timeout. Success clears
+the counter. Invalid responses and exceptions clear it and propagate.
+The gateway still checks tenure and input placement. The private
+query follows the quorum before attempting a publication.
+
+The existing [[file:../../../tests/ec/api/gateway_test.ec][bounded gateway checks]] exercised the shared detector over 24
+three-poll cases and 16 cases with separate confirmation budgets.
+These finite checks do not model unbounded network schedules.
+
+* Select a backup for the row about to be voted on
+[[file:../../../packages/datom/src/change/dbsp/publication.ec][publish-placed!]] uses =route/confirm-cut!= for the sampled position and
+digest. A synced source may already contain later edits. Confirming
+its newest head would unnecessarily block an older prepared result.
+The existing trusted router checks source identity, records membership
+epochs, skips duplicate domains and stops at the required number of
+copies. It checks membership again after the replies. A different
+membership invalidates that attempt. Membership and the result ballot
+are separate decisions. Keep the old copies until the new placement
+has been verified.
+
+[[file:../../../tests/ec/datom/shared_desk_test.ec][Regression checks]] reject a same-domain copy and a valid proof from
+a member removed during the call. Both leave the chosen revision
+unchanged. A later valid placement proves a view behind the source
+tip and skips the unused third peer. The bounded member scan already
+uses a short-circuiting reduction. There was no intermediate collection
+to remove with a transducer.
+
+* Try it
+Run =ec run examples/datom-live/shared-desk.ec=. The local example
+simulates an unavailable East proof endpoint. The first West attempt
+partially restores a spare and leaves the previous decision intact.
+The second can publish. The resolution still contributes once when
+delivered twice.
+
+* Three guests, one power cut
+The [[file:../../../nix/datom-peers.nix][VM fixture]] boots West and the spare before the outage. The
+[[file:../../../examples/datom-live/shared-peer.ec][publisher]] pauses between the successful vote and the output cache
+append. It continues to answer checks of the shared first edit.
+West verifies one good reply. The controller checks West is still
+monitoring immediately before cutting power to East. It sends no
+failure notice or start signal to the shared-record standby.
+
+West polls on a 100 ms cadence after each probe. It allows 300 ms
+of receive idle time twice and 1500 ms for the final confirmation.
+On loss it follows the majority, checks the input receipt and tries
+East and the spare in order. The first attempt cannot publish.
+The spare has two edits. West accepts another edit, retries the
+prepared result and publishes the resolution with two copies.
+A fresh process recomputes the final counts from the spare.
+
+| Guest monotonic measurement | Time |
+|-----------------------------+------|
+| Start of first missed probe to suspicion | 2361 ms |
+| First placement attempt through publication of the disputed state | 1289 ms |
+| Start of first missed probe through materialized resolution | 4628 ms |
+
+These are nested intervals from one run. The first probe can start
+after the power cut. No external reader was timed. The 1289 ms
+interval includes attempting the unreachable first choice on both
+tries. In 126 the application already knew which backup to use.
+Consider preferring a recently successful member while still checking
+the current directory, domain and exact proof on every attempt.
+Keep any preference local and discard it on membership change.
+
+* Evidence and limits
+- Remote qualification =xd3r0jipcsd03297qflm28xly5vj0gbk-datom-main-qualification=
+  passed migration and deep checks, 206/206 checkout files in 60.40 s,
+  5/5 ECVM files, 41 installed namespaces and 14/14 installed API
+  tests in 14.80 s. The installed shared desk example passed.
+- Focused count and recovery VM run
+  =1ggc0k2aabxkmbvvn0zz4vfhclfd3dkb-vm-test-run-datom-peers= passed.
+- The host preconfigures the standby, spare, domains, pinned relays
+  and quorum. The spare shares the witness guest. Real independent
+  physical storage, dynamic provisioning, end-user continuity and
+  sustained performance during a partition remain unverified.
+  The ballot trusts each writer to enforce the copy requirement.

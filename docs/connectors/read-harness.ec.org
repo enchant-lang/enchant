@@ -578,6 +578,8 @@ On the replacement host, bind one supervised loop to the current ownership perio
 
 Call serially. A nil result means keep monitoring. Stop on a decision or exception. After an uncertain vote recover =current!= and verify ownership before starting a new authorized channel. Pass nil for =routing-client= only on a stream without a copy requirement.
 
+The gateway and [[file:projection-relay.ec.org#shared-desks][Datom query publishers]] share =datom.replica.routing/failure-detector=. For a private computation, =(route/failure-detector probe! 3 confirm!)= returns a zero-argument function. Call it serially. True permits an attempt to recover the chosen history. A healthy reply, an exception or a completed confirmation resets the counter. The detector propagates exceptions. Use the ownership wrapper above for API release so that tenure, grants and the protected input prefix are checked.
+
 An optional final argument supplies a separate confirmation probe. With
 =probe! 2 confirm!=, one missed short poll schedules =confirm!= for the next
 tick. Success resets the count. A missed confirmation permits a proposal.

@@ -319,8 +319,9 @@ prefix using its repair receipt. A successful vote selects a private
 count vector. It conveys no permission to serve that result to an app.
 Apply the usual grant, freshness and local assignment checks.
 
-When a chosen result must survive loss of its input host, call
-=datom.change.dbsp.publication/publish-covered!= on every writer.
+When a chosen result must survive loss of its input host, require
+independent copies on every writer. For a fixed pair use
+=datom.change.dbsp.publication/publish-covered!=.
 After the normal =publish!= arguments, pass the current origin and
 backup as =[name epoch]= pairs and a private =exchange/page-client=
 for the backup's =repair/serve-coverage= endpoint. The earlier =via=
@@ -333,9 +334,31 @@ concurrent edit needs fresh confirmation in a later publication.
 Keep backups durable and authenticated, and change epochs after a
 rollback. This check trusts the answering replica.
 
+When several backups are eligible, use =publish-placed!= with a
+[[file:read-harness.ec.org#require-a-second-durable-copy-before-releasing-progress][routing client]] for the same policy. The client uses a separate durable
+outbox for membership epochs. In the shared desk example West tries
+East, then the spare, stopping after two independent domains including
+West cover the proposed input. The host must verify domain placement.
+
+#+begin_src enchant
+(pub/publish-placed! directory feed out token west view floor
+                     ["east" 1] ["west" 1] client)
+#+end_src
+
+Here East is the previous source and West owns the local input log.
+When the previous result already uses West's order, pass nil for East.
+An unavailable member, a partial copy or a second copy in the same
+domain cannot satisfy the threshold. With =:insufficient-copies=,
+let repair advance and retry with backoff. On =:membership-changed=,
+recover the current trusted directory and chosen history first.
+The check records the membership epoch locally. A majority vote still
+orders each result. The ballot does not enforce the writer's copy policy.
+
 With one data copy left, continue local edits and reads. Hold new
 publications until the backup covers their inputs. In the
-[[file:../../examples/datom-live/shared-peer.ec][VM exercise]] the replacement runs =repair/serve-restoring= on the
+[[file:../../examples/datom-live/shared-peer.ec][VM exercise]] West checks a shared edit on East's pinned channel
+before the outage. After two missed polls and a missed confirmation
+it follows the chosen history. The spare runs =repair/serve-restoring= on the
 [[file:read-harness.ec.org#require-a-second-durable-copy-before-releasing-progress][coverage channel]]. West keeps its page server running in a separate
 task. After a partial copy West accepts a local resolution, finishes
 publishing the earlier conflict, then publishes the resolution once
