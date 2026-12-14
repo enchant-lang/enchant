@@ -3,9 +3,49 @@ import runpy
 import socket
 import time
 from unittest import TestCase
+from unittest.mock import Mock, patch
 
 relay = runpy.run_path("scripts/datom-relay")
 check = TestCase()
+
+
+def check_connect_budget():
+    addresses = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("::1", 4057, 0, 0)),
+                 (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 4057))]
+    with patch.object(socket, "getaddrinfo", return_value=addresses) as resolve, \
+            patch.object(socket, "socket") as create, \
+            patch.object(time, "monotonic", return_value=0) as clock:
+        def refused(address):
+            clock.return_value = 0.75
+            raise ConnectionRefusedError
+
+        first, second = Mock(), Mock()
+        first.connect.side_effect = refused
+        create.side_effect = [first, second]
+        check.assertIs(relay["connect_peer"]("source", 4057, 1), second)
+        first.settimeout.assert_called_once_with(1)
+        first.close.assert_called_once_with()
+        second.settimeout.assert_called_once_with(0.25)
+        second.connect.assert_called_once_with(addresses[1][-1])
+        second.close.assert_not_called()
+
+        clock.return_value = 0
+        create.side_effect = [first]
+        check.assertRaises(TimeoutError, relay["connect_peer"], "source", 4057, 0.75)
+        check.assertEqual(first.close.call_count, 2)
+        check.assertEqual(create.call_count, 3)
+
+        def slow_lookup(*args, **kwargs):
+            clock.return_value = 2
+            return addresses
+
+        resolve.side_effect = slow_lookup
+        create.reset_mock()
+        check.assertRaises(TimeoutError, relay["connect_peer"], "source", 4057, 1)
+        create.assert_not_called()
+
+
+check_connect_budget()
 
 
 def incoming(body):

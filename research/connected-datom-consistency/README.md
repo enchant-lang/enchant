@@ -85,8 +85,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [delivering a durable outbox over TLS](journal/90-lost-reply.ec.org),
 [losing both guests before confirmation](journal/91-two-outboxes.ec.org),
 [recovering a published WAL prefix](journal/92-sealed-wal.ec.org) and
-[sharing durable publication across callers](journal/93-group-commit.ec.org) and
-[preparing a standby's private join before ownership changes](journal/94-prepared-handoff.ec.org).
+[sharing durable publication across callers](journal/93-group-commit.ec.org),
+[preparing a standby's private join before ownership changes](journal/94-prepared-handoff.ec.org) and
+[sharing a probe deadline across peer addresses](journal/95-peer-deadline.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

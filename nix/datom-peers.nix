@@ -483,6 +483,7 @@ in pkgs.testers.runNixOSTest {
                 f"--cert {root}/node.pem --key {root}/node.key --peer {root}/gw-copy.pem"
             )
             source.wait_for_open_port(4057)
+            print("Gateway peer addresses:", follower.succeed("getent ahosts source"))
             follower.succeed(
                 f"systemd-run --unit=gw-pull $(which datom-relay) pull --attributes --exchange-ms 1000 "
                 f"--stream {repair} --host source --port 4057 --socket {root}/gw-repair.sock "

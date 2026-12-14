@@ -20,6 +20,16 @@ relay expects an unattended key file. Deliver the peer certificate over
 a trusted channel. Keep the listening address on a private network and
 restrict access to the follower. A relay handles one request at a time.
 
+On a dedicated probe relay, use `--exchange-ms 1000` to give each
+accepted exchange a one-second I/O budget. The default is ten seconds.
+All resolved addresses, the TLS handshake and frame transfer share
+the same deadline. A quick refusal leaves time to try another address.
+A stalled first address can consume the whole budget. Keep the caller's
+timeout long enough for queueing and scheduling. Synchronous name
+resolution can itself overrun the deadline. In that case the relay
+skips the connection. Measure recovery from the first missed probe
+through quorum approval and first delivery.
+
 The commands below use `appointments.1`, port 4043 and a runtime directory
 named `/run/datom-relay`. Substitute your addresses and credential paths.
 

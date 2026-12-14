@@ -107,6 +107,28 @@ def exchange(upstream, downstream, query, deadline, cap=FRAME):
     downstream.sendall(page)
 
 
+def connect_peer(host, port, deadline):
+    # create_connection grants the entire timeout to each resolved address.
+    remaining(deadline)
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    last_error = OSError("no peer addresses")
+    for family, kind, proto, _, address in addresses:
+        remaining(deadline)
+        try:
+            peer = socket.socket(family, kind, proto)
+        except OSError as error:
+            last_error = error
+            continue
+        try:
+            peer.settimeout(remaining(deadline))
+            peer.connect(address)
+            return peer
+        except OSError as error:
+            peer.close()
+            last_error = error
+    raise last_error
+
+
 def relay(client, args):
     deadline = time.monotonic() + args.exchange_ms / 1000
     server = args.role == "serve"
@@ -116,7 +138,7 @@ def relay(client, args):
         remote = client
     else:
         query = request(client, args.stream, deadline, args.protocol)
-        remote = socket.create_connection((args.host, args.port), timeout=remaining(deadline))
+        remote = connect_peer(args.host, args.port, deadline)
     with remote:
         remote.settimeout(remaining(deadline))
         with ctx.wrap_socket(remote, server_side=server,
