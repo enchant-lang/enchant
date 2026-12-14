@@ -2322,6 +2322,7 @@ pub extern "C" fn cnp_rt_try_div(a_bits: u64, b_bits: u64, err_out: *mut u64) ->
     }
 }
 
+#[cfg(target_arch = "x86_64")]
 extern "C" fn sample_dynamic_closure(arg_bits: u64) -> u64 {
     let v = unsafe { Value::from_raw_bits_borrowed(arg_bits) };
     let n = v.as_int().unwrap_or(0);
@@ -2389,6 +2390,26 @@ pub fn verify_cnp_dynamic_stencils() -> Result<String, String> {
     b.emit_pop(Reg::Rbx);
     b.emit_ret();
 
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        if b.code.is_empty() || b.fn_entries.len() != 4 {
+            return Err(format!(
+                "cnp dyn codegen invalid: {} bytes, {} entries",
+                b.code.len(),
+                b.fn_entries.len()
+            ));
+        }
+        return Ok(format!(
+            "x86_64 C&P codegen verified ({} B, {} stencils, {:.1} us; exec skipped on {})",
+            b.code.len(),
+            b.fn_entries.len(),
+            t0.elapsed().as_secs_f64() * 1e6,
+            std::env::consts::ARCH
+        ));
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    {
     let m = b.finalize(t0)?;
 
     // Execute all 4 dynamic stencils on live NaN-boxed Values!
@@ -2433,6 +2454,7 @@ pub fn verify_cnp_dynamic_stencils() -> Result<String, String> {
         "x86_64 C&P dyn stencils OK ({} B, {:.1} us): vec={}, map=:answer->42, closure(13)=40, div0=trapped",
         m.code_bytes, m.compile_us, v_str
     ))
+    }
 }
 
 // ============================================================================

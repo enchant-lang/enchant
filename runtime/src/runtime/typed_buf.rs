@@ -313,7 +313,10 @@ impl CompiledF32Kernel {
 
     pub fn execute_slice(&self, inp: &[f32], out: &mut [f32], scale: f32, bias: f32) {
         let n = inp.len().min(out.len());
+        #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         let mut start = 0usize;
+        #[cfg(not(all(target_arch = "x86_64", target_os = "linux")))]
+        let start = 0usize;
         #[cfg(all(target_arch = "x86_64", target_os = "linux"))]
         if self.is_avx2_jit && self.code_ptr != 0 {
             let n_vec = n & !7;

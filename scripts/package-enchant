@@ -8,7 +8,8 @@ mkdir -p "$dest"
 test -z "$(ls -A "$dest")"
 dest=$(cd "$dest" && pwd)
 # Preserve the executable name used for broker realm identification.
-install -Dm755 "$binary" "$dest/bin/enchant-native"
+mkdir -p "$dest/bin"
+install -m755 "$binary" "$dest/bin/enchant-native"
 ln -s enchant-native "$dest/bin/ec"
 share="$dest/share/enchant-native"
 profile=${3:-standard}
@@ -18,8 +19,9 @@ while IFS= read -r path; do
   mkdir -p "$share/$(dirname "$path")"
   cp -R "$path" "$share/$path"
 done <<< "$selected"
-install -Dm644 docs/man/man1/ec.1 "$dest/share/man/man1/ec.1"
-install -Dm644 LICENSE "$dest/share/doc/enchant/LICENSE"
+mkdir -p "$dest/share/man/man1" "$dest/share/doc/enchant"
+install -m644 docs/man/man1/ec.1 "$dest/share/man/man1/ec.1"
+install -m644 LICENSE "$dest/share/doc/enchant/LICENSE"
 if find "$dest" -name '*.beam' -o -name '*.so' | grep -q .; then
   echo "unexpected VM artifacts in package" >&2
   exit 1

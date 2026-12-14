@@ -150,3 +150,64 @@ jobs:
           name: enchant-linux-x86_64-${{ github.sha }}
           path: dist/
           if-no-files-found: error
+
+  native-arm:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            name: Linux ARM64
+          - os: macos-15
+            name: macOS ARM64
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    env:
+      CARGO_PROFILE_RELEASE_PANIC: unwind
+      RUSTFLAGS: -D warnings
+      ENCHANT_NATIVE_BIN: ${{ github.workspace }}/runtime/target/release/enchant-native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Build and test the native compiler and CLI without warnings
+        run: |
+          cargo test --locked --release --manifest-path runtime/Cargo.toml --bin enchant-native --test cli --test language_regressions
+          cargo test --locked --release --manifest-path runtime/kernel/Cargo.toml
+      - name: Run portable Enchant tests and CLI checks
+        run: |
+          set -euo pipefail
+          ./bin/ec migrate --check --json
+          ./bin/ec gate --json packages/ec/src
+          ./bin/ec verify --deep packages/ec/src
+          ./bin/ec test compat --json
+          api_tests=(tests/ec/api/access_test.ec tests/ec/api/settings_test.ec)
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            api_tests+=(tests/ec/api/broker_test.ec)
+          fi
+          ./bin/ec test \
+            tests/ec/runtime/install_test.ec \
+            tests/ec/runtime/distribution_test.ec \
+            tests/ec/runtime/package_boundaries_test.ec \
+            tests/ec/datom tests/ec/data tests/ec/code \
+            tests/ec/workspace tests/ec/repl "${api_tests[@]}" \
+            tests/ec/auth tests/ec/live --json
+      - name: Rehearse self-install, standalone app install, and qualification
+        run: |
+          set -euo pipefail
+          scripts/package-enchant "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/enchant"
+          ./bin/ec install --self --no-build --prefix "$RUNNER_TEMP/installed" --json
+          diff -qr "$RUNNER_TEMP/enchant/share/enchant-native" "$RUNNER_TEMP/installed/share/enchant-native"
+          scripts/qualify-enchant "$RUNNER_TEMP/installed"
+          scripts/qualify-enchant "$RUNNER_TEMP/enchant"
+          bash tests/scripts/public_namespaces.sh "$RUNNER_TEMP/installed"
+          bash tests/scripts/smell_migration.sh "$RUNNER_TEMP/installed"
+          python3 tests/scripts/smell_launch.py "$RUNNER_TEMP/installed/bin/ec"
+          cmp "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/installed/bin/ec"
+          cat > "$RUNNER_TEMP/arm_hello.ec" <<'EC'
+          (ns arm-hello)
+          (defn main [& _] (println "arm-install-ok"))
+          EC
+          "$RUNNER_TEMP/installed/bin/ec" install "$RUNNER_TEMP/arm_hello.ec" --dir "$RUNNER_TEMP/appbin" --json
+          test "$("$RUNNER_TEMP/appbin/arm_hello")" = "arm-install-ok"

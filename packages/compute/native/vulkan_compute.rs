@@ -283,6 +283,7 @@ mod linux_vk {
         candidates.push("/run/opengl-driver/lib/libvulkan.so.1".to_string());
         candidates.push("/usr/lib/libvulkan.so.1".to_string());
         candidates.push("/usr/lib/x86_64-linux-gnu/libvulkan.so.1".to_string());
+        candidates.push("/usr/lib/aarch64-linux-gnu/libvulkan.so.1".to_string());
         if let Ok(rd) = std::fs::read_dir("/nix/store") {
             for ent in rd.flatten() {
                 let nm = ent.file_name();

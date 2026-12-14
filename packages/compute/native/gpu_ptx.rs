@@ -186,6 +186,8 @@ pub fn run_gpu_ptx_bench(
         let lib_paths = [
             "/run/opengl-driver/lib/libcuda.so.1",
             "/run/opengl-driver/lib/libcuda.so",
+            "/usr/lib/x86_64-linux-gnu/libcuda.so.1",
+            "/usr/lib/aarch64-linux-gnu/libcuda.so.1",
             "libcuda.so.1",
         ];
         let mut handle = std::ptr::null_mut();
@@ -227,7 +229,7 @@ pub fn run_gpu_ptx_bench(
         check(cu_init(0), "cuInit")?;
         let mut dev: CuDevice = 0;
         check(cu_dev_get(&mut dev, 0), "cuDeviceGet")?;
-        let mut name_buf = [0i8; 128];
+        let mut name_buf = [0 as c_char; 128];
         check(cu_dev_name(name_buf.as_mut_ptr(), 128, dev), "cuDeviceGetName")?;
         let device_name = std::ffi::CStr::from_ptr(name_buf.as_ptr())
             .to_string_lossy()

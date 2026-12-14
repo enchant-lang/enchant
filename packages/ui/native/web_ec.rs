@@ -1136,7 +1136,7 @@ pub fn start_http_server(
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     let mut uring_opt = crate::runtime::io_uring_reactor::linux_uring::IoUringRing::new(32).ok();
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    let mut uring_opt: Option<()> = None;
+    let uring_opt: Option<()> = None;
 
     let reactor_kw = if uring_opt.is_some() {
         ACTIVE_REACTOR_URING.store(true, Ordering::Release);
@@ -1448,11 +1448,12 @@ fn start_bin_rpc_server(
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     let mut uring_opt = crate::runtime::io_uring_reactor::linux_uring::IoUringRing::new(32).ok();
     #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
-    let mut uring_opt: Option<()> = None;
+    let uring_opt: Option<()> = None;
 
     let reactor_kw = if uring_opt.is_some() { "io-uring" } else { "epoll" };
 
     std::thread::spawn(move || {
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
         let lfd = listener.as_raw_fd();
         while !stop_flag.load(Ordering::Acquire) {
             let accepted: std::io::Result<TcpStream> = {

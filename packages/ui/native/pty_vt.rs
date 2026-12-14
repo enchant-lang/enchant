@@ -1843,9 +1843,9 @@ fn sd_notify_fds(state: &[u8], fds: &[c_int]) -> Result<bool, String> {
         Ok(p) if !p.is_empty() => p,
         _ => return Ok(false),
     };
-    let bytes = path.as_bytes();
     #[cfg(any(target_os = "linux", target_os = "android"))]
     let (sa, len) = {
+        let bytes = path.as_bytes();
         if bytes.len() >= 107 {
             return Err(format!("NOTIFY_SOCKET too long: {}", path));
         }
