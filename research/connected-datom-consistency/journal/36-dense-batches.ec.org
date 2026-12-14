@@ -84,3 +84,44 @@ produced all ten expected totals and signed changes. The pre-sync cut
 could also legitimately recover zero. The kernel stayed up in both
 runs. Power-loss durability and inter-host failures require separate
 evidence.
+
+* Remote qualification and mixed-library handoff
+
+On build, datom-live output 3bangbc8m3r8rmmi5wqi96dsyq5mpnbv passed
+with the libraries at 24b01b15b. This development derivation reused
+the 4p2a89ks Enchant 0.61.10 executable after checking the packaged
+source differences against an allowlist of library files. Installation
+and install checks ran again. A fresh release build remains outstanding.
+
+- 106/106 test files in 63.85 s, peak 181.1 MB. Independent replay
+  covered 180 orders and 1260 restart cases. TLS, partition, identity
+  replacement, consent and relay checks passed.
+- The same-version rolling fixture reconciled six overlapping conflicts.
+  It completed 24 two-copy writes and 24 reads with six lost replies.
+  Recovery added 184 verified reads with a 1.825 ms maximum.
+- All 77 injected process kills recovered. All 32 injected I/O failures
+  during compaction and vacuum were reported and recovered. Failed
+  sync fenced the handle on all three layouts.
+- The 1024 MiB paged fixture loaded 32768 rows in 17408 ms with
+  unsynced batches followed by checkpoint. A single synced update
+  then needed 8869 bytes of checkpoint writes in 52 ms. This timer
+  excludes the put. A full verification after reopen took 8733 ms.
+
+The KVM run booted source and follower in sequence, exchanged public
+certificates and lost its Nix connection during datom-fixture source.
+SSH to the builder then timed out. There is no evidence identifying
+the cause. No VM scenario is counted as passing for this revision.
+Check builder health before another three-guest run.
+
+On work, run the existing rolling.py with ROLLING_PREVIOUS_BIN from
+4p2a89ks and ENCHANT_NATIVE_BIN from laq6a226 using the new checkout.
+This tests changes to libraries with the same native engine. Under
+half a core, a 370 MiB limit and tmpfs it completed in 13.62 s.
+The old reader recovered the acknowledged fresh transaction after
+SIGKILL. New, previous and resumed allocation generated consecutive
+IDs from 4503599627370496 and transactions from 1000000. All six
+overlapping conflicts reconciled. All 24 two-copy writes, 24 reads,
+six lost replies and stale-read fences passed. There were 219 verified
+recovery reads, maximum 38.67 ms. The longest gap between recorded
+operations including restart was 750.82 ms. The fixture includes
+orchestration time. It cannot establish continuous availability.
