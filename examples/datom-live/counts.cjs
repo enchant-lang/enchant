@@ -12,18 +12,26 @@ const server = createServer((req, res) => {
     res.setHeader('Content-Type', 'text/javascript');
     res.end(req.url === '/worker.js' ? worker : view);
   } else res.end(`<!doctype html><title>Public counts</title>
-    <output id="normal"></output><output id="brief"></output>
+    <output id="normal"></output><output id="brief"></output><output id="delayed"></output>
     <script type="module">
       import {projectionView} from '/view.mjs';
       window.views = [projectionView(document.getElementById('normal')),
-                      projectionView(document.getElementById('brief'))];
+                      projectionView(document.getElementById('brief')),
+                      projectionView(document.getElementById('delayed'))];
+      window.transitions = [[], []];
+      for (const [i, id] of ['normal', 'brief'].entries()) {
+        const node = document.getElementById(id);
+        new MutationObserver(() => transitions[i].push({
+          at:performance.now(), visible:!!node.textContent
+        })).observe(node, {childList:true});
+      }
     </script>`);
 });
 
 async function exercise({send, evaluate}) {
   await send('Page.enable');
   await send('Page.navigate', {url: 'http://127.0.0.1:' + server.address().port});
-  await until(() => evaluate('window.views?.length === 2'), 'page ready');
+  await until(() => evaluate('window.views?.length === 3'), 'page ready');
   const start = () => evaluate('window.replica = new Worker("/worker.js"); true');
   async function call(data, stream = 'counts-1') {
     const msg = JSON.stringify({stream, ...data});
@@ -42,7 +50,7 @@ async function exercise({send, evaluate}) {
     const expiry = process.env.DATOM_GATEWAY_EXPIRY === '1';
     const display = (index, position, result) =>
       evaluate(`views[${index}].apply(${position}, ${JSON.stringify(result)}); true`);
-    const shown = () => evaluate('Array.from(document.querySelectorAll("output"), n => n.textContent)');
+    const shown = () => evaluate('Array.from(document.querySelectorAll("#normal,#brief"), n => n.textContent)');
     const socket = require('node:net').connect(process.argv[3]);
     socket.setTimeout(30000, () => socket.destroy(Error('reader timeout')));
     const input = require('node:readline').createInterface({input:socket});
@@ -73,13 +81,31 @@ async function exercise({send, evaluate}) {
             assert.deepEqual(prior.rows, expected[snapshots - 1]);
           }
         }
+        const limited = position === 1 ? {...frame, until:Math.min(frame.until, Date.now() + 1000)} : frame;
+        // Reserve all positions before any worker request. Hold a real
+        // reply for the third display until the withdrawal arrives.
+        await evaluate(`window.finish = [
+          views[0].begin(${JSON.stringify(frame)}),
+          ${expiry ? 'views[1].begin(' + JSON.stringify(limited) + ')' : 'null'},
+          views[2].begin(${JSON.stringify(frame)})
+        ]; true`);
+        if (frame.kind === 'clear') {
+          assert.deepEqual(await shown(), ['', '']);
+          if (done) assert.equal(await evaluate('typeof window.late'), 'function');
+          assert.equal(await evaluate('window.late?.(); document.getElementById("delayed").textContent'), '');
+          if (done) console.log('Withdrawal cleared before storage and fenced a delayed reply.');
+        }
         const result = await call(frame);
-        await display(0, position, result);
+        await evaluate(`finish[0](${JSON.stringify(result)}); true`);
+        if (position === 1 && !revoked) {
+          await evaluate(`finish[2](${JSON.stringify(result)}); true`);
+        } else if (frame.kind === 'snapshot') {
+          await evaluate(`window.late = finish[2].bind(null, ${JSON.stringify(result)}); true`);
+        }
         if (expiry) {
-          const limited = position === 1 ? {...frame, until:Math.min(frame.until, Date.now() + 1000)} : frame;
           const reply = await call(limited, 'brief');
           if (position === 1) short = reply;
-          await display(1, position, reply);
+          await evaluate(`finish[1](${JSON.stringify(reply)}); true`);
         }
         const text = frame.kind === 'snapshot' ? JSON.stringify(frame.edits) : '';
         assert.deepEqual(await shown(), [text, expiry ? text : '']);
@@ -107,6 +133,16 @@ async function exercise({send, evaluate}) {
           assert.equal(frame.kind, 'clear');
           assert.equal(snapshots, revoked ? 1 : 3);
           assert.equal(cleared, revoked || unconfirmed);
+          const [normal, brief] = await evaluate('transitions');
+          if (expiry && !revoked && !unconfirmed) {
+            assert.deepEqual(normal.map(x => x.visible), [true, true, true, false]);
+            assert.deepEqual(brief.map(x => x.visible), [true, false, true, true, false]);
+            console.log('Chromium DOM milliseconds', JSON.stringify({
+              replacement: Math.round(normal[1].at - normal[0].at),
+              briefVisible: Math.round(brief[1].at - brief[0].at),
+              briefBlank: Math.round(brief[2].at - brief[1].at)
+            }));
+          }
           await evaluate('replica.terminate()');
           await start();
           assert.equal((await call(read)).error, 'unavailable');

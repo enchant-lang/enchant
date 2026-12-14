@@ -588,6 +588,8 @@ in pkgs.testers.runNixOSTest {
             witness.wait_until_succeeds("! systemctl is-active gw-browser", timeout=timedelta(seconds=30))
             witness.succeed("journalctl -u gw-browser | grep 'Chromium followed the handoff'")
             witness.succeed("journalctl -u gw-browser | grep 'Short view expired during handoff'")
+            witness.succeed("journalctl -u gw-browser | grep 'Withdrawal cleared before storage'")
+            print(witness.succeed("journalctl -u gw-browser -o cat | grep 'Chromium DOM milliseconds'"))
             reader_gap = int(witness.succeed(f"cat {root}/gw-reader-ms"))
             print("Reader route", witness.succeed(f"cat {root}/gw-reader-route"))
             print(f"Reader gap over pinned TLS in ms: {reader_gap}")
