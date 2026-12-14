@@ -19,7 +19,14 @@ unsafe extern "C" {
 }
 
 const RTLD_NOW: c_int = 2;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const RTLD_GLOBAL: c_int = 0x8;
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 const RTLD_GLOBAL: c_int = 0x100;
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+const RTLD_DEFAULT: *mut c_void = std::ptr::null_mut();
 const SSL_VERIFY_PEER: c_int = 1;
 const SSL_CTRL_SET_TLSEXT_HOSTNAME: c_int = 55;
 const TLSEXT_NAMETYPE_HOST_NAME: c_long = 0;
@@ -65,10 +72,22 @@ fn candidate_libssl_paths() -> Vec<String> {
             paths.push(p);
         }
     }
-    paths.push("libssl.so.3".to_string());
-    paths.push("/run/current-system/sw/lib/libssl.so.3".to_string());
-    paths.push("/usr/lib/libssl.so.3".to_string());
-    paths.push("/usr/lib/x86_64-linux-gnu/libssl.so.3".to_string());
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    {
+        paths.push("libssl.3.dylib".to_string());
+        paths.push("/opt/homebrew/opt/openssl@3/lib/libssl.3.dylib".to_string());
+        paths.push("/usr/local/opt/openssl@3/lib/libssl.3.dylib".to_string());
+        paths.push("/opt/homebrew/lib/libssl.3.dylib".to_string());
+        paths.push("/usr/local/lib/libssl.3.dylib".to_string());
+        paths.push("libssl.dylib".to_string());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        paths.push("libssl.so.3".to_string());
+        paths.push("/run/current-system/sw/lib/libssl.so.3".to_string());
+        paths.push("/usr/lib/libssl.so.3".to_string());
+        paths.push("/usr/lib/x86_64-linux-gnu/libssl.so.3".to_string());
+    }
     // NixOS store discovery (deterministic newest match)
     if let Ok(rd) = std::fs::read_dir("/nix/store") {
         let mut nix_hits: Vec<String> = rd
@@ -96,9 +115,13 @@ fn load_openssl() -> Result<&'static OpenSslApi, String> {
         let mut handle: *mut c_void = std::ptr::null_mut();
         let mut crypto_handle: *mut c_void = std::ptr::null_mut();
         for path in candidate_libssl_paths() {
-            // Also try loading sibling libcrypto.so.3 first so symbols resolve cleanly
+            // Also try loading sibling libcrypto first so symbols resolve cleanly
             if let Some(parent) = std::path::Path::new(&path).parent() {
-                let crypto_p = parent.join("libcrypto.so.3");
+                #[cfg(any(target_os = "macos", target_os = "ios"))]
+                let crypto_name = "libcrypto.3.dylib";
+                #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+                let crypto_name = "libcrypto.so.3";
+                let crypto_p = parent.join(crypto_name);
                 if crypto_p.exists() {
                     if let Ok(cs) = CString::new(crypto_p.to_string_lossy().as_bytes()) {
                         let ch = dlopen(cs.as_ptr(), RTLD_NOW | RTLD_GLOBAL);
@@ -1146,7 +1169,7 @@ fn load_evp() -> Result<&'static EvpApi, String> {
             macro_rules! sym {
                 ($name:literal) => {{
                     let cname = CString::new($name).unwrap();
-                    let p = dlsym(std::ptr::null_mut(), cname.as_ptr());
+                    let p = dlsym(RTLD_DEFAULT, cname.as_ptr());
                     if p.is_null() {
                         return Err(format!("crypto: missing libcrypto symbol {}", $name));
                     }

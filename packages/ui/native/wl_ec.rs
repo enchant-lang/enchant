@@ -13,8 +13,9 @@ use std::os::unix::io::RawFd;
 use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
-// ── Minimal libc FFI (Linux x86_64/aarch64) ──────────────────────────────────
+// ── Minimal libc FFI (Linux/Android & macOS/BSD) ─────────────────────────────
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct SockAddrIn {
@@ -24,27 +25,73 @@ struct SockAddrIn {
     sin_zero: [u8; 8],
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct SockAddrIn {
+    sin_len: u8,
+    sin_family: u8,
+    sin_port: u16,
+    sin_addr: u32,
+    sin_zero: [u8; 8],
+}
+
+fn make_sockaddr_in(port: u16) -> SockAddrIn {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    { SockAddrIn { sin_family: AF_INET as u16, sin_port: port.to_be(), sin_addr: 0, sin_zero: [0; 8] } }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    { SockAddrIn { sin_len: std::mem::size_of::<SockAddrIn>() as u8, sin_family: AF_INET as u8, sin_port: port.to_be(), sin_addr: 0, sin_zero: [0; 8] } }
+}
+
 const AF_INET: i32 = 2;
 const SOCK_STREAM: i32 = 1;
 const SOCK_NONBLOCK: i32 = 0o4000;
 const SOCK_CLOEXEC: i32 = 0o2000000;
+const F_SETFD: i32 = 2;
+const FD_CLOEXEC: i32 = 1;
+const F_GETFL: i32 = 3;
+const F_SETFL: i32 = 4;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const O_NONBLOCK: i32 = 0o4000;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const O_NONBLOCK: i32 = 0x0004;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const SOL_SOCKET: i32 = 1;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const SOL_SOCKET: i32 = 0xffff;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const SO_REUSEADDR: i32 = 2;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const SO_REUSEADDR: i32 = 0x0004;
 const IPPROTO_TCP: i32 = 6;
 const TCP_NODELAY: i32 = 1;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const MSG_DONTWAIT: i32 = 0x40;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const MSG_DONTWAIT: i32 = 0x80;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const MSG_NOSIGNAL: i32 = 0x4000;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const MSG_NOSIGNAL: i32 = 0;
 const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const MAP_SHARED: i32 = 1;
 const MFD_CLOEXEC: u32 = 1;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const EAGAIN: i32 = 11;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const EAGAIN: i32 = 35;
 
 extern "C" {
     fn socket(domain: i32, ty: i32, proto: i32) -> i32;
     fn bind(fd: i32, addr: *const core::ffi::c_void, len: u32) -> i32;
     fn listen(fd: i32, backlog: i32) -> i32;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn accept4(fd: i32, addr: *mut core::ffi::c_void, len: *mut u32, flags: i32) -> i32;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn accept(fd: i32, addr: *mut core::ffi::c_void, len: *mut u32) -> i32;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn fcntl(fd: i32, cmd: i32, ...) -> i32;
     fn setsockopt(fd: i32, level: i32, opt: i32, val: *const core::ffi::c_void, len: u32) -> i32;
     fn recv(fd: i32, buf: *mut u8, len: usize, flags: i32) -> isize;
     fn send(fd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
@@ -52,19 +99,59 @@ extern "C" {
     fn ftruncate(fd: i32, length: i64) -> i32;
     fn mmap(addr: *mut core::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut core::ffi::c_void;
     fn munmap(addr: *mut core::ffi::c_void, len: usize) -> i32;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "linux")]
     fn memfd_create(name: *const core::ffi::c_char, flags: u32) -> i32;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "linux")]
     fn __errno_location() -> *mut i32;
     #[cfg(target_os = "android")]
     fn __errno() -> *mut i32;
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    fn __error() -> *mut i32;
 }
 
 fn errno() -> i32 {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "linux")]
     { unsafe { *__errno_location() } }
     #[cfg(target_os = "android")]
     { unsafe { *__errno() } }
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    { unsafe { *__error() } }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+    { 0 }
+}
+
+unsafe fn make_tcp_nb_cloexec() -> i32 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    { socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let fd = socket(AF_INET, SOCK_STREAM, 0);
+        if fd >= 0 {
+            let _ = fcntl(fd, F_SETFD, FD_CLOEXEC);
+            let fl = fcntl(fd, F_GETFL);
+            if fl >= 0 {
+                let _ = fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+            }
+        }
+        fd
+    }
+}
+
+unsafe fn accept_nb_cloexec(lfd: i32) -> i32 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    { accept4(lfd, std::ptr::null_mut(), std::ptr::null_mut(), SOCK_NONBLOCK | SOCK_CLOEXEC) }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let cfd = accept(lfd, std::ptr::null_mut(), std::ptr::null_mut());
+        if cfd >= 0 {
+            let _ = fcntl(cfd, F_SETFD, FD_CLOEXEC);
+            let fl = fcntl(cfd, F_GETFL);
+            if fl >= 0 {
+                let _ = fcntl(cfd, F_SETFL, fl | O_NONBLOCK);
+            }
+        }
+        cfd
+    }
 }
 
 #[cfg(target_os = "android")]
@@ -76,8 +163,25 @@ extern "C" {
 fn shared_fd(name: &std::ffi::CStr, size: usize) -> Result<i32, String> {
     #[cfg(target_os = "android")]
     let fd = unsafe { ASharedMemory_create(name.as_ptr(), size) };
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "linux")]
     let fd = unsafe { memfd_create(name.as_ptr(), MFD_CLOEXEC) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let fd = {
+        use std::os::unix::io::IntoRawFd;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT_SHM: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT_SHM.fetch_add(1, Ordering::Relaxed);
+        let _ = name;
+        let path = std::env::temp_dir().join(format!("enchant-shm-{}-{}", std::process::id(), id));
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| format!("Wayland shared memory allocation failed: {e}"))?;
+        let _ = std::fs::remove_file(&path);
+        file.into_raw_fd()
+    };
     if fd < 0 {
         return Err(format!("Wayland shared memory allocation failed: errno={}", errno()));
     }
@@ -1678,7 +1782,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 return Err("ec.wl/accept expects (listen-fd)".into());
             }
             let lfd = as_i64(&args[0], "ec.wl/accept")? as RawFd;
-            let cfd = unsafe { accept4(lfd, std::ptr::null_mut(), std::ptr::null_mut(), SOCK_NONBLOCK | SOCK_CLOEXEC) };
+            let cfd = unsafe { accept_nb_cloexec(lfd) };
             if cfd < 0 {
                 return Ok(Some(Value::nil()));
             }
@@ -2385,7 +2489,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 return Err("ec.rfb/listen expects (port)".into());
             }
             let port = as_i64(&args[0], "ec.rfb/listen")? as u16;
-            let fd = unsafe { socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
+            let fd = unsafe { make_tcp_nb_cloexec() };
             if fd < 0 {
                 return Err(format!("ec.rfb/listen socket failed: errno={}", errno()));
             }
@@ -2393,12 +2497,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             unsafe {
                 setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one as *const i32 as *const core::ffi::c_void, 4);
             }
-            let addr = SockAddrIn {
-                sin_family: AF_INET as u16,
-                sin_port: port.to_be(),
-                sin_addr: 0,
-                sin_zero: [0; 8],
-            };
+            let addr = make_sockaddr_in(port);
             if unsafe { bind(fd, &addr as *const SockAddrIn as *const core::ffi::c_void, std::mem::size_of::<SockAddrIn>() as u32) } < 0 {
                 let e = errno();
                 unsafe { close(fd) };
@@ -2419,7 +2518,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let lfd = as_i64(&args[0], "ec.rfb/accept")? as RawFd;
             let w = as_i64(&args[1], "ec.rfb/accept")? as usize;
             let h = as_i64(&args[2], "ec.rfb/accept")? as usize;
-            let cfd = unsafe { accept4(lfd, std::ptr::null_mut(), std::ptr::null_mut(), SOCK_NONBLOCK | SOCK_CLOEXEC) };
+            let cfd = unsafe { accept_nb_cloexec(lfd) };
             if cfd < 0 {
                 return Ok(Some(Value::nil()));
             }
@@ -2765,11 +2864,11 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         "ec.ws/listen" => {
             if args.len() != 1 { return Err("ec.ws/listen expects (port)".into()); }
             let port = as_i64(&args[0], "ec.ws/listen")? as u16;
-            let fd = unsafe { socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0) };
+            let fd = unsafe { make_tcp_nb_cloexec() };
             if fd < 0 { return Err(format!("ec.ws/listen socket failed: errno={}", errno())); }
             let one: i32 = 1;
             unsafe { setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one as *const i32 as *const core::ffi::c_void, 4); }
-            let addr = SockAddrIn { sin_family: AF_INET as u16, sin_port: port.to_be(), sin_addr: 0, sin_zero: [0; 8] };
+            let addr = make_sockaddr_in(port);
             if unsafe { bind(fd, &addr as *const SockAddrIn as *const core::ffi::c_void, std::mem::size_of::<SockAddrIn>() as u32) } < 0 {
                 let e = errno(); unsafe { close(fd) }; return Err(format!("ec.ws/listen bind failed: errno={e}"));
             }
@@ -2782,7 +2881,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         "ec.ws/accept" => {
             if args.len() != 1 { return Err("ec.ws/accept expects (listen-fd)".into()); }
             let lfd = as_i64(&args[0], "ec.ws/accept")? as RawFd;
-            let cfd = unsafe { accept4(lfd, std::ptr::null_mut(), std::ptr::null_mut(), SOCK_NONBLOCK | SOCK_CLOEXEC) };
+            let cfd = unsafe { accept_nb_cloexec(lfd) };
             if cfd < 0 { return Ok(Some(Value::nil())); }
             let one: i32 = 1;
             unsafe { setsockopt(cfd, IPPROTO_TCP, TCP_NODELAY, &one as *const i32 as *const core::ffi::c_void, 4); }

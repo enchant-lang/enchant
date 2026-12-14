@@ -30,20 +30,33 @@ extern "C" {
     fn read(fd: c_int, buf: *mut c_void, n: usize) -> isize;
     fn lseek(fd: c_int, off: i64, whence: c_int) -> i64;
     fn syscall(num: c_long, ...) -> c_long;
+    #[cfg(target_os = "linux")]
     fn __errno_location() -> *mut c_int;
+    #[cfg(target_os = "android")]
+    fn __errno() -> *mut c_int;
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    fn __error() -> *mut c_int;
     fn pthread_self() -> c_ulong;
     fn pthread_kill(thread: c_ulong, sig: c_int) -> c_int;
     fn sigaction(sig: c_int, act: *const SigAction, old: *mut SigAction) -> c_int;
     fn poll(fds: *mut PollFd, n: c_ulong, timeout: c_int) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn pipe2(fds: *mut c_int, flags: c_int) -> c_int;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn pipe(fds: *mut c_int) -> c_int;
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn eventfd(initval: c_uint, flags: c_int) -> c_int;
     fn socket(domain: c_int, ty: c_int, proto: c_int) -> c_int;
     fn bind(fd: c_int, addr: *const c_void, len: u32) -> c_int;
     fn listen(fd: c_int, backlog: c_int) -> c_int;
     fn connect(fd: c_int, addr: *const c_void, len: u32) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn accept4(fd: c_int, addr: *mut c_void, len: *mut u32, flags: c_int) -> c_int;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn accept(fd: c_int, addr: *mut c_void, len: *mut u32) -> c_int;
     fn fcntl(fd: c_int, cmd: c_int, ...) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn copy_file_range(fd_in: c_int, off_in: *mut i64, fd_out: c_int, off_out: *mut i64, len: usize, flags: c_uint) -> isize;
 }
 
@@ -63,11 +76,18 @@ struct PollFd {
     revents: i16,
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const SIGUSR1: c_int = 10;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const SIGUSR1: c_int = 30;
 const AF_VSOCK: c_int = 40;
 const SOCK_STREAM: c_int = 1;
 const SOCK_NONBLOCK: c_int = 0o4000;
 const SOCK_CLOEXEC: c_int = 0o2000000;
+const F_SETFD: c_int = 2;
+const FD_CLOEXEC: c_int = 1;
+const F_GETFL: c_int = 3;
+const F_SETFL: c_int = 4;
 
 /// struct sockaddr_vm: family, reserved, port, cid, zero[4].
 fn sockaddr_vm(cid: u32, port: u32) -> [u8; 16] {
@@ -78,12 +98,47 @@ fn sockaddr_vm(cid: u32, port: u32) -> [u8; 16] {
     sa
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 extern "C" {
     fn prctl(option: c_int, a2: c_ulong, a3: c_ulong, a4: c_ulong, a5: c_ulong) -> c_int;
 }
 
 unsafe fn prctl_nnp() -> c_int {
-    prctl(38, 1, 0, 0, 0) // PR_SET_NO_NEW_PRIVS
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    { prctl(38, 1, 0, 0, 0) } // PR_SET_NO_NEW_PRIVS
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    { -1 }
+}
+
+unsafe fn make_pipe_cloexec(fds: &mut [c_int; 2]) -> c_int {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    { pipe2(fds.as_mut_ptr(), O_CLOEXEC) }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let r = pipe(fds.as_mut_ptr());
+        if r == 0 {
+            let _ = fcntl(fds[0], F_SETFD, FD_CLOEXEC);
+            let _ = fcntl(fds[1], F_SETFD, FD_CLOEXEC);
+        }
+        r
+    }
+}
+
+unsafe fn accept_nb_cloexec(lfd: c_int, addr: *mut c_void, len: *mut u32) -> c_int {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    { accept4(lfd, addr, len, SOCK_NONBLOCK | SOCK_CLOEXEC) }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let fd = accept(lfd, addr, len);
+        if fd >= 0 {
+            let _ = fcntl(fd, F_SETFD, FD_CLOEXEC);
+            let fl = fcntl(fd, F_GETFL);
+            if fl >= 0 {
+                let _ = fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+            }
+        }
+        fd
+    }
 }
 const POLLIN: i16 = 1;
 
@@ -104,9 +159,22 @@ extern "C" fn on_kick(_sig: c_int) {
 
 const O_RDONLY: c_int = 0;
 const O_RDWR: c_int = 2;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const O_CREAT: c_int = 0o100;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const O_CREAT: c_int = 0x0200;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const O_TRUNC: c_int = 0o1000;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const O_TRUNC: c_int = 0x0400;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const O_NONBLOCK: c_int = 0o4000;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const O_NONBLOCK: c_int = 0x0004;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const O_CLOEXEC: c_int = 0o2000000;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const O_CLOEXEC: c_int = 0x100_0000;
 const PROT_READ: c_int = 1;
 const PROT_WRITE: c_int = 2;
 const MAP_SHARED: c_int = 1;
@@ -117,7 +185,14 @@ const SYS_MEMFD_CREATE: c_long = 319;
 const MFD_CLOEXEC: c_long = 1;
 
 fn errno() -> i64 {
-    unsafe { *__errno_location() as i64 }
+    #[cfg(target_os = "linux")]
+    { unsafe { *__errno_location() as i64 } }
+    #[cfg(target_os = "android")]
+    { unsafe { *__errno() as i64 } }
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    { unsafe { *__error() as i64 } }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+    { 0 }
 }
 
 struct Region {
@@ -441,7 +516,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         "ec.kvm/kick-on-readable" => {
             let fd = int_arg(args, 0, name)? as c_int;
             let mut p = [0 as c_int; 2];
-            if unsafe { pipe2(p.as_mut_ptr(), O_CLOEXEC) } != 0 {
+            if unsafe { make_pipe_cloexec(&mut p) } != 0 {
                 return Err(format!("ec.kvm/kick-on-readable: pipe failed (errno {})", errno()));
             }
             let (rearm_r, rearm_w) = (p[0], p[1]);
@@ -504,7 +579,10 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let mut left = int_arg(args, 4, name)? as usize;
             let mut total = 0i64;
             while left > 0 {
+                #[cfg(any(target_os = "linux", target_os = "android"))]
                 let r = unsafe { copy_file_range(fin, &mut oin, fout, &mut oout, left, 0) };
+                #[cfg(not(any(target_os = "linux", target_os = "android")))]
+                let r: isize = -1;
                 if r <= 0 {
                     // Fallback for filesystems or kernels without support.
                     let mut buf = vec![0u8; left.min(1 << 20)];
@@ -552,8 +630,8 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let sin = child.stdin.take().unwrap().into_raw_fd();
             let sout = child.stdout.take().unwrap().into_raw_fd();
             unsafe {
-                let fl = fcntl(sout, 3);
-                fcntl(sout, 4, fl | 0o4000);
+                let fl = fcntl(sout, F_GETFL);
+                fcntl(sout, F_SETFL, fl | O_NONBLOCK);
             }
             std::mem::forget(child);
             Value::vec(vec![Value::int(pid), Value::int(sin as i64), Value::int(sout as i64)])
@@ -592,7 +670,12 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             Value::bool(true)
         }
         // (ec.kvm/eventfd) -> non-blocking eventfd, for ioeventfd/irqfd/vhost.
-        "ec.kvm/eventfd" => Value::int(unsafe { eventfd(0, 0o4000 | 0o2000000) } as i64),
+        "ec.kvm/eventfd" => {
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            { Value::int(unsafe { eventfd(0, 0o4000 | 0o2000000) } as i64) }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            { Value::int(-1) }
+        }
         // AF_VSOCK stream sockets. CID 2 is the host; a guest is reached by its CID.
         // (ec.kvm/vsock-listen port) -> fd (non-blocking)
         "ec.kvm/vsock-listen" => {
@@ -625,8 +708,8 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 return Err(format!("ec.kvm/vsock-connect {}:{}: errno {}", cid, port, e));
             }
             unsafe {
-                let fl = fcntl(fd, 3);
-                fcntl(fd, 4, fl | 0o4000);
+                let fl = fcntl(fd, F_GETFL);
+                fcntl(fd, F_SETFL, fl | O_NONBLOCK);
             }
             Value::int(fd as i64)
         }
@@ -635,7 +718,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let lfd = int_arg(args, 0, name)? as c_int;
             let mut sa = [0u8; 16];
             let mut len: u32 = 16;
-            let fd = unsafe { accept4(lfd, sa.as_mut_ptr() as *mut c_void, &mut len, SOCK_NONBLOCK | SOCK_CLOEXEC) };
+            let fd = unsafe { accept_nb_cloexec(lfd, sa.as_mut_ptr() as *mut c_void, &mut len) };
             if fd < 0 {
                 Value::nil()
             } else {

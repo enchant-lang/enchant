@@ -28,30 +28,11 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
+use crate::runtime::poller::{
+    PollEvent, Poller, ERROR as EPOLLERR, HANGUP as EPOLLHUP, READABLE as EPOLLIN,
+    WRITABLE as EPOLLOUT,
+};
 use std::time::Instant;
-
-const EPOLL_CLOEXEC: i32 = 0x80000;
-const EPOLL_CTL_ADD: i32 = 1;
-const EPOLL_CTL_DEL: i32 = 2;
-const EPOLL_CTL_MOD: i32 = 3;
-const EPOLLIN: u32 = 0x001;
-const EPOLLOUT: u32 = 0x004;
-const EPOLLERR: u32 = 0x008;
-const EPOLLHUP: u32 = 0x010;
-
-#[repr(C, packed)]
-#[derive(Clone, Copy)]
-struct EpollEvent {
-    events: u32,
-    u64_data: u64,
-}
-
-extern "C" {
-    fn epoll_create1(flags: i32) -> i32;
-    fn epoll_ctl(epfd: i32, op: i32, fd: i32, event: *mut EpollEvent) -> i32;
-    fn epoll_wait(epfd: i32, events: *mut EpollEvent, maxevents: i32, timeout: i32) -> i32;
-    fn close(fd: i32) -> i32;
-}
 
 /// Isolated multi-tenant native realm owning its own generation-pinned code & Datom state.
 struct LivingWebRealm {
@@ -334,18 +315,9 @@ pub fn cmd_track4(repo_root: &Path) -> Result<(), String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-    let epfd = unsafe { epoll_create1(EPOLL_CLOEXEC) };
-    if epfd < 0 {
-        return Err("epoll_create1 failed".into());
-    }
+    let poller = Poller::new()?;
     let lfd = listener.as_raw_fd();
-    let mut ev_l = EpollEvent {
-        events: EPOLLIN,
-        u64_data: lfd as u64,
-    };
-    if unsafe { epoll_ctl(epfd, EPOLL_CTL_ADD, lfd, &mut ev_l) } < 0 {
-        return Err("epoll_ctl ADD listen failed".into());
-    }
+    poller.add(lfd, EPOLLIN)?;
 
     let stop = Arc::new(AtomicBool::new(false));
     let stop_s = stop.clone();
@@ -353,17 +325,14 @@ pub fn cmd_track4(repo_root: &Path) -> Result<(), String> {
 
     let srv = thread::spawn(move || {
         let mut conns: HashMap<RawFd, RealmConnActor> = HashMap::with_capacity(128);
-        let mut events = [EpollEvent {
-            events: 0,
-            u64_data: 0,
-        }; 128];
+        let mut events = [PollEvent::default(); 128];
         while !stop_s.load(Ordering::Relaxed) || !conns.is_empty() {
-            let n = unsafe { epoll_wait(epfd, events.as_mut_ptr(), events.len() as i32, 5) };
+            let n = poller.wait(&mut events, 5);
             if n <= 0 {
                 continue;
             }
             for i in 0..(n as usize) {
-                let fd = events[i].u64_data as RawFd;
+                let fd = events[i].fd;
                 let mask = events[i].events;
                 if fd == lfd {
                     loop {
@@ -376,19 +345,11 @@ pub fn cmd_track4(repo_root: &Path) -> Result<(), String> {
                                 match a.step(&realms_s) {
                                     Phase::Done => {}
                                     Phase::Read => {
-                                        let mut ev = EpollEvent {
-                                            events: EPOLLIN,
-                                            u64_data: cfd as u64,
-                                        };
-                                        unsafe { epoll_ctl(epfd, EPOLL_CTL_ADD, cfd, &mut ev) };
+                                        let _ = poller.add(cfd, EPOLLIN);
                                         conns.insert(cfd, a);
                                     }
                                     Phase::Write => {
-                                        let mut ev = EpollEvent {
-                                            events: EPOLLOUT,
-                                            u64_data: cfd as u64,
-                                        };
-                                        unsafe { epoll_ctl(epfd, EPOLL_CTL_ADD, cfd, &mut ev) };
+                                        let _ = poller.add(cfd, EPOLLOUT);
                                         conns.insert(cfd, a);
                                     }
                                 }
@@ -400,34 +361,25 @@ pub fn cmd_track4(repo_root: &Path) -> Result<(), String> {
                 } else if let Some(a) = conns.get_mut(&fd) {
                     if (mask & (EPOLLERR | EPOLLHUP)) != 0 {
                         a.finish_pin(&realms_s);
-                        unsafe { epoll_ctl(epfd, EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
+                        poller.delete(fd);
                         conns.remove(&fd);
                         continue;
                     }
                     match a.step(&realms_s) {
                         Phase::Done => {
-                            unsafe { epoll_ctl(epfd, EPOLL_CTL_DEL, fd, std::ptr::null_mut()) };
+                            poller.delete(fd);
                             conns.remove(&fd);
                         }
                         Phase::Read => {
-                            let mut ev = EpollEvent {
-                                events: EPOLLIN,
-                                u64_data: fd as u64,
-                            };
-                            unsafe { epoll_ctl(epfd, EPOLL_CTL_MOD, fd, &mut ev) };
+                            poller.modify(fd, EPOLLIN);
                         }
                         Phase::Write => {
-                            let mut ev = EpollEvent {
-                                events: EPOLLOUT,
-                                u64_data: fd as u64,
-                            };
-                            unsafe { epoll_ctl(epfd, EPOLL_CTL_MOD, fd, &mut ev) };
+                            poller.modify(fd, EPOLLOUT);
                         }
                     }
                 }
             }
         }
-        unsafe { close(epfd) };
     });
 
     let t_http = Instant::now();
