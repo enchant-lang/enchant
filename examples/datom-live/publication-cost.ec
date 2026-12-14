@@ -1,0 +1,54 @@
+(ns example.publication-cost
+  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+            [datom.replica.attributes :as a] [datom.replica.apply :as log]
+            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
+            [datom.dbsp.publication :as pub] [datom.replica.ballot :as ballot]))
+
+(def root (store/fresh-path ".hosts"))
+(defn open [name schema]
+  (d/connect-with (disk/open (str root name) {:layout :paged-ranges}) schema))
+(def policy (a/causal-plan "desk" {:owner :register :status :register}))
+(def query (g/plan policy "availability" :owner :status))
+(def feed (sub/plan query "counts" ["busy" "free"]))
+
+
+;; Identical input cuts. Rotate which publication path runs first.
+;; Measure only the append and the replay, excluding input maintenance.
+(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn timed [f] (let [start (now) value (f)] [(- (now) start) value]))
+
+(let [members ["a" "b" "c"] group (ballot/group "cost" members)
+      voters (mapv #(open % ballot/schema) members)
+      peers (mapv ballot/local voters members)
+      primary (ballot/directory group peers)
+      replacement (ballot/directory group [(last peers) (second peers)])
+      src (open "src" a/schema) view (open "view" g/schema)
+      local (open "local" sub/schema) out (open "cache" sub/schema)
+      copy (open "copy" sub/schema)]
+  (try
+    (doseq [i (range 3)] (ballot/enroll! (nth voters i) group (nth members i)))
+    (let [one (log/handoff! local "counts" 0 nil "local")
+          two (log/handoff! out "counts" 0 nil "primary")
+          three (log/handoff! copy "counts" 0 nil "replacement")
+          append! #(sub/advance! local one feed src view [] nil)
+          publish! #(pub/publish! primary feed out two src view [] nil)]
+      (println "Microseconds per output. Columns are local append and majority publication.")
+      (doseq [i (range 6)]
+        (let [status (if (even? i) "free" "busy")
+              ops (cond-> [["Ada" :status :put status]] (zero? i) (conj ["v" :owner :put "Ada"]))]
+          (a/accept! src policy (a/prepare (d/db src) policy (str "event-" i) ops))
+          (g/advance! src view query 8 16384 nil)
+          (let [[[a n] [b cursor]] (if (even? i)
+                                     [(timed append!) (timed publish!)]
+                                     (let [v (timed publish!)] [(timed append!) v]))]
+            (assert (= n (inc i) (:position cursor)))
+            (println [a b]))))
+      (let [[elapsed result] (timed #(pub/follow! replacement feed copy three 6))]
+        (assert (= 0 (:pending result)))
+        (assert (= 6 (get-in result [:cursor :position])))
+        (assert (= (sub/page! local feed 0 6) (sub/page! out feed 0 6) (sub/page! copy feed 0 6)))
+        (println "Six outputs rebuilt through a different majority in" elapsed "microseconds.")))
+    (finally
+      (doseq [c (into voters [src view local out copy])] (d/close! c))
+      (doseq [n (into members ["src" "view" "local" "cache" "copy"]) ext ["" ".blobs"]]
+        (ec.io.fs/rm-rf (str root n ext))))))
