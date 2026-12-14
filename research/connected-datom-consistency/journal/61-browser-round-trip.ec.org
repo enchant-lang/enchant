@@ -1,0 +1,78 @@
+#+title: Move a numeric join through browser WASM and resume on Vulkan
+#+date: 2026-12-14
+
+* What moves
+
+[[file:60-movable-cut.ec.org][The previous exercise]] tested native migration and the browser join
+separately. Here the same live query moves through three execution steps.
+Two tasks meet one slot at key 1. A task at key 2 has no slot. The
+browser removes one task at key 1, replaces its slot with two slots
+and adds a slot at key 2. Native execution then removes that key's task
+and one of the slots at key 1.
+
+| Execution | Key 1 | Key 2 |
+|-----------+-------+-------|
+| Native, one partition | 2 | 0 |
+| Browser result installed in three partitions | 2 | 1 |
+| Restored native checkpoint, two partitions | 1 | 0 |
+
+#+begin_src sh
+ec run examples/datom-live/browser-move.ec
+DATOM_MOVE_GPU=1 ec run examples/datom-live/browser-move.ec
+#+end_src
+
+The [[file:../../../examples/datom-live/browser-move.ec][example]] uses Node and Chromium. Its small synthetic request travels
+as a command argument for the demonstration. Never put sensitive rows
+on this command line. The flag requires the native steps to report GPU
+execution and rejects CPU fallback. The existing CPU cross-check applies.
+
+* A disclosure decision precedes migration
+
+[[file:../../../packages/datom/src/datom/dbsp/movable.ec][browser-request]] is only for an already authorized numeric join. The
+browser learns every group, both bags, their multiplicities, unmatched
+rows and the pending signed changes. Approval to see totals alone is
+insufficient. Keep private provider joins on the host and use
+[[file:53-queued-disclosure.ec.org][the counts channel]] for aggregate-only viewers. The host must check
+permission before export and before installation. A digest does not
+authorize disclosure. Previously exported bytes cannot be withdrawn.
+
+The frame carries a request digest and numeric arrays. It omits native
+handles, the stream name, owner tokens and provider metadata. The digest
+binds the generation, batch (including the previous receipt) and canonical
+input rows. Limits include 256 groups, 4096 initial bag entries, at most
+4096 edits per side and 32 touched keys. The host must also bound and
+validate the transport before decoding. A larger result may require
+native continuation if it exceeds the next export budget.
+
+* Verification
+
+[[file:../../../packages/datom/src/datom/dbsp/join.ec][move-counts]] integrates each side independently and computes grouped
+multiplicity without expanding the join. Chromium runs this Enchant
+function through WASM. An initial probe found that zero? was unavailable
+there. Explicit numeric equality worked on both targets. The demo
+adapter converts only the expected digest and printed numeric vectors
+to JSON. The host treats the returned checkpoint as untrusted.
+
+The host verifies the exact next batch, group order, every returned
+value and weight against the two signed bag updates, and the count
+against the product of total weights. It rebuilds native shards from the
+verified reply and swaps the active slot only if its original view still
+owns it. This produces a sealed counts checkpoint. It does not emit
+individual joined-pair changes. A missing response leaves the original
+view available for native retry. This trades verification work for
+placement flexibility. No speed advantage is assumed.
+
+[[file:../../../test/ec/datom/browser_move_test.ec][The bounded model]] checked 36 initial and final combinations against
+the native signed product implementation. Negative tests include a
+substituted slot with identical count, duplicate rows, missing groups,
+invalid weights, a different generation and another native update
+winning the race. A transducer counts retained bag entries without a
+temporary vector. Its individual cost was not measured.
+
+Five focused files passed in 17.72 s wall time. Chromium WASM also
+ran the signed example as a regression in the target test. The final
+CPU round trip took 6.11 s and the Vulkan run took 3.88 s, including
+browser startup. These are smoke tests, not comparable kernel timings.
+Peak reported RSS was 264500 and 264804 KiB. Local tmpfs, 490 MiB group
+limit, no swap, half a CPU. Five Enchant files passed lint and Node
+accepted the adapter syntax.

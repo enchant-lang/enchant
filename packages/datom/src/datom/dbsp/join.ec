@@ -98,3 +98,21 @@
         (let [[m new] result]
           [result (contribute (contribute delta old (- 0 n)) new m)])))
     {:error :invalid-state}))
+
+(defn- move-side [before changes]
+  (let [bag (reduce (fn [m [v delta]]
+                      (let [n (+ (get m v 0) delta)]
+                        (if (= n 0) (dissoc m v) (assoc m v n))))
+                    (into {} before) changes)]
+    (mapv (fn [[v n]] [v n]) bag)))
+
+(defn move-counts
+  "Apply one host-prepared numeric join checkpoint and signed batch.
+   This pure kernel runs in browser WASM. The host verifies the reply."
+  [[token rows]]
+  [token
+   (mapv (fn [[k left right dl dr]]
+           (let [l (move-side left dl) r (move-side right dr)
+                 weight (fn [bag] (reduce (fn [n pair] (+ n (second pair))) 0 bag))]
+             [k l r (* (weight l) (weight r))]))
+         rows)])

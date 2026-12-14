@@ -172,3 +172,79 @@
                   (a/check (= current active) :stale-publisher)
                   (assoc shadow :join next)))
     next))
+
+;; Browser exchange is only for joins whose complete numeric inputs are
+;; approved for disclosure. Native checkpoints and provider identities stay
+;; on the trusted host. No browser result is authoritative on its own.
+(defn- pair-rows [bag]
+  (a/check (every? (fn [[v n]] (and (int? v) (<= -1000000 v 1000000) (int? n))) bag)
+           :bad-row)
+  (mapv (fn [v] [v (get bag v)]) (sort (keys bag))))
+
+(defn- browser-plan [{:keys [join totals]} b]
+  (let [[stream pos prev left right] b
+        groups (:groups totals)]
+    (a/check (and (vector? b) (= 5 (count b)) (int? pos) (= stream (:stream join))
+                  (= pos (inc (:position join))) (= prev (:receipt join))) :gap)
+    (a/check (and (<= 1 (count groups) 256)
+                  (every? #(and (int? %) (<= 0 % 2147483647)) groups)
+                  (<= (reduce + 0 (map count (vals (:shards join)))) (count groups))) :browser-limit)
+    (verify-totals! join totals)
+    (let [dl (index left) dr (index right)
+          changed (into (set (keys dl)) (keys dr))
+          known (set groups)
+          parts (cells join)]
+      (a/check (<= (count changed) 32) :fanout)
+      (a/check (and (every? known changed) (every? known (keys parts))) :unknown-group)
+      (a/check (<= (transduce (map (fn [[l r]] (+ (count l) (count r)))) + 0 (vals parts))
+                   4096) :browser-limit)
+      (let [rows (mapv (fn [k]
+                         (let [[l r] (get parts k [{} {}])]
+                           [k (pair-rows l) (pair-rows r)
+                            (pair-rows (get dl k {})) (pair-rows (get dr k {}))])) groups)
+            token (a/digest ["browser.join.v1" (:generation join) b rows])]
+        {:request [token rows] :dl dl :dr dr :parts parts}))))
+
+(defn browser-request
+  "Export only a completely authorized numeric join and the next signed
+   batch. The receiver sees both input bags, including unmatched values.
+   Keep view and batch on the host for install-browser!."
+  [view b]
+  (:request (browser-plan view b)))
+
+(defn- returned-side [rows expected]
+  (a/check (and (vector? rows) (= (count expected) (count rows))
+                (every? #(and (vector? %) (= 2 (count %)) (every? int? %)) rows))
+           :bad-checkpoint)
+  (let [bag (into {} rows)]
+    (a/check (= expected bag) :divergent)
+    bag))
+
+(defn install-browser!
+  "Verify an untrusted move-counts reply against the host's current view
+   and exact batch. Resume as a sealed checkpoint with a new generation.
+   The host must still authorize this operation at installation time."
+  [slot active b reply workers]
+  (let [{:keys [request parts dl dr]} (browser-plan active b)
+        s (:join active) groups (get-in active [:totals :groups])
+        receipt (a/digest b) pos (second b)
+        seed (assoc (start (:stream s) workers) :generation (inc (:generation s))
+                    :position pos :receipt receipt :prior :duplicate)]
+    (a/check (and (vector? reply) (= 2 (count reply)) (= (first request) (first reply))
+                  (vector? (second reply)) (= (count groups) (count (second reply)))) :bad-checkpoint)
+    (let [[next amounts]
+          (reduce (fn [[state counts] row]
+                    (let [k (nth groups (count counts))
+                          [l r] (get parts k [{} {}])]
+                      (a/check (and (vector? row) (= 4 (count row)) (int? (first row))
+                                    (= k (first row)) (int? (nth row 3))) :bad-checkpoint)
+                      (let [pair [(returned-side (nth row 1) (integrate l (get dl k {})))
+                                  (returned-side (nth row 2) (integrate r (get dr k {})))]]
+                        [(install state [k pair {}]) (conj counts (nth row 3))])))
+                  [seed []] (second reply))
+          totals {:groups groups :totals amounts :origin [(:stream s) :join]
+                  :query :multiplicity :basis pos :receipt receipt :target :browser}]
+      (verify-totals! next totals)
+      (swap! slot (fn [current]
+                    (a/check (= current active) :stale-publisher)
+                    {:join next :totals totals})))))

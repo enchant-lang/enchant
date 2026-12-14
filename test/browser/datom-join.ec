@@ -1,4 +1,7 @@
 (and
+  (= ["ticket" [[1 [[101 1]] [[10 2]] 2] [2 [[102 1]] [[9 1]] 1]]]
+     (move-counts ["ticket" [[1 [[101 2]] [[8 1]] [[101 -1]] [[8 -1] [10 2]]]
+                             [2 [[102 1]] [] [] [[9 1]]]]]))
   (let [left {0 {:id 0 :slot :am} 1 {:id 1 :slot :am}}
         a (replica "A" 10 :slot left {:am {:value :busy}})
         b1 {:lineage "A" :position 11 :left {} :right {:am {:value :free}}}
