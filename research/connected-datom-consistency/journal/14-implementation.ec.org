@@ -398,3 +398,39 @@ prefix and highest observed length. It cannot authenticate unsent content.
 The interrupted-reopen, delayed-response, malformed-envelope and existing
 repair tests passed. Both TLS scenarios passed again in 19.35 seconds at
 45% CPU quota. These tests include a deliberate wrong certificate.
+
+* Count a join after an offline interval
+
+Run =ec run examples/datom-live/grouped.ec=. The scenario joins each
+task's owner to that person's calendar status and counts tasks per
+status. The local mock uses private replicated registers. When the
+calendar changes while the destination is closed, reopening and
+consuming the signed log yields free -2 and busy +2 for one key.
+
+For each join key retain the number of incoming links and its current
+group, including absent groups. The contribution of a key is its link
+count times the indicator for the group. Subtract the old contribution
+and add the new one after integrating both sides of a page. This includes
+the product of the two changes. The method is a specialization of the
+DBSP join rule in the monograph. No task list, worker heap snapshot or
+scan of another owner's tasks is needed to move a group.
+
+=datom.dbsp.grouped/advance!= consumes =attributes/changes!= from one
+local order. A destination uses =replica.apply= to commit touched keys,
+group totals, the source prefix, position and signed output together.
+A second replica with another delivery order needs a separate cursor.
+Queries may agree on the final result while their intermediate prefixes
+differ. A stale publisher token fails. =next-change!= replays one
+durable result. Save its cursor atomically with downstream effects.
+A read floor is local to that history. Keep counts private until a
+separate disclosure check. This adapter supports two register attributes
+and counts, with the existing bounded source page and durable record
+limits. Receipts require a retention policy for indefinite operation.
+
+The Veritas finite enumerator checked 144 transitions with 0 to 3 links
+on each side and three possible group states. The storage test covered
+reordered concurrent edits, conflicting owners of a status, recovery
+after checkpoint, lost output, role transfer and an 80-task group move
+visiting one key. The local run used TMPDIR=/dev/shm under host pressure.
+It demonstrates logical reopen and replay. Physical persistence and
+cross-kernel loss require additional tests.
