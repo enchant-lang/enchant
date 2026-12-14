@@ -75,10 +75,14 @@ in pkgs.testers.runNixOSTest {
   nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 ]; };
   testScript = ''
     from datetime import timedelta
-    start_all()
-    for machine in (source, follower, witness):
+    # Stagger boot IO. All three guests run together for the quorum cases.
+    def boot_peer(machine: QemuMachine) -> None:
+        machine.start()
         machine.wait_for_unit("multi-user.target")
         machine.succeed("prepare-datom " + machine.name)
+
+    boot_peer(source)
+    boot_peer(follower)
     for sender, receiver in ((source, follower), (follower, source)):
         public = sender.succeed("base64 -w0 /var/lib/relay/node.pem")
         receiver.succeed(f"echo {public} | base64 -d > /var/lib/relay/peer.pem")
@@ -279,6 +283,7 @@ in pkgs.testers.runNixOSTest {
             )
             follower.wait_for_file(path, timeout=timedelta(seconds=30))
 
+        boot_peer(witness)
         central = start_voter(witness, "central")
         east = start_voter(source, "east")
         assert central != east

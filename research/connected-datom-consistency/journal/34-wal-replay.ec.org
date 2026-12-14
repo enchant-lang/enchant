@@ -79,3 +79,24 @@ rules unchanged. The regression compares all live keys and values with
 recovered scans for lengths 4095, 4096, 4097, 8192 and 8193. All seven
 storage test files passed in 20.22 s. Lint found no issues in the three
 changed files.
+
+* Additional checks at 51b568160
+
+The optional 1536-entity workload also completed in one native smoke
+run using tmpfs, 50% of one CPU and 220 MiB. All four complete relation
+checks passed. Fresh writes took 1120118 and 1400456 µs with widths
+256 and 1536. Checked writes took 2659568 and 4711075 µs. Peak RSS was
+77908 KiB. This single sample has no matched SDK run.
+
+The build host briefly returned during the comparison. The development
+package with the previous WAL decoder and the updated majority replay
+passed its install check with the cached native executable. The Nix
+daemon disconnected again while all three guests were booting around
+eight guest seconds. No failure scenario ran. We have no host logs to
+attribute a cause. The sequential headless job had not started.
+
+The VM driver now boots the first two peers one at a time and starts
+the witness only when quorum tests begin. This reduces overlapping
+startup work. Memory, deadlines, identities and fault scenarios remain
+unchanged. Nix parsing and compilation of the embedded Python driver
+passed. Runtime validation of that change awaits a reachable builder.
