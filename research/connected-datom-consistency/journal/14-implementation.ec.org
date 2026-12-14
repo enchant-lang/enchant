@@ -357,3 +357,24 @@ the two TCP readiness probes and the deliberate certificate mismatch.
 This exercises process loss and loopback TLS on one kernel and disk.
 Independent host loss, sustained live writes through rotations and
 recovery during a real network partition still require qualification.
+
+* Bidirectional repair during process replacement
+
+Extended =test/scripts/durable/attribute_peer.py= to keep both writers
+serving requests while they also pull. Both saw a shared team membership.
+With the links down, one writer removed it and the other independently
+inserted it again. They set different owners. Each confirmed a failed
+pull and still answered locally. B was killed, A accepted a further edit
+and B recovered its own branch. Both wrote again during catch-up.
+
+Two consecutive quiet rounds were followed by explicit checks of the
+accepted edit IDs, a rebuild from the operations and a fold of each
+store's signed changes from empty. Both retained the concurrent team
+insertion, summed six contributions to 63 and surfaced an owner conflict.
+B resolved the conflict, both verified the same eight edits, A died,
+B answered during the gap and the replacement A recovered the same cut.
+
+The combined TLS fixture took 18.43 s at 45% of a core under a 384 MiB
+group cap. The private command channel is strictly a test driver.
+Clients deliberately use a survivor. This does not measure automatic
+client rerouting or bound production downtime.
