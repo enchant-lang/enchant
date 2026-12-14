@@ -28,8 +28,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [atomic follower replay](journal/33-atomic-replay.ec.org),
 [WAL replay](journal/34-wal-replay.ec.org),
 [indexed writes and the larger Fjall comparison](journal/35-indexed-writes.ec.org),
-[dense batches and durable comparisons](journal/36-dense-batches.ec.org) and
-[monotonic reads across a move](journal/37-monotonic-reads.ec.org).
+[dense batches and durable comparisons](journal/36-dense-batches.ec.org),
+[monotonic reads across a move](journal/37-monotonic-reads.ec.org) and
+[durable observations and transducers](journal/38-tracked-reads-and-transducers.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
