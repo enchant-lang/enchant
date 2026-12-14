@@ -1,0 +1,126 @@
+#+title: Keep an observed input across a replica move
+#+date: 2026-12-14
+
+* A session that has never written
+
+A dispatcher reads a free slot created by somebody else. The session
+has no pending requests and its confirmed write set is empty. After
+a move every replica satisfies that write requirement. One can still
+answer from a time before the dispatcher saw the slot. A local offset
+is insufficient because different stores assign slots independently.
+
+At 82d303ad7 each routed answer carries :through, the high position and
+prefix digest of the input that the answer used. Keep the previous
+successful cut in the caller's private session and pass it on the next
+read. Serialize these observations. A failed read leaves the last cut
+in place. This covers both a direct read and a materialized query.
+
+#+begin_src enchant
+(let [observed (route/read! client [])
+      prior (:through observed)]
+  (route/read-view! client [] counts prior ["east" 7]))
+#+end_src
+
+Here 7 is the epoch of the old repair source. The membership directory
+may be at a different epoch. Nil in place of the pair requires common
+prefix order. These are opt-in overloads. The ordinary calls continue
+to require confirmed writes and explicitly supplied edit IDs. The
+caller must preserve its cut across process changes. Concurrent readers
+that overwrite each other's saved cuts can still lose observations.
+
+* Coverage argument
+
+The input considered by a grouped worker ends at the worker's own
+cursor. The source may already contain later events. Validate the
+cursor on that source and check that every required edit was included.
+For a direct read use the synced source tip. In either case, every
+successful response must cover the previous cut.
+
+1. Reject shorter inputs. When the digest at the old position agrees,
+   both inputs share a prefix under the digest collision assumption.
+2. Otherwise require a repair receipt for that exact previous position,
+   digest, scope and source epoch. A receiver accepts new edits together
+   with its cursor and skips only byte-equivalent envelopes already
+   admitted. It therefore had the previous inputs by the receipt's
+   transaction T.
+3. If the receiver has more events than the worker has processed, look
+   up its first omitted event. Require T to precede that event strictly.
+   This check can conservatively defer a move when the proof came late.
+4. Retry on a change of membership or write floor during selection.
+   A grouped read, a direct read and a subscription use the same coverage
+   rule. The monotonic property concerns the set of input edits. Counts
+   can fall after a retraction, and a competing assignment can conflict.
+
+The argument assumes a trusted private materializer, authenticated
+repair source, append-only histories and intact local storage. The
+cut confers no authority to access a replica or publish its answer.
+This is a session guarantee. It provides no global ordering of writes.
+
+* A missing receipt in the middle
+
+Journal [[file:21-query-subscriptions.ec.org][21]] identified a restriction on repair page boundaries.
+Reproduced it live with three independent increments in reverse order.
+One cursor transaction produced [:unverified-cut :unverified-cut true]
+for positions one through three. Handoff could remain stuck despite
+the complete input. At 5f8991413 the same probe returned [true true true]
+with one cursor transaction.
+
+Inside each coalesced run, record a unique :sync/source value for each
+intermediate prefix. Its cut/ namespace is disjoint from the hexadecimal
+endpoint IDs. The digest binds endpoint, ordinal and prefix. The AVET
+fact's own assertion transaction supplies T. All markers share the
+cursor transaction. The end of the run uses the existing cursor history.
+Each page adds at most 63 markers. These cost storage and index writes
+proportional to the skipped positions. There is no additional sync.
+An older receiver ignores them. Old missing evidence stays unavailable.
+Direct prefix alignment remains a separate operation.
+
+#+begin_src sh
+ec run examples/datom-live/midpage.ec
+ec run examples/datom-live/query-handoff.ec
+#+end_src
+
+The first example moves an output after two assignments to a peer
+that already holds three in reverse order. It refuses the move before
+repair. Retrying the new publication produces just one additional free
+slot. The second moves a calendar query after another writer changed
+availability. It refuses the stale view even after the source catches up.
+
+* Evidence
+
+- The bounded model in repair_duplicates_test.ec checks all eight
+  subsets of three pre-delivered edits, including all intermediate
+  receipts and the exact transaction count. Reopen after a revoked
+  transfer preserved the proof. Forged hashes, changed ordinals, wrong
+  epochs and an earlier worker position were refused.
+- A 64-edit reverse-order tmpfs probe under half a core verified all
+  64 positions after one repair round. The round took 239145 µs in
+  one trial. The full process took 4.42 s at 53696 KiB peak.
+- Eight focused repair and routing files passed. A second set of 12
+  files including monotonic_read_test.ec, membership, sessions,
+  subscriptions and publication passed after the routing change.
+  The two samples overlap. Both examples passed independently.
+
+* Fresh-write experiments
+
+A 384-row tmpfs profile attributed about 27 ms to encoding side
+operations. Bypassing general slot dispatch for plain scalar maps
+looked promising in isolation. Six paired full writes per variant
+alternated order and verified the reopened relation each time.
+Original write times were 200652, 179439, 152616, 210560, 170054 and
+192643 µs. The candidate took 171271, 211168, 198022, 177493, 192833
+and 179329 µs. No credible gain. A reduce-kv probe on 1152 side records
+also took longer. Neither shortcut shipped.
+
+* Remote result
+
+The headless builder finished datom-live at 272c540ed before the
+routing change. Output qyxs8prp98qcccb0d6j4hs5a9rj2xw5g used the
+development packaging procedure in [[file:36-dense-batches.ec.org][journal 36]]. The executable was
+reused. This run includes the repair implementation, the bounded model
+and the midpage example. The 106 test files passed in 63.81 s.
+Replay verified 1260 restart cases. The rolling check served 178
+verified recovery reads. The storage checks covered 77 kills and 32
+injected errors. The 1 GiB fixture verified 32768 rows in 8929 ms.
+This run excludes the multi-VM test, physical devices and the later
+routing overloads. The latter have the separate local results above.

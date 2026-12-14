@@ -57,6 +57,10 @@ duplicates can omit the desired intermediate receipt. End a repair
 page at the intended position when preparing a move. If evidence is
 missing, switch only after establishing coverage on another copy.
 
+Update at 5f8991413. New repair rounds preserve intermediate receipts
+in the same transaction. See [[file:37-monotonic-reads.ec.org][journal 37]] for the proof and mixed-version
+limits. The earlier restriction still applies to old cursor histories.
+
 * Delivery and recovery
 
 For each selected group the emitted weight is new count minus previous
