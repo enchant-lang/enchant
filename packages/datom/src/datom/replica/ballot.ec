@@ -70,13 +70,33 @@
 
 (defn- positive? [n] (and (int? n) (<= 1 n 9223372036854775807)))
 
+(defn- inspect-more [reply through lookup stream limit]
+  ;; Preserve the single-slot reply. Older voters ignore :through and
+  ;; still authenticate the whole request. Stop before any reused slot.
+  (loop [i (:revision reply) tail []]
+    (if (= i through)
+      (assoc reply :tail tail)
+      (let [j (inc i)
+            slot (if limit (inc (mod j (inc limit))) j)
+            saved (lookup (str stream "/" slot))
+            tag (when limit (:revision saved))
+            state (if (and saved (or (nil? limit) (= tag j))) saved
+                      {:promise 0 :accepted 0})
+            more (conj tail state)]
+        (if (or (and tag (> tag j))
+                (> (ec.data.bytes/size (wire/encode-wire (assoc reply :tail more))) 16384))
+          (assoc reply :tail tail)
+          (recur j more))))))
+
 (defn respond!
   "Trusted peer handler. The authenticated host must authorize this
    coordinator for the directory before invoking the handler."
-  [c {:keys [group voter op stream revision number value] :as request}]
+  [c {:keys [group voter op stream revision number value through] :as request}]
   (a/check (and (a/label? stream) (a/label? voter) (a/label? group)
                 (contains? #{:head :inspect :prepare :accept} op)
                 (if (= op :head) (nil? revision) (positive? revision))
+                (or (nil? through) (and (= op :inspect) (positive? through)
+                                        (<= 0 (- through revision) 7)))
                 (or (contains? #{:head :inspect} op) (positive? number))
                 (or (not= op :accept)
                     (and (map? value) (= revision (:revision value)) (= group (:group value))
@@ -122,7 +142,8 @@
                                        move (conj [(meta-key tip) pointer])))
               (d/transact! c (cond-> [(save -1 key next)] move (conj (save -2 tip pointer)))))))
         (cond-> {:request (a/digest request) :revision i :state next}
-          expired (assoc :expired true))))))
+          expired (assoc :expired true)
+          (and through next) (inspect-more through lookup stream limit))))))
 
 (defn local [c name]
   (let [path (:path (store/identity-of (:store c)))]
@@ -219,6 +240,30 @@
           (a/check (= previous decided) :directory-regressed))
         decided))))
 
+(defn- predecessors! [directory stream after end]
+  ;; Every revision strictly below the chosen head was already chosen.
+  ;; For each one use the highest acceptance in the common reply prefix.
+  (loop [done after rows [] batch? true]
+    (if (= done end)
+      rows
+      (let [i (inc done)
+            through (if batch? (+ i (min 7 (- end i))) i)
+            answers (round! directory (cond-> {:op :inspect :stream stream :revision i}
+                                        (< i through) (assoc :through through)))
+            pages (mapv #(into [(:state %)] (:tail %)) answers)
+            n (min (count (first pages)) (count (second pages)))
+            _ (a/check (<= 1 n (inc (- through i))) :wrong-reply)
+            values (mapv (fn [offset]
+                           (let [best (highest (map #(nth % offset) pages))
+                                 value (:value best)]
+                             (a/check (and (pos? (:accepted best))
+                                           (= (+ i offset) (:revision value))
+                                           (= (:ballot/group directory) (:group value)))
+                                      :directory-regressed)
+                             value))
+                         (range n))]
+        (recur (+ done n) (into rows values) (and batch? (every? :tail answers)))))))
+
 (defn history!
   "Sample a chosen head and read a bounded range of decisions through
    it. Requires the contiguous successor rule enforced by advance! and decide!."
@@ -230,17 +275,9 @@
         _ (when-let [limit (:ballot/window directory)]
             (a/check (<= (- high after) limit) :resnapshot-required))
         last-i (+ after (min limit (- high after)))
-        read-slot (fn [i]
-                    (if (= i high)
-                      head
-                      ;; The successor proves this slot was chosen. Every
-                      ;; read majority intersects its accepting majority.
-                      ;; A higher accepted ballot preserves the same value.
-                      (let [answers (round! directory {:op :inspect :stream stream :revision i})
-                            state (highest (map :state answers))]
-                        (a/check (pos? (:accepted state)) :directory-regressed)
-                        (:value state))))]
-    {:head head :entries (mapv #(read-slot (+ after 1 %)) (range (- last-i after)))}))
+        entries (if (= after high) []
+                    (predecessors! directory stream after (min last-i (dec high))))]
+    {:head head :entries (cond-> entries (and (< after high) (= last-i high)) (conj head))}))
 
 (defn- propose! [directory stream prior state]
   (let [i (:revision state)]

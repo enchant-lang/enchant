@@ -17,6 +17,29 @@
 (defn now [] (ec.lang.time/monotonic-time :microsecond))
 (defn timed [f] (let [start (now) value (f)] [(- (now) start) value]))
 
+(defn replay-cost! [group peers]
+  ;; Two voters with the same chosen head. Model ten milliseconds
+  ;; per RPC and one old voter that replies with only its first slot.
+  (let [sample (fn [mixed?]
+                 (let [calls (atom 0)
+                       wrap (fn [peer]
+                              (assoc peer :call
+                                (fn [req]
+                                  (swap! calls inc)
+                                  (ec.runtime.process/sleep 10)
+                                  (let [reply ((:call peer) req)]
+                                    (if (and mixed? (= "a" (:name peer)))
+                                      (dissoc reply :tail) reply)))))
+                       dir (ballot/directory group (mapv wrap (take 2 peers)))
+                       [us result] (timed #(ballot/history! dir "counts" 0 6))]
+                   (println (if mixed? "Mixed" "Batched") @calls "calls in" us "microseconds.")
+                   result))]
+    (println "Six decisions with 10 ms simulated delay per voter call.")
+    (let [expected (sample true)]
+      (assert (= 6 (count (:entries expected))))
+      (doseq [mixed? [false false true true false]]
+        (assert (= expected (sample mixed?)))))))
+
 (let [members ["a" "b" "c"]
       group (if (= "1" (ec.sys/env "DATOM_WINDOWED"))
               (ballot/window-group "cost" members 6)
@@ -47,6 +70,7 @@
                                      (let [v (timed publish!)] [(timed append!) v]))]
             (assert (= n (inc i) (:position cursor)))
             (println [a b]))))
+      (when (= "1" (ec.sys/env "DATOM_DELAY")) (replay-cost! group peers))
       (let [[elapsed result] (timed #(pub/follow! replacement feed copy three 6))]
         (assert (= 0 (:pending result)))
         (assert (= 6 (get-in result [:cursor :position])))

@@ -1,6 +1,6 @@
 (ns datom.ballot-test
   (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
-            [datom.replica.ballot :as b] [ec.dev.check.verify.model :as model]))
+            [ec.runtime.cluster :as wire] [datom.replica.ballot :as b] [ec.dev.check.verify.model :as model]))
 
 (def root (store/fresh-path ".ballot"))
 (def names ["a" "b" "c"])
@@ -78,6 +78,44 @@
                          (b/history! directory key 0 2)))
               (assert (= [:inspect :inspect] @ops))))
           (doseq [p pairs] (assert (= next-choice (b/latest! (via p) key nil))))))
+      ;; A mixed pair can advance only as far as both replies cover.
+      ;; Exercise the actual wire codec, including oversized pairs.
+      (let [exercise
+            (fn [key payload n]
+              (let [dir (via [0 1])
+                    values (mapv #(assoc first-choice :revision (inc %) :data payload) (range n))
+                    run (fn [legacy]
+                          (let [calls (atom [])
+                                observe (fn [peer]
+                                          (wrapped peer
+                                            (fn [send req]
+                                              (let [reply (send req)
+                                                    frame (wire/encode-wire
+                                                            (if (= legacy (:name peer))
+                                                              (dissoc reply :tail) reply))]
+                                                (assert (<= (ec.data.bytes/size frame) 16384))
+                                                (when (= :inspect (:op req))
+                                                  (swap! calls conj (:revision req)))
+                                                (wire/decode-wire frame)))))
+                                d (b/directory group (mapv observe (take 2 peers)))]
+                            (assert (= {:head (peek values) :entries values}
+                                       (b/history! d key 0 64)))
+                            @calls))]
+                (reduce #(b/decide! dir key %1 %2) nil values)
+                (assert (= [] (:entries (b/history! dir key n 1))))
+                (assert (= (subvec values 0 2) (:entries (b/history! dir key 0 2))))
+                (assert (= (* 2 (dec n)) (count (run "a"))))
+                (let [calls (run nil)]
+                  ;; Changing pairs can re-ballot the head. Count the stable reads first.
+                  (assert (= values (:entries (b/history! (via [2 1]) key 0 64))))
+                  calls)))]
+        (assert (= [1 1 9 9] (exercise "pages" "small" 11)))
+        (assert (= [1 1 2 2] (exercise "large" (apply str (repeat 6600 "x")) 3)))
+        (let [send (:call (first peers))
+              req {:group (:id group) :voter "a" :stream "pages" :op :inspect :revision 1}]
+          (assert (= :invalid-ballot (attempt #(send (assoc req :through 9)))))
+          (assert (= :invalid-ballot (attempt #(send (assoc req :through 0)))))
+          (assert (= :invalid-ballot (attempt #(send (assoc req :op :prepare :number 2 :through 2)))))))
       ;; Fresh decisions need no preflight inspection. A builder that
       ;; declines to propose does not leave a promise on the next slot.
       (let [ops (atom [])

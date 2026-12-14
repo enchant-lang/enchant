@@ -68,7 +68,11 @@
               (assert (:state (call (assoc req :op :prepare :revision 7))))
               (assert (= initial (get-in (call (dissoc (assoc req :op :head) :revision :number))
                                          [:state :value])))
-              (assert (:expired (call (assoc req :op :prepare :number 1000)))))
+              (assert (:expired (call (assoc req :op :prepare :number 1000))))
+              ;; A displaced suffix must not be counted as an empty vote.
+              (let [read (assoc (dissoc req :number) :op :inspect :revision 3 :through 4)]
+                (assert (= [] (:tail (call read))))
+                (assert (:expired (call (assoc read :revision 4))))))
             (assert (= :resnapshot-required (attempt #(pub/follow! dir feed copy green 2))))
             (let [test-pair (fn [pair]
                               (let [d (via peers pair)]

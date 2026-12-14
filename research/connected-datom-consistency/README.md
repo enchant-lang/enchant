@@ -22,8 +22,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [separate publication hosts](journal/27-separate-hosts.ec.org),
 [majority publication](journal/28-majority-publication.ec.org),
 [bounded voter storage](journal/29-voter-windows.ec.org),
-[verified device replay](journal/30-verified-replay.ec.org) and
-[authorized browser counts](journal/31-browser-counts.ec.org).
+[verified device replay](journal/30-verified-replay.ec.org),
+[authorized browser counts](journal/31-browser-counts.ec.org) and
+[batched voter reads](journal/32-batched-history.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
