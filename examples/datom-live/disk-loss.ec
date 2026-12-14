@@ -91,7 +91,7 @@
         (doseq [c [west spare out]] (d/close! c))))))
 
 (def names ["a" "b" "c"])
-(let [group (vote/group "desk" names) voters (mapv #(open % vote/schema) names)
+(let [group (vote/gateway-group "desk" names) voters (mapv #(open % vote/schema) names)
       peers (mapv vote/local voters names)]
   (try
     (doseq [i (range 3)] (vote/enroll! (nth voters i) group (nth names i)))

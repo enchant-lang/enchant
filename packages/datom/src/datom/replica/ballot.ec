@@ -24,9 +24,18 @@
   (let [base (group name members)]
     (assoc base :window limit :id (a/digest ["publication.window.v1" (:id base) limit]))))
 
+(defn gateway-group
+  "Provision a dedicated gateway directory. Each revision carries the
+   entire fence. Keep the latest decision and room for one proposal."
+  [name members]
+  (let [base (group name members)]
+    (assoc base :window 1 :gateway true :id (a/digest ["gateway.window.v1" (:id base)]))))
+
 (defn- check-group [g]
   (let [{:keys [name members window]} g]
-    (a/check (= g (if window (window-group name members window) (group name members)))
+    (a/check (= g (cond (:gateway g) (gateway-group name members)
+                        window (window-group name members window)
+                        :else (group name members)))
              :invalid-membership)))
 
 (defn- get-state [db key]
@@ -53,7 +62,9 @@
   [c group name]
   (check-group group)
   (a/check (contains? (set (:members group)) name) :invalid-member)
-  (let [pin (cond-> [(:id group) name] (:window group) (conj (:window group)))]
+  (let [pin (cond-> [(:id group) name]
+              (:window group) (conj (:window group))
+              (:gateway group) (conj :gateway))]
     (synced! c
       (fn [db]
         (let [old (get-state db "identity")
@@ -108,7 +119,11 @@
             _ (a/check (and (= group (first pin)) (= voter (second pin))) :wrong-voter)
             limit (get pin 2)
             _ (when (and limit (= op :accept))
-                (a/check (= :counts.v1 (:publication value)) :wrong-subscription))
+                (if (= :gateway (get pin 3))
+                  (a/check (and (contains? #{:gateway.v1 :gateway.v2 :gateway.v3} (:kind value))
+                                (= stream (:stream value)) (contains? value :owner)
+                                (not (contains? value :publication))) :wrong-gateway)
+                  (a/check (= :counts.v1 (:publication value)) :wrong-subscription)))
             storage (:store c)
             _ (when limit
                 (a/check (= pin (store/-get storage (meta-key "identity"))) :missing-voter-state))

@@ -8,7 +8,7 @@
 
 ;; One voter per office and one independent witness. The witness only
 ;; sees decisions and history digests. Provider grants stay local.
-(def group (ballot/group "desk" ["east" "west" "witness"]))
+(def group (ballot/gateway-group "desk" ["east" "west" "witness"]))
 (def phase (ec.sys/env "DATOM_QUERY_PHASE"))
 (def office (if (= phase "reopen") "east" phase))
 (def scope "tester.dispatch.v1")

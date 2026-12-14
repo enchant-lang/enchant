@@ -163,3 +163,55 @@
       (doseq [c (into voters [x y])] (d/close! c))
       (doseq [n ["A-cut" "B-cut" "C-cut" "left" "right"] ext ["" ".blobs"]]
         (ec.io.fs/rm-rf (str root n ext))))))
+
+;; C misses eight decisions. B accepts the ninth decision but loses its
+;; reply. A retried request for revision one must never restore East.
+(defn exercise-window! [g]
+  (let [vs (mapv #(open % b/schema) names)
+        x (open "tasks" a/schema)
+        [aa bb cc] (mapv b/local vs names)
+        ab (b/directory g [aa bb]) bc (b/directory g [bb cc])
+        ac (b/directory g [aa cc])
+        lost (assoc bb :call (fn [req]
+                               (let [reply ((:call bb) req)]
+                                 (when-not (= :accept (:op req)) reply))))
+        move (fn [dir prior who] (gate/assign! dir "feed" p "review" prior who x []))
+        keys-now #(:keys (disk/stats (:store (first vs))))
+        stale {:group (:id g) :voter "A" :stream "feed" :revision 1 :number 999}]
+    (try
+      (doseq [n (range 3)] (b/enroll! (nth vs n) g (nth names n)))
+      (assert (= :wrong-voter (refused #(b/enroll! (first vs) (b/window-group "host" names 1) "A"))))
+      (assert (= :wrong-gateway
+                 (refused #(b/respond! (first vs) (assoc stale :op :accept
+                             :value {:revision 1 :group (:id g) :publication :counts.v1})))))
+      (let [one (move ab nil "east")
+            token ((gate/resolver ab "feed" p "review" "east" x))
+            two (move ab one "west")
+            warm (keys-now)
+            eight (reduce (fn [s owner] (move ab s owner)) two
+                          ["east" "west" "east" "west" "east" "west"])]
+        (assert (= :no-quorum (refused #(move (b/directory g [aa lost]) eight "east"))))
+        (assert (and (int? warm) (pos? warm) (= warm (keys-now))))
+        (assert (:expired (b/respond! (first vs) (assoc stale :op :prepare))))
+        (assert (= :resnapshot-required (refused #(b/chosen! ac "feed" 1))))
+        (let [nine (gate/current! bc "feed" p "review")
+              fresh ((gate/resolver ac "feed" p "review" "east" x))]
+          (assert (= 9 (:revision nine)))
+          (assert (and (string? fresh) (not= token fresh)))
+          (gate/withdraw! ac "feed" p "review" nine)))
+      (finally (doseq [v (conj vs x)] (d/close! v))))))
+
+(let [g (b/gateway-group "host" names)]
+  (try
+    (let [closed (exercise-window! g)
+          vs (mapv #(open % b/schema) names)
+          [aa bb cc] (mapv b/local vs names)]
+      (try
+        (assert (= 10 (:revision closed)))
+        (assert (nil? (:owner closed)))
+        (doseq [pair [[bb cc] [aa bb] [aa cc]]]
+          (assert (= closed (gate/current! (b/directory g pair) "feed" p "review"))))
+        (finally (doseq [v vs] (d/close! v)))))
+    (finally
+      (doseq [n (conj names "tasks") ext ["" ".blobs"]]
+        (ec.io.fs/rm-rf (str root n ext))))))

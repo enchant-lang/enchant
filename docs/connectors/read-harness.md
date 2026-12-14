@@ -404,7 +404,15 @@ principal and policy checks. Missing evidence or quorum must deny
 disclosure. A local provider approval alone cannot authorize a move.
 
 The example uses `assign-through!` to protect an entire assignment
-history. Use a non-windowed three-voter group. Supply the repair
+history. For a new stream, provision all three voters with
+`(datom.replica.ballot/gateway-group "desk" ["east" "west" "witness"])`.
+Each voter keeps a head and two reusable slots per stream. Follow
+`current!` after a missed response. Keep audit history separately.
+Existing `group` directories keep their original identity and history.
+Never change a live stream's group or re-enroll missing voter storage.
+The counts subscription window has a separate identity.
+
+Supply the repair
 source's actual name and epoch. The receiving replica must have the
 same ordered prefix or a durable receipt for the exact previous cut.
 An equal record count or a receipt for another epoch is insufficient.
