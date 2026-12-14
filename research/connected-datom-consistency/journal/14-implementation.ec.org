@@ -460,3 +460,36 @@ West served after applying the edit. A membership change during the
 next read invalidated the answer. Retrying on east gave the same result.
 The local example used tmpfs under a 25% CPU quota. The grouped tests
 also rejected a cursor at the same ordinal in another order.
+
+* Interrupted page repair must bind every applied edit
+
+On 2026-12-14 the live REPL exposed a gap. Receive +1 from a two-edit
+page, lose authorization, then reconnect to a different store serving
++10 and +20 under the same source name and epoch. Both report height 2.
+Before 5c67628a4 the cursor remained at zero. The second pull reported
+success and the counter became 31. Tracking height alone did not bind
+the part of the page actually applied.
+
+Split the attribute transaction plan from its commit. Under the local
+store writer, compare the expected source position, plan the local
+edit and commit it together with the advancing source hash, ordinal
+and observed height. Even an edit already seen from another source
+advances the peer cursor. Only new local edits add signed rows. Network
+IO remains outside the writer turn. The receiver validates every
+envelope before applying the first. A final position check also covers
+an empty page racing a second worker. A failed round may have made
+durable progress. Consume the local signed log for downstream effects.
+
+The exact REPL trace now returns revoked, diverged, 1. Run
+=ec run examples/datom-live/resume.ec= for restart, fork rejection
+and successful continuation to 3 with the original endpoint. The
+six focused test files passed. The native Veritas enumerator also
+checked 12 real-store histories in 8.06 seconds under a 38% CPU cap.
+For each interruption after positions 1, 2 or 3, deliver none or
+one of the three contributions early. Reopen, try a reversed source
+with identical events and sum, then resume the original. Check every
+signed withdrawal and insertion against an independent running sum.
+This is bounded evidence. It assumes an authenticated handler that
+checks the supplied prefix against its store. It cannot detect a
+malicious peer inventing a continuation, repair an old unbound prefix
+retroactively, or make an expired authorization valid again.
