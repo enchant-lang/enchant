@@ -3,7 +3,8 @@
 ; atomically with indexes. An attribute epoch invalidates older records when a
 ; writer that does not maintain this projection advances the attribute marker.
 (ns datom.current
-  (:require [datom.index :as index] [datom.derived :as derived]
+  (:require [datom.db :as db] [datom.attr-marks :as marks]
+            [datom.index :as index] [datom.derived :as derived]
             [datom.store :as store] [datom.codec :as codec] [datom.schema :as schema]))
 
 (defn- marker
@@ -127,6 +128,24 @@
       (when (and m p (= (:epoch m) (:epoch p)) (number? (:basis p))
                  (<= (:basis p) (:basis m)) (<= (:basis m) t))
         {:values (:values p)}))))
+
+(defn lookup-fields
+  "Read selected cardinality-one fields of an entity named by a unique
+   lookup ref. Tracked reads use exact EAVT pairs so dependencies include
+   the requested fields. An absent or stale projection falls back per pair."
+  [db ref attrs]
+  (when (or (not (vector? ref)) (not= 2 (count ref))
+            (not= :current (:filter-mode db)))
+    (throw (ex-info "Expected a unique lookup ref on a current view" {:kind :invalid-lookup})))
+  (when-let [e (db/resolve-eid db ref)]
+    (let [tracked? (marks/tracking?)]
+      (reduce (fn [m a]
+                (when (schema/many? (db/schema-of db) a)
+                  (throw (ex-info "Expected a single-valued attribute" {:kind :many-valued})))
+                (let [p (when-not tracked? (projected-values db e a))
+                      v (if p (first (:values p)) (db/attr-value db e a))]
+                  (if (nil? v) m (assoc m a v))))
+              {:db/id e} attrs))))
 
 ;; Ordered reverse current values share the source store and source commit.
 ;; Rows use the existing datom representation so bounded native store pages

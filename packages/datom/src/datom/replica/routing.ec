@@ -1,7 +1,7 @@
 (ns datom.replica.routing
   "One durable outbox per client session. Membership and failure domains
    come from the trusted host. Publications never authorize external commands."
-  (:require [datom :as d] [datom.conn :as conn] [datom.store :as store]
+  (:require [datom :as d] [datom.current :as current] [datom.conn :as conn] [datom.store :as store]
             [datom.replica.attributes :as a] [datom.replica.repair :as repair]))
 
 (def schema
@@ -19,7 +19,7 @@
         (store/sync! (:store c)) r))))
 
 (defn- state [db session]
-  (get (d/entity db [:route/session session]) :route/state {:pending [] :floor [] :closed false}))
+  (get (current/lookup-fields db [:route/session session] [:route/state]) :route/state {:pending [] :floor [] :closed false}))
 (defn- save [session next]
   {:db/id -1 :route/session session :route/state next})
 (defn- validate-members [m]

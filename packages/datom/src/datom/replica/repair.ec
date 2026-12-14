@@ -1,7 +1,7 @@
 (ns datom.replica.repair
   "Bounded pull rounds. A trusted membership resolver supplies authenticated
    peers for one policy scope and epoch. Never accept caller-supplied endpoints."
-  (:require [datom :as d] [datom.replica.attributes :as a] [datom.conn :as conn]
+  (:require [datom :as d] [datom.current :as current] [datom.replica.attributes :as a] [datom.conn :as conn]
             [datom.store :as store] [ec.runtime.cluster :as wire]))
 
 (def schema
@@ -18,7 +18,7 @@
   (a/check (and (a/label? name) (int? epoch) (pos? epoch)) :invalid-member)
   (a/digest [(:version p) name epoch]))
 (defn- position [db p key]
-  (let [row (d/entity db [:sync/source key])
+  (let [row (current/lookup-fields db [:sync/source key] [:sync/through :sync/chain :sync/observed-high])
         i (get row :sync/through 0)]
     [[i (get row :sync/chain (:version p))] (get row :sync/observed-high i)]))
 

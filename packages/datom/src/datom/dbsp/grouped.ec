@@ -2,7 +2,7 @@
   "Private incremental counts for a join between two replicated registers.
    A source subject links to a target subject. Group by the target's value.
    The destination owns a dedicated local stream per query and source history."
-  (:require [datom :as d] [datom.replica.attributes :as a]
+  (:require [datom :as d] [datom.current :as current] [datom.replica.attributes :as a]
             [datom.replica.apply :as log] [datom.dbsp.join :as join]))
 
 (def schema
@@ -24,7 +24,7 @@
 (defn- key-for [q type k] (a/digest [(:id q) type k]))
 
 (defn- state [db key fallback]
-  (get (d/entity db [:grouped/key key]) :grouped/state fallback))
+  (get (current/lookup-fields db [:grouped/key key] [:grouped/state]) :grouped/state fallback))
 
 (defn- cursor [db q n]
   (if (zero? n)
@@ -78,7 +78,7 @@
   [source destination q limit budget token]
   (check-plan q)
   (let [stream (:stream q) db (log/committed-db! destination stream 0)
-        _ (a/check (= token (:replica/fence (d/entity db [:replica/stream stream]))) :writer-fenced)
+        _ (a/check (= token (:replica/fence (current/lookup-fields db [:replica/stream stream] [:replica/fence]))) :writer-fenced)
         n (log/position db stream) after (cursor db q n)
         page (a/changes! source (:policy q) after limit budget)
         through (:through page) more (- (get-in page [:head :high]) (:high through))]

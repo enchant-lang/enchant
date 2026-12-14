@@ -2,7 +2,7 @@
 ;; A local fence serializes publishers at one durable writer. Quorum and
 ;; authenticating the caller remain the host's responsibility.
 (ns datom.replica.apply
- (:require [datom :as d] [datom.conn :as conn] [datom.store :as store]))
+ (:require [datom :as d] [datom.current :as current] [datom.conn :as conn] [datom.store :as store]))
 
 (def schema
  [{:db/ident :replica/stream :db/valueType :db.type/string :db/unique :db.unique/identity}
@@ -29,7 +29,9 @@
   (refuse :invalid-entry)))
 
 (defn- lookup [db attribute value]
- (d/entity db [attribute value]))
+ (if (= attribute :replica/stream)
+   (current/lookup-fields db [attribute value] [:replica/position :replica/fence])
+   (d/entity db [attribute value])))
 
 (defn position
  "Applied logical position for this stream on this exact immutable database

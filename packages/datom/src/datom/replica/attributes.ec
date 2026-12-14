@@ -1,7 +1,7 @@
 (ns datom.replica.attributes
   "Opt-in private replicated attributes. One schema per scoped history.
    Stable subject strings travel between peers. Datom entity IDs stay local."
-  (:require [datom :as d] [datom.conn :as conn] [datom.store :as store]))
+  (:require [datom :as d] [datom.current :as current] [datom.conn :as conn] [datom.store :as store]))
 
 (def schema
   [{:db/ident :sync/cell :db/valueType :db.type/string :db/unique :db.unique/identity}
@@ -42,14 +42,14 @@
 
 (defn head [db p]
   (check (valid-plan? p) :schema-mismatch)
-  (let [r (d/entity db [:sync/scope (:scope p)])]
+  (let [r (current/lookup-fields db [:sync/scope (:scope p)] [:sync/version :sync/high :sync/prefix])]
     (when r (check (= (:version p) (:sync/version r)) :schema-mismatch))
     {:high (get r :sync/high 0) :prefix (get r :sync/prefix (:version p))}))
 (defn entry [db p i]
   (d/entity db [:sync/slot (str (:scope p) "/" i)]))
 (defn event [db id] (:sync/edit (d/entity db [:sync/id id])))
 (defn- cell-id [p subject attr] (digest [(:version p) subject attr]))
-(defn- row [db p s a] (d/entity db [:sync/cell (cell-id p s a)]))
+(defn- row [db p s a] (current/lookup-fields db [:sync/cell (cell-id p s a)] [:sync/state :sync/value]))
 
 (defn snapshot!
   "The floor is a collection of edit hashes. Pin the immutable result for a complete read."
