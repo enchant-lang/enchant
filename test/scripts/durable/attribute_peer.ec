@@ -2,16 +2,32 @@
   (:require [datom.replica.audit :as audit] [clojure.string :as str]
             [datom :as d] [datom.store-durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.repair :as r]
-            [datom.replica.exchange :as exchange]))
+            [datom.replica.exchange :as exchange] [datom.replica.routing :as route]))
 (def root (ec.sys/env "RELAY_DIR"))
 (def node (ec.sys/env "NODE"))
 (def remote (if (= "A" node) "B" "A"))
-(def p (a/plan "desk" {:hours :counter :owner :register :teams :set}))
+(def p ((if (= "chain" (ec.sys/env "DATOM_VM_SESSION")) a/causal-plan a/plan)
+        "desk" {:hours :counter :owner :register :teams :set}))
 (def c (d/connect-with (disk/open (str root "/" node) {:layout :paged-ranges}) r/schema))
 (def client (exchange/page-client (str root "/" remote ".pull")))
 (defn hours [] (:value (a/inspect (a/snapshot! c p) p "job" :hours)))
+(def outbox (when (:causal p)
+              (d/connect-with (disk/open (str root "/" node ".outbox") {:layout :paged-ranges}) route/schema)))
+(def writer (when outbox
+              (route/client outbox p node
+                            (fn [] {:epoch 1 :nodes [(route/local c p node node)]}) 1)))
+(defn stage! [name ops]
+  (route/stage-next! writer (a/snapshot! c p) name ops))
+(defn change! [name ops]
+  (if writer
+    (let [id (stage! name ops)
+          result (route/deliver! writer)]
+      (assert (= id (first (:floor (route/status writer)))))
+      (assert (contains? #{:confirmed :idle} (:status result)))
+      {:id id})
+    (a/accept! c p (a/prepare (a/snapshot! c p) p (str node "-" name) ops))))
 (defn add! [n]
-  (a/accept! c p (a/prepare (d/db c) p (str node "-" n) [["job" :hours :add n]])))
+  (change! (str n) [["job" :hours :add n]]))
 (defn serve! []
   (let [[status listener] (ec.io.net/listen-unix (str root "/" node ".out") :line)
         handler (r/serve c p node 1)]
@@ -31,9 +47,6 @@
              (ec.io.fs/write (str root "/partial") "ready")
              (ec.runtime.process/sleep 60000))
            (resolve-peer name epoch))))
-(defn change! [name ops]
-  (a/accept! c p (a/prepare (a/snapshot! c p) p (str node "-" name) ops)))
-
 (defn check-cut! [resolved?]
   (let [db (a/snapshot! c p)
         result (audit/compare-cut db p)
@@ -52,6 +65,9 @@
 
 (defn command! [cmd]
   (case cmd
+    "queue" (stage! "8" [["job" :hours :add 8]])
+    "pending" (count (:pending (route/status writer)))
+    "tip" (first (:floor (route/status writer)))
     "seed" (:id (change! cmd [["job" :teams :insert "shared"]]))
     "branch" (:id (change! cmd [["job" :owner :put node]
                                  ["job" :teams (if (= node "A") :remove :insert) "shared"]
@@ -105,4 +121,4 @@
                  (assert (empty? (:changes (pull! resolve-peer))))
                  (assert (= 7 (hours))))
     "reopen" (assert (= 7 (hours))))
-  (finally (d/close! c)))
+  (finally (when outbox (d/close! outbox)) (d/close! c)))

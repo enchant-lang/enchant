@@ -8,7 +8,7 @@ let
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
     if [[ "$PHASE" = attributes ]]; then
-      export NODE="$2" PHASE=live
+      export NODE="$2" PHASE=live DATOM_VM_SESSION=chain
       exec ./bin/ec run attribute_peer.ec
     fi
     if [[ "$PHASE" = multi-* ]]; then exec ./bin/ec run concurrent_peer.ec; fi
@@ -200,12 +200,18 @@ in pkgs.testers.runNixOSTest {
         for machine in (source, follower):
             assert cmd(machine, "offline") == "offline"
             cmd(machine, "branch")
+        queued = cmd(follower, "queue")
+        assert len(queued) == 64
         follower.crash()
         assert cmd(source, "4") == "5"
         follower.start()
         follower.wait_for_unit("multi-user.target")
         assert attributes(follower, "B") == b
         assert cmd(follower, "read") == "2"
+        assert cmd(follower, "pending") == "1"
+        assert cmd(follower, "8") == "10"
+        assert cmd(follower, "tip") == queued
+        assert cmd(follower, "pending") == "0"
         assert cmd(follower, "8") == "10"
         route(follower, "serve", "0.0.0.0", "B", b)
         route(follower, "pull", "source", "A", a)
@@ -217,11 +223,14 @@ in pkgs.testers.runNixOSTest {
         caught_up("conflict")
         cmd(follower, "resolve")
         expected = caught_up("verified")
+        tip = cmd(source, "tip")
+        assert len(tip) == 64
         source.crash()
         assert cmd(follower, "read") == "63"
         source.start()
         source.wait_for_unit("multi-user.target")
         assert attributes(source, "A") == a
+        assert cmd(source, "tip") == tip
         assert cmd(source, "verified") == expected
   '';
 }
