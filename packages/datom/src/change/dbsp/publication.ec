@@ -29,6 +29,31 @@
     {:subscription (:subscription page) :position (:revision state)
      :parent (:parent page) :row (first (:rows page))}))
 
+(defn state-reader
+  "A private state consumer for one group and subscription. Poll with
+   a current directory. Each poll requires matching accepted heads.
+   Throws on ambiguity, loss of quorum or regression. Retains only the
+   cursor, never serves cached counts. May skip intermediate decisions.
+   Disclosure, authorization and freshness checks remain separate."
+  [directory plan]
+  (let [group (:ballot/group directory)
+        lock (ec.system.process/lock)
+        prior (atom nil)]
+    (fn [current]
+      (ec.system.process/with-lock lock
+        (fn []
+          (a/check (= group (:ballot/group current)) :wrong-subscription)
+          (let [state (ballot/observed! current (:stream plan))
+                _ (a/check state :unconfirmed)
+                tip (cursor current plan state)
+                result (sub/replacement plan tip (snapshot state))
+                before @prior]
+            (when before
+              (a/check (or (= before tip) (< (:position before) (:position tip)))
+                       :directory-regressed))
+            (reset! prior tip)
+            result))))))
+
 (defn- read! [directory plan out token after limit]
   (let [tip (sub/mirror-cursor! out token plan) n (:position tip)
         state (when (pos? n) (at! directory plan n))]

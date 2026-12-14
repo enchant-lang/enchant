@@ -54,7 +54,54 @@
         (do (ec.io.files/write (str root "/shared-detected") "ready") @first-miss)
         (recur)))))
 
+;; A separate process has access only to the trusted voter routes. The
+;; crash marker is for measurement and is never read by the standby.
+(defn west-directory []
+  (ballot/directory group [(ballot/remote group "west" stream (str root "/observer-voter.sock"))
+                           (ballot/remote group "witness" stream (str root "/shared-peer.sock"))]))
+
+(defn observe! []
+  (let [dir (west-directory) poll (pub/state-reader dir desk/feed)
+        expected {1 [3 2 0] 2 [6 1 0] 3 [4 4 0]}
+        start (now)]
+    (loop [last-rev 0 last-ok start cut nil first-change nil
+           samples {} misses 0 max-gap 0 max-read 0]
+      (let [at (now)
+            _ (assert (< (- at start) 90000))
+            since (or cut (when (ec.io.files/exists? (str root "/reader-cut")) at))
+            result (try (poll dir)
+                        (catch e
+                          (when-not (contains? #{:no-quorum :unconfirmed} (:kind (ex-data e))) (throw e))
+                          nil))
+            end (now)
+            revision (get-in result [:cursor :position])
+            gap (max max-gap (- end last-ok))
+            latency (max max-read (- end at))
+            change (or first-change (when (and since revision (> revision 1)) (- end since)))
+            totals (if result (update samples revision (fnil inc 0)) samples)]
+        (when result
+          (assert (and (<= last-rev revision 3)
+                       (= (get expected revision) (mapv (:counts result) desk/labels))))
+          (when (zero? last-rev)
+            (assert (= 1 revision))
+            (ec.io.files/write (str root "/reader-ready") "ready")))
+        (if (= 3 revision)
+          (do
+            (assert (and since change (> (get totals 1 0) 1)))
+            (println "Private reader samples" totals "unavailable" misses)
+            (println "Reader milliseconds" {:first-change change :resolved (- end since)
+                                            :max-gap gap :max-read latency}))
+          (do
+            (ec.system.process/sleep 100)
+            (recur (or revision last-rev) (if result end last-ok) since change totals
+                   (if result misses (inc misses)) gap latency)))))))
+
 (case desk/phase
+  "observe" (observe!)
+  "west-voter"
+  (let [db (voter "west")
+        listener (listen "observer" (ballot/endpoint group "west" stream))]
+    (loop [] (ballot/serve! db group "west" stream listener) (recur)))
   "witness"
   (let [db (voter "witness")
         listener (listen "shared" (ballot/endpoint group "witness" stream))]
@@ -116,7 +163,11 @@
   "recover"
   (let [west (desk/open "west" repair/schema) view (desk/open "y" g/schema)
         out (desk/open "to" sub/schema) token (log/handoff! out stream 0 nil "west")
-        db (voter "west") dir (directory db "west")
+        dir (west-directory)
+        ;; The coordinator brings West's voter up to the chosen head
+        ;; before admitting a passive reader. Neither reader nor voter
+        ;; needs access to the publisher's output cache.
+        _ (assert (= 1 (:revision (ballot/latest! dir stream nil))))
         pages (repair/serve west desk/policy "west" 1)
         socket (listen "refill" (repair/endpoint desk/policy "west" 1))
         primary (exchange/page-client (str root "/primary-peer.sock") 300)
@@ -157,4 +208,4 @@
             (assert (= {"North" 4 "South" 4 "Remote" 0} (:counts result)))
             (println "First missed probe to resolved result in milliseconds" (- (now) missed-at))
             (println "West recovered the disputed job and resolved it once."))))
-      (finally (doseq [c [west view out db routes]] (d/close! c))))))
+      (finally (doseq [c [west view out routes]] (d/close! c))))))

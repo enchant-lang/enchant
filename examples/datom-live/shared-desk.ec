@@ -61,7 +61,8 @@
       names ["a" "b" "c"] group (ballot/window-group "results" names 4)
       voters (mapv #(open % ballot/schema) names)
       [a1 b c] (mapv ballot/local voters names)
-      old (ballot/directory group [a1 b]) next (ballot/directory group [b c])]
+      old (ballot/directory group [a1 b]) next (ballot/directory group [b c])
+      poll (pub/state-reader old feed)]
   (try
     (doseq [i (range 3)] (ballot/enroll! (nth voters i) group (nth names i)))
     (start! east)
@@ -82,7 +83,10 @@
         (assert (= :unconfirmed (try (publish (fn [_] "")) (catch e (:kind (ex-data e))))))
         (assert (nil? (ballot/latest! old (:stream feed) nil)))
         (pull! west east "east")
-        (publish confirm))
+        (publish confirm)
+        (assert (= {"North" 3 "South" 2 "Remote" 0} (:counts (poll old))))
+        ;; A reader cannot complete an incomplete pair on West's behalf.
+        (assert (= :unconfirmed (try (poll next) (catch e (:kind (ex-data e)))))))
       (pull! east west "west")
       (let [merged (refresh! west y floor 4)]
         (assert (= merged (refresh! east x floor 1) {"North" 6 "South" 1 "Remote" 0}))
@@ -90,10 +94,12 @@
         (println "Both edits reached both replicas. The disputed job contributes nowhere." merged))
       ;; West has a different edit order. Prove coverage before taking over.
       (pub/follow! next feed to green 4)
+      (assert (= 1 (get-in (poll next) [:cursor :position])))
       (let [attempt #(pub/publish-placed! next feed to green west y floor ["east" 1] ["west" 1] client)]
         (assert (= :insufficient-copies (try (attempt) (catch e (:kind (ex-data e))))))
         (assert (= 1 (:revision (ballot/latest! next (:stream feed) nil))))
         (attempt)
+        (assert (= {"North" 6 "South" 1 "Remote" 0} (:counts (poll next))))
         (println "East stopped answering. West published after the spare caught up."))
       ;; After review, assign j1 and a slot together in one change.
       (let [decision (decision! west)
@@ -103,7 +109,10 @@
         (pull! east west "west")
         (assert (:duplicate (a/accept! east policy (a/event (d/db west) decision))))
         (pub/follow! old feed from blue 4)
+        ;; East's return reaccepted the same value on a different pair.
+        ;; Offer all three routes so the reader can find matching votes.
         (assert (= settled (refresh! east x [decision] 1)
+                   (:counts (poll (ballot/directory group [b c a1])))
                    (:counts (pub/materialize! old feed from blue nil 4 :auto))
                    {"North" 4 "South" 4 "Remote" 0}))
         (println "One resolution, two delivery attempts. Both offices and the chosen result agree." settled)))

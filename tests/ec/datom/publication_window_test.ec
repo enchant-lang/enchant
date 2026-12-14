@@ -23,6 +23,27 @@
 (defn via [peers pair] (ballot/directory group (mapv #(nth peers %) pair)))
 (defn keys-at [v] (:keys (disk/stats (:store v))))
 
+;; A passive poll may see a partially accepted vote. It must neither
+;; complete it nor return counts without a matching pair of heads.
+(defn sample-dir [votes]
+  (ballot/directory group
+    (mapv (fn [name vote]
+            {:name name
+             :call (fn [request]
+                     (when (and vote (= :head (:op request)))
+                       {:request (a/digest request) :revision (first vote)
+                        :state {:accepted (second vote) :value {:revision (first vote)}}}))})
+          names votes)))
+(defn observe-law [votes]
+  (let [observed (attempt #(ballot/observed! (sample-dir votes) "counts"))
+        chosen (some (fn [v] (when (and v (>= (count (filter #(= v %) votes)) 2)) v)) votes)]
+    (= observed (cond chosen {:revision (first chosen)}
+                      (< (count (filter some? votes)) 2) :no-quorum
+                      :else :unconfirmed))))
+(let [v (model/gen-elements [nil [1 1] [1 2] [2 1]])
+      proof (model/forall (model/gen-tuple [v v v]) observe-law {})]
+  (assert (= [:proven-bounded 64] [(:modality proof) (:tried proof)])))
+
 (let [src (open "src" a/schema) view (open "view" g/schema) out (open "out" sub/schema)
       copy (open "copy" sub/schema) blue (log/handoff! out "counts" 0 nil "blue")
       green (log/handoff! copy "counts" 0 nil "green")
@@ -36,17 +57,29 @@
           (with-voters!
             (fn [stores peers]
               (doseq [i (range 3)] (ballot/enroll! (nth stores i) group (nth names i)))
-              (let [dir (via peers [0 1]) baseline (mapv keys-at stores)]
+              (let [dir (via peers [0 1]) baseline (mapv keys-at stores)
+                    poll (pub/state-reader dir feed)]
+                (assert (= :unconfirmed (attempt #(poll dir))))
                 (assert (= :invalid-membership (attempt #(route/status! dir feed))))
                 (assert (= :unconfirmed (attempt #(pub/seed! dir feed copy green 4))))
                 (edit! 1)
                 (pub/publish! dir feed out blue src view [] nil)
                 (let [first-row (ballot/latest! dir "counts" nil)]
+                  (assert (= :unconfirmed (attempt #(poll (via peers [2 0])))))
+                  (assert (= 1 (get-in (poll (via peers [2 0 1])) [:cursor :position])))
+                  (assert (= :no-quorum (attempt #(poll (via peers [0])))))
+                  (assert (= {"busy" 1 "free" 0} (:counts (poll dir))))
                   ;; Leave c with a stale first vote, then wrap a and b twice.
                   (assert (= first-row (ballot/latest! (via peers [2 0]) "counts" nil)))
                   (doseq [i (range 2 8)]
                     (edit! i)
                     (pub/publish! dir feed out blue src view [] nil))
+                  (assert (= 7 (get-in (poll dir) [:cursor :position])))
+                  (let [old (fn [peer]
+                              (assoc peer :call (fn [req]
+                                                  {:request (a/digest req) :revision 1
+                                                   :state {:accepted 1 :value first-row}})))]
+                    (assert (= :directory-regressed (attempt #(poll (via (mapv old peers) [0 1]))))))
                   (assert (= [4 4 2] (mapv - (mapv keys-at stores) baseline)))
                   (doseq [v stores]
                     (disk/checkpoint! (:store v))

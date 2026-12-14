@@ -807,9 +807,13 @@ in pkgs.testers.runNixOSTest {
         source_absent = f"test ! -e {root}/shared/east && test ! -e {root}/shared/from"
         witness.succeed("systemd-run --unit=shared-spare -p RemainAfterExit=yes $(which datom-fixture) shared-spare")
         connect_records(witness, follower, "witness", "replacement", 4074)
+        follower.succeed("systemd-run --unit=shared-west-voter $(which datom-fixture) shared-west-voter")
+        follower.wait_for_file(f"{root}/observer-id", timeout=edit_timeout)
         follower.succeed(f"{source_absent} && systemd-run --unit=shared-recover -p RemainAfterExit=yes $(which datom-fixture) shared-recover")
         connect_records(follower, witness, "follower", "refill", 4073)
         follower.wait_for_file(f"{root}/shared-armed", timeout=edit_timeout)
+        follower.succeed("systemd-run --unit=shared-observe -p RemainAfterExit=yes $(which datom-fixture) shared-observe")
+        follower.wait_for_file(f"{root}/reader-ready", timeout=edit_timeout)
     with subtest("choose independent count factors before losing the east publisher"):
         start_witness("shard", 4067)
         follower.succeed("datom-fixture shard-west")
@@ -841,6 +845,7 @@ in pkgs.testers.runNixOSTest {
         follower.succeed(f"test ! -e {root}/shared-detected && systemctl is-active --quiet shared-recover")
         source.succeed("systemctl is-active --quiet shard-east && systemctl is-active --quiet shared-east")
         source.crash()
+        follower.succeed(f"touch {root}/reader-cut")
         follower.succeed(f"test ! -e {root}/chosen-east && test ! -e {root}/chosen-east-cache && touch {root}/chosen-down")
         follower.wait_until_succeeds("test $(systemctl show chosen-west --property=SubState --value) = exited", timeout=edit_timeout)
         recovered = follower.succeed("journalctl -u chosen-west -o cat")
@@ -851,9 +856,13 @@ in pkgs.testers.runNixOSTest {
         assert "West restored checkpoint 1 from voters" in recovered
         assert "West recovered four matches and published two without East. Desk two gained 96." in recovered
     with subtest("recover shared records with a competing local edit"):
-        for restore_guest, unit in ((follower, "shared-recover"), (witness, "shared-spare")):
+        for restore_guest, unit in ((follower, "shared-recover"), (witness, "shared-spare"), (follower, "shared-observe")):
             restore_guest.wait_until_succeeds(f"test $(systemctl show {unit} -p SubState --value) = exited", timeout=edit_timeout)
             restore_guest.succeed(f"test $(systemctl show {unit} -p Result --value) = success")
+        observed = follower.succeed("journalctl -u shared-observe -o cat")
+        print(observed)
+        assert "Private reader samples" in observed and "Reader milliseconds" in observed
+        follower.succeed("systemctl stop shared-west-voter")
         answer = follower.succeed("journalctl -u shared-recover -o cat")
         print(answer)
         assert "West detected missed probes" in answer

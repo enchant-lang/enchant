@@ -252,23 +252,46 @@
       (:cut group) (assoc :ballot/cut true)
       (:movable group) (assoc :ballot/movable true))))
 
+(defn- ask! [directory message peer]
+  (let [request (assoc message :group (:ballot/group directory) :voter (:name peer))
+        reply (try ((:call peer) request) (catch e nil))]
+    (when reply
+      (a/check (= (:request reply) (a/digest request)) :wrong-reply)
+      (a/check (not (:expired reply)) :resnapshot-required)
+      (when (:state reply) [(:name peer) reply]))))
+
 (defn- round! [directory message]
-  (let [ask (fn [peer]
-              (let [request (assoc message :group (:ballot/group directory) :voter (:name peer))
-                    reply (try ((:call peer) request) (catch e nil))]
-                (when reply
-                  (a/check (= (:request reply) (a/digest request)) :wrong-reply)
-                  (a/check (not (:expired reply)) :resnapshot-required)
-                  (when (:state reply) [(:name peer) reply]))))
-        peers (:peers directory)]
-    ;; Count identities, and do not wait on a third endpoint after quorum.
-    (loop [remaining peers answers {}]
-      (if (= 2 (count answers))
-        (vals answers)
-        (do
-          (a/check (seq remaining) :no-quorum)
-          (let [pair (ask (first remaining))]
-            (recur (rest remaining) (if pair (conj answers pair) answers))))))))
+  ;; Count identities, and do not wait on a third endpoint after quorum.
+  (loop [remaining (:peers directory) answers {}]
+    (if (= 2 (count answers))
+      (vals answers)
+      (do
+        (a/check (seq remaining) :no-quorum)
+        (let [pair (ask! directory message (first remaining))]
+          (recur (rest remaining) (if pair (conj answers pair) answers)))))))
+
+(defn observed!
+  "Read a majority-accepted head without preparing or accepting a vote.
+   A split pair can require the third voter. Refuse ambiguous samples
+   and retry later. A confirmed state may lag concurrent decisions."
+  [directory stream]
+  (a/check (a/label? stream) :invalid-ballot)
+  (loop [peers (:peers directory) seen {}]
+    (if-let [peer (first peers)]
+      (if-let [[name reply] (ask! directory {:op :head :stream stream} peer)]
+        (let [i (:revision reply)
+              {:keys [accepted value]} (:state reply)
+              _ (a/check (or (and (= 0 i) (= 0 accepted) (nil? value))
+                             (and (positive? i) (positive? accepted) (= i (:revision value))))
+                         :wrong-reply)
+              vote [i accepted value]]
+          (if (some #(= vote %) (vals (dissoc seen name)))
+            value
+            (recur (rest peers) (assoc seen name vote))))
+        (recur (rest peers) seen))
+      (do
+        (a/check (>= (count seen) 2) :no-quorum)
+        (a/check false :unconfirmed)))))
 
 (defn- piece-request [directory {:keys [head bytes digest]}]
   (let [width (:ballot/window directory) n (:position head)]
