@@ -1,0 +1,101 @@
+* Replicate a movable count over the private projection relay
+14 December 2026 · Enchant 0.71 · =403e42d21= and =139a7baf8=
+
+** Bind permission to the exported history
+A dashboard needs the number of matches. A replacement worker needs the
+inputs that produced it, including unmatched rows and historical edits.
+Giving a dashboard permission to see a result cannot authorize that transfer.
+
+The [[file:../../../packages/datom/src/change/dbsp/transfer.ec][transfer module]] uses the existing pinned projection protocol for worker
+replication. The public browser =--counts= endpoint continues to serve
+a reviewed snapshot. These transports have different request formats and
+different permitted recipients. There is no new relay executable or
+deployment service. See [[file:../../../docs/connectors/projection-relay.ec.org#replicate-a-private-movable-join][the host setup]].
+
+A trusted host selects a head independently of the data transfer. The
+route ID hashes the protocol version, group plan, stream, final position
+and receipt. A source can commit batch eleven while the relay still serves
+only through nine. A later export needs fresh authorization. Every page
+includes its starting and ending pins and the approved head. Each request
+is bounded by eight batches. The relay caps the frame at one MiB and the
+source can reduce the batch count to fit. An oversized single batch fails.
+
+The follower recomputes each batch, checking order, input support and the
+previous receipt. The final page must reach the independently supplied
+head. Earlier pages rely on the authenticated source to supply the right
+history. The protocol provides no independent membership proof for an
+intermediate page from a malicious publisher. Retain the private trust
+boundary and recheck grants before disclosure.
+
+** Failure boundary
+The [[file:../../../packages/datom/src/change/dbsp/counts.ec][count replica]] prepares the complete page before entering the writer
+turn. It reduces in order because each batch consumes its predecessor.
+The existing =append-results!= writes all receipts, any checkpoint and
+the new cursor in one transaction. It checks the local fence and position.
+A page that fails on its eighth batch cannot expose the first seven.
+A lost sync reply can leave the durable state ahead of the process cache.
+Retry checks the synced ending position, exact receipt and local fence.
+A different result at the same position is refused.
+
+[[file:../../../tests/ec/datom/recover_counts_test.ec][Regression tests]] cover a malformed last removal, a repeated batch, wrong
+start and end pins, a different approved head, unexpected response fields,
+a stale writer and a lost sync receipt. A live Unix socket test pulls
+through position nine while the publisher is already at eleven, then
+changes the route to allow the final two batches.
+
+#+begin_src sh
+ec test tests/ec/datom/recover_counts_test.ec
+ec run examples/datom-live/recover-counts.ec
+nix build -j0 -L --no-link .#datom-peers
+#+end_src
+
+** Cost of grouping
+On work, a live 0.71 REPL used one pinned CPU with 50 percent quota,
+220 MiB maximum memory and tmpfs. The publisher sealed eight batches
+with one new value on each side of one key per batch. Each trial opened
+a fresh paged store, enrolled a local fence and then timed just the
+application of the same inputs. The first pair of runs warmed the runtime.
+The other three pairs alternated order. A wrapper counted real calls to
+=store/sync!=. After timing, every trial checked the final receipt and
+restored the checkpoint with three workers to verify all 64 matches.
+
+| Run | Individual commits, µs | One page, µs |
+|-----+------------------------+--------------|
+| Warm-up | 579849 | 199885 |
+| Individual first | 499826 | 247710 |
+| Page first | 549533 | 266310 |
+| Individual first | 604169 | 227453 |
+| Median excluding warm-up | 549533 | 247710 |
+| Sync calls | 8 | 1 |
+
+The median ratio was 2.22. This measures the combined change in local
+computation, validation and transaction work. It excludes network I/O,
+database open, recovery and physical storage latency. No independent
+transducer benefit or comparison against Fjall follows from this result.
+
+** Recovery on separate machines
+The [[file:../../../nix/datom-peers.nix][three-guest run]] at =403e42d21= transferred only the agreed pins
+and route ID through the test driver. Private input batches travelled
+over the pinned TLS projection relay. East had committed through twelve.
+West consumed eight, then nine, then synced ten. We cut power before
+West returned from sync. Both guests rebooted.
+
+The pull relay started first. With the source unavailable the follower
+reported failure and retained its local position of ten. The source
+then reopened on two workers. The follower recovered on three workers
+and pulled only batches eleven and twelve. It verified twelve matches
+and the publisher's expected head. The post-boot subtest took 4.18 s
+including the deliberate outage and relay startup. All 23 VM checks
+passed in 427.93 s. The separate browser handoff gap was 2,221 ms.
+Detection was 1,314 ms, promotion 190 ms and delivery 77 ms. The old
+relay closed first. Continuous service remains unproven.
+Result =0rba2lv39mpjix5my34a45npalp900jr-vm-test-run-datom-peers=.
+
+The remote checkout at =139a7baf8= passed 197/197 files in 55.75 s
+and 5/5 ECVM package files. All 40 new namespaces loaded from the
+installation. The process-kill example resumed from ten after testing
+the offline path. Installed API tests passed 14/14 in 12.08 s. The
+manual comparison, both migration checks, package gate and deep
+verification of =packages/ec/src= passed. Lint found no issues in the
+four edited Enchant files. The branch comparison retained nine warnings
+and no errors. Result =iaxbfvzcg58ck929aq33h8k4il7d03zv-datom-main-qualification=.
