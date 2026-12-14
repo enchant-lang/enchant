@@ -291,6 +291,43 @@ publication. Never promote on timeout. The destination can still call
 to read the private prefix witnessed by both hosts. Recheck disclosure
 before releasing any data. A reservation token never authorizes writes.
 
+### Publish from any caught-up worker
+
+Run `ec run examples/datom-live/publication.ec` to stop the first
+worker after a successful vote and delete its temporary stores.
+Run `ec run examples/datom-live/publication-cost.ec` to compare
+a local append with majority publication on the same six input cuts.
+
+Use `datom.dbsp.publication` as `pub` when losing the previous worker
+must not block a new publisher. Provision the fixed three-voter
+directory described above. Dedicate a new stream to the subscription
+from its first output. Never mix generation decisions or direct
+subscription appends into this stream. Each worker needs its own
+fenced output cache, source replica and grouped view. The voter stores
+now contain private count data. Authorize them accordingly.
+
+1. Call `(pub/follow! directory plan out token 16)` on startup and
+   after uncertain outcomes. Repeat while `:pending` is positive.
+   A page covers at most 64 decisions. An empty worker can replay
+   the whole history without the original publisher.
+2. Call `(pub/publish! directory plan out token source view floor via)`
+   to propose one output. Use the same edit floor and repair receipt
+   as `subscription/advance!`. Two voters must accept the row before
+   any worker appends it. The returned cursor identifies the chosen
+   prefix. An unchanged sample returns its existing cursor.
+3. On `:route-changed` or `:not-caught-up`, follow and recompute.
+   On `:behind`, first advance the source replica and grouped view.
+   A minority cannot publish. A timeout can leave a chosen row.
+4. Use `(pub/changes! directory plan out token after limit)` for a
+   private read through the locally applied, quorum-verified prefix.
+   It may lag. Commit the consumer cursor with its own results and
+   recheck disclosure before returning anything externally.
+
+This path trades extra votes for independence from the old worker.
+The encoded decision limit is 8192 bytes. Voters currently retain
+one decision per output indefinitely. Budget storage accordingly.
+Source replication remains necessary for producing future results.
+
 ### What a confirmation covers
 
 Run `ec run examples/datom-live/rolling.ec` to exercise a lost reply,

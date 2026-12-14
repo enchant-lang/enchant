@@ -37,6 +37,8 @@ ec run examples/datom-live/takeover.ec
 ec run examples/datom-live/window.ec
 ec run examples/datom-live/generation.ec
 ec run examples/datom-live/separate-hosts.ec
+ec run examples/datom-live/publication.ec
+ec run examples/datom-live/publication-cost.ec
 ec run examples/datom-live/switch-cost.ec
 DATOM_QUORUM=1 ec run examples/datom-live/switch-cost.ec
 ec run examples/datom-live/window-replay.ec
@@ -67,6 +69,8 @@ ec run examples/datom-live/evidence.ec
 | [Bounded history](window.ec) | Fill the output log while source edits continue. Replace a disconnected reader’s totals and continue from its new cursor. |
 | [Recover a switch](generation.ec) | Lose the retirement reply, then recover with a different pair of directory voters. One voter alone refuses the read. |
 | [Move to another host](separate-hosts.ec) | Close the source, reserve a matching copy, read its confirmed prefix, retire the source and publish the next change on the destination alone. |
+| [Recover without a handoff](publication.ec) | Stop after the first output vote, remove the old host and recover through another majority. |
+| [Publication cost](publication-cost.ec) | Compare local append and majority publication, then rebuild six identical outputs from a different voter pair. |
 | [Switch cost](switch-cost.ec) | Measure preparation, completion and retry across six switches. Set `DATOM_QUORUM=1` to compare two votes on three local stores with a single directory. |
 | [Recovery cost](window-replay.ec) | Compare 16 synced outputs with a snapshot and two remaining changes, including encoded bytes, WAL and checkpoint size. |
 | [Confirmed device replay](confirmed-device.ec) | Keep the first result on CPU. Replay the rest of the confirmed batch on Vulkan and check the totals against the live query. |

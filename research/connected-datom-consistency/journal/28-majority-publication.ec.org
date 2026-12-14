@@ -1,0 +1,112 @@
+#+title: Recovering a published change when the publisher disappears
+#+date: 2026-12-14
+
+* Move the decision to the output
+
+The [[file:27-separate-hosts.ec.org][separate-host switch]] needs evidence from the retiring publisher
+to distinguish a late append from a completed fence change. Silence
+can follow either event. In the new path, an append becomes observable
+only once two voters have durably accepted its contents. This makes
+the same majority evidence sufficient in both situations.
+
+The source replicas can keep editing independently. A worker checks
+the same source cut, repair receipt and grouped counts as the original
+subscription. Its proposed output includes the previous digest, input
+cut and totals in canonical group order. Nothing is appended locally
+yet. A worker can lose a race without having to undo a visible change.
+The decision number equals the output position. Every committed page
+is a single row and can rebuild a lost local cache. Import reconstructs
+the signed difference from the previous totals. Consumers still need
+to save their cursor together with their own effects.
+
+For example, one host has chosen free +1. Before its cache write the
+process dies. A replacement learns the row from a new majority,
+imports it, checks that its own source covers the first edit and then
+publishes free −1 and busy +1. Neither retirement nor a failure
+detector participates. If a second host has already published a
+different next change, the losing worker follows the chosen prefix
+and recomputes. Any worker can propose, though each stream still has
+one ordered sequence of accepted changes.
+
+* Why bounded history reads can skip repeat votes
+
+The [[file:26-directory-votes.ec.org][fixed group]] implements the acceptance rule from
+[[https://lamport.azurewebsites.net/pubs/paxos-simple.pdf][Lamport, Paxos Made Simple]]. A head observed at one voter may be
+tentative, so history! first resolves the head. The successor check
+in decide! means a chosen revision k implies that each earlier
+revision was chosen. This relies on honest coordinators using that
+API and keeping the entire history. In an earlier slot, an inspection
+of two members intersects the original accepting pair. At least one
+reply carries the chosen ballot or a later acceptance. Any later
+acceptance preserves the chosen value. Therefore take the highest
+accepted ballot. Picking an arbitrary reply could return a stale
+minority proposal. Never apply this rule to an unresolved head.
+
+The test delays the first proposer's second accept and lets an
+intersecting pair either see the first vote or miss it entirely. After
+choosing the successor, each of the three reader pairs must recover
+the right first value with exactly two inspect calls for that slot.
+This avoids writing additional promises and acceptances during replay.
+
+* Reproduce
+
+#+begin_src sh
+ec run examples/datom-live/publication.ec
+ec run examples/datom-live/publication-cost.ec
+ec test test/ec/datom/{publication,ballot,subscription,subscription_mirror,subscription_window,subscription_handoff}_test.ec
+#+end_src
+
+The final focused run passed all six files in 23.26 s of reported
+test time, 36.79 s elapsed and peak RSS 58,860 KiB. The bounded model
+enumerated lost majority replies, interruption before local import
+and a competing worker winning with a later input. It also checked
+minority refusal, retry without duplicate output, wrong plans,
+one-row pagination and refusal to release an unchosen local append.
+These are specific schedules, with no unbounded proof claim.
+
+The direct example ran in 1.64 s. I also ran separate worker processes
+and a witness behind two pinned mutual TLS relays on loopback. After
+the first majority had accepted I sent SIGKILL at the marker before
+local import and deleted the temporary old worker and voter files.
+The replacement recovered both expected changes with its local voter
+and the surviving witness. Final elapsed time was 3.27 s including
+credential setup. An earlier run logged two refused connections.
+A diagnostic run identified plaintext HTTP requests to both TLS ports.
+The authenticated test completed successfully in all three runs.
+The origin of those requests is unknown.
+
+* Cost on work
+
+All local data in this experiment used tmpfs. Commands were serialized
+and capped at 50% of a core. The local examples had a 220 MiB cap
+and the loopback tree 332 MiB. Six identical input cuts, alternating
+which publication path ran first. Microseconds, excluding source edits
+and grouped view maintenance. The three stores produced identical
+pages, including all digests.
+
+| Run | Local append median | Majority median | Rebuild all six via another pair |
+|-----+---------------------+-----------------+----------------------------------|
+| Before history read change | 30483.5 | 99063.5 | 519451 |
+| After history read change | 39638 | 115859.5 | 257121 |
+
+The cost of deciding every output is substantial. Shared host load
+varied even for the unchanged local append. The reproducible reduction
+is the number of protocol operations on historical slots. These
+measurements isolate neither disk durability nor network latency.
+They say nothing about relative Fjall speed.
+
+* Operating limits
+
+Provision a new dedicated stream. Never reinterpret an existing
+generation directory. Voters now hold private counts. They need the
+same trust and retention controls as output stores. One encoded
+decision must fit 8192 bytes. Window limits still apply to each
+worker. Keep source replication running independently. A missing
+input history can block the next publication even when the complete
+output is recoverable. Keep disclosure checks outside the private feed.
+
+The voter log grows with every output. Next measure batching and
+design checkpoint retention that preserves delayed readers, pins
+and restart safety. The host must supply three durable identities,
+authenticated coordinators and protection against rollback. A
+minority cannot safely select another output.
