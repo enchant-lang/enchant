@@ -42,7 +42,7 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   # Keep optional developer libraries out of the installed runtime checks.
   export DATOM_CHECKOUT="$TMPDIR/developer"
   mkdir "$DATOM_CHECKOUT"
-  ln -s ${developer}/{env.ec,packages,runtime,apps} "$PWD"/{bin,tests} "$DATOM_CHECKOUT/"
+  cp -r ${developer}/. bin tests "$DATOM_CHECKOUT/"
   SPARSE=${if sparse then "1" else "0"} MIB=1024 bash tests/scripts/durable/engine.sh | tee -a "$out/report"
   ./bin/ec run examples/datom-live/disk-loss.ec | tee -a "$out/report"
   for control in 1 0 0 1 1 0; do
