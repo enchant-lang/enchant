@@ -3,7 +3,7 @@
    Re-evaluate only bindings reached by an edit. The caller owns the
    immutable view and can discard it at any time."
   (:require [datom :as d] [datom.db :as db] [datom.store :as store] [compiler.datalog.parse :as parse]
-            [datom.change.recent :as recent]
+            [datom.change.recent :as recent] [datom.query.rollup :as rollup]
             [datom.index :as idx] [datom.schema :as schema] [datom.schema.basis :as basis]
             [compiler.datalog.agg :as agg] [datom.query.engine :as engine]
             [datom.query.plan :as planner] [compiler.datalog.relation :as rel]))
@@ -155,13 +155,15 @@
                 (nil? (:valid-between db))) :unsupported-view)
     (if (count-product? db plan)
       (assoc plan :strategy :count-product :indexes [:avet :avet] :first-index :avet)
-      (let [samples (mapv #(sample db %) (:patterns plan))
-            steps (order (db/schema-of db) samples #{})
-            paths (reduce (fn [[indexes known] p]
-                            [(conj indexes (access-path (db/schema-of db) known p))
-                             (into known (variables p))]) [[] #{}] steps)]
-        (assoc plan :strategy :indexed-delta :samples samples :order steps
-               :indexes (first paths) :first-index (first (first paths)))))))
+      (if-let [spec (rollup/match-plan (db/schema-of db) plan)]
+        (assoc plan :strategy :reference-rollup :rollup spec :first-index :aevt)
+        (let [samples (mapv #(sample db %) (:patterns plan))
+              steps (order (db/schema-of db) samples #{})
+              paths (reduce (fn [[indexes known] p]
+                              [(conj indexes (access-path (db/schema-of db) known p))
+                               (into known (variables p))]) [[] #{}] steps)]
+          (assoc plan :strategy :indexed-delta :samples samples :order steps
+                 :indexes (first paths) :first-index (first (first paths))))))))
 
 (defn- bindings [db plan seeds]
   (reduce
@@ -205,8 +207,9 @@
 (defn materialize [db query]
   (let [plan (explain db query)
         view {:query query :plan plan :basis (d/basis-t db) :view (db/view-key db) :rows #{}}]
-    (if (= :count-product (:strategy plan))
-      (scan-product db view)
+    (case (:strategy plan)
+      :count-product (scan-product db view)
+      :reference-rollup (rollup/build db view)
       (change (assoc view :groups {}) #{} (bindings db plan [{}])))))
 
 (defn- transition [view report entity-seeds]
@@ -216,8 +219,9 @@
                 (= tx (d/basis-t db-after)) (> tx (:basis view))
                 (= (db/schema-of db-before) (db/schema-of db-after))
                 (rel/stored-attributes-stamp (:attrs plan))) :rebuild-required)
-    (let [next (if (= :count-product (:strategy plan))
-                 (advance-product view tx-datoms)
+    (let [next (case (:strategy plan)
+                 :count-product (advance-product view tx-datoms)
+                 :reference-rollup (rollup/advance view db-before db-after tx-datoms entity-seeds)
                  (let [patterns (concat (:patterns plan) (:excluded plan))
                        seeds (into entity-seeds (for [fact tx-datoms pattern patterns
                                         :when (= (second fact) (second pattern))
@@ -242,7 +246,12 @@
               (let [[seeds missing] acc
                     through (basis/write-basis-t-for s a nil)
                     roles (mapv first (get by-attr a))]
-                (if (and through (<= through prior))
+                (if (or (and through (<= through prior))
+                        ;; An optional exclusion may never have been asserted.
+                        ;; Check retained history, since a retraction matters.
+                        (and (nil? through) (= :reference-rollup (:strategy plan))
+                             (let [page (d/attribute-page (d/history database) a nil 1)]
+                               (and (false? (:more? page)) (empty? (:datoms page))))))
                   acc
                   (if-let [ids (when (and through (<= through t) (every? parse/variable? roles))
                                  (recent/entities s sch a prior through))]
@@ -267,17 +276,22 @@
     (check (and (<= basis t) (= (:view view) (db/view-key before))) :rebuild-required)
     (cond
       (= basis t) (assoc view :previous basis :added #{} :removed #{} :visited 0 :seeds 0
-                         :entity-seeds 0 :pages 0 :probes 0)
+                         :entity-seeds 0 :pages 0 :probes 0 :job-reads 0 :owner-reads 0)
       (= :count-product (get-in view [:plan :strategy]))
       (do
         (check (rel/stored-attributes-stamp (get-in view [:plan :attrs])) :rebuild-required)
         (assoc (scan-product db view) :previous basis :basis t :view (db/view-key db)))
       :else
-      (let [[seeds missing] (recovery-inputs db (:plan view) basis t)
-            history (d/history (d/since db basis))
-            changes (mapcat (fn [a] (filter #(> (nth % 3) basis) (d/datoms history :aevt a)))
-                            missing)]
-        (transition view {:db-before before :db-after db :tx t :tx-datoms changes} seeds)))))
+      (let [[seeds missing] (recovery-inputs db (:plan view) basis t)]
+        (if (and (= :reference-rollup (get-in view [:plan :strategy])) (seq missing))
+          (do
+            (check (and (= (db/schema-of before) (db/schema-of db))
+                        (rel/stored-attributes-stamp (get-in view [:plan :attrs]))) :rebuild-required)
+            (assoc (rollup/build db view) :previous basis :basis t :view (db/view-key db)))
+          (let [history (d/history (d/since db basis))
+                changes (mapcat (fn [a] (filter #(> (nth % 3) basis) (d/datoms history :aevt a)))
+                                missing)]
+            (transition view {:db-before before :db-after db :tx t :tx-datoms changes} seeds)))))))
 
 (defn resume-product
   "Resume from a trusted [basis left right] for this exact source
@@ -302,15 +316,19 @@
 (defn save!
   "Save a small private materialization alongside its source. The database
    must include live/schema. Count products retain just two cardinalities
-   instead of binding groups. Other checkpoints contain full bindings."
+   instead of binding groups. Reference rollups keep owner and group totals."
   [conn key view]
   (let [db (d/db conn)]
     (check (store/durable? (:store conn)) :durable-store-required)
     (check (and (= (:view view) (db/view-key db))
                 (not-any? #{:live/key :live/checkpoint} (get-in view [:plan :attrs]))) :stale-view)
-    (d/transact! conn [{:db/id -1 :live/key key
-                        :live/checkpoint (assoc (select-keys view [:query :basis :groups :rows :factors])
-                                                :schema (db/schema-of db))}])
+    ;; Older readers already rebuild when a generic query has factored
+    ;; state. Never let them apply a partial delta to absent binding groups.
+    (let [saved (select-keys view [:query :basis :groups :rows :factors])
+          state (if-let [r (:rollup view)]
+                  (assoc saved :factors (assoc r :format :reference-rollup/v1)) saved)]
+      (d/transact! conn [{:db/id -1 :live/key key
+                          :live/checkpoint (assoc state :schema (db/schema-of db))}]))
     (store/sync! (:store conn))
     :saved))
 
@@ -318,10 +336,18 @@
   (let [saved (:live/checkpoint (d/entity db [:live/key key]))]
     (check (= query (:query saved)) :wrong-query)
     (check (= (:schema saved) (db/schema-of db)) :rebuild-required)
-    (let [before (d/as-of db (:basis saved)) plan (explain before query)]
-      (if (not= (some? (:factors saved)) (= :count-product (:strategy plan)))
-        (materialize db query)
-        (catch-up (assoc (dissoc saved :schema) :view (db/view-key before) :plan plan) db)))))
+    (let [before (d/as-of db (:basis saved)) plan (explain before query)
+          f (:factors saved)
+          state (case (:strategy plan)
+                  :count-product (when (and (vector? f) (= 2 (count f))) saved)
+                  :reference-rollup
+                  (when (and (= :reference-rollup/v1 (:format f))
+                             (map? (:owners f)) (map? (:totals f)))
+                    (assoc (dissoc saved :factors) :rollup (dissoc f :format)))
+                  (when (and (nil? f) (map? (:groups saved))) saved))]
+      (if state
+        (catch-up (assoc (dissoc state :schema) :view (db/view-key before) :plan plan) db)
+        (materialize db query)))))
 
 (defn subscribe!
   "Use a dedicated consumer process and one connection. Call d/unlisten!
