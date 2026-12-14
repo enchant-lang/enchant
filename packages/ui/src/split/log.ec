@@ -21,7 +21,7 @@
 ; never ahead of the log.
 
 (ns split.log
-  (:require [datom] [datom.store-fjall]))
+  (:require [datom] [datom.store.fjall]))
 
 (def schema
   [{:db/ident :split.commit/app :db/valueType :db.type/string :db/index true}
@@ -68,7 +68,7 @@
    owning it for this OS process (see `claim!`)."
   [path app-name]
   (claim! path)
-  (let [store (datom.store-fjall/open path)]
+  (let [store (datom.store.fjall/open path)]
     {:conn (datom/connect-with store schema) :store store :app app-name :path path}))
 
 (defn- refuse-if-asked!
@@ -95,7 +95,7 @@
                              (if (nil? (:actor commit)) {} {:split.commit/actor (:actor commit)}))])
     ; fjall journals every write but fsyncs only when asked: ask, so the
     ; commit is on disk before the authority acknowledges it
-    (datom.store-fjall/sync! (:store log))
+    (datom.store.fjall/sync! (:store log))
     :ok))
 
 (defn commits

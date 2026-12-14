@@ -1,4 +1,4 @@
-(ns example.effect-admission (:require [auth.logic :as logic]))
+(ns example.effect-admission (:require [auth.policy.logic :as logic]))
 (def source (File/read! (Path/expand "provider/src/example/catalog.bl" (BeamLisp/cwd))))
 (def checked (logic/prepare source))
 (assert (= :checked (:status checked)))

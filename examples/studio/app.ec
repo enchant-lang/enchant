@@ -2,7 +2,7 @@
   (:require [clojure.string :as str] [ui.render.portable :as portable] [ui.render.session :as live] [ui.render.input :as km]
             [ui.components :as p] [ui.patterns :as m] [studio.document :as d]
             [dev.source.history :as hist] [workbench.notebook :as book] [workbench.editor :as ed]
-            [workbench.editor.view :as screen] [dev.source.syntax :as sx] [workbench.workspace :as work] [studio.spanned :as tm] [dossier.registry :as kit]
+            [workbench.editor.screen :as screen] [dev.source.syntax :as sx] [workbench.workspace :as work] [studio.spanned :as tm] [dossier.registry :as kit]
             [dossier.attrs :as attrs]))
 
 (defn button [key label term]

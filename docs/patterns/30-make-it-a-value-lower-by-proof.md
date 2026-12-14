@@ -130,7 +130,7 @@ temporal pattern `(?seq p₁ (?within 100 p₂))` (capsule 25) is a value.
 **Facts**: `(tx ?t ?e ?a ?v ?op)` exist. **Proof**: `system.core`'s `gfp`
 over the transition graph decides whether a temporal pattern is
 *satisfiable* by any run — model checking. **Lowering**: satisfiable ⇒
-compile the pattern to a state machine subscribed to `datom.broadcast`;
+compile the pattern to a state machine subscribed to `datom.change.broadcast`;
 unsatisfiable ⇒ compile-time "this can never fire". **Obligation**: the
 machine accepts exactly the runs `D` accepts (standard automaton
 equivalence, finite). **Deletes**: hand-written CEP loops over the log.

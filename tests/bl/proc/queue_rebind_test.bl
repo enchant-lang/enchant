@@ -1,7 +1,7 @@
 (ns proc.queue-rebind-test
  (:require [proc.queue :as q] [proc.queue-runtime :as runtime]
            [datom :as d] [datom.conn :as dc] [datom.store :as ds]
-           [datom.store-fjall :as fjall]))
+           [datom.store.fjall :as fjall]))
 
 (deftest closed-queue-connection-rebind-requires-same-file-and-dead-owner
  (let [srv :rebind-file-q path (ds/fresh-path ".queue-rebind.fjall")

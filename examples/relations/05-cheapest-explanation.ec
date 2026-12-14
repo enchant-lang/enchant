@@ -20,8 +20,8 @@
 
 (ns example.relations.cheapest
   (:require [datom] [relations.corpus :as c]
-            [datom.query.relation :as rel]
-            [datom.vector :as v]))
+            [compiler.datalog.relation :as rel]
+            [datom.index.vector :as v]))
 
 (def db (c/db))
 

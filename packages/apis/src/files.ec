@@ -17,9 +17,9 @@
 ; provider guarantees uniqueness, never "the account that saw it".
 
 (ns files
-  (:require [datom] [datom.db] [datom.query.relation]
+  (:require [datom] [datom.db] [compiler.datalog.relation]
             [apis :as conn]
-            [apis.google.gdrive :as gdrive]))
+            [apis.provider.google.gdrive :as gdrive]))
 
 (def providers [gdrive/spec])
 
@@ -125,13 +125,13 @@
    answer depends on, so a datom/watch on a query using either fires on a
    parent-only move or a folder being trashed (BUG-100's lesson)."
   []
-  (datom.query.relation/register-relation! :~file/under
+  (compiler.datalog.relation/register-relation! :~file/under
     {:arity 2 :modes #{:bf :fb :bb :ff} :extension :derived
      :maintenance :recompute
      :reads #{:file/parent}
      :doc "transitive folder membership over mirrored :file/parent facts"
      :provider (provider false)})
-  (datom.query.relation/register-relation! :~file/live-under
+  (compiler.datalog.relation/register-relation! :~file/live-under
     {:arity 2 :modes #{:bf :fb :bb} :extension :derived
      :maintenance :recompute
      :reads #{:file/parent :file/trashed :file/gone}
@@ -164,7 +164,7 @@
    Idempotent; call before the first query (an AOT namespace does not re-run
    top-level effects)."
   []
-  (datom.query.relation/register-relation!
+  (compiler.datalog.relation/register-relation!
     :~file/files
     {:arity 1
      :modes #{:ff :bf}

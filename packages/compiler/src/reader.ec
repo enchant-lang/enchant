@@ -17,7 +17,7 @@
 ; (`file:line:col: message`), the half that survives the CLI's error path —
 ; FUP-102's acceptance:
 ;
-;   packages/ec/src/proc/sched.ec:2:3: unterminated collection, expected ) — the (
+;   packages/datom/src/proc/sched.ec:2:3: unterminated collection, expected ) — the (
 ;     opened here is never closed
 ;
 ; The reader raises THAT map, never the host's error struct: a beam-lisp caller

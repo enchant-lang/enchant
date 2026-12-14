@@ -7,7 +7,7 @@
            [proc.queue-runtime :as runtime] [proc.queue :as q]
            [proc.queue-family :as family] [proc.queue-family-root :as root]
            [proc.framework :as framework] [proc.transition :as transition]
-           [datom :as d] [datom.projection :as pj] [datom.store-fjall :as fjall] [test.support.source-fixtures :as fixtures]
+           [datom :as d] [datom.change.projection :as pj] [datom.store.fjall :as fjall] [test.support.source-fixtures :as fixtures]
            [system.ir :as ir] [reload.native-call :as native-call]))
 (fixtures/effects!)
 (def P (pj/projection :bridge/projection

@@ -33,7 +33,7 @@
 
 (ns system.footprint
   (:require [system.ir :as ir] [compiler :as c]
-            [datom.query.parse :as qparse] [datom.query.read-plan :as qplan]))
+            [compiler.datalog.parse :as qparse] [compiler.datalog.read-plan :as qplan]))
 
 ; ── the mode lattice ────────────────────────────────────────────────────
 (def mode-rank {:R 0 :A 1 :W 2 :S 3 :K 3 :X 3})
@@ -86,7 +86,7 @@
 
 ; General transactions replace/retract facts and may execute transaction
 ; functions. Open query forms may execute caller-resolved predicates/functions.
-; Closed literal Datalog queries verified by `datom.query.read-plan` refine to
+; Closed literal Datalog queries verified by `compiler.datalog.read-plan` refine to
 ; exact `[:datom/attr a] :R` resources without `:opaque-world`.
 (def query-ops #{[datom :q] [:datom :q] [datom :q__bl_v] [:datom :q__bl_v]})
 (def datom-transact-ops #{[datom :transact!] [:datom :transact!]})

@@ -22,7 +22,7 @@
 ; with a second analytic clause — exactly like stored facts.
 
 (ns example.semantic.reduce-2d
-  (:require [datom] [datom.vector] [semantic.embed :as embed]))
+  (:require [datom] [datom.index.vector] [semantic.embed :as embed]))
 
 (defn- show [label v] (println (str "  " label "  " (pr-str v))))
 (defn- heading [text] (println (str "\n" text)))

@@ -9,7 +9,7 @@
 ;   5. a rule composes with ordinary clauses and joins in one query
 
 (ns datom.rules.test
-  (:require [datom] [datom.query.rules] [datom.query.engine]))
+  (:require [datom] [compiler.datalog.rules] [datom.query.engine]))
 
 (defn- chain
   "A directed chain 1->2->...->n as :edge/to ref datoms."
@@ -103,7 +103,7 @@
                        d b clause
                        (fn [op] (try (BeamLisp.Env/fetch! "core" (name op)) (catch e nil)))
                        {}))
-        closure (get (datom.query.rules/materialise db REACH eval-plain) 'reachable)]
+        closure (get (compiler.datalog.rules/materialise db REACH eval-plain) 'reachable)]
     (is (= (ec.core.numbers/quot (* n (- n 1)) 2) (count closure))
         "chain transitive closure has exactly n(n-1)/2 pairs")))
 

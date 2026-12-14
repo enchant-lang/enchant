@@ -1,6 +1,6 @@
 ;; Same normalized identity for every ingress strategy. This dynamic extent is
 ;; installed by trusted ingress/host code; it is not decoded from call arguments.
-(ns auth.identity (:require [auth] [auth.strategy :as strategy]))
+(ns auth.identity (:require [auth] [auth.session.strategy :as strategy]))
 (def CONTEXT :auth.identity/context)
 (defn current []
  (when-let [methods (BeamLisp.Env/callable_scope CONTEXT)]

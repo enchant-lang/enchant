@@ -1,15 +1,15 @@
 ; tests/bl/datom/frame_test.bl — the DataFrame surface.
 ; Run: bl test tests/bl/datom/frame_test.bl
 ;
-; The contract of datom.frame is one sentence: `q-df` is `q` then hand-built
+; The contract of datom.codec.frame is one sentence: `q-df` is `q` then hand-built
 ; columns, value-for-value. So the assertions here mostly re-derive a frame the
 ; long way (run `q`, columnise by hand) and demand the two agree. If they ever
 ; diverge, q-df has grown a semantics of its own — which it must not.
 ;
 ; pull->df gets the same treatment against pull-many.
 
-(ns datom.frame.test
-  (:require [datom.conn] [datom.db] [datom.frame :as frame]
+(ns datom.codec.frame.test
+  (:require [datom.conn] [datom.db] [datom.codec.frame :as frame]
             [datom.query.engine :as engine]))
 
 (defn- people

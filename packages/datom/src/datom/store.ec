@@ -556,14 +556,14 @@
 ;; ── Underlying: a WRAPPER's identity for the caches keyed by store ────
 ;;
 ;; Two caches above this port are keyed by the store VALUE itself:
-;; `datom.attr-basis` (per attribute, the tx it last changed at) and
+;; `datom.schema.basis` (per attribute, the tx it last changed at) and
 ;; `datom.query.corpus` (the derived-column cache). Both ask "is this the
 ;; same store?", and a record compares STRUCTURALLY — so a wrapper over a
 ;; store is a different key from the store it wraps.
 ;;
 ;; That is not a theoretical concern. Two wrappers exist in this tree and
-;; both were bitten: `datom.store-overlay` (a dry-run migration's store) and
-;; any instrumented store (`datom.profile`, added with this protocol). Left
+;; both were bitten: `datom.store.overlay` (a dry-run migration's store) and
+;; any instrumented store (`datom.query.profile`, added with this protocol). Left
 ;; unkeyed, each silently grows a SECOND derived-column cache beside the
 ;; real one — so a query through a dry-run re-decodes and re-quantises a
 ;; 64 708-row embedding column the base had already built, and a measured
@@ -598,9 +598,9 @@
 ;; ── Transparent: a decorator that adds no BEHAVIOUR ───────────────────
 ;;
 ;; `Underlying` answers an identity question. This answers a capability one,
-;; and they are not the same: `datom.store-overlay` carries its base's identity
+;; and they are not the same: `datom.store.overlay` carries its base's identity
 ;; but NOT its capabilities in a simple sense (its reads merge a speculative
-;; buffer), while `datom.profile` is a pure observer that must be invisible to
+;; buffer), while `datom.query.profile` is a pure observer that must be invisible to
 ;; every question.
 ;;
 ;; The failure this prevents is a measurement that lies. An optional capability

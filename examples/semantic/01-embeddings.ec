@@ -22,7 +22,7 @@
 ;  A real deployment calls a model; the mechanics are identical.)
 
 (ns example.semantic.embeddings
-  (:require [datom] [datom.vector] [semantic.embed :as embed]))
+  (:require [datom] [datom.index.vector] [semantic.embed :as embed]))
 
 (defn- show [label v] (println (str "  " label "  " (pr-str v))))
 (defn- heading [text] (println (str "\n" text)))
@@ -32,8 +32,8 @@
 (heading "── a vector is a value ──")
 
 (def v (embed/embed "the cat sat on the mat"))
-(show "dimensionality:" (datom.vector/dim v))
-(show "first 6 numbers:" (into [] (take 6 (datom.vector/to-floats v))))
+(show "dimensionality:" (datom.index.vector/dim v))
+(show "first 6 numbers:" (into [] (take 6 (datom.index.vector/to-floats v))))
 
 ;; It is NORMALISED — its length is 1 — which is what lets "similarity" be
 ;; a single multiplication (a dot product) later. The numbers you read back
@@ -64,8 +64,8 @@
   (get (get (into [] (datom/q '[:find ?e :where [?e :note/text _]] db)) 0) 0))
 (def stored (datom/entity db note-id))
 (show "the note's text:" (:note/text stored))
-(show "its embedding is a DVec:" (datom.vector/vec? (:note/embedding stored)))
-(show "of dimensionality:" (datom.vector/dim (:note/embedding stored)))
+(show "its embedding is a DVec:" (datom.index.vector/vec? (:note/embedding stored)))
+(show "of dimensionality:" (datom.index.vector/dim (:note/embedding stored)))
 
 ;; ── similarity, by hand ─────────────────────────────────────────────
 
@@ -78,7 +78,7 @@
 (defn- similarity
   "Cosine similarity between two embeddings."
   [a b]
-  (get (get (into [] (datom.vector/search a [[0 b]] 1 0)) 0) 1))
+  (get (get (into [] (datom.index.vector/search a [[0 b]] 1 0)) 0) 1))
 
 (def cat "the cat sat on the mat")
 (def kitten "a small kitten purred softly")

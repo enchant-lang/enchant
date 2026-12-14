@@ -1,5 +1,5 @@
-(ns session (:require [clojure.string :as str] [ecvm.client :as c]
-                      [ecvm.profile :as p] [images :as images]))
+(ns session (:require [clojure.string :as str] [ecvm.control.client :as c]
+                      [ecvm.guest.profile :as p] [images :as images]))
 
 (def config (ec.data.json/decode (ec.io.files/read "config.json")))
 (def services (get config "services" {}))

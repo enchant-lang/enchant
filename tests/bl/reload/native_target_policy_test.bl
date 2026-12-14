@@ -1,6 +1,6 @@
 ; HOME review candidate; supported managed Source boundary, native UNRUN.
 (ns reload.native-target-policy-test
- (:require [reload.generation :as g] [reload.native-target-fixture :as sdk] [datom.store-fjall]))
+ (:require [reload.generation :as g] [reload.native-target-fixture :as sdk] [datom.store.fjall]))
 (defn- refusal [action]
  (try (action) nil
   (catch error

@@ -152,4 +152,4 @@
    edits that file: [{:smell :line :message :suggest :allowed}]. Allowed
    findings stay in the list with their reason."
   [path]
-  (adv/advise path))
+  (adv/smells path))

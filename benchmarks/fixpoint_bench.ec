@@ -7,14 +7,14 @@
 ;   + marshals them across the BEAM boundary                ← the cost in question
 ;   + the native fixpoint runs                              ← the win
 ;   + decode                                                ← bl's job
-; vs the all-bl fixpoint (datom.query.rules/derive-semi-naive) doing it all in bl.
+; vs the all-bl fixpoint (compiler.datalog.rules/derive-semi-naive) doing it all in bl.
 ;
 ; The question this answers: after paying the boundary + base-relation cost
 ; ONCE per query, does native execution of the fixpoint still win? (The earlier
 ; benchmark timed the kernel in isolation; this times the whole driver.)
 
 (ns bench.fixpoint
-  (:require [datom] [datom.query.rules :as blr] [datom.query.fixpoint :as fp]
+  (:require [datom] [compiler.datalog.rules :as blr] [compiler.datalog.fixpoint :as fp]
             [datom.query.engine :as eng]))
 
 (defn- now [] (ec.core.time/monotonic-time :millisecond))

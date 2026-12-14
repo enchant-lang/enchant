@@ -14,7 +14,7 @@ and hyphens with underscores. A namespace may share a name with a directory.
 |-------------------+------------------------------|
 | datom             | src/datom.ec                 |
 | datom.index       | src/datom/index.ec           |
-| datom.store-fjall | src/datom/store_fjall.ec     |
+| datom.store.fjall | src/datom/store/fjall.ec     |
 | dev.build         | src/dev/build.ec             |
 | dev.build.nix     | src/dev/build/nix.ec         |
 
@@ -51,7 +51,7 @@ are needed in addition to validating those manifests.
 - =ecvm= owns the guest and hypervisor interfaces.
 - =apps/workbench= owns editor, notebook, dashboard and workspace features.
 - =runtime/bootstrap= holds core and the two embedded compatibility sources.
-  Native modules live with their packages. The runtime crate assembles them.
+  See [[file:../../runtime/README.ec.org][the kernel guide]] for the independent VM and the full product.
 - =tools/smell/packages.ec= describes the namespace transition. The CLI
   embeds this data, so a project cannot supply executable migration rules.
 
@@ -80,3 +80,48 @@ An omitted profile copies the package source tree. All profiles use the
 same executable. Optional native workers remain separate. Full includes
 providers requiring other targets or earlier host services. It is a source
 inventory and does not guarantee that every provider can run natively.
+
+* Choose the entry point
+| Task | Start with | Details |
+|------+------------+---------|
+| Connect a provider | apis | Connections, credentials and service capabilities |
+| Request a broker operation | apis.client | The private apis.broker.wire framing stays inside the broker |
+| Synchronize data | apis.sync | Provider observations, projection and relationships |
+| Verify credentials | auth.factor | Password and TOTP checks |
+| Start a session | auth.session | Registration and login |
+| Authorize data | auth.policy | Delegation, revocation and row-level policy |
+| Query a database | datom, datom.query | The compiler owns the shared Datalog language analysis |
+| Select a backend | datom.store | Map, ETS, durable, Fjall and overlays |
+| Control a guest | ecvm.control.client | Request a lease and run commands |
+| Implement the VMM | ecvm.hypervisor | KVM, boot, isolation and snapshots |
+| Inspect live memory | ec memory | ec mem remains an alias |
+
+* Product boundaries
+Workbench is the editing environment. A workspace coordinates source files,
+notebooks and review. Dashboards show the same project's activity. Reusable
+editing operations live in UI. The editor has two internal modules for different
+tasks. =workbench.editor.screen= paints the screen and
+=workbench.editor.analysis= incrementally maintains the outline, references
+and inferred facts. Use =ec ask modules workbench --tree --all= for internals.
+
+The Wayland compositor and window manager start at =apps/system/ecwm.ec=.
+The shared UI library and the editor can run independently of ECWM.
+
+Android ABI selection lives in =compiler.targets.android=. Packaging scripts
+run =scripts/android-target.ec= before selecting a JNI library. The UI package
+owns the host, JNI bridge and rendering, and =scenario.android= drives scenarios.
+
+* Source readers and package checks
+The native reader uses =packages/compiler/native/literate.rs= to project
+Enchant blocks in Org files onto their original line numbers. The form reader
+in =packages/compiler/native/reader.rs= consumes that projection. Smell also
+uses the projection so a rewrite keeps the prose outside the edited forms.
+
+The package graph test uses that same reader over package sources and Workbench.
+It checks both files and owners, includes literal imports inside functions and
+considers all discovered providers for a name. Runtime-computed imports and
+fully qualified calls without a require are outside this particular graph.
+
+#+begin_src sh
+cargo test --manifest-path runtime/Cargo.toml --bin enchant-native package_imports -- --nocapture
+#+end_src

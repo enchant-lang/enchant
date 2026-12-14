@@ -2,7 +2,7 @@
 ;; The root coordinator must verify its content-bound READY before publication.
 (ns datom.offline.seal
  (:require [datom.offline.manifest :as manifest] [datom.offline.layout :as l]
-           [datom.store-fjall]))
+           [datom.store.fjall]))
 (defn- result! [value]
  (when (and (ec.core.types/tuple? value) (= 2 (ec.core.collections.tuple/size value)) (= :error (elem value 0)))
   (l/refuse! :offline-sealed-publication-refused)) value)

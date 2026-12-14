@@ -3,9 +3,9 @@
 ; Only base URLs and credentials differ from a live run.
 
 (ns connector.graph-test
-  (:require [datom] [files] [apis :as conn] [apis.keep :as keep]
-            [apis.microsoft.graph :as g]
-            [apis.microsoft.fake-graph :as fg]
+  (:require [datom] [files] [apis :as conn] [apis.sync.keep :as keep]
+            [apis.provider.microsoft.graph :as g]
+            [apis.provider.microsoft.fake-graph :as fg]
             [credential :as cred] [credential.store :as store]
             [veritas.model :as vm]))
 

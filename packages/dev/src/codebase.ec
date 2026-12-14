@@ -28,8 +28,8 @@
               :title "Reachability: bind the target"
               :text "An impact/reachable answer is only honest when the target is bound via :in. A free variable inside (reaches ?who ?name) means \"reaches SOMETHING\" — every caller in the graph, not the callees of a named fn. code/ask binds the target for you; raw code/query with the % rules must bind it itself. This discipline lives here, in the namespace that owns the rules, and reaches your prompt because the indexer reads this annotation as a fact."}}
   codebase
-  (:require [typed] [datom] [compiler] [datom.query.relation] [datalog-shape :as shape]
-           [datom.store-fjall] [datom.conn] [source-graph :as sg]
+  (:require [typed] [datom] [compiler] [compiler.datalog.relation] [compiler.datalog.shape :as shape]
+           [datom.store.fjall] [datom.conn] [source-graph :as sg]
            [vm.paths :as paths] [env] [system.source :as source] [codebase.phase :as phase]
            [codebase.refactor :as refactor] [data.single-flight :as flight] [runtime.activity :as activity]
            [data.bounded-cache :as cache] [data.provenance :as provenance] [errors] [diag]))
@@ -136,7 +136,7 @@
    re-indexing when fact columns or call classification change."
   "facts-9")
 
-;; The N+1 vocabulary lives in ONE home (`datalog-shape`, which both this
+;; The N+1 vocabulary lives in ONE home (`compiler.datalog.shape`, which both this
 ;; namespace and `deodorant` read), and this is the door to it.
 ;;
 ;; A bare `shape/LOOP-HEADS` at a use site cannot be used, and the reason is
@@ -144,7 +144,7 @@
 ;; analysis path (`analyze-cached`, taken once the native backend is
 ;; initialised) evaluates the index in an Env seeded with the CORE only, so a
 ;; call-site reference to a std namespace's var raises `undefined var:
-;; datalog-shape/LOOP-HEADS` — measured, with `[codebase :as cb] [typed :as tt]
+;; compiler.datalog.shape/LOOP-HEADS` — measured, with `[codebase :as cb] [typed :as tt]
 ;; [vm.paths]` and nothing else, while the same call in the CLI's Env succeeds.
 ;;
 ;; So the door ENSURES the home is initialised before reading it (the idiom is
@@ -154,7 +154,7 @@
 ;; the other alternative, a bare var, is a tool that depends on which Env it
 ;; happens to run in.
 (defn- vocab
-  "`{:loops :reads :callee-name}` from `datalog-shape`, loaded if this Env has
+  "`{:loops :reads :callee-name}` from `compiler.datalog.shape`, loaded if this Env has
    not initialised it."
   []
   (let [hit (ec.system.process/pdict-get :datalog-shape-vocab)]
@@ -164,13 +164,13 @@
     ; reports nothing, quietly. (The same trap `oracle.bl:289` documents.)
     (if (and (some? hit) (not= :undefined hit) (contains? hit :auth))
       hit
-      (let [v (do (try (BeamLisp.Loader/ensure_loaded "datalog-shape")
+      (let [v (do (try (BeamLisp.Loader/ensure_loaded "compiler.datalog.shape")
                        (catch _ nil))
-                  {:loops datalog-shape/LOOP-HEADS
-                   :reads datalog-shape/STORE-READ-NAMES
-                   :auth datalog-shape/EXPENSIVE-AUTH-NAMES
-                   :wildcards datalog-shape/WILDCARD-READ-NAMES
-                   :callee-name datalog-shape/callee-name})]
+                  {:loops compiler.datalog.shape/LOOP-HEADS
+                   :reads compiler.datalog.shape/STORE-READ-NAMES
+                   :auth compiler.datalog.shape/EXPENSIVE-AUTH-NAMES
+                   :wildcards compiler.datalog.shape/WILDCARD-READ-NAMES
+                   :callee-name compiler.datalog.shape/callee-name})]
         (ec.system.process/pdict-put :datalog-shape-vocab v)
         v))))
 
@@ -783,7 +783,7 @@
   ;; Lazy provider publication must precede the evidence used for retention.
   (when-not @index-ready
     (BeamLisp.Loader/with_loading_session
-      (fn [] (doseq [namespace ["source-graph" "reader-node" "system.source" "datalog-shape" "data.single-flight"]]
+      (fn [] (doseq [namespace ["source-graph" "reader-node" "system.source" "compiler.datalog.shape" "data.single-flight"]]
                (BeamLisp.Loader/ensure_loaded namespace))))
     (reset! index-ready true))
   (cache/ready! :codebase.facts))
@@ -796,7 +796,7 @@
   ([sigs ns-str src options]
    (ready-index!)
    (let [revision (provenance/definition-revision)
-         _ (activity/evidence! revision ["source-graph" "reader-node" "system.source" "datalog-shape"])
+         _ (activity/evidence! revision ["source-graph" "reader-node" "system.source" "compiler.datalog.shape"])
          seeds (cache/fingerprint sigs)
          key [FACTS-VERSION ns-str (when (string? src) (sha256-hex src)) seeds options]
          run (fn [] (index-source-uncached sigs ns-str src options))]
@@ -863,7 +863,7 @@
    `bl.search`, which prints it. A silent 70x is the failure mode this exists to
    stop."
   []
-  (datom.store-fjall/available?))
+  (datom.store.fjall/available?))
 
 (defn- cache-writable?
   "Probe an exclusive disposable file: mkdir_p also succeeds for an existing
@@ -1125,22 +1125,22 @@
           ; `connect-with` writes only the ones the store does not carry —
           ; re-passing a recovered definition would create a SECOND attribute
           ; entity for a unique ident and be rejected.
-          (let [store (datom.store-fjall/open path)
+          (let [store (datom.store.fjall/open path)
                 conn (datom.conn/connect-with store column-schema)]
             {:conn conn :db (datom/db conn) :hit true :sha sha
              :columns (fill-columns! conn src columns)})
           ; MISS: open a fresh persistent store, index + persist. The directory
           ; is already there — `cache-writable?` asked for it above.
           (do
-            (let [store (datom.store-fjall/open path)
+            (let [store (datom.store.fjall/open path)
                   conn (datom.conn/connect-with store (concat SCHEMA column-schema))]
               (transact-source! conn sigs ns-str src)
               ; The facts go durable BEFORE the column is attempted: when the
               ; fill raises (no model yet), the analysis it depends on is
               ; already cached for the run that has one.
-              (datom.store-fjall/sync! store)
+              (datom.store.fjall/sync! store)
               (let [columns (fill-columns! conn src columns)]
-                (datom.store-fjall/sync! store)
+                (datom.store.fjall/sync! store)
                 {:conn conn :db (datom/db conn) :hit false :sha sha
                  :columns columns})))))))))
 
@@ -1327,7 +1327,7 @@
    Returns :~reaches. Call once before using the relation in a query; the
    codebase helpers `reachable`/`impact` register on demand."
   []
-  (datom.query.relation/register-relation! :~reaches
+  (compiler.datalog.relation/register-relation! :~reaches
     {:arity 2 :modes #{:bf :fb :bb} :extension :derived
      :maintenance :recompute
      :tags #{:codebase :graph}

@@ -49,3 +49,27 @@ grep -qF '(ec.system.process/self)' src/demo.ec.org
 "$ec" migrate --undo "$receipt" --json >undo
 cmp original src/demo.ec.org
 echo 'Downstream Org migration, execution and undo passed'
+
+mv src/demo.ec.org restored.original
+# Exercise the grouped APIs from a fresh downstream program and a second pass.
+cat >src/groups.ec <<'EC'
+(ns groups
+  (:require [workbench.editor.view :as screen]
+            [workbench.editor.views :as analysis]
+            [apis.wire :as wire]
+            [connector.google.gmail :as gmail]
+            [ecvm.kvm :as kvm]
+            [datom.store-fjall :as fjall]
+            [auth.password :as password]
+            [datom.query.parse :as parser]))
+(assert (= "apis.wire" "apis.wire"))
+EC
+"$ec" migrate --apply src/groups.ec
+for name in workbench.editor.screen workbench.editor.analysis apis.broker.wire \
+    apis.provider.google.gmail ecvm.hypervisor.kvm datom.store.fjall \
+    auth.factor.password compiler.datalog.parse; do
+  grep -Fq "[$name :as " src/groups.ec
+done
+grep -Fq '"apis.wire"' src/groups.ec
+"$ec" migrate --check src/groups.ec
+"$ec" run src/groups.ec

@@ -1,5 +1,5 @@
 (ns datom.conn-lifetime-test
- (:require [datom :as d] [datom.conn :as conn] [datom.store-ets :as ets-store] [env]))
+ (:require [datom :as d] [datom.conn :as conn] [datom.store.ets :as ets-store] [env]))
 (deftest release-ends-one-lifetime-without-affecting-the-next
  (let [s (ets-store/open) c (d/connect-with s) writer (:writer c)]
   (try

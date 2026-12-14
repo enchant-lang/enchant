@@ -3,7 +3,7 @@
    50,000-entity live collaborative workspace as `old_world_rust.rs`."
   (:require [live.frozen :as frozen]
             [live.view-compiler :as vc]
-            [datom.dbsp :as dbsp]
+            [datom.change.dbsp :as dbsp]
             [live.dimension :as dim]))
 
 (defn now-ms [] (/ (ec.core.time/monotonic-time :microsecond) 1000.0))

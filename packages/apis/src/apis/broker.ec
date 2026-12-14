@@ -4,7 +4,7 @@
 ;;
 ;; A program asks for `POST /v1/messages` on `anthropic`. It never holds the
 ;; key. The broker learns WHO is asking from the kernel and the realm
-;; (apis.identity), decides WHETHER from the policy's uid grants and from
+;; (apis.service.identity), decides WHETHER from the policy's uid grants and from
 ;; signed per-program grants (Biscuit: auth/issue, auth/authorize), finds the
 ;; credential where it lives (credential.store, sealed AES-256-GCM; OAuth
 ;; renews through connector/access!), and makes the request itself —
@@ -23,7 +23,7 @@
 ;;   <home>/credentials/        sealed connections (credential.store)
 ;;   <home>/grants/<id>.edn     per-program rights, each carrying its Biscuit
 ;;   <home>/services.edn        per-user routes laid over apis.catalog
-;;   <home>/audit.jsonl         one JSON line per decision (apis.events)
+;;   <home>/audit.jsonl         one JSON line per decision (apis.service.events)
 ;;
 ;; <home> is $ENCHANT_API_HOME, else $XDG_STATE_HOME/enchant/api. With a
 ;; policy file (`ec api serve --policy FILE`, the service-gateway's
@@ -33,19 +33,19 @@
   (:require [clojure.string :as str]
             [clojure.edn :as edn]
             [auth]
-            [auth.unix :as unix]
+            [auth.boundary.unix :as unix]
             [credential :as cred]
             [credential.store :as store]
             [apis :as conn]
             [ec.io.http :as transport]
             [bl.json :as json]
-            [apis.wire :as wire]
-            [apis.policy :as policy]
-            [apis.identity :as identity]
+            [apis.broker.wire :as wire]
+            [apis.access.policy :as policy]
+            [apis.service.identity :as identity]
             [apis.broker.http :as http]
             [apis.broker.dlp :as dlp]
             [apis.broker.relay :as relay]
-            [apis.events :as events]))
+            [apis.service.events :as events]))
 
 ;; ── places ───────────────────────────────────────────────────────────
 
@@ -249,7 +249,7 @@
   (subs (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (str program "\n" service)) :lower) 0 12))
 
 (defn grant!
-  "Let `program` (an id from apis.identity) call route `service` with
+  "Let `program` (an id from apis.service.identity) call route `service` with
    `ops` (lower-case methods, or [\"*\"]). Replaces an earlier grant for the
    same pair. → the stored grant record."
   [ks program service ops]

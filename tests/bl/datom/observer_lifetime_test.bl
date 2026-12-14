@@ -1,5 +1,5 @@
 (ns datom.observer-lifetime-test
- (:require [datom] [datom.conn :as conn] [datom.store-ets :as store] [proc.callback :as callback]))
+ (:require [datom] [datom.conn :as conn] [datom.store.ets :as store] [proc.callback :as callback]))
 (defn- kind [f] (try (f) nil (catch e (:kind (ex-data e)))))
 (defn- closing! [connection]
  (loop [left 1000]

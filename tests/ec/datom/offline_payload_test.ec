@@ -1,5 +1,5 @@
 (ns ec.datom.offline-payload-test
-  (:require [datom.value-codec :as slot] [datom.offline.layout :as layout]))
+  (:require [datom.codec.value :as slot] [datom.offline.layout :as layout]))
 
 (doseq [value [true false 123 "sample" :demo {:n 1}]]
   (assert (= value (layout/checked-slot (slot/encode value)))))

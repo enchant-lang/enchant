@@ -188,7 +188,7 @@
 
 (deftest module-for-matches-the-live-module-over-representative-namespaces
   (let [mod (ensure-probe!)
-        corpus (list "core" "datom.store-fjall" "a.b.c" "reader-node" "vm.generation"
+        corpus (list "core" "datom.store.fjall" "a.b.c" "reader-node" "vm.generation"
                      "link_port_probe" "with-dash.and_under.score")]
     (doseq [ns corpus]
       (is (= (BeamLisp.Emit/module_for ns)

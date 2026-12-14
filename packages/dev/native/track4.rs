@@ -18,7 +18,7 @@ use crate::macro_eval::{EnvFrame, EvalRuntime};
 use crate::mem::MemStats;
 use crate::native_store::{sha256, sha256_hex};
 use crate::reader::{Reader, ReaderArena};
-use crate::vm::compile_bytecode;
+use crate::bytecode::compile_bytecode;
 use datom_datalog::ir::Relation;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};

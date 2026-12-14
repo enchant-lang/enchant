@@ -4,7 +4,7 @@
 (ns reload.conn-retention-test
  (:require [reload.conn-retention :as custody] [reload.generation :as g]
            [proc.task :as task] [datom :as d]
-           [proc.queue-family-root :as root] [datom.store-fjall :as fjall]))
+           [proc.queue-family-root :as root] [datom.store.fjall :as fjall]))
 (defn- graph [name]
  (g/prepare! {:application-id name :stable-namespaces #{"reload.conn-retention" "reload.execution"} :sources {"retention.fixture" "(ns retention.fixture (:require [reload.conn-retention :as custody] [reload.execution :as execution])) (defn value [] 42) (defn source-release [] (custody/release-retired! (execution/current))) (defn source-retain [c] (custody/retain! (execution/current) c))"}}))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))

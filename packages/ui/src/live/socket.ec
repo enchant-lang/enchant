@@ -45,12 +45,12 @@
             [live.dual-view :as dual]
             [live.wire-patch :as wire]
             [datom]
-            [datom.store-ets]
+            [datom.store.ets]
             [data.tap :as tap]
             [datom.db]
             [datom.store]
-            [datom.attr-basis]
-            [datom.attr-marks]
+            [datom.schema.basis]
+            [datom.schema.marks]
             [auth]
             [diagnostics :as diag]
             [ui.style.tokens :as t]))
@@ -427,7 +427,7 @@
                                                     (boolean
                                                       (some (fn [a]
                                                               (and (not (contains? prev a))
-                                                                   (> (datom.attr-basis/basis-t-for s a bt1) bt0)))
+                                                                   (> (datom.schema.basis/basis-t-for s a bt1) bt0)))
                                                             desired)))]
                                       (when missed?
                                         (ec.system.process/send (ec.system.process/self) [:datom/changed bt1 #{}])))))))))
@@ -444,7 +444,7 @@
     (if (or (empty? conns) (= false (:auto-narrow? state)))
       [(render state) state]
       (let [before-bases (capture-bases conns)
-            tracked (datom.attr-marks/with-tracking (fn [] (render state)))
+            tracked (datom.schema.marks/with-tracking (fn [] (render state)))
             raw-val (:value tracked)
             dual? (dual/dual-view-result? raw-val)
             wire? (wire/wire-view-result? raw-val)
@@ -1012,7 +1012,7 @@
    teardown. The socket's ephemeral-but-structured state (a cart, a wizard,
    an undo stack) lives here as datoms, inheriting q/pull/as-of/watch."
   [schema]
-  (datom/connect-with (datom.store-ets/open) schema))
+  (datom/connect-with (datom.store.ets/open) schema))
 
 ;; ── deflive: the socket, as a genuine gen_server ────────────────────
 ;;

@@ -29,7 +29,7 @@
 ; identically, one silently overwrites the other.
 
 (ns datom.terms.test
-  (:require [datom.codec] [datom.conn] [datom.db] [datom.pull]
+  (:require [datom.codec] [datom.conn] [datom.db] [datom.query.pull]
             [datom.query.engine] [datom.schema] [datom.time]))
 
 (def T ec.core.collections.tuple/from-list)
@@ -282,7 +282,7 @@
       (is (= (set [["indexing"]])
              (datom.query.engine/q
                '[:find ?j :in $ ?p :where [?e :w/pid ?p] [?e :w/job ?j]] db p)))
-      (is (some? (datom.pull/lookup-ref db [:w/pid p]))
+      (is (some? (datom.query.pull/lookup-ref db [:w/pid p]))
           "a pid resolves through a lookup ref like any unique value"))))
 
 (deftest a-term-attribute-can-be-indexed

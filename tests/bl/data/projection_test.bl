@@ -1,6 +1,6 @@
 (ns data.projection-test
-  (:require [data.projection :as projection] [datom :as d] [datom.store-ets :as ets-store]
-            [proc.instance :as instance] [datom.query.relation :as relation]))
+  (:require [data.projection :as projection] [datom :as d] [datom.store.ets :as ets-store]
+            [proc.instance :as instance] [compiler.datalog.relation :as relation]))
 
 (def QUERY '[:find ?e ?v :where [?e :projection/value ?v]])
 (defn- source []

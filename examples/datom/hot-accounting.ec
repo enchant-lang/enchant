@@ -2,9 +2,9 @@
 ; Run with the checkout: ./bin/bl run examples/datom/hot-accounting.ec
 ; HERA_REPRO_VERSIONS=27712 reproduces the observed 55,423-row history.
 (ns examples.datom.hot-accounting
-  (:require [datom.conn :as conn] [datom.current :as current]
+  (:require [datom.conn :as conn] [datom.change.current :as current]
             [datom.tx :as tx] [datom.index :as index] [datom.store :as store]
-            [datom.store-ets :as ets-store] [datom.attr-basis :as basis]))
+            [datom.store.ets :as ets-store] [datom.schema.basis :as basis]))
 
 (defrecord CountingStore [inner rows]
   store/Store

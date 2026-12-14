@@ -1,6 +1,6 @@
 (ns veritas.ledger-large-terms-test
  (:require [veritas.ledger :as ledger] [logic.proof.term :as t] [logic.proof.query :as query] [logic.proof.identity :as identity]
-           [datom] [datom.file :as file] [datom.db :as db] [datom.blob :as blob]))
+           [datom] [datom.store.file :as file] [datom.db :as db] [datom.blob :as blob]))
 
 (defn temporary [] (str "/tmp/bl-ledger-large-" (Base/encode16 (crypto/strong_rand_bytes 12))))
 (defn large-result []

@@ -25,10 +25,10 @@
 ; there. A small CONCEPTS table maps related words onto a shared "concept
 ; dimension", so "cat", "kitten" and "feline" reinforce the same axis and
 ; therefore end up near each other — the toy stand-in for meaning. The
-; vector is then L2-normalised (by `datom.vector/embedding`).
+; vector is then L2-normalised (by `datom.index.vector/embedding`).
 
 (ns semantic.embed
-  (:require [datom.vector]))
+  (:require [datom.index.vector]))
 
 (def DIM 64)
 
@@ -116,7 +116,7 @@
    to `ReqLLM.Embedding`/Gemini (see 11-ingest.bl). Everything downstream —
    storage, `similar-to`, clustering — is identical."
   [text]
-  (datom.vector/embedding (raw-vector text)))
+  (datom.index.vector/embedding (raw-vector text)))
 
 (defn embed-all
   "Embed a sequence of texts."

@@ -9,9 +9,9 @@
 ;   5. the blob tier follows the store and is configured once, at setup
 ;   6. GC sweeps orphans only
 
-(ns datom.file.test
-  (:require [datom] [datom.conn] [datom.file] [datom.blob] [datom.blob-ets]
-            [datom.blob-fs] [datom.schema] [datom.store-ets] [datom.store-fjall]))
+(ns datom.store.file.test
+  (:require [datom] [datom.conn] [datom.store.file] [datom.blob] [datom.blob.ets]
+            [datom.blob.fs] [datom.schema] [datom.store.ets] [datom.store.fjall]))
 
 (def SCHEMA
   [{:db/ident :doc/title :db/valueType :db.type/string}
@@ -35,9 +35,9 @@
 (deftest malformed-descriptors-are-refused
   (let [schema (datom.schema/install-all (datom.schema/empty-schema) SCHEMA)
         ok? (fn [v] (nil? (datom.schema/validate-value schema :doc/attachment v)))
-        f (datom.file/file "hello")]
+        f (datom.store.file/file "hello")]
     (is (ok? f))
-    (is (ok? (datom.file/at-rest f)))
+    (is (ok? (datom.store.file/at-rest f)))
     (is (not (ok? (assoc f :sha "short"))))
     (is (not (ok? (assoc f :size 99))))
     (is (not (ok? {:sha (:sha f)})))))
@@ -51,7 +51,7 @@
                                   :doc/attachment (datom/file data {:media-type "x/y"})}])
         e (get (:tempids r) -1)
         stored (attachment (:db-after r) e)]
-    (is (datom.file/file? stored))
+    (is (datom.store.file/file? stored))
     (is (nil? (get stored :body)))
     (is (= 5000 (:size stored)))
     (is (= "x/y" (:media-type stored)))
@@ -71,7 +71,7 @@
 
 (deftest dangling-descriptor-is-rejected
   (let [conn (datom/connect SCHEMA)
-        bogus (datom.file/at-rest (datom.file/file "never uploaded"))]
+        bogus (datom.store.file/at-rest (datom.store.file/file "never uploaded"))]
     (is (thrown? (datom/transact! conn [{:db/id -1 :doc/title "c" :doc/attachment bogus}])))
     (is (= 0 (count (datom/q '[:find ?e :where [?e :doc/title "c"]] (datom/db conn)))))))
 
@@ -118,32 +118,32 @@
 
 (deftest memory-store-defaults-to-memory-blobs
   (let [conn (datom/connect SCHEMA)]
-    (is (instance? datom.blob-ets/BlobEts (:blobs conn)))
+    (is (instance? datom.blob.ets/BlobEts (:blobs conn)))
     (is (nil? (datom/file-url (datom/db conn) (datom/put-file! conn "x"))))))
 
 (deftest tmp-opt-in-puts-bytes-in-a-directory
   (let [conn (datom/connect SCHEMA {:blobs :tmp})
         f (datom/put-file! conn "on disk")]
-    (is (instance? datom.blob-fs/BlobFs (:blobs conn)))
+    (is (instance? datom.blob.fs/BlobFs (:blobs conn)))
     (is (= true (File/exists? (ec.str/binary-part (datom/file-url (datom/db conn) f) 7
                                                   (- (ec.str/byte-size (datom/file-url (datom/db conn) f)) 7)))))
     (is (= "on disk" (datom/file-bytes (datom/db conn) f)))))
 
 (deftest fjall-store-defaults-to-a-sibling-blob-dir
-  (if (datom.store-fjall/available?)
-    (let [store (datom.store-fjall/open-fresh)
+  (if (datom.store.fjall/available?)
+    (let [store (datom.store.fjall/open-fresh)
           conn (datom/connect-with store SCHEMA)]
-      (is (instance? datom.blob-fs/BlobFs (:blobs conn)))
+      (is (instance? datom.blob.fs/BlobFs (:blobs conn)))
       (is (= (str (:path store) ".blobs") (:dir (:blobs conn))))
       (datom/release! conn))
     (is true)))
 
 (deftest blob-store-is-configured-once-per-store
-  (let [store (datom.store-ets/open)
+  (let [store (datom.store.ets/open)
         first-conn (datom/connect-with store SCHEMA {:blobs :tmp})
         again (datom/connect-with store SCHEMA)]
     (is (= (:blobs first-conn) (:blobs again)))
-    (is (thrown? (datom/connect-with store SCHEMA {:blobs (datom.blob-ets/open)})))))
+    (is (thrown? (datom/connect-with store SCHEMA {:blobs (datom.blob.ets/open)})))))
 
 ;; ── streaming ────────────────────────────────────────────────────────
 
@@ -160,7 +160,7 @@
     (is (= 3 (count disk-chunks)))                       ; 65536 + 65536 + 18928
     (is (= data (ec.data.bytes/from-iolist (to-list mem-chunks))))
     (is (= data (ec.data.bytes/from-iolist (to-list disk-chunks))))
-    (is (nil? (datom/file-stream (datom/db mem) (datom.file/at-rest (datom.file/file "absent")))))
+    (is (nil? (datom/file-stream (datom/db mem) (datom.store.file/at-rest (datom.store.file/file "absent")))))
     (datom/close! mem)
     (datom/close! disk)))
 
@@ -186,15 +186,15 @@
 
 (deftest close-keeps-a-named-blob-dir
   (let [dir (str (System/tmp_dir!) "/bl_named_blobs_" (ec.system/unique-id (to-list [:positive])))
-        conn (datom/connect SCHEMA {:blobs (datom.blob-fs/open dir)})]
+        conn (datom/connect SCHEMA {:blobs (datom.blob.fs/open dir)})]
     (datom/put-file! conn "kept")
     (datom/close! conn)
     (is (= true (File/dir? dir)))
     (File/rm_rf! dir)))
 
 (deftest close-syncs-and-frees-a-durable-store
-  (if (datom.store-fjall/available?)
-    (let [store (datom.store-fjall/open-fresh)
+  (if (datom.store.fjall/available?)
+    (let [store (datom.store.fjall/open-fresh)
           conn (datom/connect-with store SCHEMA)
           r (datom/transact! conn [{:db/id -1 :doc/title "d" :doc/attachment (datom/file "on disk")}])
           e (get (:tempids r) -1)]
@@ -202,7 +202,7 @@
       ; the sibling blob dir is durable: still there after close
       (is (= true (File/dir? (str (:path store) ".blobs"))))
       ; and the database reopens with the file resolvable
-      (let [again (datom/connect-with (datom.store-fjall/open (:path store)))
+      (let [again (datom/connect-with (datom.store.fjall/open (:path store)))
             f (attachment (datom/db again) e)]
         (is (= "on disk" (datom/file-bytes (datom/db again) f)))
         (datom/close! again)))

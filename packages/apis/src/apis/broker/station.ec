@@ -1,5 +1,5 @@
 (ns ^:native apis.broker.station
-  (:require [bl.json :as json] [credential.flow :as flow] [apis.calendar :as calendar] [apis.wire :as wire]))
+  (:require [bl.json :as json] [credential.flow :as flow] [apis.service.calendar :as calendar] [apis.broker.wire :as wire]))
 
 ;; Station identifies the caller from the Unix peer. No configurable socket
 ;; for password entry and no fallback to a device vault on failure.

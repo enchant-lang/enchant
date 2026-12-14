@@ -4,7 +4,7 @@
 
    A compiled view template sends its static skeleton ONCE to the client.
    Subsequent ΔDB transactions stream escaped, compact slot patches
-   `(op, row-id, hole-idx, val)` straight from `datom.dbsp` deltas to a
+   `(op, row-id, hole-idx, val)` straight from `datom.change.dbsp` deltas to a
    ~45-line zero-dependency browser slot-array updater."
   (:require [clojure.string :as str]))
 

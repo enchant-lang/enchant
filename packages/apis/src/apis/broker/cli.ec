@@ -2,10 +2,10 @@
 (ns ^:native apis.broker.cli
   (:require [clojure.string :as str]
             [apis.broker :as broker]
-            [apis.identity :as identity]
+            [apis.service.identity :as identity]
             [apis.catalog :as catalog]
             [credential.flow :as flow]
-            [apis.calendar :as calendar]
+            [apis.service.calendar :as calendar]
             [apis.broker.station :as station]
             [credential.env :as env]))
 

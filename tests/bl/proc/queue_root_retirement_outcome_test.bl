@@ -4,7 +4,7 @@
 ; No copied private receipt, Source flag issuer or mocked native retirement.
 (ns proc.queue-root-retirement-outcome-test
  (:require [proc.queue-family-root :as root] [reload.generation :as g]
-           [datom :as d] [datom.conn :as conn] [datom.store-fjall :as fjall]))
+           [datom :as d] [datom.conn :as conn] [datom.store.fjall :as fjall]))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- directory! []
  (let [p (str (System/get_env "HOME") "/tmp/root-native-outcome-" (ec.system/unique-id (list :positive)))]

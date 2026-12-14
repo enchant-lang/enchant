@@ -22,8 +22,8 @@
 
 (ns datom.attribute.page.test
   (:require [datom] [datom.conn] [datom.db] [datom.index] [datom.schema]
-            [datom.store] [datom.store-ets] [datom.store-map]
-            [datom.store-fjall]))
+            [datom.store] [datom.store.ets] [datom.store.map]
+            [datom.store.fjall]))
 
 (def schema
   [{:db/ident :p/n   :db/valueType :db.type/long}
@@ -34,9 +34,9 @@
   "Every Store that can back a connection, as `[name open-fn]`. fjall only
    when its NIF loaded; each file-backed engine mints its own fresh path."
   []
-  (let [base [["ets" datom.store-ets/open] ["map" datom.store-map/open]]]
-    (if (datom.store-fjall/available?)
-      (conj base ["fjall" datom.store-fjall/open-fresh])
+  (let [base [["ets" datom.store.ets/open] ["map" datom.store.map/open]]]
+    (if (datom.store.fjall/available?)
+      (conj base ["fjall" datom.store.fjall/open-fresh])
       base)))
 
 (defn- conn-on [open-fn]
@@ -77,7 +77,7 @@
           (str (get impl 0) ": every entity is present exactly once")))))
 
 (deftest a-tail-smaller-than-the-page-is-still-complete
-  (let [c (conn-on datom.store-ets/open)
+  (let [c (conn-on datom.store.ets/open)
         _ (datom.conn/transact! c (mapv (fn [i] {:db/id (- 0 (+ i 1)) :p/n i}) (range 7)))
         db (datom.conn/db c)
         w (walk db :p/n 5)]
@@ -154,7 +154,7 @@
           (str (get impl 0) ": the retracted value stays gone")))))
 
 (deftest limit-one-walks-each-entity-group-once
-  (let [c (conn-on datom.store-ets/open)
+  (let [c (conn-on datom.store.ets/open)
         _ (datom.conn/transact! c [{:db/id -1 :p/n 10}
                                    {:db/id -2 :p/n 20}
                                    {:db/id -3 :p/n 30}])
@@ -165,7 +165,7 @@
     (is (= [10 20 30] (mapv datom/datom-v (:datoms w))) "cursor order")))
 
 (deftest sparse-entity-ids-page-without-gaps
-  (let [c (conn-on datom.store-ets/open)
+  (let [c (conn-on datom.store.ets/open)
         _ (datom.conn/transact! c [{:db/id 10 :p/n 1} {:db/id 1000000 :p/n 2}])
         db (datom.conn/db c)
         w (walk db :p/n 1)]
@@ -173,7 +173,7 @@
     (is (= [10 1000000] (into [] (sort (map datom/datom-e (:datoms w))))))))
 
 (deftest an-empty-attribute-is-a-terminal-empty-page
-  (let [c (conn-on datom.store-ets/open)
+  (let [c (conn-on datom.store.ets/open)
         db (datom.conn/db c)
         p (datom/attribute-page db :p/n nil 5)]
     (is (= [] (:datoms p)))
@@ -183,7 +183,7 @@
 ;; ── 4. time views compose ─────────────────────────────────────────────
 
 (deftest a-captured-basis-pages-the-world-it-saw
-  (let [c (conn-on datom.store-ets/open)
+  (let [c (conn-on datom.store.ets/open)
         _ (datom.conn/transact! c [{:db/id -1 :p/n 1}])
         db (datom.conn/db c)                              ; capture the basis
         _ (datom.conn/transact! c [{:db/id -2 :p/n 2}])   ; a concurrent write
@@ -194,7 +194,7 @@
         "the live db sees both")))
 
 (deftest as-of-since-and-history-compose
-  (let [c (conn-on datom.store-ets/open)
+  (let [c (conn-on datom.store.ets/open)
         r1 (datom.conn/transact! c [{:db/id -1 :p/n 1} {:db/id -2 :p/n 2}])
         e1 (get (:tempids r1) -1)
         t1 (:tx r1)
@@ -218,7 +218,7 @@
 ;; ── 5. bad arguments are refused ──────────────────────────────────────
 
 (deftest unknown-attribute-and-bad-limit-are-refused
-  (let [c (conn-on datom.store-ets/open)
+  (let [c (conn-on datom.store.ets/open)
         db (datom.conn/db c)]
     (is (try (datom/attribute-page db :nope/attr nil 1) false (catch _ true))
         "an unknown attribute raises rather than paging an empty column")
@@ -267,9 +267,9 @@
     (datom.store/-scan-datoms (:inner s) lo hi)))
 
 (deftest the-durable-page-path-is-bounded-not-a-column-scan
-  (if (not (datom.store-fjall/available?))
+  (if (not (datom.store.fjall/available?))
     (is true "fjall absent — the bounded native path cannot be exercised here")
-    (let [spy (->SpyStore (datom.store-fjall/open-fresh) (atom []) (atom []))
+    (let [spy (->SpyStore (datom.store.fjall/open-fresh) (atom []) (atom []))
           c (datom.conn/connect-with spy schema)
           _ (datom.conn/transact! c (mapv (fn [i] {:db/id (- 0 (+ i 1)) :p/n i}) (range 300)))
           db (datom.conn/db c)]

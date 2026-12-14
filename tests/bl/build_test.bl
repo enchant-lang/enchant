@@ -254,7 +254,7 @@
 ; requires something outside the toolchain. It never asks the reverse question,
 ; and that asymmetry is load-bearing for PLAN-128: it is why a cross-layer
 ; contract COULD be given a single definition (put it under `packages/dev/bootstrap/` and
-; let `packages/dev/src/vm/native.ec` require it), and therefore why declining that is
+; let `packages/compiler/src/vm/native.ec` require it), and therefore why declining that is
 ; a design choice rather than a language limit.
 ;
 ; Pinned so the claim is OBSERVED rather than read off the source. If anyone

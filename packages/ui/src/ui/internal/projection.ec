@@ -3,7 +3,7 @@
 ; ── The idea ──────────────────────────────────────────────────────────
 ;
 ; Paint never let anyone pick a colour: it took roles and derived the rest.
-; Shape does the same for arrangement. A domain (datom.domain) says what each
+; Shape does the same for arrangement. A domain (datom.query.domain) says what each
 ; attribute MEANS, which intent may WRITE it, and how its entity LIVES. A
 ; screen says only what it is FOR, its job. Everything else follows:
 ;
@@ -36,7 +36,7 @@
 
 (ns ui.internal.projection
   (:require [datom]
-            [datom.domain :as d]
+            [datom.query.domain :as d]
             [ui.style :as look]
             [ui.patterns.forms.edit :as edit]
             [ui.catalog :as part]

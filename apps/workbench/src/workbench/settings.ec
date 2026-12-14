@@ -1,5 +1,5 @@
 (ns ^:native workbench.settings
-  (:require [apis.broker :as broker] [apis.calendar :as cal] [apis.broker.station :as station]
+  (:require [apis.broker :as broker] [apis.service.calendar :as cal] [apis.broker.station :as station]
             [ui.render.portable :as ui] [clojure.string :as str]
             [ui.components :as p] [workbench.connections :as cx]))
 

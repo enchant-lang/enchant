@@ -1,6 +1,6 @@
 (ns datom.checkpoint-test
- (:require [datom.store :as s] [datom.store-fjall :as fj] [datom.store-map :as sm]
-           [datom.profile :as profile] [datom :as d]))
+ (:require [datom.store :as s] [datom.store.fjall :as fj] [datom.store.map :as sm]
+           [datom.query.profile :as profile] [datom :as d]))
 (defn failed? [f] (try (f) false (catch _ true)))
 (defn drain [artifact opts]
  (loop [] (when-not (:done? (s/checkpoint-step! artifact opts)) (recur))))

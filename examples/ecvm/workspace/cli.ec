@@ -1,4 +1,4 @@
-(ns cli (:require [ecvm.workspace :as c] [agents :as agents]))
+(ns cli (:require [ecvm.guest.workspace :as c] [agents :as agents]))
 (let [[mode arg folder task] *command-line-args*]
   (case mode
     "config" (println (ec.data.json/encode (c/config arg)))

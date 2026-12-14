@@ -1,6 +1,6 @@
 ; packages/compiler/src/js/twin/bl/json.ec — bl.json for the page. The BEAM's bl.json
 ; crosses into a Rust NIF; a page has the host's own JSON. Same names, same
-; mapping as the head of packages/ec/src/bl/json.ec:
+; mapping as the head of packages/compiler/src/bl/json.ec:
 ;   encode: nil→null, maps→objects (keys sorted by their text), vectors, lists,
 ;           sets and seqs→arrays, keywords and symbols→strings, numbers, bools;
 ;           a value with no JSON representation fails naming its path.

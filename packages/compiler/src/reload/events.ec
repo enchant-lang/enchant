@@ -22,7 +22,7 @@
 (defn- notify!
   "Send `[:reload/event ev]` to every live subscriber, pruning any dead pid. A
    non-blocking `erlang/send` per subscriber — the same cheap fan-out
-   datom.broadcast uses inside the writer step."
+   datom.change.broadcast uses inside the writer step."
   [ev]
   (let [pids (deref subscribers)
         alive (filter (fn [p] (ec.system.process/alive? p)) pids)]

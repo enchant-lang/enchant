@@ -14,7 +14,7 @@
 ; with them.
 
 (ns example.datom.files.attach
-  (:require [datom] [datom.file] [datom.blob]))
+  (:require [datom] [datom.store.file] [datom.blob]))
 
 (defn- show [label value] (println (str "  " label "  " (pr-str value))))
 (defn- heading [text] (println (str "\n" text)))
@@ -56,7 +56,7 @@
 
 ; A descriptor whose bytes were never uploaded is refused — the transaction
 ; is rejected as a whole, so a datom never points at nothing.
-(def bogus (datom.file/at-rest (datom.file/file "never uploaded")))
+(def bogus (datom.store.file/at-rest (datom.store.file/file "never uploaded")))
 (show "dangling descriptor:"
       (try (do (datom/transact! conn [{:db/id -1 :doc/title "x" :doc/attachment bogus}]) :accepted)
            (catch e (:error (first (:problems (ex-data e)))))))

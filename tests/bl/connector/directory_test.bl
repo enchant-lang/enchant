@@ -3,10 +3,10 @@
 
 (ns connector.directory-test
   (:require [apis :as conn]
-            [apis.microsoft.graph :as g]
-            [apis.microsoft.fake-graph :as fg]
-            [apis.google.gdrive :as gdrive]
-            [apis.google.fake-drive :as fd]
+            [apis.provider.microsoft.graph :as g]
+            [apis.provider.microsoft.fake-graph :as fg]
+            [apis.provider.google.gdrive :as gdrive]
+            [apis.provider.google.fake-drive :as fd]
             [credential.store :as store]))
 
 (defn- tmp-dir [] (str "/tmp/directory-test-" (ec.system/unique-id (list :positive))))

@@ -4,7 +4,7 @@
             [live.edit.model :as model]
             [ui.input.org :as org]
             [dev.source.syntax :as sx]
-            [workbench.editor.views :as views]
+            [workbench.editor.analysis :as views]
             [workbench.editor :as ed]))
 
 (defn- analyze [code]

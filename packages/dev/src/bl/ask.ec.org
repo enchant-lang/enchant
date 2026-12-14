@@ -8,7 +8,7 @@ Two kinds of question live here.
 
 - *Database questions* read a /fact database/ built from the sources: every definition and every call is a fact, and a question is a query over those facts. =impact=, =callers=, =reachable=, =returns-type=, =arity-mismatches=, =unknown-callees= and =nplus1= are these. They answer about a whole /set/ of files at once, because facts from every file land in one database.
 
-  =nplus1= is the one that answers a PERFORMANCE question: every call fact carries =:call/loop-depth= --- how many per-element loops (=map=, =for=, =doseq=, =reduce=, ...) enclose the call site --- and a datom read (=pull=, =q=, =entity=, =datoms=) at depth ≥ 1 is one store request per row of the collection. That is the N+1 class stated as a datalog query, not a grep; =bl lint= reports the same sites file by file as =datalog/n+1-read=, from the same vocabulary (=datalog-shape=).
+  =nplus1= is the one that answers a PERFORMANCE question: every call fact carries =:call/loop-depth= --- how many per-element loops (=map=, =for=, =doseq=, =reduce=, ...) enclose the call site --- and a datom read (=pull=, =q=, =entity=, =datoms=) at depth ≥ 1 is one store request per row of the collection. That is the N+1 class stated as a datalog query, not a grep; =bl lint= reports the same sites file by file as =datalog/n+1-read=, from the same vocabulary (=compiler.datalog.shape=).
 
 - *File questions* read one file's inter-procedural analysis --- the call graph with its proofs. =dead-code= and =symbols= are these. They answer about each file on its own, because a summary belongs to the program it summarizes.
 
@@ -22,7 +22,7 @@ Both kinds share one table of question descriptors, so the CLI and the MCP serve
             [typed]
             [datom]
             [datom.conn]
-            [datom.store-fjall]
+            [datom.store.fjall]
             [lsp]))
 #+end_src
 
@@ -237,20 +237,20 @@ Writing facts into a store is the slow half of a question --- tens of seconds fo
         ; been initialized, and nothing on this path loads it: without this the ask
         ; set is rebuilt every run. Inline for the same reason `bl.search` is (see
         ; the note there — a helper in `codebase` or `bl.cache` cycles the AOT build).
-        (try (BeamLisp.AOT/ensure_loaded "datom.store-fjall") (catch e nil))
-        (if (not (datom.store-fjall/available?))
+        (try (BeamLisp.AOT/ensure_loaded "datom.store.fjall") (catch e nil))
+        (if (not (datom.store.fjall/available?))
           (let [conn (codebase/connect-codebase)]
             {:conn conn :nss (index! conn sigs paths)})
           (let [path (set-store-path (set-hash paths) root)]
             (if (File/exists? path)
-              {:conn (datom.conn/connect-with (datom.store-fjall/open path))
+              {:conn (datom.conn/connect-with (datom.store.fjall/open path))
                :nss (nss-of)}
               (do
                 (File/mkdir_p (codebase/blanalysis-dir root))
-                (let [store (datom.store-fjall/open path)
+                (let [store (datom.store.fjall/open path)
                       conn (datom.conn/connect-with store codebase/SCHEMA)
                       nss (index! conn sigs paths)]
-                  (datom.store-fjall/sync! store)
+                  (datom.store.fjall/sync! store)
                   {:conn conn :nss nss})))))))))
 #+end_src
 

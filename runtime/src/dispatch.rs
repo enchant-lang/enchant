@@ -24,7 +24,8 @@ use crate::literate::load_source_bytes;
 use crate::mem::MemStats;
 use crate::reader::{Reader, ReaderArena};
 use crate::value::Value;
-use crate::vm::{compile_bytecode, Vm};
+use crate::bytecode::compile_bytecode;
+use crate::vm::Vm;
 use std::path::Path;
 use std::time::Instant;
 

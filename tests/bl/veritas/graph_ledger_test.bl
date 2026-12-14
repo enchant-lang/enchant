@@ -1,8 +1,8 @@
 (ns veritas.graph-ledger-test
  (:require [veritas.ledger :as ledger] [logic.proof.query :as q] [logic.proof.term :as t]
            [logic.proof.question-graph :as qg] [logic.proof.data-graph :as g] [logic.proof.answer :as answer]
-           [logic.proof.point :as point] [logic.proof.identity :as identity] [datom] [datom.file :as file]
-           [datom.value-codec :as codec] [oracle]))
+           [logic.proof.point :as point] [logic.proof.identity :as identity] [datom] [datom.store.file :as file]
+           [datom.codec.value :as codec] [oracle]))
 (def x (t/variable "ledger.graph.x" t/Int))
 (def question (q/sat {:assumptions [(t/eq x (t/int 7))] :observe {"x" x}}))
 (def base (qg/prepare question))

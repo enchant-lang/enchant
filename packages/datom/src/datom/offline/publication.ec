@@ -3,8 +3,8 @@
 (ns datom.offline.publication
  (:require [datom.offline.layout :as l] [datom.offline.audit :as audit]
            [datom.offline.reindex :as reindex] [datom.offline.verify :as verify]
-           [datom.offline.unique :as unique] [datom.store-fjall :as fj]
-           [datom.value-codec :as slot]))
+           [datom.offline.unique :as unique] [datom.store.fjall :as fj]
+           [datom.codec.value :as slot]))
 
 (defn- exclusive [target action]
  (global/trans (tuple (tuple :datom.offline.reindex/writer (:path target)) (ec.system.process/self)) action))

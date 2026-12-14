@@ -12,7 +12,7 @@
 
 (ns example.relations.temporal-diff
   (:require [datom] [relations.corpus :as c] [semantic.embed :as embed]
-            [datom.query.relation :as rel] [datom.query.relations :as rels]))
+            [compiler.datalog.relation :as rel] [datom.query.relations :as rels]))
 
 (def conn (datom/connect relations.corpus/SCHEMA))
 

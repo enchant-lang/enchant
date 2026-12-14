@@ -4,7 +4,7 @@
 (ns datom.query.rank-build
  (:require [datom.query.rank-index :as rank] [datom.db :as db]
            [datom.index :as index] [datom.store :as store]
-           [datom.derived :as derived] [datom.index-coverage :as coverage]
+           [datom.index.derived :as derived] [datom.index.coverage :as coverage]
            [data.bounded-cache :as cache] [data.ranked-tree :as tree]))
 (def REGISTRY [:datom.query.rank/registry])
 (def MAX-INDEXES 4)
@@ -36,8 +36,8 @@
 (def REFUSALS :datom.query.rank-refusals)
 (def NAMESPACES '("datom.conn" "datom.tx" "datom.db" "datom.index" "datom.schema"
                  "datom.query.rank-index" "datom.query.rank-build" "datom.query.rank-plan"
-                 "data.ranked-tree" "data.bounded-cache" "datom.derived"
-                 "datom.index-coverage" "datom.store" "core" "rt"))
+                 "data.ranked-tree" "data.bounded-cache" "datom.index.derived"
+                 "datom.index.coverage" "datom.store" "core" "rt"))
 (defn- vm-stamp []
  (let [key ::vm-incarnation]
   (or (persistent_term/get key nil)

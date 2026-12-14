@@ -111,7 +111,7 @@ pattern *is* code.
   values; `specter.navs` navigators become constructors of pattern
   fragments (`ALL` → `{:pat :vec :rest {:pat :any}}` etc.), preserving the
   `specter` names as aliases.
-- `datom.pull` accepts a pattern; `datom.datalog` `:where` accepts entity
+- `datom.query.pull` accepts a pattern; `compiler.datalog` `:where` accepts entity
   patterns, translating to triples internally (one truth for the planner).
 - Compiler: `select`/`transform` with a literal pattern arg are
   macro-expanded to the lowered accessor sequence (an `inline` rule, the

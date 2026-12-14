@@ -49,7 +49,7 @@
 ; regardless of attribute or value.
 
 (ns datom.index
-  (:require [datom.codec] [datom.schema] [datom.store] [datom.key-format :as format]))
+  (:require [datom.codec] [datom.schema] [datom.store] [datom.codec.key :as format]))
 
 (defn check-key-format! [store] (format/check! store))
 (defn open-key-format! [store] (format/open! store))
@@ -256,7 +256,7 @@
    `extra-ops` are appended to the SAME commit — the seam a transaction uses to
    write something that must not be able to disagree with its data, such as the
    per-attribute marks a derived-column cache decides on
-   (`datom.attr-basis/record-ops`). Appending them here rather than committing
+   (`datom.schema.basis/record-ops`). Appending them here rather than committing
    separately is what makes the pair atomic: a mark written in a second commit
    leaves a window in which the data is durable and the mark is not, and the
    mark is the thing a cache trusts."

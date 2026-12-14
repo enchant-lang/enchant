@@ -33,15 +33,15 @@
   (:require [auth.biscuit.crypto :as crypto]
             [auth.biscuit.codec :as codec]
             [auth.biscuit.datalog :as datalog]
-            [auth.authorizer :as authorizer]
-            [auth.strategy :as strategy]
-            [auth.revocation :as revocation]
-            [auth.rls :as rls]
-            [auth.sandbox :as sandbox]
+            [auth.policy.authorizer :as authorizer]
+            [auth.session.strategy :as strategy]
+            [auth.policy.revocation :as revocation]
+            [auth.policy.rls :as rls]
+            [auth.boundary.sandbox :as sandbox]
             [auth.audit :as audit]
-            [auth.password :as password]
-            [auth.login :as login]
-            [auth.register :as registration]))
+            [auth.factor.password :as password]
+            [auth.session.login :as login]
+            [auth.session.register :as registration]))
 
 ;; ── keys ────────────────────────────────────────────────────────────
 
@@ -230,14 +230,14 @@
 ;; `rls/memo-allowed`) are re-exported here.
 
 (defn scope
-  "Constrain one query variable by a relation/set. See auth.rls/scope.
+  "Constrain one query variable by a relation/set. See auth.policy.rls/scope.
    Returns {:query :inputs}."
   [query spec]
   (rls/scope query spec))
 
 (defn scope-all
   "Scope every row var reading a scoped attribute, or {:refused :unscopable
-   :why …}. See auth.rls/scope-all."
+   :why …}. See auth.policy.rls/scope-all."
   [query policy]
   (rls/scope-all query policy))
 
@@ -253,7 +253,7 @@
 (defn epistemic-view
   "Build a row-level-guarded epistemic query view for an autonomous agent or
    fictional actor `principal`. `policy-fn` takes `(database principal)` and
-   returns an `auth.rls` policy map (or static policy map). Queries run against
+   returns an `auth.policy.rls` policy map (or static policy map). Queries run against
    the returned view can structurally observe only facts within `principal`'s
    knowledge boundary."
   [database principal policy-fn]
@@ -261,7 +261,7 @@
     (fn [db] (if (fn? policy-fn) (policy-fn db principal) policy-fn))))
 
 (defn fresh
-  "Fresh variable names absent from `query`. See auth.rls/fresh."
+  "Fresh variable names absent from `query`. See auth.policy.rls/fresh."
   [query bases]
   (rls/fresh query bases))
 

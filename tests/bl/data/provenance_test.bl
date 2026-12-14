@@ -1,5 +1,5 @@
 (ns data.provenance-test
-  (:require [data.provenance :as provenance] [datom.cache-validity :as validity]))
+  (:require [data.provenance :as provenance] [datom.change.cache-validity :as validity]))
 
 (deftest compact-receipts-follow-publications-without-growing-with-definitions
   (BeamLisp.Env/isolated (fn []
@@ -38,5 +38,5 @@
     (let [before (validity/definition-stamp)]
       (BeamLisp.Env/put_key (tuple "receipt.unrelated" "value") 1)
       (is (= before (validity/definition-stamp)))
-      (BeamLisp.Env/put_key (tuple "datom.value-codec" "receipt-test") 1)
+      (BeamLisp.Env/put_key (tuple "datom.codec.value" "receipt-test") 1)
       (is (not= before (validity/definition-stamp)))))))

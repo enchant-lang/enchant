@@ -1,6 +1,6 @@
 (ns proc.capacity-test
  (:require [proc.capacity :as cap] [proc.queue :as q] [datom :as d]
-           [datom.conn :as dc] [datom.store-fjall :as fjall] [datom.store :as ds]))
+           [datom.conn :as dc] [datom.store.fjall :as fjall] [datom.store :as ds]))
 (def POLICY {:max-outstanding 2 :scopes [{:keys [:property :provider] :max 1}]})
 (defn fixture []
  (let [suffix (String/downcase (Base/encode16 (crypto/strong_rand_bytes 8)))

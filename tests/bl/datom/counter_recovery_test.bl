@@ -1,7 +1,7 @@
 (ns datom.counter-recovery-test
  (:require [datom :as d] [datom.conn :as conn] [datom.index :as index]
-           [datom.schema :as schema] [datom.store :as s] [datom.key-format :as format]
-           [datom.store-ets :as se] [datom.store-map :as sm] [datom.store-fjall :as fj]))
+           [datom.schema :as schema] [datom.store :as s] [datom.codec.key :as format]
+           [datom.store.ets :as se] [datom.store.map :as sm] [datom.store.fjall :as fj]))
 
 (defn refusal [compute] (try (compute) nil (catch error (ex-data error))))
 (defn raw-fact! [st]

@@ -2,7 +2,7 @@
  (:require [proc.inventory :as inventory] [proc.owner-registry :as owners]
            [reload.generation :as gen] [proc.evolve :as ev]
            [proc.queue :as q] [proc.queue-runtime :as runtime]
-           [datom.conn :as dc] [datom.store-map :as sm]))
+           [datom.conn :as dc] [datom.store.map :as sm]))
 
 (defn- fixture [app]
  (gen/prepare!

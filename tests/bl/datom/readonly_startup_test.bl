@@ -1,8 +1,8 @@
 (ns datom.readonly-startup-test
  (:require [datom :as d] [datom.conn :as conn] [datom.store :as s]
-           [datom.store-ets :as ets] [datom.store-fjall :as fj]
-           [datom.blob :as blob] [datom.blob-ets :as memory] [datom.profile :as profile]
-           [datom.derived :as derived] [datom.index-coverage :as coverage]
+           [datom.store.ets :as ets] [datom.store.fjall :as fj]
+           [datom.blob :as blob] [datom.blob.ets :as memory] [datom.query.profile :as profile]
+           [datom.index.derived :as derived] [datom.index.coverage :as coverage]
            [datom.offline.fs :as fs] [datom.offline.engine :as engine]))
 (defn kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defrecord Gate [inner admitted attempts])

@@ -13,39 +13,39 @@
 ; that mutated the thing it was previewing would be worse than none.
 
 (ns datom.with.test
-  (:require [datom] [datom.conn] [datom.db] [datom.store] [datom.store-ets]
-            [datom.store-overlay] [datom.schema]))
+  (:require [datom] [datom.conn] [datom.db] [datom.store] [datom.store.ets]
+            [datom.store.overlay] [datom.schema]))
 
 ;; ═══════════════════════════════════════════════════════════════════
 ;; OverlayStore — the port, and non-mutation of the base
 ;; ═══════════════════════════════════════════════════════════════════
 
 (deftest overlay-reads-fall-through-to-base
-  (let [base (datom.store-ets/open)]
+  (let [base (datom.store.ets/open)]
     (datom.store/-put base "k" 1)
-    (let [ov (datom.store-overlay/open base)]
+    (let [ov (datom.store.overlay/open base)]
       (is (= 1 (datom.store/-get ov "k"))))))
 
 (deftest overlay-writes-do-not-touch-base
-  (let [base (datom.store-ets/open)
-        ov (datom.store-overlay/open base)]
+  (let [base (datom.store.ets/open)
+        ov (datom.store.overlay/open base)]
     (datom.store/-put ov "k" 99)
     (is (= 99 (datom.store/-get ov "k")))
     (is (nil? (datom.store/-get base "k")))))
 
 (deftest overlay-buffer-shadows-base-on-collision
-  (let [base (datom.store-ets/open)]
+  (let [base (datom.store.ets/open)]
     (datom.store/-put base "k" 1)
-    (let [ov (datom.store-overlay/open base)]
+    (let [ov (datom.store.overlay/open base)]
       (datom.store/-put ov "k" 2)
       (is (= 2 (datom.store/-get ov "k")))
       (is (= 1 (datom.store/-get base "k"))))))
 
 (deftest overlay-range-merges-base-and-buffer-in-order
-  (let [base (datom.store-ets/open)]
+  (let [base (datom.store.ets/open)]
     (datom.store/-put base "a" 1)
     (datom.store/-put base "c" 3)
-    (let [ov (datom.store-overlay/open base)]
+    (let [ov (datom.store.overlay/open base)]
       (datom.store/-put ov "b" 2)
       (is (= [["a" 1] ["b" 2] ["c" 3]]
              (into [] (datom.store/-range ov nil nil))))
@@ -53,16 +53,16 @@
       (is (= [["a" 1] ["c" 3]] (into [] (datom.store/-range base nil nil)))))))
 
 (deftest overlay-range-honours-bounds
-  (let [base (datom.store-ets/open)]
+  (let [base (datom.store.ets/open)]
     (doseq [k ["a" "b" "c" "d"]] (datom.store/-put base k k))
-    (let [ov (datom.store-overlay/open base)]
+    (let [ov (datom.store.overlay/open base)]
       (datom.store/-put ov "bb" "bb")
       (is (= ["b" "bb" "c"] (datom.store/range-keys ov "b" "c"))))))
 
 (deftest overlay-update-is-atomic-over-overlaid-value
-  (let [base (datom.store-ets/open)]
+  (let [base (datom.store.ets/open)]
     (datom.store/-put base "n" 5)
-    (let [ov (datom.store-overlay/open base)
+    (let [ov (datom.store.overlay/open base)
           out (datom.store/-update ov "n" (fn [c] (inc c)))]
       (is (= 6 (get out 1)))
       (is (= 6 (datom.store/-get ov "n")))
@@ -70,24 +70,24 @@
       (is (= 5 (datom.store/-get base "n"))))))
 
 (deftest overlay-update-reads-through-when-buffer-empty
-  (let [base (datom.store-ets/open)
-        ov (datom.store-overlay/open base)]
+  (let [base (datom.store.ets/open)
+        ov (datom.store.overlay/open base)]
     (is (= 1 (get (datom.store/-update ov "fresh" (fn [c] (if (nil? c) 1 (inc c)))) 1)))
     (is (nil? (datom.store/-get base "fresh")))))
 
 (deftest overlay-commit-is-atomic-over-buffer
-  (let [base (datom.store-ets/open)
-        ov (datom.store-overlay/open base)]
+  (let [base (datom.store.ets/open)
+        ov (datom.store.overlay/open base)]
     (datom.store/-commit ov [[:put "x" 1] [:put "y" 2] [:delete "x"]])
     (is (nil? (datom.store/-get ov "x")))
     (is (= 2 (datom.store/-get ov "y")))
     (is (= 0 (datom.store/range-count base nil nil)))))
 
 (deftest two-overlays-over-one-base-are-independent
-  (let [base (datom.store-ets/open)]
+  (let [base (datom.store.ets/open)]
     (datom.store/-put base "shared" 0)
-    (let [a (datom.store-overlay/open base)
-          b (datom.store-overlay/open base)]
+    (let [a (datom.store.overlay/open base)
+          b (datom.store.overlay/open base)]
       (datom.store/-put a "shared" 1)
       (datom.store/-put b "shared" 2)
       (is (= 1 (datom.store/-get a "shared")))

@@ -16,7 +16,8 @@ use crate::native_store::{
 use crate::reader::{Reader, ReaderArena};
 use crate::realm::{run_actor_461_matrix, run_living_realms_bench};
 use crate::value::Value;
-use crate::vm::{compile_bytecode, Vm};
+use crate::bytecode::compile_bytecode;
+use crate::vm::Vm;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;

@@ -1,6 +1,6 @@
 (ns ec.datom.batched-ids-test
   (:require [datom :as d] [datom.store :as store] [datom.conn :as conn]
-            [datom.store-durable :as disk] [datom.tx :as tx] [veritas.model :as v]))
+            [datom.store.durable :as disk] [datom.tx :as tx] [veritas.model :as v]))
 
 (def schema [{:db/ident :sample/key :db/valueType :db.type/string :db/unique :db.unique/identity}
              {:db/ident :sample/ref :db/valueType :db.type/ref}])

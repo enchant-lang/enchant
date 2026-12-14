@@ -1473,6 +1473,7 @@ impl EvalRuntime {
             ("ec.system", include_bytes!("../../packages/ec/src/ec/system.ec").as_slice()),
             ("ec.system.timer", include_bytes!("../../packages/ec/src/ec/system/timer.ec").as_slice()),
             ("ec.data.sorted", include_bytes!("../../packages/ec/src/ec/data/sorted.ec").as_slice()),
+            ("ec.data.store.format", include_bytes!("../../packages/ec/src/ec/data/store/format.ec").as_slice()),
             ("ec.data.store", include_bytes!("../../packages/ec/src/ec/data/store.ec").as_slice()),
             ("datom.wal", include_bytes!("../../packages/datom/src/datom/wal.ec").as_slice()),
         ] {

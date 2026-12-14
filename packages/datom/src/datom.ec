@@ -47,7 +47,7 @@
 ;
 ; Every function an application needs, re-exported here so a caller
 ; requires ONE namespace instead of six. The implementation namespaces
-; (`datom.conn`, `datom.db`, `datom.query.engine`, `datom.pull`,
+; (`datom.conn`, `datom.db`, `datom.query.engine`, `datom.query.pull`,
 ; `datom.time`, `datom.index`) remain available for anything unusual —
 ; this is a facade, not a wall.
 ;
@@ -78,13 +78,13 @@
 ;            (datom/as-of (datom/db conn) (:tx report)))
 
 (ns datom
-  (:require [data.bounded-cache] [datom.store] [datom.conn] [datom.db] [datom.index] [datom.pull]
-            [datom.query.agg] [datom.query.engine] [datom.query.parse] [datom.query.page] [datom.query.rank-query]
-            [datom.explain]
-            [datom.schema] [datom.store] [datom.store-ets] [datom.time]
+  (:require [data.bounded-cache] [datom.store] [datom.conn] [datom.db] [datom.index] [datom.query.pull]
+            [compiler.datalog.agg] [datom.query.engine] [compiler.datalog.parse] [datom.query.page] [datom.query.rank-query]
+            [datom.query.explain]
+            [datom.schema] [datom.store] [datom.store.ets] [datom.time]
             [datom.tx] [datom.migrate]
-            [datom.frame] [datom.broadcast] [datom.watch]
-            [datom.blob] [datom.file] [datom.attr-marks] [datom.cache-validity]))
+            [datom.codec.frame] [datom.change.broadcast] [datom.change.watch]
+            [datom.blob] [datom.store.file] [datom.schema.marks] [datom.change.cache-validity]))
 
 ;; ── connecting ──────────────────────────────────────────────────────
 
@@ -362,7 +362,7 @@
         (throw (str "datom/count-datoms :avet " attr " — this attribute keeps no AVET "
                     "index, so the read would silently answer nothing. Mark it "
                     ":db/index true, or read :aevt " attr " instead.")))))
-  (apply datom.cache-validity/count-datoms db index components))
+  (apply datom.change.cache-validity/count-datoms db index components))
 
 ;; ── attribute-value index reads for app code ──
 ;;
@@ -432,8 +432,8 @@
 (defn basis-t
   "The transaction this value reads as of."
   [db]
-  (when (datom.attr-marks/tracking?)
-    (datom.attr-marks/record-all! (datom.store/identity-of (datom.db/store-of db))))
+  (when (datom.schema.marks/tracking?)
+    (datom.schema.marks/record-all! (datom.store/identity-of (datom.db/store-of db))))
   (datom.db/basis-t db))
 
 ;; ── automatic read-footprint memoization ────────────────────────────
@@ -459,7 +459,7 @@
 
    On subsequent calls with the same `cache-key` and a `db` (or `conn`) over
    the same store, validates every deduced attribute in O(k) via
-   `datom.cache-validity/read-stamp` (`datom.attr-basis/basis-t-for`).
+   `datom.change.cache-validity/read-stamp` (`datom.schema.basis/basis-t-for`).
    Unrelated writes to the same store do NOT invalidate the cache.
 
    Fails closed (never serves stale results):
@@ -490,11 +490,11 @@
             hit (ets/lookup tbl ek)
             entry (when (not (empty? hit)) (ec.core.collections.tuple/element-at-1 2 (first (to-list hit))))]
         (if (and (some? entry)
-                 (let [cur-stamp (datom.cache-validity/read-stamp
+                 (let [cur-stamp (datom.change.cache-validity/read-stamp
                                    db (:attrs entry) {:prove-empty? true})]
                    (and (some? cur-stamp) (= cur-stamp (:stamp entry)))))
           (:value entry)
-          (let [tracked (datom.attr-marks/with-tracking (fn [] (f db)))
+          (let [tracked (datom.schema.marks/with-tracking (fn [] (f db)))
                 reads (:reads tracked)
                 my-reads (get reads sid)
                 val (:value tracked)]
@@ -502,7 +502,7 @@
                        (set? my-reads)
                        (seq my-reads))
               (let [attrs (vec (sort my-reads))
-                    stamp (datom.cache-validity/read-stamp db attrs {:prove-empty? true})]
+                    stamp (datom.change.cache-validity/read-stamp db attrs {:prove-empty? true})]
                 (when (some? stamp)
                   (when (>= (ets/info tbl :size) MEMO-MAX)
                     (ets/delete_all_objects tbl))
@@ -515,14 +515,14 @@
 ;; the bytes live in the connection's blob store, chosen once at connect
 ;; time and following the database's own tier by default (memory db →
 ;; memory, disk db → a sibling directory, cluster db → S3). See
-;; datom/file.bl and datom/blob.bl.
+;; datom/store/file.bl and datom/blob.bl.
 
 (defn file
   "Stage `bytes` as a file value to put in transaction data. The pipeline
    uploads the bytes and records the descriptor. For anything large,
    prefer `put-file!` so the upload runs in YOUR process, not the writer's."
-  ([bytes] (datom.file/file bytes))
-  ([bytes opts] (datom.file/file bytes opts)))
+  ([bytes] (datom.store.file/file bytes))
+  ([bytes opts] (datom.store.file/file bytes opts)))
 
 (defn put-file!
   "Upload `bytes` now, in the calling process, and return the descriptor to
@@ -649,13 +649,13 @@
    arguments (e.g. a query vector for `similar-to`).
 
    Returns a watch reference for `unwatch`. Runs in its own process."
-  ([conn interest callback] (datom.watch/watch conn interest callback))
-  ([conn interest inputs callback] (datom.watch/watch conn interest inputs callback)))
+  ([conn interest callback] (datom.change.watch/watch conn interest callback))
+  ([conn interest inputs callback] (datom.change.watch/watch conn interest inputs callback)))
 
 (defn unwatch
   "Stop a watch started by `watch`. Idempotent."
   [watch-ref]
-  (datom.watch/unwatch watch-ref))
+  (datom.change.watch/unwatch watch-ref))
 
 ;; ── querying ────────────────────────────────────────────────────────
 
@@ -761,12 +761,12 @@
    Returns `{:find :in :order :steps :nested :smells :verdict}`;
    `explain-str` renders it. See docs/datom-query-plans.md."
   [query db]
-  (datom.explain/explain query db))
+  (datom.query.explain/explain query db))
 
 (defn explain-str
   "`explain` rendered as text — the plan, the smells, and the verdict."
   [query db]
-  (datom.explain/explain-str query db))
+  (datom.query.explain/explain-str query db))
 
 ;; ── the `from` pipeline ───────────────────────────────────
 ;;
@@ -864,9 +864,9 @@
    the `#d[…]` form is compiled and the query vector itself is emitted as
    a literal — `#d[…]` is a value equal to the plain vector, only checked."
   [query]
-  (let [parsed (datom.query.parse/parse query)
-        problems (into (datom.query.parse/validate parsed)
-                       (datom.query.agg/validate-find (:find parsed)))]
+  (let [parsed (compiler.datalog.parse/parse query)
+        problems (into (compiler.datalog.parse/validate parsed)
+                       (compiler.datalog.agg/validate-find (:find parsed)))]
     (if (seq problems)
       (throw (ex-info "invalid #d[…] query literal"
                       {:problems problems :query query}))
@@ -908,12 +908,12 @@
    `[*]` takes every attribute the entity has, unexpanded. `e` may be an
    entity id or a lookup ref."
   [db pattern e]
-  (datom.pull/pull db pattern e))
+  (datom.query.pull/pull db pattern e))
 
 (defn pull-many
   "Pull the same pattern from several entities, in order."
   [db pattern entities]
-  (datom.pull/pull-many db pattern entities))
+  (datom.query.pull/pull-many db pattern entities))
 
 ;; ── DataFrames (the analytical surface) ─────────────────────────────
 ;;
@@ -949,20 +949,20 @@
    `:find` element, in `:find` order. The analytical sibling of `q`: same
    query, same engine, same answer, reshaped into columns. Requires Explorer."
   [query db & inputs]
-  (apply datom.frame/q-df query db inputs))
+  (apply datom.codec.frame/q-df query db inputs))
 
 (defn pull->df
   "Pull `attrs` for each id in `eids` into an Explorer.DataFrame — one row per
    entity, a leading `db/id` column then one column per attribute (absent → a
    null cell). The tabular face of `pull`. Requires Explorer."
   [db eids attrs]
-  (datom.frame/pull->df db eids attrs))
+  (datom.codec.frame/pull->df db eids attrs))
 
 (defn lookup-ref
   "Resolve `[:attr value]` to an entity id, naming an entity by a UNIQUE
    value rather than by id. Requires a `:db/unique` attribute."
   [db ref]
-  (datom.pull/lookup-ref db ref))
+  (datom.query.pull/lookup-ref db ref))
 
 ;; ── time ────────────────────────────────────────────────────────────
 

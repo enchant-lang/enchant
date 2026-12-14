@@ -4,7 +4,7 @@
  (:require [datom.query.rank-plan :as plan] [datom.query.rank-index :as rank] [datom.query.engine :as engine]
            [datom.query.rank-build :as build] [datom.query.rank-demand :as demand] [datom.conn :as conn]
            [datom.db :as db] [datom.store :as store]
-           [proc.table :as table] [data.bounded-cache :as cache] [datom.attr-marks :as read-marks]))
+           [proc.table :as table] [data.bounded-cache :as cache] [datom.schema.marks :as read-marks]))
 (def JOBS :datom.query.rank-workers)
 (def MAX-WORKERS 4)
 (def MAX-STEPS 100000)

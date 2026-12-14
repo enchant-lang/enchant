@@ -1,7 +1,7 @@
 (ns bench.engineering-followups.index-retirement
  (:require [bench.runtime-integration.common :as c] [datom :as d] [datom.db :as db]
            [datom.conn :as conn] [datom.query.engine :as engine]
-           [datom.store-fjall :as fjall] [datom.store :as store]
+           [datom.store.fjall :as fjall] [datom.store :as store]
            [datom.query.rank-plan :as plan] [datom.query.rank-index :as rank]
            [datom.query.rank-query :as pages] [datom.query.rank-demand :as demand]
            [data.bounded-cache :as cache]))

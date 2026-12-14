@@ -11,7 +11,7 @@
 ;
 ; And rules here ARE data (`'[[(reachable ?a ?b) …] …]`). So the rewrite is
 ; an ordinary function `rules -> rules`, and its output is fed to the SAME
-; semi-naive engine (datom.query.rules) that runs any rule set. One
+; semi-naive engine (compiler.datalog.rules) that runs any rule set. One
 ; representation: no second engine, and the rewritten rules compose with
 ; everything the engine already does (predicates, aggregates, as-of).
 ;
@@ -34,7 +34,7 @@
 ; demand pattern (reachable-from, ancestor-of, depends-on) queries hit.
 
 (ns datom.query.magic
-  (:require [datom.query.parse]))
+  (:require [compiler.datalog.parse]))
 
 (defn- magic-name
   "The magic predicate symbol for rule `name`: `magic-<name>`."
@@ -109,6 +109,6 @@
         name (first call)
         args (into [] (rest call))
         first-arg (get args 0)]
-    (if (datom.query.parse/variable? first-arg)
+    (if (compiler.datalog.parse/variable? first-arg)
       nil
       [(rewrite rules name first-arg) name])))

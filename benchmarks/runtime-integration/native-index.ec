@@ -1,6 +1,6 @@
 (ns bench.runtime-integration.native-index
  (:require [bench.runtime-integration.common :as c] [datom :as d] [datom.db :as db]
-           [datom.conn :as conn] [datom.query.engine :as engine] [datom.store-fjall :as fjall]
+           [datom.conn :as conn] [datom.query.engine :as engine] [datom.store.fjall :as fjall]
            [datom.query.rank-plan :as plan] [datom.query.rank-index :as rank]))
 (def schema [{:db/ident :item/scope :db/valueType :db.type/ref}
              {:db/ident :item/order :db/valueType :db.type/long}

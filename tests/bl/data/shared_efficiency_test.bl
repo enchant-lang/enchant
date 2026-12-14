@@ -2,7 +2,7 @@
  (:require [data.single-flight :as flight] [data.bounded-cache :as cache]
            [data.derivation :as derivation] [data.projection :as projection]
            [codebase :as cb] [bl.check :as check] [datom :as d]
-           [datom.watch :as watch] [datom.profile :as profile]
+           [datom.change.watch :as watch] [datom.query.profile :as profile]
            [datom.query.rank-demand :as demand] [dev.migrate] [code.index :as index] [bl.ask :as ask] [bl.lint :as lint]))
 (defn- settled [h]
  (let [until (+ 10000 (ec.core.time/monotonic-time :millisecond))]

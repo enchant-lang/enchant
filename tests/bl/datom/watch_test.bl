@@ -9,10 +9,10 @@
 ; the callback's result to its own mailbox with `send` and asserts by
 ; receiving (a fire) or timing out (silence).
 
-(ns datom.watch.test
-  (:require [datom] [datom.watch] [datom.vector]
+(ns datom.change.watch.test
+  (:require [datom] [datom.change.watch] [datom.index.vector]
             [datom.db] [datom.index]
-            [datom.query.relation :as rel]))
+            [compiler.datalog.relation :as rel]))
 
 (defn- order-conn []
   (datom/connect
@@ -29,14 +29,14 @@
 
 ;; a T1 watch that forwards its change vector to `me`
 (defn- watch-t1 [conn pattern me]
-  (datom.watch/watch conn pattern
+  (datom.change.watch/watch conn pattern
     (fn [changes] (ec.system.process/send me [:cb changes]))))
 
 ;; a T2a watch that forwards its diff to `me`
 (defn- watch-t2a
   ([conn query me] (watch-t2a conn query [] me))
   ([conn query inputs me]
-   (datom.watch/watch conn query inputs
+   (datom.change.watch/watch conn query inputs
      (fn [d] (ec.system.process/send me [:cb d])))))
 
 ;; ── invariant 1: filter soundness (no false positives) ──────────────
@@ -55,7 +55,7 @@
       (is (not (= :silent changes)) ":shipped fires the watch")
       (is (= 1 (count changes)) "exactly one matching datom")
       (is (= :shipped (:v (first changes))) "and it carries the matched value"))
-    (datom.watch/unwatch w)))
+    (datom.change.watch/unwatch w)))
 
 ;; ── invariant 5: retraction fires too ───────────────────────────────
 
@@ -75,7 +75,7 @@
         (let [ship (first (filterv (fn [c] (= :shipped (:v c))) changes))]
           (is (some? ship) "the :shipped change is present")
           (is (= false (:added ship)) "and it is a RETRACTION, not an assertion")))
-      (datom.watch/unwatch w))))
+      (datom.change.watch/unwatch w))))
 
 ;; ── invariant 3: matcher = query semantics (diff agrees with q) ─────
 
@@ -98,7 +98,7 @@
                                     (:added d))]
           (is (= after reconstructed)
               "before + added - removed = the engine's after (no drift)"))))
-    (datom.watch/unwatch w)))
+    (datom.change.watch/unwatch w)))
 
 ;; ── invariant 1 (query tier): an unrelated commit is silent ─────────
 
@@ -116,7 +116,7 @@
     ; and one touching :order/status does
     (datom/transact! conn [{:db/id -2 :order/id 2 :order/status :shipped}])
     (is (not (= :silent (fired 1000))) ":order/status fires it")
-    (datom.watch/unwatch w)))
+    (datom.change.watch/unwatch w)))
 
 ;; ── invariant 4: semantic bound-mode scores only touched entities ───
 
@@ -128,8 +128,8 @@
         me (ec.system.process/self)
         ; a corpus already present, far from the query vector
         _ (datom/transact! conn [{:db/id -1 :doc/id 1
-                                  :doc/embedding (datom.vector/embedding [0.0 0.0 1.0])}])
-        qv (datom.vector/embedding [1.0 0.0 0.0])
+                                  :doc/embedding (datom.index.vector/embedding [0.0 0.0 1.0])}])
+        qv (datom.index.vector/embedding [1.0 0.0 0.0])
         w (watch-t2a conn
             '[:find ?e ?score :in $ ?q
               :where [?e :doc/embedding _]
@@ -138,7 +138,7 @@
     (Process/sleep 30)
     ; write a NEAR doc — it should appear in the diff with a high score
     (datom/transact! conn [{:db/id -2 :doc/id 2
-                            :doc/embedding (datom.vector/embedding [1.0 0.05 0.0])}])
+                            :doc/embedding (datom.index.vector/embedding [1.0 0.05 0.0])}])
     (let [d (fired 1000)]
       (is (not (= :silent d)) "writing a near doc fires the semantic watch")
       ; the added row is the NEW entity, scored — bound-?e restricted the
@@ -148,7 +148,7 @@
         (is (seq (:added d)) "the near doc is in the diff")
         (is (every? (fn [row] (> (second row) 0.5)) (:added d))
             "and every added row scored as a genuine neighbour")))
-    (datom.watch/unwatch w)))
+    (datom.change.watch/unwatch w)))
 
 ;; ── unwatch stops delivery ──────────────────────────────────────────
 
@@ -159,7 +159,7 @@
     (Process/sleep 30)
     (datom/transact! conn [{:db/id -1 :order/id 1 :order/status :shipped}])
     (is (not (= :silent (fired 1000))) "fires while watching")
-    (datom.watch/unwatch w)
+    (datom.change.watch/unwatch w)
     (Process/sleep 50)
     (datom/transact! conn [{:db/id -2 :order/id 2 :order/status :shipped}])
     (is (= :silent (fired 300)) "silent after unwatch")))
@@ -232,7 +232,7 @@
                 "and the diff is the engine's own before/after")
             (is (= 1 (count (:added d))) "one file became owed")
             (is (= "r2" (second (first (to-list (:added d))))) "b at rev r2")))
-        (datom.watch/unwatch w)))))
+        (datom.change.watch/unwatch w)))))
 
 (deftest an-attribute-read-only-inside-not-fires
   (let [conn (mount-conn)
@@ -246,7 +246,7 @@
       (let [d (fired 1000)]
         (is (not (= :silent d)) "an attribute read only inside [:not …] fires")
         (is (= {:added #{} :removed #{[e1]}} d) "the negated row leaves the answer"))
-      (datom.watch/unwatch w))))
+      (datom.change.watch/unwatch w))))
 
 (deftest an-attribute-read-only-inside-or-fires
   (let [conn (mount-conn)
@@ -261,7 +261,7 @@
       (let [d (fired 1000)]
         (is (not (= :silent d)) "an attribute read only inside [:or …] fires")
         (is (= {:added #{[e1]} :removed #{}} d) "the second branch now matches"))
-      (datom.watch/unwatch w))))
+      (datom.change.watch/unwatch w))))
 
 (deftest an-attribute-read-only-inside-a-rule-body-fires
   (let [conn (mount-conn)
@@ -276,7 +276,7 @@
       (let [d (fired 1000)]
         (is (not (= :silent d)) "an attribute read only in a rule body fires")
         (is (= {:added #{[e1]} :removed #{}} d) "the rule's row appears"))
-      (datom.watch/unwatch w))))
+      (datom.change.watch/unwatch w))))
 
 (defn- label-provider
   "A provider whose answer is a function of :w/label alone — the relation's
@@ -311,7 +311,7 @@
       (let [d (fired 1000)]
         (is (not (= :silent d)) "the relation's declared :reads makes the label commit relevant")
         (is (= {:added #{[e1]} :removed #{}} d) "and its new row appears"))
-      (datom.watch/unwatch w))))
+      (datom.change.watch/unwatch w))))
 
 (deftest a-computed-relation-without-reads-is-always-relevant
   (register-label-relations!)
@@ -328,7 +328,7 @@
       (let [d (fired 1000)]
         (is (not (= :silent d)) "an undeclared relation makes every commit relevant")
         (is (= {:added #{[e1]} :removed #{}} d) "and the query is re-run, not skipped"))
-      (datom.watch/unwatch w))))
+      (datom.change.watch/unwatch w))))
 
 (deftest a-variable-attribute-is-always-relevant
   (let [conn (mount-conn)
@@ -338,7 +338,7 @@
     (datom/transact! conn [{:db/id -1 :w/topic :x}])
     (is (not (= :silent (fired 1000)))
         "a query whose attribute is a variable cannot prefilter, so it re-runs")
-    (datom.watch/unwatch w)))
+    (datom.change.watch/unwatch w)))
 
 (deftest the-prefilter-still-prefilters
   (let [conn (mount-conn)
@@ -355,4 +355,4 @@
       ; ... and the watch is still live on a read attribute
       (datom/transact! conn [{:db/id -2 :f/key "y" :f/rev "r1" :f/parent root}])
       (is (not (= :silent (fired 1000))) "a read attribute still fires it")
-      (datom.watch/unwatch w))))
+      (datom.change.watch/unwatch w))))

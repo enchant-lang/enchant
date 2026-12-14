@@ -3,7 +3,7 @@
 ;; canonicalize onto one attribute entity; anything else refuses by name.
 (ns datom.offline-legacy-schema-test
  (:require [datom.offline.audit :as audit] [datom.offline.layout :as l]
-           [datom.store-fjall :as fj] [datom.store :as s] [datom.schema :as schema]
+           [datom.store.fjall :as fj] [datom.store :as s] [datom.schema :as schema]
            [datom.index :as index]))
 
 (def key-def {:db/ident :fixture/key :db/valueType :db.type/string

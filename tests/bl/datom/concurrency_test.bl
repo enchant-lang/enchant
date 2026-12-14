@@ -10,7 +10,7 @@
 ; a bug in the first ten seconds (BUG-022).
 
 (ns datom.concurrency.test
-  (:require [datom] [datom.conn] [datom.db] [datom.store-ets]))
+  (:require [datom] [datom.conn] [datom.db] [datom.store.ets]))
 
 (defn- unique-conn []
   (datom/connect
@@ -117,7 +117,7 @@
   ; through the other — not stale, invisible, because the other basis
   ; had never advanced past it. Uniqueness was enforced per writer too,
   ; so one identity could be claimed once on each side.
-  (let [store (datom.store-ets/open)
+  (let [store (datom.store.ets/open)
         defs [{:db/ident :o/id :db/valueType :db.type/long
                :db/unique :db.unique/identity}]
         c1 (datom/connect-with store defs)
@@ -152,7 +152,7 @@
   ; makes atomic as a unit. Outside the writer, eighty concurrent
   ; installs all returned successfully and all eighty were live in
   ; memory, while reopening the store recovered seventy-four.
-  (let [store (datom.store-ets/open)
+  (let [store (datom.store.ets/open)
         conn (datom/connect-with store [])
         n 24
         tasks (to-list (map (fn [i]

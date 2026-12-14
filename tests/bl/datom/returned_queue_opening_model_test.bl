@@ -1,7 +1,7 @@
 ; Pure metadata controls. Symbolic role rows below NEVER enter the live Conn
 ; registry or SDK owner tables and are not native allocation/admission proofs.
 (ns datom.returned-queue-opening-model-test
- (:require [datom.store-opening :as opening] [datom.migration-policy :as policy]))
+ (:require [datom.store.opening :as opening] [datom.migrate.policy :as policy]))
 
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- fixture []

@@ -2,17 +2,17 @@
   "The Unified 'New Dimension' Engine — End-to-End O(Delta) Reactive Dataflow.
 
    Synthesizes the full modular hierarchy into one declarative runtime:
-     - Layer 1 (`datom.dbsp`, `datom.columnar`, `datom.slab`, `datom.multiverse`)
+     - Layer 1 (`datom.change.dbsp`, `datom.store.columnar`, `datom.store.slab`, `datom.db.multiverse`)
      - Layer 2 (`live.frozen`, `live.dual-view`, `live.view-compiler`,
                 `live.wire-patch`, `live.self-evolving`)
      - Frontier 1: Wire-Compiled 12-byte Slot Patching (`:wire-views`)
-     - Frontier 2: O(Delta) Time-Travel & Zero-Copy Multiverse (`datom.multiverse`)
+     - Frontier 2: O(Delta) Time-Travel & Zero-Copy Multiverse (`datom.db.multiverse`)
      - Frontier 3: DBSP-to-JIT Fused x86_64 Query Kernels (`compile-query`)
      - Frontier 4: Zero-Copy Cross-Process `mmap` Slab Export (`export-slab!`)
      - Frontier 5: Runtime-Guided Auto-Specialization (`query-sum-adaptive`)"
-  (:require [datom.dbsp :as dbsp]
-            [datom.columnar :as col]
-            [datom.slab :as slab]
+  (:require [datom.change.dbsp :as dbsp]
+            [datom.store.columnar :as col]
+            [datom.store.slab :as slab]
             [live.dual-view :as dual]
             [live.view-compiler :as vc]
             [live.wire-patch :as wp]

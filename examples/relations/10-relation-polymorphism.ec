@@ -9,7 +9,7 @@
 
 (ns example.relations.polymorphism
   (:require [datom] [relations.corpus :as c]
-            [datom.query.relation :as rel] [datom.query.relations :as rels]))
+            [compiler.datalog.relation :as rel] [datom.query.relations :as rels]))
 
 (rel/defrelation :~similar
   {:arity 2 :modes #{:bf :bb :fb} :tags #{:semantic} :args []

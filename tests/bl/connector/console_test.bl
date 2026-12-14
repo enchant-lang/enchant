@@ -2,9 +2,9 @@
 ; events per step/drain, pruned; a snapshot for an app; a summary for any store.
 
 (ns connector.console-test
-  (:require [datom] [datom.store-fjall] [files] [datom.projection :as pj]
-            [apis.keep :as keep] [apis.console :as console]
-            [apis.google.gdrive :as gdrive] [apis.google.fake-drive :as fd]))
+  (:require [datom] [datom.store.fjall] [files] [datom.change.projection :as pj]
+            [apis.sync.keep :as keep] [apis.sync.console :as console]
+            [apis.provider.google.gdrive :as gdrive] [apis.provider.google.fake-drive :as fd]))
 
 (files/register-under!)
 
@@ -73,10 +73,10 @@
 
 (deftest any-store-summarises-itself-without-the-app
   (let [path (str "/tmp/bl-console-" (ec.system/unique-id (to-list [:positive])) ".fjall")
-        c (datom/connect-with (datom.store-fjall/open path) SCHEMA)]
+        c (datom/connect-with (datom.store.fjall/open path) SCHEMA)]
     (setup c)
     (datom/close! c)
-    (let [c2 (datom/connect-with (datom.store-fjall/open path) [])
+    (let [c2 (datom/connect-with (datom.store.fjall/open path) [])
           s (console/store-summary (datom/db c2))
           txt (console/render-summary s)]
       (is (= 1 (count (:feeds s))))

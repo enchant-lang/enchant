@@ -1,7 +1,7 @@
 ; tests/bl/datom/rules_native_test.bl — the native fixpoint vs the SPEC.
 ; Run: bl test tests/bl/datom/rules_native_test.bl
 ;
-; The one-truth driver (datom.query.fixpoint) runs the WHOLE fixpoint in
+; The one-truth driver (compiler.datalog.fixpoint) runs the WHOLE fixpoint in
 ; the native kernel; bl only supplies base relations + decode. To trust it we
 ; check it against the CLOSED-FORM answer of each classic recursion \u2014 not
 ; against a second bl implementation (that would be the two-truths trap). If a
@@ -16,7 +16,7 @@
 ;   shortest path                         = Dijkstra answer (hand-computed)
 
 (ns datom.fixpoint.test
-  (:require [datom] [datom.query.fixpoint :as fp] [datom.query.rules :as blr]
+  (:require [datom] [compiler.datalog.fixpoint :as fp] [compiler.datalog.rules :as blr]
             [datom.query.engine :as eng]))
 
 (def eval-plain

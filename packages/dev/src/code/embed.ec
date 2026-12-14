@@ -35,10 +35,10 @@
 ; heap, NOT as a BEAM term (as a bl vector they would be 16M boxed floats plus
 ; list overhead, and every embed would cross twice). One batch crosses once,
 ; and it crosses as packed little-endian f32 bytes, which is already the shape
-; `datom.vector`'s `DVec` stores. No float is ever boxed on the way through.
+; `datom.index.vector`'s `DVec` stores. No float is ever boxed on the way through.
 
 (ns code.embed
-  (:require [datom.vector] [compute.model]))
+  (:require [datom.index.vector] [compute.model]))
 
 ;; ── the native surface ──────────────────────────────────────────────
 
@@ -153,7 +153,7 @@
             d (err-dims! (embedder-dim h))
             bin (embedder-encode h (to-list ts) MAX-TOKENS)]
         (mapv (fn [i]
-                (datom.vector/packed-embedding d (ec.str/binary-part bin (* i d 4) (* d 4))))
+                (datom.index.vector/packed-embedding d (ec.str/binary-part bin (* i d 4) (* d 4))))
               (range (count ts)))))))
 
 (defn- err-dims!

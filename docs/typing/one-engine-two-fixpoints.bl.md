@@ -65,7 +65,7 @@ both are the same engine.
 
 ## Where it lives
 
-- `datom.query.rules/derive-gfp`, `materialise-gfp` — the greatest-fixpoint
+- `compiler.datalog.rules/derive-gfp`, `materialise-gfp` — the greatest-fixpoint
   driver, dual of `derive-semi-naive`, with the semi-naive delta.
 - `system.gfp` — the verification surface: `gfp`, `safe-region` (AG),
   `bisimulation`, and `af` (AF, a least fixpoint), all over the engine primitive.

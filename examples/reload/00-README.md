@@ -13,8 +13,8 @@ started this whole line of work (`undefined var` from a compiled module that
 lagged its source) becomes *unrepresentable as an observable state* — the same
 discipline, lifted from build artifacts to live edits.
 
-Design: `!tasks/plans/PLAN-056-*.org`. The layer lives in `packages/compiler/src/reload.ec`
-(the reconcile loop) and `packages/compiler/src/reload/migrate.ec` (verified in-flight message
+Design: `!tasks/plans/PLAN-056-*.org`. The layer lives in `packages/dev/src/reload.ec`
+(the reconcile loop) and `packages/logic/src/reload/migrate.ec` (verified in-flight message
 migration), with a dev filesystem watcher in `lib/beam_lisp/reload_watcher.ex`.
 
 Run any file with:

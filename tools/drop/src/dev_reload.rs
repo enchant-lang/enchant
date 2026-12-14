@@ -85,7 +85,7 @@ mod tests {
         assert!(policy.reloadable("packages/dev/src/test.ec"));
         assert!(policy.reloadable("packages/compiler/src/reload/runtime.ec"));
         assert!(policy.reloadable("runtime/support/code/notes.bl.md"));
-        for held in ["packages/ec/src/multi.ec", "packages/dev/src/vm/native.ec", "packages/dev/src/vm/session.ec",
+        for held in ["packages/ec/src/multi.ec", "packages/compiler/src/vm/native.ec", "packages/dev/src/vm/session.ec",
                      "packages/dev/src/bl/daemon.ec", "packages/compiler/src/bl/env.ec.org", "priv/host/env.bl",
                      "runtime/bootstrap/core.ec", "packages/compiler/src/js/runtime.mjs", "runtime/support", "nix/dev-reload.json"] {
             assert!(!policy.reloadable(held), "{held} must stay an engine (runtime) input");

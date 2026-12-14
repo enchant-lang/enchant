@@ -1,6 +1,6 @@
 (ns proc.queue-protocol-test
  (:require [proc :as proc] [proc.queue :as q] [datom :as d] [datom.conn :as dc]
-           [datom.store-map :as sm] [datom.store :as ds] [proc.evolve :as ev]
+           [datom.store.map :as sm] [datom.store :as ds] [proc.evolve :as ev]
            [reload.generation :as generation] [reload.state :as state]))
 
 (proc/defserver protocol-q

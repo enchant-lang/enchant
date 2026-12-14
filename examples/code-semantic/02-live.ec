@@ -36,7 +36,7 @@
 ; scratch directory under the system temp dir, and THAT is what gets edited.
 
 (ns example.code-semantic.live
-  (:require [code.embed] [code.semantic] [datom] [datom.watch]))
+  (:require [code.embed] [code.semantic] [datom] [datom.change.watch]))
 
 ;; ── the gate ──────────────────────────────────────────────────────────
 ;;
@@ -59,7 +59,7 @@
 ;; ── a scratch copy, so the demo can edit it ───────────────────────────
 
 (def SAMPLE
-  [["datom.vector" "packages/datom/src/datom/vector.ec"]
+  [["datom.index.vector" "packages/datom/src/datom/index/vector.ec"]
    ["datom.tx"     "packages/datom/src/datom/tx.ec"]])
 
 (def scratch
@@ -114,7 +114,7 @@
 (defn- watch-embeddings!
   []
   (let [me (ec.system.process/self)]
-    (datom.watch/watch conn '[?e :fn/embedding ?v]
+    (datom.change.watch/watch conn '[?e :fn/embedding ?v]
       (fn [changes] (ec.system.process/send me [:embedding (count (to-list changes))])))))
 
 (def watch-ref (watch-embeddings!))
@@ -275,6 +275,6 @@
 (println "      that is the whole live story: grep is always current because it")
 (println "      reads the file; this is current because the file is the index.")
 
-(datom.watch/unwatch watch-ref)
+(datom.change.watch/unwatch watch-ref)
 (File/rm_rf scratch)
 (println (str "\n      scratch removed: " scratch))

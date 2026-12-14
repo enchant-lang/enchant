@@ -1,9 +1,9 @@
 ; Source call facts, independent of codebase storage and indexing services.
 ; Both arity diagnostics and codebase indexing read these exact same facts.
-(ns system.source (:require [typed] [compiler] [datalog-shape]))
+(ns system.source (:require [typed] [compiler] [compiler.datalog.shape]))
 
 (defn- vocab
-  "`{:loops :reads :callee-name}` from `datalog-shape`, loaded if this Env has
+  "`{:loops :reads :callee-name}` from `compiler.datalog.shape`, loaded if this Env has
    not initialised it."
   []
   (let [hit (ec.system.process/pdict-get :datalog-shape-vocab)]
@@ -13,13 +13,13 @@
     ; reports nothing, quietly. (The same trap `oracle.bl:289` documents.)
     (if (and (some? hit) (not= :undefined hit))
       hit
-      (let [v (do (try (BeamLisp.Loader/ensure_loaded "datalog-shape")
+      (let [v (do (try (BeamLisp.Loader/ensure_loaded "compiler.datalog.shape")
                        (catch _ nil))
-                  {:loops datalog-shape/LOOP-HEADS
-                   :reads datalog-shape/STORE-READ-NAMES
-                   :auth datalog-shape/EXPENSIVE-AUTH-NAMES
-                   :wildcards datalog-shape/WILDCARD-READ-NAMES
-                   :callee-name datalog-shape/callee-name})]
+                  {:loops compiler.datalog.shape/LOOP-HEADS
+                   :reads compiler.datalog.shape/STORE-READ-NAMES
+                   :auth compiler.datalog.shape/EXPENSIVE-AUTH-NAMES
+                   :wildcards compiler.datalog.shape/WILDCARD-READ-NAMES
+                   :callee-name compiler.datalog.shape/callee-name})]
         (ec.system.process/pdict-put :datalog-shape-vocab v)
         v))))
 

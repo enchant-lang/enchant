@@ -1,7 +1,7 @@
 ; Bounded host Unix RPC composition over native supervision, leases and identity.
 ; Host enrollment remains explicit. This library does not enroll a service.
 (ns rpc.unix
- (:require [auth.unix :as unix] [auth.identity :as identity] [data.first-order :as data]
+ (:require [auth.boundary.unix :as unix] [auth.identity :as identity] [data.first-order :as data]
            [proc.admission :as admission] [proc.server] [os.lease :as lease] [vm.net :as net]))
 (def protocol "enchant.rpc.unix/1")
 (defn- refuse [kind] (throw (ex-info "Local RPC refused" {:kind kind})))

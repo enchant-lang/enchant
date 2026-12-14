@@ -1,7 +1,7 @@
 ; Parent serial slot only. Coordinated Record/compiler/AOT floor required.
 (ns reload.runtime-class-test
  (:require [reload.generation :as generation] [reload.execution :as execution]
-           [datom :as d] [datom.store-fjall :as fjall] [proc.callback :as callback] [reload]))
+           [datom :as d] [datom.store.fjall :as fjall] [proc.callback :as callback] [reload]))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- root! []
  (let [path (str (System/get_env "HOME") "/tmp/runtime-classes-" (ec.system/unique-id (list :positive)))]

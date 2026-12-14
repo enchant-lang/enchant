@@ -10,17 +10,17 @@
 ; escape hatch, and a check that each typed lane's payload has the shape
 ; the Rust NIF will read (a known lane tag + a fixed or raw-utf8 body).
 
-(ns datom.value-codec.test
-  (:require [datom.value-codec]))
+(ns datom.codec.value.test
+  (:require [datom.codec.value]))
 
 ; encode chooses its lane from the value's RUNTIME TYPE now, so the tests
 ; pass the value alone; the `_` marks where a caller's dtype used to sit,
 ; kept in the test names to document which schema type rides which lane.
 (defn- roundtrips? [v]
-  (= v (datom.value-codec/decode (datom.value-codec/encode v))))
+  (= v (datom.codec.value/decode (datom.codec.value/encode v))))
 
 (defn- lane-of [v]
-  (ec.core.collections.seq/first (ec.data.bytes/to-list (datom.value-codec/encode v))))
+  (ec.core.collections.seq/first (ec.data.bytes/to-list (datom.codec.value/encode v))))
 
 ;; ── the fixed-width integer lanes ───────────────────────────────────
 
@@ -32,27 +32,27 @@
   (is (roundtrips? 9223372036854775807))    ; i64 max
   (is (roundtrips? -9223372036854775808))   ; i64 min
   (is (roundtrips? 1724680000000))          ; an epoch-ms magnitude
-  (is (= datom.value-codec/LANE-LONG (lane-of 42))))
+  (is (= datom.codec.value/LANE-LONG (lane-of 42))))
 
 (deftest ref-and-instant-share-the-long-lane
   (is (roundtrips? 1000))
   (is (roundtrips? 1724680000000))
-  (is (= datom.value-codec/LANE-LONG (lane-of 1000)))
-  (is (= datom.value-codec/LANE-LONG (lane-of 1724680000000))))
+  (is (= datom.codec.value/LANE-LONG (lane-of 1000)))
+  (is (= datom.codec.value/LANE-LONG (lane-of 1724680000000))))
 
 (deftest bignum-past-i64-takes-the-escape-hatch
   ; 2^70 — beyond signed 64 bits, so it cannot be the fixed lane. It must
   ; still round-trip (the language has arbitrary-precision integers).
   (let [big 1180591620717411303424]
     (is (roundtrips? big))
-    (is (= datom.value-codec/LANE-ESC (lane-of big)))))
+    (is (= datom.codec.value/LANE-ESC (lane-of big)))))
 
 ;; ── boolean ─────────────────────────────────────────────────────────
 
 (deftest boolean-roundtrips
   (is (roundtrips? true))
   (is (roundtrips? false))
-  (is (= datom.value-codec/LANE-BOOL (lane-of true))))
+  (is (= datom.codec.value/LANE-BOOL (lane-of true))))
 
 ;; ── string / keyword (variable width) ───────────────────────────────
 
@@ -60,7 +60,7 @@
   (is (roundtrips? ""))
   (is (roundtrips? "gpt-4o"))
   (is (roundtrips? "a string with spaces and 🌟 unicode"))
-  (is (= datom.value-codec/LANE-STR (lane-of "x"))))
+  (is (= datom.codec.value/LANE-STR (lane-of "x"))))
 
 (deftest keyword-roundtrips-with-namespace
   ; The namespace MUST survive — `:spend/model` decoding to `:model` would
@@ -68,7 +68,7 @@
   (is (roundtrips? :simple))
   (is (roundtrips? :spend/model))
   (is (roundtrips? :db.type/long))
-  (is (= datom.value-codec/LANE-KEYWORD (lane-of :spend/model))))
+  (is (= datom.codec.value/LANE-KEYWORD (lane-of :spend/model))))
 
 ;; ── float (fast lane on an untyped attr) ────────────────────────────
 
@@ -77,7 +77,7 @@
   (is (roundtrips? 0.0))
   (is (roundtrips? -2.5))
   (is (roundtrips? 1.0e300))
-  (is (= datom.value-codec/LANE-FLOAT (lane-of 3.14))))
+  (is (= datom.codec.value/LANE-FLOAT (lane-of 3.14))))
 
 ;; ── the any-term escape hatch: datom's "store any structure" promise ──
 
@@ -87,12 +87,12 @@
                                   :meta {:tags [:draft :urgent] :rev 7}}))
   (is (roundtrips? [1 2 3 :a "mix"]))
   (is (roundtrips? #{:a :b :c}))
-  (is (= datom.value-codec/LANE-ESC (lane-of {:a 1}))))
+  (is (= datom.codec.value/LANE-ESC (lane-of {:a 1}))))
 
 (deftest nil-takes-the-escape-hatch
   ; A nil in an otherwise-typed column must not corrupt the fixed lane.
   (is (roundtrips? nil))
-  (is (= datom.value-codec/LANE-ESC (lane-of nil))))
+  (is (= datom.codec.value/LANE-ESC (lane-of nil))))
 
 ;; ── encoding is by RUNTIME TYPE, so every value lands in a real lane ──
 
@@ -102,9 +102,9 @@
   ; long), and type VALIDATION against :db/valueType is left to
   ; schema/validate-value at transact time — a clean separation.
   (is (roundtrips? "not a number"))
-  (is (= datom.value-codec/LANE-STR (lane-of "not a number")))
+  (is (= datom.codec.value/LANE-STR (lane-of "not a number")))
   (is (roundtrips? 42))
-  (is (= datom.value-codec/LANE-LONG (lane-of 42))))
+  (is (= datom.codec.value/LANE-LONG (lane-of 42))))
 
 ;; ── the datom lane: a stored datom, packed field-wise ───────────────
 
@@ -112,7 +112,7 @@
   ; The SLOT is the contract a store honours: encode-datom may legitimately
   ; fall back to ESC (a bignum entity), and then decode-slot — not
   ; decode-datom — is what reads it back.
-  (= d (datom.value-codec/decode-slot (datom.value-codec/encode-slot d))))
+  (= d (datom.codec.value/decode-slot (datom.codec.value/encode-slot d))))
 
 (deftest datom-lane-roundtrips-every-field
   ; A datom is what every index stores, so this is the lane that carries the
@@ -125,10 +125,10 @@
   (is (datom-roundtrips? [999999999999 :db/ident :my/ident 7 false]))
   (is (datom-roundtrips? [1 :x -1 2 true]))
   (is (datom-roundtrips? [7 :x 3.14 9 true]))
-  (is (= datom.value-codec/LANE-DATOM
-         (datom.value-codec/byte-at (datom.value-codec/encode-datom [1 :a 1 1 true]) 0)))
-  (is (= datom.value-codec/LANE-DATOM
-         (datom.value-codec/byte-at (datom.value-codec/encode-slot [1 :a 1 1 true]) 0))))
+  (is (= datom.codec.value/LANE-DATOM
+         (datom.codec.value/byte-at (datom.codec.value/encode-datom [1 :a 1 1 true]) 0)))
+  (is (= datom.codec.value/LANE-DATOM
+         (datom.codec.value/byte-at (datom.codec.value/encode-slot [1 :a 1 1 true]) 0))))
 
 (deftest datom-lane-carries-any-value-shape
   ; `v` is the only unbounded field, and it must carry whatever the database
@@ -144,13 +144,13 @@
   ; property that makes that safe is the one asserted here: a 5-element value
   ; that merely LOOKS like a datom survives unchanged.
   (is (= [1 :a "x" 2 true]
-         (datom.value-codec/decode-slot (datom.value-codec/encode-slot [1 :a "x" 2 true]))))
+         (datom.codec.value/decode-slot (datom.codec.value/encode-slot [1 :a "x" 2 true]))))
   (is (= [1 :a "x" 2 :not-a-bool]
-         (datom.value-codec/decode-slot
-           (datom.value-codec/encode-slot [1 :a "x" 2 :not-a-bool]))))
-  (is (= datom.value-codec/LANE-ESC
-         (datom.value-codec/byte-at
-           (datom.value-codec/encode-slot [1 :a "x" 2 :not-a-bool]) 0))))
+         (datom.codec.value/decode-slot
+           (datom.codec.value/encode-slot [1 :a "x" 2 :not-a-bool]))))
+  (is (= datom.codec.value/LANE-ESC
+         (datom.codec.value/byte-at
+           (datom.codec.value/encode-slot [1 :a "x" 2 :not-a-bool]) 0))))
 
 (deftest datom-lane-falls-back-when-a-field-does-not-fit
   ; Totality: the lane has two failure shapes (an attribute name past 255
@@ -164,13 +164,13 @@
     ; the guard is reachable — a keyword is at most 255 characters, so an
     ; attribute name can exceed 255 bytes only by being multi-byte.
     (is (> (ec.str/byte-size (str long-a)) 255))
-    (is (= datom.value-codec/LANE-ESC
-           (datom.value-codec/byte-at
-             (datom.value-codec/encode-datom [1 long-a "v" 1 true]) 0)))
+    (is (= datom.codec.value/LANE-ESC
+           (datom.codec.value/byte-at
+             (datom.codec.value/encode-datom [1 long-a "v" 1 true]) 0)))
     (is (datom-roundtrips? [1 long-a "v" 1 true]))
-    (is (= datom.value-codec/LANE-ESC
-           (datom.value-codec/byte-at
-             (datom.value-codec/encode-datom [big :a "v" 1 true]) 0)))
+    (is (= datom.codec.value/LANE-ESC
+           (datom.codec.value/byte-at
+             (datom.codec.value/encode-datom [big :a "v" 1 true]) 0)))
     (is (datom-roundtrips? [big :a "v" 1 true]))))
 
 (deftest slot-reads-values-written-before-the-datom-lane-existed
@@ -180,18 +180,18 @@
   ; discriminator — asserted here directly, because if a future lane ever took
   ; 131 every legacy row would decode as garbage.
   (is (= [1 :a "x" 2 true]
-         (datom.value-codec/decode-slot
+         (datom.codec.value/decode-slot
            (ec.data.bytes/term-encode [1 :a "x" 2 true]))))
-  (is (= 42 (datom.value-codec/decode-slot (ec.data.bytes/term-encode 42))))
-  (is (= :kw (datom.value-codec/decode-slot (ec.data.bytes/term-encode :kw))))
-  (is (nil? (datom.value-codec/decode-slot nil)))
-  (is (not= datom.value-codec/LEGACY-ETF datom.value-codec/LANE-DATOM)))
+  (is (= 42 (datom.codec.value/decode-slot (ec.data.bytes/term-encode 42))))
+  (is (= :kw (datom.codec.value/decode-slot (ec.data.bytes/term-encode :kw))))
+  (is (nil? (datom.codec.value/decode-slot nil)))
+  (is (not= datom.codec.value/LEGACY-ETF datom.codec.value/LANE-DATOM)))
 
 (deftest a-scalar-slot-keeps-its-own-lane
   ; The same keyspace holds transaction and entity counters, so the slot codec
   ; must carry scalars too — and a scalar must NOT take the datom lane.
-  (is (= 42 (datom.value-codec/decode-slot (datom.value-codec/encode-slot 42))))
-  (is (= datom.value-codec/LANE-LONG
-         (datom.value-codec/byte-at (datom.value-codec/encode-slot 42) 0)))
-  (is (= "s" (datom.value-codec/decode-slot (datom.value-codec/encode-slot "s")))))
+  (is (= 42 (datom.codec.value/decode-slot (datom.codec.value/encode-slot 42))))
+  (is (= datom.codec.value/LANE-LONG
+         (datom.codec.value/byte-at (datom.codec.value/encode-slot 42) 0)))
+  (is (= "s" (datom.codec.value/decode-slot (datom.codec.value/encode-slot "s")))))
 

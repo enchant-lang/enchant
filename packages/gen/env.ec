@@ -6,4 +6,5 @@
         ec {:local/root "../ec"}
         compute {:local/root "../compute"}
         dev {:local/root "../dev"}
-        compiler {:local/root "../compiler"}}}
+        compiler {:local/root "../compiler"}}
+ :install {:standard ["gen"]}}

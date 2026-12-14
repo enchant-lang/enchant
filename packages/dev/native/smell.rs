@@ -189,20 +189,20 @@ fn legacy_destination(ns: &str) -> Option<String> {
         "ec.api" => "apis.client",
         "ec.api.access" => "apis.access",
         "ec.api.broker" => "apis.broker",
-        "ec.api.calendar" => "apis.calendar",
+        "ec.api.calendar" => "apis.service.calendar",
         "ec.api.catalog" => "apis.catalog",
         "ec.api.cli" => "apis.broker.cli",
         "ec.api.demo" => "apis.broker.demo",
         "ec.api.dlp" => "apis.broker.dlp",
-        "ec.api.events" => "apis.events",
+        "ec.api.events" => "apis.service.events",
         "ec.api.http" => "apis.broker.http",
-        "ec.api.identity" => "apis.identity",
+        "ec.api.identity" => "apis.service.identity",
         "ec.api.main" => "apis.broker.main",
-        "ec.api.policy" => "apis.policy",
+        "ec.api.policy" => "apis.access.policy",
         "ec.api.relay" => "apis.broker.relay",
         "ec.api.settings" => "apis.broker.settings",
         "ec.api.station" => "apis.broker.station",
-        "ec.api.wire" => "apis.wire",
+        "ec.api.wire" => "apis.broker.wire",
         "ec.code" => "ec.dev.source",
         "ec.code.change" => "ec.dev.source.change",
         "ec.code.deduce" => "ec.dev.source.deduce",
@@ -231,8 +231,8 @@ fn legacy_destination(ns: &str) -> Option<String> {
         "ec.code.verify.incremental" => "ec.dev.check.verify.incremental",
         "ec.code.verify.rules" => "ec.dev.check.verify.rules",
         "ec.code.verify.solver" => "ec.dev.check.verify.solver",
-        "ec.code.view" => "workbench.editor.view",
-        "ec.code.views" => "workbench.editor.views",
+        "ec.code.view" => "workbench.editor.screen",
+        "ec.code.views" => "workbench.editor.analysis",
         "ec.code.web" => "workbench.editor.web",
         "ec.code.witness" => "workbench.notebook.witness",
         "ec.code.workspace" => "workbench.workspace",
@@ -1165,7 +1165,7 @@ mod tests {
     #[test]
     fn application_and_generation_moves_are_idempotent() {
         let src = "(ns demo (:require [dev.agent.harness :as harness] [enchant.editor :as editor] [harness.doc :as doc])) (harness/chat! p m) (ec.harness/chat! p m) (gen.llm/chat ms) (dev.agent/diagnose-source f) (enchant.broker.wire/encode x)";
-        let expected = "(ns demo (:require [gen.harness :as harness] [workbench.editor :as editor] [gen.harness.document :as doc])) (harness/chat! p m) (gen.harness/chat! p m) (gen.chat/chat ms) (dev.repair/diagnose-source f) (apis.wire/encode x)";
+        let expected = "(ns demo (:require [gen.harness :as harness] [workbench.editor :as editor] [gen.harness.document :as doc])) (harness/chat! p m) (gen.harness/chat! p m) (gen.chat/chat ms) (dev.repair/diagnose-source f) (apis.broker.wire/encode x)";
         assert_eq!(upgrade(src), expected);
         assert_eq!(upgrade(expected), expected);
         assert_eq!(upgrade("(ns a (:require [harness :as h])) (h/status id)"), "(ns a (:require [gen.harness.session :as h])) (h/status id)");
@@ -1174,7 +1174,7 @@ mod tests {
     #[test]
     fn package_merges_preserve_local_aliases() {
         assert_eq!(upgrade("(ns a (:require [proof.proof :as proof] [connector.http :as c] [model.onnx :as m])) (proof/check x) (connector/get! x) (formal.temporal/instant x)"),
-                   "(ns a (:require [logic.proof :as proof] [apis.http :as c] [compute.model.onnx :as m])) (proof/check x) (apis/get! x) (logic.proof.temporal/instant x)");
+                   "(ns a (:require [logic.proof :as proof] [apis.provider.http :as c] [compute.model.onnx :as m])) (proof/check x) (apis/get! x) (logic.proof.temporal/instant x)");
     }
 
     #[test]
@@ -1226,3 +1226,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "package_graph.rs"]
+mod package_graph;

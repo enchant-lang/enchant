@@ -827,7 +827,7 @@ fn names_its_build(dest: &std::path::Path) -> bool {
         .flatten()
         .filter(|e| e.file_name().to_string_lossy().starts_with("beam_lisp-"))
         .any(|e| {
-            std::fs::read_to_string(e.path().join("packages/dev/src/vm/paths.ec"))
+            std::fs::read_to_string(e.path().join("packages/compiler/src/vm/paths.ec"))
                 .is_ok_and(|t| t.contains("(defn build-id"))
         })
 }

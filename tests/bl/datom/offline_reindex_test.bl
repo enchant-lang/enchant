@@ -1,8 +1,8 @@
 (ns datom.offline-reindex-test
  (:require [datom :as d] [datom.offline.reindex :as r] [datom.offline.audit :as audit]
-           [datom.offline.layout :as l] [datom.store-fjall :as fj]
+           [datom.offline.layout :as l] [datom.store.fjall :as fj]
            [datom.store :as s] [datom.schema :as schema] [datom.index :as index]
-           [datom.value-codec :as slot]))
+           [datom.codec.value :as slot]))
 
 (def definition {:db/ident :fixture/key :db/valueType :db.type/tuple
                  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity})

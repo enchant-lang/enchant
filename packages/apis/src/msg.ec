@@ -1,7 +1,7 @@
 (ns msg
-  (:require [datom.query.relation]
+  (:require [compiler.datalog.relation]
             [apis :as conn]
-            [apis.google.gmail]))
+            [apis.provider.google.gmail]))
 
 ;; ── the domain, not the service ──────────────────────────────────────
 ;
@@ -29,7 +29,7 @@
 (def providers
   "Which specs can serve `:~msg/messages`. A LIST, because two accounts — or
    two services — is the normal case and not a special one."
-  [apis.google.gmail/spec])
+  [apis.provider.google.gmail/spec])
 
 (def DEFAULT-LIMIT
   "How many messages a bare query may pull.
@@ -61,7 +61,7 @@
              (fn [c]
                (let [svc (:id (:spec c))
                      r (if (= :gmail svc)
-                         (apis.google.gmail/fetch c opts)
+                         (apis.provider.google.gmail/fetch c opts)
                          {:ok []})]
                  (if (= :error (first (keys r))) [] (get r :ok))))
              (to-list cs))))))
@@ -89,7 +89,7 @@
 
    `codebase`'s `register-reaches!` is the same shape for the same reason."
   []
-  (datom.query.relation/register-relation!
+  (compiler.datalog.relation/register-relation!
     :~msg/messages
     {:arity 4
      :modes #{:bf}

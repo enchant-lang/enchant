@@ -8017,7 +8017,7 @@ fn etf_encode_term(v: &Value, out: &mut Vec<u8>) {
                 return;
             }
             // Metadata is not data: a record's type travels only when the
-            // caller tags it first (`datom.value-codec` does, in Enchant).
+            // caller tags it first (`datom.codec.value` does, in Enchant).
             HeapPayload::WithMeta(inner, _meta) => {
                 etf_encode_term(inner, out);
                 return;

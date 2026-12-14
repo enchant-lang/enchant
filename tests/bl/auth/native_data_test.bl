@@ -1,7 +1,7 @@
 (ns auth.native-data-test
- (:require [auth.interface :as namespace] [auth.identity :as identity]
-           [auth.imports :as imports] [auth.wire :as wire] [env]
-           [datom.conn :as conn] [datom.pull :as pull]))
+ (:require [auth.boundary.interface :as namespace] [auth.identity :as identity]
+           [auth.boundary.imports :as imports] [auth.boundary.wire :as wire] [env]
+           [datom.conn :as conn] [datom.query.pull :as pull]))
 
 (def source (File/read! "research/service-world/test/fixtures/catalog.bl"))
 (def actor {:subject "person:alice" :application "qa-app" :kind :person})

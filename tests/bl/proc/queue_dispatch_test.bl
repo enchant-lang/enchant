@@ -2,7 +2,7 @@
 ; invented provider limit is needed to verify fairness facts.
 (ns proc.queue-dispatch-test
  (:require [proc.queue :as q] [datom :as d] [datom.conn :as dc]
-           [datom.store-fjall :as fjall] [datom.store :as ds]))
+           [datom.store.fjall :as fjall] [datom.store :as ds]))
 (def POLICY {:mode :round-robin :group [:work/property :work/guest] :max-groups 4})
 (defn fixture []
  (let [suffix (String/downcase (Base/encode16 (crypto/strong_rand_bytes 8)))

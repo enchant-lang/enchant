@@ -212,8 +212,8 @@ move, and the old watch missed that too.
 ### 3.2 · The fix, and the axis it adds — LANDED 2026-09-22 (BUG-100, W0)
 
 Two parts, the second being the reusable one. Both are in the tree
-(`priv/lib/datom/watch.bl`, `priv/lib/datom/query/relation.bl`); the tests that
-pin them are `datom.watch.test/a-watch-over-a-rule-and-a-not-join-reads-the-whole-query`
+(`priv/lib/datom/change/watch.bl`, `priv/lib/compiler/datalog/relation.bl`); the tests that
+pin them are `datom.change.watch.test/a-watch-over-a-rule-and-a-not-join-reads-the-whole-query`
 (the §3.1 probe, now firing `{:added #{["…" "x"]}}`), `…-inside-not-fires`,
 `…-inside-or-fires`, `…-inside-a-rule-body-fires`,
 `a-computed-relations-declared-reads-reach-the-prefilter`,
@@ -230,12 +230,12 @@ pin them are `datom.watch.test/a-watch-over-a-rule-and-a-not-join-reads-the-whol
 
 2. **Relation axis 8: `:reads`.** `register-relation!` gains an optional
    `:reads #{:file/parents}` — the attributes a provider's answer depends on. The
-   watch prefilter uses it; so can `datom.attr-basis` (a derived column is
+   watch prefilter uses it; so can `datom.schema.basis` (a derived column is
    invalidated by ITS attributes — W4a already argues this per attribute) and
-   `datom.derived` validity. A relation without `:reads` is conservatively
+   `datom.index.derived` validity. A relation without `:reads` is conservatively
    "reads everything", and an empty or malformed `:reads` is a registration
    error rather than a silent "never relevant". It is the eighth axis in
-   `datom/query/relation.bl` (and is emitted by `catalog-datoms`), the one the
+   `compiler/datalog/relation.bl` (and is emitted by `catalog-datoms`), the one the
    seven-axis header was missing: `maintenance` says *how* to update under a
    delta but nothing said *which* deltas are relevant.
 
@@ -249,7 +249,7 @@ fixpoint. `files.bl` gets the same:
 
 ```clojure
 (defn register-under! []
-  (datom.query.relation/register-relation! :~file/under
+  (compiler.datalog.relation/register-relation! :~file/under
     {:arity 2 :modes #{:bf :fb :bb} :extension :derived
      :maintenance :recompute
      :reads #{:file/parents}                       ; §3.2 axis 8 — the watch can see it
@@ -396,7 +396,7 @@ not fail the cursor, and it does not delete anything.
 
 | wave | module | acceptance (observable) |
 |---|---|---|
-| W0 | `datom/watch.bl` (BUG-100) + relation `:reads` | the BUG-100 probe becomes a test: a parent-only move fires the owed watch |
+| W0 | `datom/change/watch.bl` (BUG-100) + relation `:reads` | the BUG-100 probe becomes a test: a parent-only move fires the owed watch |
 | W1 | `files.bl` schema + `:~file/under` | `[?f :~file/under ?r]` answers the probe tree in `:fb` and `:bb`; `:reads` is in `catalog-datoms` |
 | W2 | `connector/keep.bl` + Drive `changes.list` spec | against a fake `get!`: cursor first; commit only on `newStartPageToken`; M1 drops out-of-root changes; a folder moved in is seeded; kill mid-walk → resume, no gap, no duplicate |
 | W3 | `connector.http` `get-bytes` / `export-bytes` | caps enforced from headers; 10 MB export error by name |

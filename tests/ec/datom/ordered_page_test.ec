@@ -1,8 +1,8 @@
 (ns ec.datom.ordered-page-test
   (:require [datom.store :as store]
-            [datom.store-ec :as disk]
-            [datom.store-durable :as durable]
-            [datom.store-ets :as ram]))
+            [datom.store.ec :as disk]
+            [datom.store.durable :as durable]
+            [datom.store.ets :as ram]))
 
 (defn check-pages [s]
   (let [entry (fn [k] [k [12 :event/key k 1 true]])

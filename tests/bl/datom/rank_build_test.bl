@@ -1,7 +1,7 @@
 (ns datom.rank-build-test
  (:require [datom :as d] [datom.conn :as conn] [datom.db :as db]
-           [datom.store :as store] [datom.store-ets :as ets-store]
-           [datom.store-fjall :as fjall] [datom.query.rank-plan :as plan]
+           [datom.store :as store] [datom.store.ets :as ets-store]
+           [datom.store.fjall :as fjall] [datom.query.rank-plan :as plan]
            [datom.query.rank-index :as rank] [datom.query.rank-build :as build]))
 (def S [{:db/ident :item/scope :db/valueType :db.type/ref}
         {:db/ident :item/order :db/valueType :db.type/long}

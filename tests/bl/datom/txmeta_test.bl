@@ -22,7 +22,7 @@
 ; audit log is not a feature here; it is what the data model already is.
 
 (ns datom.txmeta.test
-  (:require [datom.conn] [datom.db] [datom.index] [datom.pull]
+  (:require [datom.conn] [datom.db] [datom.index] [datom.query.pull]
             [datom.query.engine] [datom.time]))
 
 (defn- fixture
@@ -64,7 +64,7 @@
     ; and it appears in the log like any other.
     (is (= 2 (count (datom.query.engine/q '[:find ?tx :where [?tx :db/txInstant ?t]] db)))
         "queryable")
-    (is (some? (:db/txInstant (datom.pull/pull db [:db/txInstant] (:tx r))))
+    (is (some? (:db/txInstant (datom.query.pull/pull db [:db/txInstant] (:tx r))))
         "pullable")))
 
 (deftest every-transaction-is-listed-in-the-log

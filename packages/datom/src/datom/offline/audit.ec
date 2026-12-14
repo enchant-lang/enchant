@@ -1,8 +1,8 @@
 ;; Source validation runs on an extraction copy, without Conn or app callbacks.
 ;; This pass is also rerun by the independent destination verifier.
 (ns datom.offline.audit
- (:require [datom.offline.layout :as l] [datom.store-fjall :as fj] [datom.codec :as codec]
-           [datom.schema :as schema] [datom.index-coverage :as coverage]))
+ (:require [datom.offline.layout :as l] [datom.store.fjall :as fj] [datom.codec :as codec]
+           [datom.schema :as schema] [datom.index.coverage :as coverage]))
 
 (defn fold-pages
  "Bounded native reads; the caller owns accumulator bounds and the quiesced

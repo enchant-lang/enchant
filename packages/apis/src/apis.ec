@@ -1,7 +1,7 @@
 (ns apis
   (:require [credential :as cred]
             [credential.store :as store]
-            [apis.http :as http]))
+            [apis.provider.http :as http]))
 
 (def ^:private URI (ec.data.codec/string-to-atom "Elixir.URI"))
 

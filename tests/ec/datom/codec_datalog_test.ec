@@ -1,8 +1,8 @@
 ;; tests/ec/datom/codec_datalog_test.ec — value-codec wire shapes and the
 ;; Enchant Datalog kernel.
 (ns ec.datom.codec-datalog-test
-  (:require [datom.value-codec :as vc]
-            [datom.datalog :as dl]))
+  (:require [datom.codec.value :as vc]
+            [compiler.datalog :as dl]))
 
 (defrecord Pt [x y])
 

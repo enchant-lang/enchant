@@ -23,8 +23,8 @@
 ; the durable-store tests treat an absent fjall backend.
 
 (ns code.semantic.test
-  (:require [code.embed] [code.semantic] [datom] [datom.vector]
-            [datom.store-fjall]))
+  (:require [code.embed] [code.semantic] [datom] [datom.index.vector]
+            [datom.store.fjall]))
 
 ;; A cache test owns its cache. Without this the suite would write its stores
 ;; into whatever store the CHECKOUT has — the tests would share state
@@ -218,7 +218,7 @@
   ;; Facts and vectors are ONE store, keyed by the source's bytes. A second
   ;; index of an unchanged file must therefore report the COLUMN as cached: it
   ;; did not re-run the reader, and did not call the model.
-  (if (and (code.embed/available?) (datom.store-fjall/available?))
+  (if (and (code.embed/available?) (datom.store.fjall/available?))
     (let [f (fixture!)
           ; A source nothing else in this RUN has indexed. The store is keyed by
           ; the bytes, so a fixture shared with another test is already warm —
@@ -247,7 +247,7 @@
   ; A memo crosses process lifetimes. Persisting a lazy concat captures its
   ; originating runtime resource; the next process raises ArgumentError when
   ; it counts or shifts even the first source's facts.
-  (if (and (code.embed/available?) (datom.store-fjall/available?))
+  (if (and (code.embed/available?) (datom.store.fjall/available?))
     (let [f (fixture!)
           pairs [["fix.embeddings" (:a f)] ["fix.kitchen" (:b f)]]
           first-conn (code.semantic/connect)
@@ -267,7 +267,7 @@
   ;; already in the store, the model is not consulted AT ALL. Point the model
   ;; directory somewhere empty and index again — the vectors still come back,
   ;; because they were never the model's to give this time.
-  (if (and (code.embed/available?) (datom.store-fjall/available?))
+  (if (and (code.embed/available?) (datom.store.fjall/available?))
     (let [f (fixture!)
           saved (System/get_env "BEAM_LISP_MODEL_DIR")
           path (str (:dir f) "/warm.bl")

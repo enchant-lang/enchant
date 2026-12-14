@@ -1,5 +1,5 @@
 ; Portable source and edits. All text coordinates are Unicode codepoints.
-(ns live.edit.model (:require [clojure.re] [live.edit.registry :as r]))
+(ns live.edit.model (:require [live.edit.mapping :as mapping] [clojure.re] [live.edit.registry :as r]))
 
 (defn lines
   "Split physical document lines, retaining carriage returns and trailing empty lines."
@@ -15,19 +15,9 @@
   (let [p (points s)]
     (str (unicode/characters_to_binary (to-list (subvec p 0 from))) replacement
          (unicode/characters_to_binary (to-list (subvec p to))))))
-(defn identifier? [id]
-  (and (string? id) (<= 1 (length id) 128) (some? (re-matches #"[A-Za-z0-9_./:-]+" id))))
+(defn identifier? [id] (mapping/identifier? id))
 (defn- fields? [m ks] (and (map? m) (= (set (keys m)) (set ks))))
-(defn- json-data? [v depth]
-  (and (< depth 16)
-       (or (nil? v) (boolean? v) (string? v) (and (int? v) (<= -9007199254740991 v 9007199254740991))
-           (and (vector? v) (<= (count v) 512) (every? #(json-data? % (inc depth)) v))
-           (and (map? v) (<= (count v) 64)
-                (every? (fn [[k x]] (and (keyword? k) (json-data? x (inc depth)))) v)))))
-(defn call? [call]
-  (and (fields? call [:id :function :version :args]) (identifier? (:id call))
-       (identifier? (:function call)) (int? (:version call)) (pos? (:version call))
-       (map? (:args call)) (json-data? (:args call) 0)))
+(defn call? [call] (mapping/call? call))
 (defn block? [b]
   (and (fields? b [:id :text :marks :wraps]) (identifier? (:id b))
        (string? (:text b)) (<= (length (:text b)) 65536)
@@ -54,32 +44,8 @@
 (defn- bounds! [b from to]
   (when-not (and (int? from) (int? to) (<= 0 from to (length (:text b)))) (r/fail "invalid-range")))
 
-(defn map-point [point mapping]
-  (reduce
-    (fn [p m]
-      (let [id (:block p) at (:offset p) right? (not= "left" (:affinity p))]
-        (cond
-          (and (= "range" (:kind m)) (some #{id} (:blocks m)))
-          (cond
-            (and (= id (:first m)) (or (< at (:from m)) (and (= at (:from m)) (not right?)))) p
-            (and (= id (:last m)) (>= at (:to m)))
-            (assoc p :block (get-in m [:end :block]) :offset (+ (get-in m [:end :offset]) (- at (:to m))))
-            :else (assoc p :block (get-in m [:end :block]) :offset (get-in m [:end :offset])))
-          (and (= "replace" (:kind m)) (= id (:block m)))
-          (assoc p :offset
-            (cond (< at (:from m)) at
-                  (> at (:to m)) (+ at (- (:inserted m) (- (:to m) (:from m))))
-                  (and (= at (:to m)) (not= (:from m) (:to m))) (+ (:from m) (:inserted m))
-                  :else (+ (:from m) (if right? (:inserted m) 0))))
-          (and (= "split" (:kind m)) (= id (:block m))
-               (or (> at (:at m)) (and (= at (:at m)) right?)))
-          (assoc p :block (:new m) :offset (- at (:at m)))
-          (and (= "join" (:kind m)) (= id (:right m)))
-          (assoc p :block (:left m) :offset (+ (:at m) at))
-          :else p))) point mapping))
-(defn map-selection [selection mapping]
-  (when selection (assoc selection :anchor (map-point (:anchor selection) mapping)
-                                  :head (map-point (:head selection) mapping))))
+(defn map-point [point changes] (mapping/map-point point changes false))
+(defn map-selection [selection changes] (mapping/map-selection selection changes false))
 
 (defn- replace-blocks [doc from to blocks]
   (assoc doc :blocks (into (into (subvec (:blocks doc) 0 from) blocks)

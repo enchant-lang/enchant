@@ -4,14 +4,14 @@
 ; parses a query into a `Query {qin qwhere …}` record whose call clauses are the
 ; typed `Predicate`/`Function` records kontor's `type`-selector recognises.
 ;
-; Structure comes from datom's own `datom.query.parse/parse` (the section split
+; Structure comes from datom's own `compiler.datalog.parse/parse` (the section split
 ; is identical Datalog); this shim adds the ONE thing kontor introspects that
 ; datom's flat parse does not name: the typed call clauses. It does not
 ; reimplement parsing — it classifies datom's `:where` clauses into the record
 ; shapes, and nothing here ever executes a query (that is `datahike.api/q`).
 
 (ns datalog.parser
-  (:require [datom.query.parse]
+  (:require [compiler.datalog.parse]
             [datalog.parser.type :as t]))
 
 (defn- fn-arg->node
@@ -20,7 +20,7 @@
    subquery's first arg, which is the inner query vector — a Constant)."
   [arg]
   (cond
-    (datom.query.parse/variable? arg) (t/->Variable arg)
+    (compiler.datalog.parse/variable? arg) (t/->Variable arg)
     (symbol? arg) (t/->PlainSymbol arg)
     :else (t/->Constant arg)))
 
@@ -29,7 +29,7 @@
   [form]
   (if (and (list? form) (seq form))
     (let [f (first form)
-          fnode (if (datom.query.parse/variable? f) (t/->Variable f) (t/->PlainSymbol f))]
+          fnode (if (compiler.datalog.parse/variable? f) (t/->Variable f) (t/->PlainSymbol f))]
       [fnode (into [] (map fn-arg->node (rest form)))])
     nil))
 
@@ -56,7 +56,7 @@
    the typed `Predicate`/`Function` records kontor introspects; `:qin` is the
    source list (kontor asserts it has exactly 4)."
   [query]
-  (let [p (datom.query.parse/parse query)]
+  (let [p (compiler.datalog.parse/parse query)]
     (t/->Query
       (:find p)
       (or (:with p) [])

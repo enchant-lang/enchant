@@ -1,7 +1,7 @@
 (ns datom.offline-seal-test
  (:require [datom.offline.seal :as seal] [datom.offline.engine :as engine]
            [datom.offline.fs :as fs] [datom.offline.layout :as l]
-           [datom.store-fjall :as fj] [datom.store :as s]))
+           [datom.store.fjall :as fj] [datom.store :as s]))
 (def spec {:version 1 :application "fixture.app" :key-format 1 :data-version 1
            :stores [{:id "control" :path "control.fjall" :blobs {:kind :fs :path "control.fjall.blobs"}}]
            :files ["config.json"] :directories []})

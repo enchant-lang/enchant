@@ -7,7 +7,7 @@
         change! {:roles #{:operator} :resource {:arg 0} :effects {:send #{:counter}}}}
        :grants {"namespace-examples" #{services-in count-in label change!}}}}
  example.catalog
- (:require [auth.resource :as resource]))
+ (:require [auth.policy.resource :as resource]))
 
 (defn services-in [project] (resource/read :catalog))
 (defn count-in [project] (count (services-in project)))

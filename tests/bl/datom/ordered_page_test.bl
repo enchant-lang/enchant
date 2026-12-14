@@ -1,8 +1,8 @@
 (ns datom.ordered-page-test
   (:require [datom] [datom.conn :as conn] [datom.db :as db]
             [datom.index :as index] [datom.store :as store]
-            [datom.value-codec :as value-codec]
-            [datom.store-ets :as ets-store] [datom.store-fjall :as fjall]))
+            [datom.codec.value :as value-codec]
+            [datom.store.ets :as ets-store] [datom.store.fjall :as fjall]))
 
 (def schema [{:db/ident :p/order :db/valueType :db.type/long :db/index true}])
 

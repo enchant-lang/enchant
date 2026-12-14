@@ -2,7 +2,7 @@
 ; Uncertain resources intentionally remain held until this test VM exits: no
 ; test-only unlock claims recovery evidence which production does not have.
 (ns reload.guard-reservation-test
- (:require [reload.generation :as generation] [datom :as d] [datom.conn :as conn] [datom.store-ets :as ets-store] [datom.store-fjall :as fjall] [env] [test.support.async-fixtures :as async]))
+ (:require [reload.generation :as generation] [datom :as d] [datom.conn :as conn] [datom.store.ets :as ets-store] [datom.store.fjall :as fjall] [env] [test.support.async-fixtures :as async]))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- graph [app version]
  (generation/prepare! {:application-id app :stable-namespaces #{"datom" "datom.conn"}

@@ -1,5 +1,5 @@
 (ns datom.work-store-test
-  (:require [datom :as d] [datom.store :as store] [datom.store-ets :as ets]
+  (:require [datom :as d] [datom.store :as store] [datom.store.ets :as ets]
             [datom.index :as index] [datom.query.work-store :as bounded]
             [proc.work-budget :as budget]))
 (deftest physical-pages-reserve-before-entry-and-have-no-range-fallback

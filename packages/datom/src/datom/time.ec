@@ -68,7 +68,7 @@
    believe AT tx-t was true AT vt' — the full bitemporal read. The filter lives
    in `db/datoms` (via `filter-datoms`), so every reader — q, pull, entity,
    datoms, rules — sees it; a watcher on the raw commit stream does not (that is
-   a separate axis, documented on `datom.watch`).
+   a separate axis, documented on `datom.change.watch`).
 
    DELIBERATE DIVERGENCE from datahike 0.8.1861 (user decision, PLAN-115 W4):
    for a cardinality-one value UPDATED with a new valid window — `:amt` 100 valid

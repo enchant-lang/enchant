@@ -17,7 +17,7 @@
 
 (deftest mailbox-is-clean-in-ward-fork
   ; A test's mailbox must contain ONLY messages the test itself sent — never
-  ; daemon protocol traffic. Before the fix, datom.broadcast.test's `receive`
+  ; daemon protocol traffic. Before the fix, datom.change.broadcast.test's `receive`
   ; caught {:"$gen_call", {pid, [:alias | ref]}, :queue_depth} and
   ; {:run, #Port, ...} — daemon messages meant for the executor GenServer.
   ;

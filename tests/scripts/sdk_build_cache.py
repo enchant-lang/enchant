@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory(prefix='bl-sdk-build-cache-') as temporary:
       out (str scratch "/ebin")
       trace (tuple :Elixir.BeamLisp.AOT :compile_file 2)]
   (erlang/trace_pattern trace true (list :local :call_count))
-  (doseq [leaf ["std/vm/native.bl" "lib/datom/vector.bl"]]
+  (doseq [leaf ["std/vm/native.bl" "lib/datom/index/vector.bl"]]
     (let [result (build/produce! {:sources [(str root "/priv/" leaf)]
                              :root (str root "/priv") :out out :scope :scoped :jobs 1})]
       (when (seq (:errors result))

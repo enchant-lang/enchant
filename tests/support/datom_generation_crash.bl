@@ -1,8 +1,8 @@
 ;; Synthetic generation creation crash fixture. The controller owns every path.
 (ns datom.generation-crash-fixture
  (:require [datom.offline.root :as root] [datom.offline.fs :as fs] [datom.offline.layout :as l]
-           [datom.generation :as generation] [datom.store-fjall :as fj] [datom.store :as s]
-           [datom.blob-fs :as blobs] [datom.blob :as b] [datom.file :as file]))
+           [datom.db.generation :as generation] [datom.store.fjall :as fj] [datom.store :as s]
+           [datom.blob.fs :as blobs] [datom.blob :as b] [datom.store.file :as file]))
 (def spec {:version 1 :application "fixture.app" :key-format 1 :data-version 1
            :stores [{:id "control" :path "control.fjall" :blobs {:kind :fs :path "control.fjall.blobs"}}
                     {:id "library/one" :path "libraries/a.fjall" :blobs {:kind :fs :path "libraries/a.fjall.blobs"}}]

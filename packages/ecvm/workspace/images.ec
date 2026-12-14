@@ -1,4 +1,4 @@
-(ns images (:require [clojure.string :as str] [ecvm.profile :as p]))
+(ns images (:require [clojure.string :as str] [ecvm.guest.profile :as p]))
 
 (def release (ec.sys/env "ECVM_RELEASE"))
 (def pin (p/registry))

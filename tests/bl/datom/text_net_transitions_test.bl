@@ -1,5 +1,5 @@
 (ns datom.text-net-transitions-test
-  (:require [datom] [datom.text :as text]))
+  (:require [datom] [datom.index.text :as text]))
 (deftest intermediate-values-and-normalization-only-edits-never-create-ghost-candidates
   (do
     (let [c (datom/connect [{:db/ident :note/text :db/valueType :db.type/string :db/fulltext true}])

@@ -1,4 +1,4 @@
-(ns datom.text-backfill-fence-test (:require [datom] [datom.text :as text]))
+(ns datom.text-backfill-fence-test (:require [datom] [datom.index.text :as text]))
 (def indexed [{:db/ident :note/text :db/valueType :db.type/string :db/fulltext true}])
 (def disabled [{:db/ident :note/text :db/valueType :db.type/string :db/fulltext false}])
 (deftest historical-cursor-cannot-certify-later-unindexed-writes

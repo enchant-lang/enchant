@@ -3,7 +3,7 @@
 ; set the constants below to 20000/2000/1000 and run it by hand.
 
 (ns auth.rls-bench-test
-  (:require [auth.rls :as rls] [datom]))
+  (:require [auth.policy.rls :as rls] [datom]))
 
 (def N-CHUNKS 2000)
 (def N-SRC 200)

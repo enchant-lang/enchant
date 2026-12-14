@@ -18,7 +18,7 @@ if [[ -n "$PORTABLE_APP" && ! "$PORTABLE_APP" =~ ^[a-z][a-z0-9_-]*(\.[a-z][a-z0-
   exit 2
 fi
 ENCHANT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-ENCHANT_BIN="$ENCHANT_ROOT/enchant-native/target/release/enchant-native"
+ENCHANT_BIN="$ENCHANT_ROOT/runtime/target/release/enchant-native"
 
 BUILD_TOOLS="/nix/store/cg20lf9iyqrvb3m8w0mrs7qssk81lsf1-android-sdk-build-tools-35.0.0/libexec/android-sdk/build-tools/35.0.0"
 ANDROID_JAR="/nix/store/4d2z6137wkdncjf37zxni9cvff5db7cv-android-sdk-platforms-35/libexec/android-sdk/platforms/android-35/android.jar"
@@ -29,13 +29,9 @@ NDK_BIN="/nix/store/09fv8qh8c4hr2wl7azlqhr6cp6dmic00-android-sdk-ndk-27.2.124790
 export JAVA_HOME="$JDK_HOME"
 export PATH="$JDK_HOME/bin:$KOTLIN_HOME/bin:$BUILD_TOOLS:$PATH"
 
-case "$ABI" in
-  x86_64)    RUST_TARGET="x86_64-linux-android" ;;
-  arm64-v8a) RUST_TARGET="aarch64-linux-android" ;;
-  *) echo "unsupported ABI: $ABI (expected arm64-v8a or x86_64)" >&2; exit 2 ;;
-esac
+RUST_TARGET=$(cd "$ENCHANT_ROOT" && "$ENCHANT_BIN" run scripts/android-target.ec "$ABI")
 
-SO_SRC="$ENCHANT_ROOT/enchant-native/target/$RUST_TARGET/release/libenchant_android.so"
+SO_SRC="$ENCHANT_ROOT/runtime/target/$RUST_TARGET/release/libenchant_android.so"
 RELEASE_DIR="$ENCHANT_ROOT/research/enchant-phone/release"
 KEYSTORE="${EC_ANDROID_KEYSTORE:-$HOME/.android/enchant-debug.jks}"
 
@@ -62,7 +58,7 @@ PY
 
 cat > "$WORK/cfg/entry.ec" <<'EOF'
 (ns ec.phone.entry
-  (:require [ec.android.host]
+  (:require [ui.platform.android.host]
             [android.app]
             [android.ui]
             [ec.phone.config]

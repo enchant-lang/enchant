@@ -1,5 +1,5 @@
 (ns bench.checkpoints
- (:require [datom.store :as s] [datom.store-fjall :as fj] [datom.conn :as dc]))
+ (:require [datom.store :as s] [datom.store.fjall :as fj] [datom.conn :as dc]))
 (defn micros [] (ec.core.time/monotonic-time :microsecond))
 (defn percentile [samples fraction]
  (let [ordered (vec (sort samples))] (nth ordered (min (dec (count ordered)) (ec.core.numbers/truncate (* fraction (count ordered)))))))

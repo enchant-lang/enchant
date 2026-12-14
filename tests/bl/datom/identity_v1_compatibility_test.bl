@@ -1,5 +1,5 @@
 (ns datom.identity-v1-compatibility-test
- (:require [datom.identity :as identity] [credential.seal :as seal] [interop]))
+ (:require [datom.schema.identity :as identity] [credential.seal :as seal] [interop]))
 
 (def cases
  {"empty-list" (list) "empty-vector" []

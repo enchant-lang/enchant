@@ -16,8 +16,8 @@
 ; This is the 2026-09-30 `veritas` failure: `Gen` rungs (int/one-of/tuple/coll)
 ; were extended again by the new `GenShrink` rungs beside them, so a second VM
 ; lost `gen-constrain` for exactly those types. The tree already carried a
-; workaround for the same collision — `packages/datom/src/datom/blob_fs.ec` and
-; `packages/datom/src/datom/store_fjall.ec` both say "two `extend-type <Type>` blocks
+; workaround for the same collision — `packages/datom/src/datom/blob/fs.ec` and
+; `packages/datom/src/datom/store/fjall.ec` both say "two `extend-type <Type>` blocks
 ; would collide under AOT" and extend from the protocol side instead.
 ;
 ; ── What is asserted, and why it needs a REAL second VM ────────────────────

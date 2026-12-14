@@ -17,7 +17,7 @@
   (File/mkdir_p! root) root))
 (defn- graph [root]
  (let [file (str root "/actor/creator.bl")
-       source "(ns actor.creator (:require [datom :as d] [datom.store-fjall :as fjall]
+       source "(ns actor.creator (:require [datom :as d] [datom.store.fjall :as fjall]
                          [reload.execution :as execution] [env]))
         (defserver owner
          (init [opts]

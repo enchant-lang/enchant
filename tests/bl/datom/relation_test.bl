@@ -6,9 +6,9 @@
 ; fixpoint, is relation-polymorphic, and describes itself as data.
 
 (ns datom.relation.test
-  (:require [datom] [datom.vector :as v]
-            [datom.query.relation :as rel] [datom.query.relations :as rels]
-            [datom.query.fixpoint :as fp]))
+  (:require [datom] [datom.index.vector :as v]
+            [compiler.datalog.relation :as rel] [datom.query.relations :as rels]
+            [compiler.datalog.fixpoint :as fp]))
 
 (defn- emb [& xs] (v/embedding (into [] xs)))
 
@@ -125,7 +125,7 @@
 ;; ── 8. the reads axis (BUG-100) ─────────────────────────────────────
 ;;
 ;; `:reads` names the attributes a computed relation's answer DEPENDS on —
-;; the delta axis a prefilter (datom.watch) reads. It is carried on the
+;; the delta axis a prefilter (datom.change.watch) reads. It is carried on the
 ;; spec, emitted into the catalog like every other facet, and validated:
 ;; a malformed or empty declaration is a registration error, never a
 ;; silent "this relation is never relevant".

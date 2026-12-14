@@ -1,8 +1,8 @@
 ; HOME native fixture draft. Requires ordinary coherent SDK ownership first.
 ; Opt-in policy/Root custody is deliberately retained; run in an isolated last VM.
 (ns datom.dynamic-policy-test
- (:require [datom :as d] [datom.conn :as conn] [datom.store-fjall :as fjall]
-           [datom.migration-policy :as policy] [datom.migration-admission :as migration]
+ (:require [datom :as d] [datom.conn :as conn] [datom.store.fjall :as fjall]
+           [datom.migrate.policy :as policy] [datom.migrate.admission :as migration]
            [proc.queue-family-root :as root] [reload.generation :as g] [reload :as reload] [reload.runtime :as runtime] [datom.schema] [test.support.dynamic-policy :refer :all]))
 
 (deftest closed-additive-plan-refuses-effects-contract-and-ambiguous-family

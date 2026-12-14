@@ -1,6 +1,6 @@
 (ns datom.cache-empty-read-stamp-test
- (:require [datom :as d] [datom.cache-validity :as validity] [datom.attr-basis :as marks]
-  [datom.derived :as derived] [datom.query.relation :as relation] [datom.store-fjall :as fjall]))
+ (:require [datom :as d] [datom.change.cache-validity :as validity] [datom.schema.basis :as marks]
+  [datom.index.derived :as derived] [compiler.datalog.relation :as relation] [datom.store.fjall :as fjall]))
 (def schema [{:db/ident :empty/value :db/valueType :db.type/string}
              {:db/ident :empty/other :db/valueType :db.type/long}
              {:db/ident :empty/computed :db/valueType :db.type/string}])

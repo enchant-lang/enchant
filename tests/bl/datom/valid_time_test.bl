@@ -14,7 +14,7 @@
 ; The filter lives in db/datoms, so q, pull and entity all honour it.
 
 (ns datom.valid-time.test
-  (:require [datom.conn] [datom.db] [datom.time] [datom.pull] [datom.query.engine]))
+  (:require [datom.conn] [datom.db] [datom.time] [datom.query.pull] [datom.query.engine]))
 
 (defn- priced []
   (let [c (datom.conn/connect
@@ -55,9 +55,9 @@
   (let [c (priced)
         db-at-1200 (datom.time/valid-at (datom.conn/db c) 1200)
         db-at-1600 (datom.time/valid-at (datom.conn/db c) 1600)]
-    (is (= 100 (:amt (datom.pull/pull db-at-1200 [:amt] [:sku "A"])))
+    (is (= 100 (:amt (datom.query.pull/pull db-at-1200 [:amt] [:sku "A"])))
         "pull honours valid-at (the filter is in db/datoms, not the query engine)")
-    (is (= 120 (:amt (datom.pull/pull db-at-1600 [:amt] [:sku "A"])))
+    (is (= 120 (:amt (datom.query.pull/pull db-at-1600 [:amt] [:sku "A"])))
         "pull at the later valid time sees the later price")
     (is (= 100 (:amt (datom.db/entity db-at-1200 [:sku "A"])))
         "entity honours valid-at too")))

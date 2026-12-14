@@ -6,7 +6,7 @@
 ; a change that drifts fails here rather than surprising someone later.
 
 (ns datom.query.test
-  (:require [datom.conn] [datom.db] [datom.query.engine] [datom.query.parse]
+  (:require [datom.conn] [datom.db] [datom.query.engine] [compiler.datalog.parse]
             [datom.query.plan]))
 
 (defn- people
@@ -130,9 +130,9 @@
   ; FIRST. It then compared nil against 40, every row survived, and the
   ; filter silently did nothing.
   (let [planned (datom.query.plan/plan
-                  (datom.query.parse/parse
+                  (compiler.datalog.parse/parse
                     '[:find ?n :where [?e :p/name ?n] [?e :p/age ?a] [(> ?a 40)]]))]
-    (is (datom.query.parse/predicate-clause? (get (:where planned) 2))
+    (is (compiler.datalog.parse/predicate-clause? (get (:where planned) 2))
         "the predicate must be ordered AFTER the clauses that bind it")))
 
 (deftest a-function-clause-binds-its-result
@@ -217,14 +217,14 @@
   ; each clause runs. An entity-bound clause is always cheaper than a
   ; column scan.
   (let [planned (datom.query.plan/plan
-                  (datom.query.parse/parse
+                  (compiler.datalog.parse/parse
                     '[:find ?n :where [?e :p/name ?n] [?e :p/age 36]]))]
     (is (= '[?e :p/age 36] (first (:where planned)))
         "the clause with a bound value runs before the open one")))
 
 (deftest planning-never-drops-or-duplicates-a-clause
   ; A reordering bug that LOSES a clause silently widens the result.
-  (let [parsed (datom.query.parse/parse
+  (let [parsed (compiler.datalog.parse/parse
                  '[:find ?n :where [?e :p/name ?n] [?e :p/age ?a]
                    [(> ?a 20)] [:not [?e :p/city "Mars"]]])
         planned (datom.query.plan/plan parsed)]
@@ -281,7 +281,7 @@
 (deftest planning-preserves-duplicate-clauses
   ; Clause removal was by VALUE, so a repeated clause was deleted twice
   ; over — breaking the planner's own no-clause-loss invariant.
-  (let [parsed (datom.query.parse/parse
+  (let [parsed (compiler.datalog.parse/parse
                  '[:find ?n :where [?e :p/name "Ada"] [?e :p/name "Ada"]])
         planned (datom.query.plan/plan parsed)]
     (is (= 2 (count (:where planned))))))

@@ -49,7 +49,7 @@
 ; one, then encode fixed-width big-endian. 8 bytes covers the entity-id
 ; and transaction range with room to spare.
 
-(ns datom.codec (:require [datom.value-codec]))
+(ns datom.codec (:require [datom.codec.value]))
 
 (def INDEX-VERSION 2)
 
@@ -508,7 +508,7 @@
 
     ; Encode stored record fields like a map without loading their class.
     ; The shared table still enforces the declared shapes of typed records.
-    (datom.value-codec/persisted-record? v)
+    (datom.codec.value/persisted-record? v)
       (let [fields (maps/remove :__struct__ v)
             ks (sorted-keys fields)]
         (ec.data.bytes/from-iolist
@@ -609,7 +609,7 @@
  (encode-for-format INDEX-VERSION value))
 
 (defn encode-identity-v1
- "Stable datom.identity/value-v1 bytes, independent of the current index format.
+ "Stable datom.schema.identity/value-v1 bytes, independent of the current index format.
   Retain legacy sequential tags and numeric rounding markers for persisted
   identities and authenticated credential contexts."
  [value]

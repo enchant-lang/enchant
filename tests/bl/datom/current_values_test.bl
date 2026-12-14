@@ -1,8 +1,8 @@
 (ns datom.current-values.test
-  (:require [datom.current :as current] [datom.tx :as tx] [datom.index :as index]
+  (:require [datom.change.current :as current] [datom.tx :as tx] [datom.index :as index]
             [datom.conn :as conn] [datom.db :as db] [datom.time :as time]
-            [datom.derived :as derived] [datom.attr-basis :as basis]
-            [datom.store :as store] [datom.store-fjall :as fjall] [datom.store-ets :as ets-store]))
+            [datom.index.derived :as derived] [datom.schema.basis :as basis]
+            [datom.store :as store] [datom.store.fjall :as fjall] [datom.store.ets :as ets-store]))
 
 (defrecord CountingStore [inner rows]
   store/Store

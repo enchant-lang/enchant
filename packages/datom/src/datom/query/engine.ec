@@ -36,13 +36,13 @@
 ; Recorded rather than pretended away.
 
 (ns datom.query.engine
-  (:require [datom.db] [datom.index] [datom.store] [datom.query.agg] [datom.query.parse]
+  (:require [datom.db] [datom.index] [datom.store] [compiler.datalog.agg] [compiler.datalog.parse]
             [datom.query.plan] [datom.schema] [datom.query.analytic]
             [data.bounded-cache :as cache-data] [proc.work-budget :as budget]
-            [datom.cache-validity :as validity] [datom.query.relation :as relation]
-            [datom.query.rules] [datom.query.read-plan :as read-plan]
+            [datom.change.cache-validity :as validity] [compiler.datalog.relation :as relation]
+            [compiler.datalog.rules] [compiler.datalog.read-plan :as read-plan]
             [datom.query.rank-demand :as rank-demand]
-            [datom.query.functions :as functions]))
+            [compiler.datalog.functions :as functions]))
 
 ;; ── unification ─────────────────────────────────────────────────────
 
@@ -85,8 +85,8 @@
    nothing`."
   [bindings term value]
   (cond
-    (datom.query.parse/blank? term) bindings
-    (datom.query.parse/variable? term)
+    (compiler.datalog.parse/blank? term) bindings
+    (compiler.datalog.parse/variable? term)
       (if (contains? bindings term)
         (if (= (get bindings term) value) bindings nil)
         (assoc bindings term value))
@@ -120,7 +120,7 @@
   "A term's value under `bindings`, or the term itself when it is a
    constant."
   [bindings term]
-  (if (datom.query.parse/variable? term) (get bindings term) term))
+  (if (compiler.datalog.parse/variable? term) (get bindings term) term))
 
 ;; ── computed-relation patterns ──────────────────────────────────────
 ;;
@@ -146,7 +146,7 @@
   (let [a (get clause 1)]
     (cond
       (keyword? a) a
-      (and (datom.query.parse/variable? a) (contains? bindings a)) (get bindings a)
+      (and (compiler.datalog.parse/variable? a) (contains? bindings a)) (get bindings a)
       :else nil)))
 
 (defn- computed-pattern?
@@ -156,7 +156,7 @@
   (and (vector? clause)
        (> (count clause) 1)
        (let [a (resolved-attr bindings clause)]
-         (and (keyword? a) (datom.query.relation/computed? a)))))
+         (and (keyword? a) (compiler.datalog.relation/computed? a)))))
 
 (defn- eval-computed-pattern
   "Evaluate `[?e :~rel ?v …]` via the relation provider, unifying each output
@@ -169,7 +169,7 @@
    edge: the parameters are part of the relation's identity, not the query."
   [db bindings clause]
   (let [ident (resolved-attr bindings clause)
-        spec (datom.query.relation/relation ident)
+        spec (compiler.datalog.relation/relation ident)
         ; the value terms are the pattern minus the attribute slot
         out-terms (into [] (concat [(get clause 0)] (into [] (drop 2 clause))))
         entity-term (get clause 0)
@@ -180,16 +180,16 @@
         ; row where ?b is already bound) reaches the provider as :fb / :bb and
         ; the provider can serve the reverse/probe mode with the actual value.
         bound-of (fn [term]
-                   (if (and (datom.query.parse/variable? term)
+                   (if (and (compiler.datalog.parse/variable? term)
                             (contains? bindings term))
                      (get bindings term)
                      ; a literal in the slot is itself a bound value
-                     (if (and (some? term) (not (datom.query.parse/variable? term)))
+                     (if (and (some? term) (not (compiler.datalog.parse/variable? term)))
                        term
                        nil)))
-        bnds (datom.query.relation/bounds (bound-of entity-term) (bound-of value-term))
+        bnds (compiler.datalog.relation/bounds (bound-of entity-term) (bound-of value-term))
         args (or (get spec :args) [])
-        rows (datom.query.relation/eval-relation db ident args bnds)]
+        rows (compiler.datalog.relation/eval-relation db ident args bnds)]
     (flat-into (fn [row]
                  (let [b (unify-tuple bindings out-terms row)]
                    (if (nil? b) [] [b])))
@@ -232,7 +232,7 @@
    every row — the worst failure mode, a wrong answer with no signal."
   [bindings term resolve-fn]
   (cond
-    (datom.query.parse/variable? term) (get bindings term)
+    (compiler.datalog.parse/variable? term) (get bindings term)
     (and (list? term) (= (first term) 'quote)) (second term)
     (list? term)
       (let [op (first term)
@@ -366,19 +366,19 @@
    recursive query becomes an ordinary relation read here."
   [db bindings clause resolve-fn rules-rel]
   (cond
-    (datom.query.parse/pattern-clause? clause)
+    (compiler.datalog.parse/pattern-clause? clause)
       (eval-pattern db bindings clause)
     ; analytic BEFORE predicate: an analytic clause is structurally a
     ; function clause, so it must be claimed here or the plain function
     ; path would try to resolve `similar-to` as an ordinary function.
-    (datom.query.parse/analytic-clause? clause)
+    (compiler.datalog.parse/analytic-clause? clause)
       (eval-analytic db bindings clause resolve-fn)
     ; a rule INVOCATION — also a call form, so it must be claimed before the
     ; plain predicate path, and only when its name is a defined rule.
     (and (seq rules-rel)
-         (datom.query.parse/rule-invocation? clause (set (mapv key rules-rel))))
-      (let [call (datom.query.parse/rule-invocation-call clause)]
-        (datom.query.rules/relation-for rules-rel
+         (compiler.datalog.parse/rule-invocation? clause (set (mapv key rules-rel))))
+      (let [call (compiler.datalog.parse/rule-invocation-call clause)]
+        (compiler.datalog.rules/relation-for rules-rel
                                         (first call)
                                         (into [] (rest call))
                                         bindings))
@@ -388,9 +388,9 @@
     ; kontor's invariant queries use.
     (builtin-clause? clause)
       (eval-builtin db bindings clause resolve-fn)
-    (datom.query.parse/predicate-clause? clause)
+    (compiler.datalog.parse/predicate-clause? clause)
       (eval-predicate bindings clause resolve-fn)
-    (datom.query.parse/rule-clause? clause)
+    (compiler.datalog.parse/rule-clause? clause)
       (eval-rule db bindings clause resolve-fn rules-rel)
     :else (throw (ex-info "unrecognised clause" {:clause clause}))))
 
@@ -480,7 +480,7 @@
 
 ;; ── the per-clause trace (the engine's own instrumentation) ───────────
 ;;
-;; `datom.explain` answers "what does this query's PLAN cost" before it runs,
+;; `datom.query.explain` answers "what does this query's PLAN cost" before it runs,
 ;; from the query text and the schema. This answers "what did each clause
 ;; ACTUALLY read", from the run — the second half of the picture, and the one
 ;; that catches a plan that is fine on paper and quadratic in fact (a count of
@@ -512,7 +512,7 @@
 
 (defn with-trace
   "Run `f` with a per-clause trace on, restoring the previous collector. Returns
-   `[result facts]`. `datom.profile/analyze` is this, plus a counted store."
+   `[result facts]`. `datom.query.profile/analyze` is this, plus a counted store."
   [f]
   (let [prev (ec.system.process/pdict-get TRACE-KEY)
         c (atom [])]
@@ -540,8 +540,8 @@
         a (get terms 1)
         v (get terms 2)
         schema (datom.db/schema-of db)
-        bounds (if (and (datom.query.parse/variable? v)
-                        (not (datom.query.parse/variable? a))
+        bounds (if (and (compiler.datalog.parse/variable? v)
+                        (not (compiler.datalog.parse/variable? a))
                         (datom.schema/indexed? schema a)
                         (nil? (get (or common {}) v)))
                  (datom.query.plan/range-bounds-for v remaining)
@@ -617,10 +617,10 @@
    index and falls back to the column path."
   [schema common terms position values]
   (let [a (get terms 1)
-        a-const? (and (not (datom.query.parse/variable? a))
-                      (not (datom.query.parse/blank? a)))
+        a-const? (and (not (compiler.datalog.parse/variable? a))
+                      (not (compiler.datalog.parse/blank? a)))
         a-bound (cond a-const? a
-                      (datom.query.parse/variable? a) (get common a)
+                      (compiler.datalog.parse/variable? a) (get common a)
                       :else nil)]
     (cond
       (= position 0)
@@ -733,7 +733,7 @@
         ; first variable makes a constant entity key hide a selective value
         ; key, and makes multi-column joins quadratic inside one bucket.
         join-vars (into [] (distinct-rows
-                     (filterv (fn [v] (and (datom.query.parse/variable? v)
+                     (filterv (fn [v] (and (compiler.datalog.parse/variable? v)
                                            (every? (fn [b] (contains? b v)) bindings)))
                               terms)))
         varying-join-var (first (filterv (fn [v] (not (contains? (or common {}) v))) join-vars))
@@ -952,7 +952,7 @@
                        next-bindings
                          (cond
                            (empty? bindings) []
-                           (and (datom.query.parse/pattern-clause? clause)
+                           (and (compiler.datalog.parse/pattern-clause? clause)
                                 (not (computed-pattern? (first bindings) clause)))
                              (pattern-scan-once db bindings clause later)
                            (and (builtin-clause? clause)
@@ -1006,16 +1006,16 @@
             value (get pair 1)
             extend (fn [row m] (merge row m))]
         (cond
-          (datom.query.parse/variable? form)
+          (compiler.datalog.parse/variable? form)
             (mapv (fn [row] (extend row {form value})) rows)
 
-          (datom.query.parse/collection-binding? form)
+          (compiler.datalog.parse/collection-binding? form)
             (let [v (get form 0)]
               (flat-into (fn [row]
                            (mapv (fn [x] (extend row {v x})) (into [] value)))
                          rows))
 
-          (datom.query.parse/relation-binding? form)
+          (compiler.datalog.parse/relation-binding? form)
             (let [vars (into [] (get form 0))]
               (flat-into (fn [row]
                                  (mapv (fn [tuple]
@@ -1036,7 +1036,7 @@
                                        (into [] value)))
                                rows))
 
-          (datom.query.parse/tuple-binding? form)
+          (compiler.datalog.parse/tuple-binding? form)
             (let [vars (into [] form)
                   vals (into [] value)]
               (if (= (count vars) (count vals))
@@ -1138,14 +1138,14 @@
     (if (some? hit)
       (do (count-plan-hit!)
           hit)
-      (let [parsed (datom.query.parse/parse query)
-            problems (into (datom.query.parse/validate parsed)
-                           (datom.query.agg/validate-find (:find parsed)))]
+      (let [parsed (compiler.datalog.parse/parse query)
+            problems (into (compiler.datalog.parse/validate parsed)
+                           (compiler.datalog.agg/validate-find (:find parsed)))]
         (if (seq problems)
           (throw (ex-info "invalid query" {:problems problems}))
           (let [entry {:parsed parsed
                        :planned (datom.query.plan/plan parsed)
-                       :in-forms (datom.query.parse/input-forms parsed)
+                       :in-forms (compiler.datalog.parse/input-forms parsed)
                        :result-cache? false :rank-watch? false}]
             (let [charge (cache-data/footprint (tuple query entry))]
               (update-plan-cache! :offer query entry charge))
@@ -1179,13 +1179,13 @@
             rules-arg (loop [i 0]
                         (cond
                           (>= i (count in-forms)) nil
-                          (datom.query.parse/rules-var? (get in-forms i)) (get supplied i)
+                          (compiler.datalog.parse/rules-var? (get in-forms i)) (get supplied i)
                           :else (recur (+ i 1))))
             _ (functions/guard! (:where parsed) rules-arg relation/relation)
-            binding-forms (filterv (fn [f] (not (datom.query.parse/rules-var? f))) in-forms)
+            binding-forms (filterv (fn [f] (not (compiler.datalog.parse/rules-var? f))) in-forms)
             binding-args (filterv some?
                                   (mapv (fn [i]
-                                          (if (datom.query.parse/rules-var? (get in-forms i))
+                                          (if (compiler.datalog.parse/rules-var? (get in-forms i))
                                             nil
                                             [(get supplied i)]))
                                         ;; The query has finitely many input
@@ -1204,7 +1204,7 @@
             ; Multi-row inputs (tuple sources) skip seeding — conservative,
             ; never under-compute a call site.
             seeds (if (and (some? rules-arg) (= 1 (count initial)))
-                    (datom.query.rules/invocation-seeds
+                    (compiler.datalog.rules/invocation-seeds
                       rules-arg (:where parsed) (get (into [] initial) 0))
                     {})
             ; materialise the rules (if any) to their least fixpoint BEFORE
@@ -1217,7 +1217,7 @@
             source-ns (BeamLisp.Env/current_ns)
             resolve-fn (fn [op] (ns-resolve source-ns op))
             rules-rel (if (some? rules-arg)
-                        (datom.query.rules/materialise
+                        (compiler.datalog.rules/materialise
                           db rules-arg
                           (fn [d b clause] (eval-clause d b clause resolve-fn {}))
                           (or (:all seeds) {})
@@ -1225,7 +1225,7 @@
                         {})
             planned (:planned prepared)
             find-elements (:find parsed)
-            kind0 (datom.query.parse/find-kind parsed)
+            kind0 (compiler.datalog.parse/find-kind parsed)
             elements0 (cond
                         (= kind0 :scalar) [(get find-elements 0)]
                         (or (= kind0 :collection) (= kind0 :tuple)) (get find-elements 0)
@@ -1244,18 +1244,18 @@
                          (nil? rules-arg)
                          (= 1 (count (:where planned)))
                          (= 1 (count elements0))
-                         (datom.query.agg/aggregate-form? (get elements0 0))
-                         (= 'count (datom.query.agg/aggregate-op (get elements0 0))))
+                         (compiler.datalog.agg/aggregate-form? (get elements0 0))
+                         (= 'count (compiler.datalog.agg/aggregate-op (get elements0 0))))
                 (let [c (get (:where planned) 0)
                       b0 (get initial 0)
-                      cnt-var (datom.query.agg/aggregate-variable (get elements0 0))]
-                  (when (and (datom.query.parse/pattern-clause? c)
+                      cnt-var (compiler.datalog.agg/aggregate-variable (get elements0 0))]
+                  (when (and (compiler.datalog.parse/pattern-clause? c)
                              (<= 2 (count c) 3)
                              (not (computed-pattern? b0 c))
                              (= cnt-var (get c 0))
                              (not (contains? b0 cnt-var)))
                     (let [raw-a (get c 1)
-                          a (if (datom.query.parse/variable? raw-a) (get b0 raw-a) raw-a)
+                          a (if (compiler.datalog.parse/variable? raw-a) (get b0 raw-a) raw-a)
                           sch (datom.db/schema-of db)]
                       (when (and (keyword? a) (nil? (relation/relation a)))
                         (if (= 2 (count c))
@@ -1263,10 +1263,10 @@
                           (when (not (datom.schema/many? sch a))
                             (validity/count-datoms db :aevt a))
                           (let [raw-v (get c 2)
-                                v-bound? (and (datom.query.parse/variable? raw-v)
+                                v-bound? (and (compiler.datalog.parse/variable? raw-v)
                                               (contains? b0 raw-v))
-                                v-const? (and (not (datom.query.parse/variable? raw-v))
-                                              (not (datom.query.parse/blank? raw-v)))]
+                                v-const? (and (not (compiler.datalog.parse/variable? raw-v))
+                                              (not (compiler.datalog.parse/blank? raw-v)))]
                             (cond
                               (and (or v-bound? v-const?) (datom.schema/indexed? sch a))
                                 (validity/count-datoms db :avet a (if v-bound? (get b0 raw-v) raw-v))
@@ -1286,23 +1286,23 @@
                          (nil? rules-arg)
                          (= 1 (count (:where planned)))
                          (or (= kind0 :scalar) (= kind0 :tuple))
-                         (not (datom.query.agg/has-aggregates? elements0)))
+                         (not (compiler.datalog.agg/has-aggregates? elements0)))
                 (let [c (get (:where planned) 0)
                       b0 (get initial 0)]
-                  (when (and (datom.query.parse/pattern-clause? c)
+                  (when (and (compiler.datalog.parse/pattern-clause? c)
                              (<= 2 (count c) 3)
                              (not (computed-pattern? b0 c)))
                     (let [raw-e (get c 0)
                           raw-a (get c 1)
                           raw-v (when (= 3 (count c)) (get c 2))
-                          a (if (datom.query.parse/variable? raw-a) (get b0 raw-a) raw-a)
-                          e-var? (datom.query.parse/variable? raw-e)
-                          v-var? (and (= 3 (count c)) (datom.query.parse/variable? raw-v))
+                          a (if (compiler.datalog.parse/variable? raw-a) (get b0 raw-a) raw-a)
+                          e-var? (compiler.datalog.parse/variable? raw-e)
+                          v-var? (and (= 3 (count c)) (compiler.datalog.parse/variable? raw-v))
                           same-ev? (and e-var? v-var? (= raw-e raw-v))
                           e-bound? (and e-var? (contains? b0 raw-e))
-                          e-const? (and (not e-var?) (not (datom.query.parse/blank? raw-e)))
+                          e-const? (and (not e-var?) (not (compiler.datalog.parse/blank? raw-e)))
                           v-bound? (and v-var? (contains? b0 raw-v))
-                          v-const? (and (= 3 (count c)) (not v-var?) (not (datom.query.parse/blank? raw-v)))
+                          v-const? (and (= 3 (count c)) (not v-var?) (not (compiler.datalog.parse/blank? raw-v)))
                           sch (datom.db/schema-of db)]
                       (when (and (keyword? a) (nil? (relation/relation a)) (not same-ev?))
                         (let [e-val (cond e-bound? (get b0 raw-e) e-const? raw-e :else nil)
@@ -1326,7 +1326,7 @@
                               (let [b1 (cond-> b0
                                          (and e-var? (not e-bound?)) (assoc raw-e (nth d 0))
                                          (and v-var? (not v-bound?)) (assoc raw-v (nth d 2)))
-                                    fvars (datom.query.parse/find-variables parsed)
+                                    fvars (compiler.datalog.parse/find-variables parsed)
                                     row (mapv (fn [v] (get b1 v)) fvars)]
                                 {:hit? true
                                  :value (if (= kind0 :scalar) (get row 0) row)})))))))))]
@@ -1356,18 +1356,18 @@
         ; the final PROJECTION differs. `kind` (Datomic's find specs) reshapes
         ; the row set: :relation a SET, :scalar `.` one value, :collection a
         ; VECTOR of the first column, :tuple the first row.
-        (let [kind (datom.query.parse/find-kind parsed)
+        (let [kind (compiler.datalog.parse/find-kind parsed)
               ; the actual find ELEMENTS, unwrapped from a collection/tuple
               ; vector spelling so an aggregate inside `[(sum ?x) ...]` is seen
               elements (cond
                          (= kind :scalar) [(get find-elements 0)]
                          (or (= kind :collection) (= kind :tuple)) (get find-elements 0)
                          :else find-elements)
-              rows (if (datom.query.agg/has-aggregates? elements)
+              rows (if (compiler.datalog.agg/has-aggregates? elements)
                      ; aggregate FOLDS the raw bindings; `:with` variables keep
                      ; rows an aggregate would otherwise collapse (ADR-162).
-                     (into [] (datom.query.agg/aggregate elements bindings (or (:with parsed) [])))
-                     (mapv (fn [b] (mapv (fn [v] (get b v)) (datom.query.parse/find-variables parsed)))
+                     (into [] (compiler.datalog.agg/aggregate elements bindings (or (:with parsed) [])))
+                     (mapv (fn [b] (mapv (fn [v] (get b v)) (compiler.datalog.parse/find-variables parsed)))
                            bindings))]
           {:value (cond
                     (= kind :scalar) (if (empty? rows) nil (get (first rows) 0))
@@ -1401,31 +1401,31 @@
   ;; No arbitrary functions, computed relations, rules, pull or raw DB escape.
   ;; Built-in aggregate folds are engine-owned and bind the same dependencies.
   (let [clauses (:where parsed)
-        kind (datom.query.parse/find-kind parsed)
+        kind (compiler.datalog.parse/find-kind parsed)
         elements (cond (= kind :scalar) [(first (:find parsed))]
                        (= kind :collection) [(first (first (:find parsed)))]
                        (= kind :tuple) (first (:find parsed))
                        :else (:find parsed))]
     (when (and (<= 1 (count clauses) 64)
-               (every? (fn [x] (or (datom.query.parse/variable? x)
-                                  (datom.query.agg/aggregate-form? x))) elements)
-               (every? (fn [f] (or (datom.query.parse/variable? f)
-                                  (datom.query.parse/collection-binding? f)))
-                       (datom.query.parse/input-forms parsed))
+               (every? (fn [x] (or (compiler.datalog.parse/variable? x)
+                                  (compiler.datalog.agg/aggregate-form? x))) elements)
+               (every? (fn [f] (or (compiler.datalog.parse/variable? f)
+                                  (compiler.datalog.parse/collection-binding? f)))
+                       (compiler.datalog.parse/input-forms parsed))
                (every? (fn [c]
-                         (and (datom.query.parse/pattern-clause? c)
+                         (and (compiler.datalog.parse/pattern-clause? c)
                               (<= 3 (count c) 4)
                               (keyword? (get c 1))
                               (nil? (relation/relation (get c 1))))) clauses))
       (vec (distinct-rows (mapv (fn [c] (get c 1)) clauses))))))
 
 (defn- supplied-rules-input [parsed supplied]
-  (let [forms (datom.query.parse/input-forms parsed)
+  (let [forms (compiler.datalog.parse/input-forms parsed)
         values (into [] supplied)]
     (loop [i 0]
       (cond
         (>= i (count forms)) nil
-        (datom.query.parse/rules-var? (get forms i)) (get values i)
+        (compiler.datalog.parse/rules-var? (get forms i)) (get values i)
         :else (recur (+ i 1))))))
 
 (defn- plain-read-attrs
@@ -1439,16 +1439,16 @@
 (defn- finite-cache-inputs? [parsed supplied]
   ;; Collection and rule input semantics are owned by bind-inputs; cache only
   ;; concrete finite vectors/lists. Lazy/external input producers keep authoritative reads.
-  (let [forms (datom.query.parse/input-forms parsed)]
+  (let [forms (compiler.datalog.parse/input-forms parsed)]
     (and (= (count forms) (count supplied))
          (let [values (into [] supplied)]
            (loop [i 0]
              (if (>= i (count forms)) true
                (let [form (get forms i) value (get values i)]
-                 (if (or (datom.query.parse/variable? form)
-                         (and (datom.query.parse/collection-binding? form)
+                 (if (or (compiler.datalog.parse/variable? form)
+                         (and (compiler.datalog.parse/collection-binding? form)
                               (or (vector? value) (ec.core.types/list? value)))
-                         (and (datom.query.parse/rules-var? form)
+                         (and (compiler.datalog.parse/rules-var? form)
                               (vector? value)))
                    (recur (+ i 1)) false))))))))
 
@@ -1472,7 +1472,7 @@
             (let [forms (:in-forms prepared) supplied (vec inputs)
                   rules (loop [i 0]
                           (cond (>= i (count forms)) nil
-                                (datom.query.parse/rules-var? (nth forms i)) (get supplied i)
+                                (compiler.datalog.parse/rules-var? (nth forms i)) (get supplied i)
                                 :else (recur (inc i))))]
               (functions/guard! (:where (:parsed prepared)) rules relation/relation)))
         ordinary-start (when (:rank-watch? prepared) (ec.core.time/monotonic-time :microsecond))

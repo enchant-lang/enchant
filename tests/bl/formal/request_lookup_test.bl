@@ -1,6 +1,6 @@
 (ns proof.request-lookup-test
  (:require [veritas.ledger :as ledger] [logic.proof.request-record :as record]
-           [logic.proof.data-graph :as graph] [logic.proof.backend :as backend] [datom] [datom.value-codec :as codec]
+           [logic.proof.data-graph :as graph] [logic.proof.backend :as backend] [datom] [datom.codec.value :as codec]
            [bl.json :as json] [oracle] [logic.proof.request :as request] [logic.proof.request-answer :as answer]
            [logic.proof.retained-composition :as composition] [logic.proof.question-graph :as qg]))
 

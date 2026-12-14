@@ -68,8 +68,8 @@
             [datom]
             [datom.db]
             [datom.store]
-            [datom.attr-basis]
-            [datom.attr-marks]
+            [datom.schema.basis]
+            [datom.schema.marks]
             [web]
             ;; bare AND aliased: the aliased form is demand-driven, and `defserver`
             ;; below needs proc.reg's `registry` clause registered at load time
@@ -372,7 +372,7 @@
                                (= r :all) false
                                (set? r)
                                  (every? (fn [a]
-                                           (<= (datom.attr-basis/basis-t-for s a bt1) bt0))
+                                           (<= (datom.schema.basis/basis-t-for s a bt1) bt0))
                                          r)
                                :else true)))))))))
            conns))))
@@ -405,7 +405,7 @@
         conns (observed-conns-for app me shared session)
         bases (sock/capture-bases conns)
         locals {:app app :me me :route target}
-        tracked (datom.attr-marks/with-tracking
+        tracked (datom.schema.marks/with-tracking
                   (fn [] (dispatch nil (when session (datom/db session)) locals)))
         raw-val (:value tracked)
         dual? (dual/dual-view-result? raw-val)

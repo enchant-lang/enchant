@@ -2,7 +2,7 @@
 ; internal SDK phase explicitly; it does not claim a blocked real NIF was run.
 (ns reload.store-opening-test
  (:require [reload.generation :as generation] [datom :as d] [datom.conn :as conn]
-           [datom.store-ets :as ets-store] [datom.store-opening :as opening] [proc.lifetime :as lifetime] [proc.queue :as queue] [proc.table :as table]))
+           [datom.store.ets :as ets-store] [datom.store.opening :as opening] [proc.lifetime :as lifetime] [proc.queue :as queue] [proc.table :as table]))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- graph [app version]
  (generation/prepare! {:application-id app :stable-namespaces #{"datom" "datom.conn"}
@@ -76,7 +76,7 @@
 
 (deftest pending-native-opening-phase-refuses-before-any-counted-activation
  (let [g (graph "opening-pending" 1) raw-name :opening-phase-fixture parent (ec.system.process/self)
-       receipt (atom nil) begin (BeamLisp.Env/fetch_exact! "datom.store-opening" "begin!")
+       receipt (atom nil) begin (BeamLisp.Env/fetch_exact! "datom.store.opening" "begin!")
        child (spawn (fn []
          (generation/with! g (fn [] (reset! receipt (begin :ets raw-name nil))
                                    (ec.system.process/send parent :pending-opening-armed)
@@ -101,12 +101,12 @@
               "(defn run [] (opening/allocate! :fjall \"not-opened\"))"
               "(defn run [handle] (fjall/fjall-put handle \"key\" \"value\"))"]]
   (is (= :unmanaged-generation-producer
-    (kind #(generation/prepare! {:stable-namespaces #{"datom.store-fjall" "datom.store-opening"}
-      :sources {"opening.refused" (str "(ns opening.refused (:require [datom.store-fjall :as fjall] [datom.store-opening :as opening])) " body)}})))))
+    (kind #(generation/prepare! {:stable-namespaces #{"datom.store.fjall" "datom.store.opening"}
+      :sources {"opening.refused" (str "(ns opening.refused (:require [datom.store.fjall :as fjall] [datom.store.opening :as opening])) " body)}})))))
  ;; A quoted dangerous-looking symbol has no executable authority.
  (let [g (generation/prepare! {:sources {"opening.quoted"
-                "(ns opening.quoted) (def data '(datom.store-fjall/fjall-open datom.store-opening/allocate!)) (defn value [] data)"}})]
-  (try (is (= '(datom.store-fjall/fjall-open datom.store-opening/allocate!)
+                "(ns opening.quoted) (def data '(datom.store.fjall/fjall-open datom.store.opening/allocate!)) (defn value [] data)"}})]
+  (try (is (= '(datom.store.fjall/fjall-open datom.store.opening/allocate!)
               (generation/invoke! g "opening.quoted/value" [])))
    (finally (generation/retire! g)))))
 
@@ -116,9 +116,9 @@
   ;; Direct private imports fail namespace coherence; a borrowed value reaches
   ;; the compiled-producer check. Neither spelling exposes the native backend.
   (is (= expected
-    (kind #(generation/prepare! {:stable-namespaces #{"datom.store-fjall"}
+    (kind #(generation/prepare! {:stable-namespaces #{"datom.store.fjall"}
       :sources {"opening.referred"
-       (str "(ns opening.referred (:require [datom.store-fjall :refer [fjall-open]])) " body)}}))))))
+       (str "(ns opening.referred (:require [datom.store.fjall :refer [fjall-open]])) " body)}}))))))
 
 (deftest raw-backend-read-codec-and-sync-bindings-cannot-bypass-fixed-sdk-adapters
  ;; All raw backend entries are private to the checked SDK. In particular a
@@ -127,8 +127,8 @@
               "(defn sync [handle] (fjall/fjall-sync handle))"
               "(defn encode [tag i s b] (fjall/keycodec-encode tag i s b))"]]
   (is (= :unmanaged-compiled-producer
-    (kind #(generation/prepare! {:stable-namespaces #{"datom.store-fjall"}
-      :sources {"opening.reads" (str "(ns opening.reads (:require [datom.store-fjall :as fjall])) " body)}}))))))
+    (kind #(generation/prepare! {:stable-namespaces #{"datom.store.fjall"}
+      :sources {"opening.reads" (str "(ns opening.reads (:require [datom.store.fjall :as fjall])) " body)}}))))))
 
 (deftest same-words-in-lexical-application-functions-grant-no-native-authority-and-remain-valid
  (let [g (generation/prepare! {:sources {"opening.lexical"

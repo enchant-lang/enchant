@@ -1,8 +1,8 @@
 (ns datom.offline-audit-test
  (:require [datom.offline.audit :as audit] [datom.offline.layout :as l]
-           [datom.store-fjall :as fj] [datom.store :as s] [datom.schema :as schema]
-           [datom.value-codec :as slot] [datom.index :as index]
-           [datom.index-coverage :as coverage]))
+           [datom.store.fjall :as fj] [datom.store :as s] [datom.schema :as schema]
+           [datom.codec.value :as slot] [datom.index :as index]
+           [datom.index.coverage :as coverage]))
 
 (def definition {:db/ident :fixture/key :db/valueType :db.type/tuple
                  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity})

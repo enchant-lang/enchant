@@ -1,4 +1,4 @@
-(ns example.effect-proof (:require [auth.logic :as logic] [veritas.assurance :as assurance]))
+(ns example.effect-proof (:require [auth.policy.logic :as logic] [veritas.assurance :as assurance]))
 (def evidence (logic/policy-evidence))
 (assert (= :exhausted (:modality evidence)))
 (assert (= 32 (:domain-size evidence)))

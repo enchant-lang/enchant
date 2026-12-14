@@ -7,7 +7,7 @@
 ; The first run is ~79 s: eight real source files, analyzed from scratch and
 ; then embedded. Every run after that reopens the analysis store and takes
 ; seconds. The example suite skips this file for that reason (see
-; `packages/compiler/src/reload/ward.ec`) — the mechanism it demonstrates is covered by
+; `packages/dev/src/reload/ward.ec`) — the mechanism it demonstrates is covered by
 ; `tests/bl/code/semantic_test.bl` — so run it yourself.
 ;
 ; ── The question this answers ─────────────────────────────────────────
@@ -49,7 +49,7 @@
 ;; the two namespaces that implement what you are reading.
 
 (def CORPUS
-  [["datom.vector"         "packages/datom/src/datom/vector.ec"]
+  [["datom.index.vector"         "packages/datom/src/datom/index/vector.ec"]
    ["datom.tx"             "packages/datom/src/datom/tx.ec"]
    ["datom.conn"           "packages/datom/src/datom/conn.ec"]
    ["datom.query.analytic" "packages/datom/src/datom/query/analytic.ec"]
@@ -192,7 +192,7 @@
 ;; A stored embedding IS a value, so it can be a query. No second system, no
 ;; id lookup, no re-embedding.
 
-(heading "more like datom.vector/search")
+(heading "more like datom.index.vector/search")
 
 (show-hits (code.semantic/similar db "search" 5))
 

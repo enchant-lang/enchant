@@ -25,7 +25,7 @@
 ;                          Cost: O(N) copy up front; then base untouched.
 
 (ns example.datom.with-efficiency
-  (:require [datom] [datom.store] [datom.store-ets] [datom.store-map]
+  (:require [datom] [datom.store] [datom.store.ets] [datom.store.map]
             [datom.db] [datom.tx] [datom.index] [datom.schema]))
 
 (defn- show [l v] (println (str "  " l "  " (pr-str v))))
@@ -123,7 +123,7 @@
    whole keyspace, so it is ONE range returning every entry — O(N)."
   [base]
   (let [all (datom.store/-range base nil nil)
-        m (datom.store-map/open)]
+        m (datom.store.map/open)]
     (datom.store/-commit m (mapv (fn [e] [:put (get e 0) (get e 1)]) all))
     m))
 
@@ -183,7 +183,7 @@
 (defn- seed
   "A base store (ETS) holding `n` people, wrapped so we can count."
   [n]
-  (let [base (->CountingBase (datom.store-ets/open))
+  (let [base (->CountingBase (datom.store.ets/open))
         conn (datom/connect-with base schema-defs)]
     (datom/transact! conn
       (mapv (fn [i] {:db/id (- 0 (+ i 1)) :p/name (str "n" i) :p/age i

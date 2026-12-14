@@ -1,10 +1,10 @@
 (ns datom.read-query-validate.test
-  (:require [datom.query.parse] [datom.query.agg]))
+  (:require [compiler.datalog.parse] [compiler.datalog.agg]))
 
 (defn- problems [query]
-  (let [parsed (datom.query.parse/parse query)]
-    (into (datom.query.parse/validate parsed)
-          (datom.query.agg/validate-find (:find parsed)))))
+  (let [parsed (compiler.datalog.parse/parse query)]
+    (into (compiler.datalog.parse/validate parsed)
+          (compiler.datalog.agg/validate-find (:find parsed)))))
 
 (deftest validate-catches-malformed-aggregate
   ; (sum 5) — aggregate over a non-variable — is what read-query rejects.

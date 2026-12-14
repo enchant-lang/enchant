@@ -1,7 +1,7 @@
 ; Disposable cross-user integration. Reuses the checked domain and writer tx.
 (ns unix-rpc-server
- (:require [rpc.unix :as rpc] [auth.identity :as identity] [auth.interface :as interface]
-           [datom :as d] [datom.store-fjall :as fjall]
+ (:require [rpc.unix :as rpc] [auth.identity :as identity] [auth.boundary.interface :as interface]
+           [datom :as d] [datom.store.fjall :as fjall]
            [station-prototype.store :as store] [station-prototype.provider :as provider]))
 
 (let [schema (into store/schema

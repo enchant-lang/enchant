@@ -48,4 +48,9 @@
                       "typed.ec"
                       "vm/owner.ec"
                       "vm/scope.ec"
-                      "vm/shared.ec"]}}
+                      "vm/shared.ec"
+                      "bl/source_imports.ec"
+                      "vm/core.ec"
+                      "vm/osenv.ec"
+                      "vm/paths.ec"
+                      "termination.ec"]}}

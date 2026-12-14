@@ -24,7 +24,7 @@
 ; `datom.store/alive?` is what lets a holder ask before it uses one.
 
 (ns datom.store.test.ets
-  (:require [datom] [datom.store] [datom.store-ets]))
+  (:require [datom] [datom.store] [datom.store.ets]))
 
 (defn- until
   "Poll `pred` every 10 ms for up to 5 s. Waits for a process to die without
@@ -41,18 +41,18 @@
   "Open a store in a process, hand it out, and let the process exit."
   [out]
   (let [p (ec.system.process/start (fn []
-                          (reset! out (datom.store-ets/open))
+                          (reset! out (datom.store.ets/open))
                           (Process/sleep 30000)))]
     (is (until (fn [] (some? @out))) "the owner opened it")
     p))
 
 (deftest a-live-store-is-alive
-  (let [s (datom.store-ets/open)]
+  (let [s (datom.store.ets/open)]
     (is (datom.store/alive? s))))
 
 (deftest a-closed-store-is-dead
-  (let [s (datom.store-ets/open)]
-    (datom.store-ets/close s)
+  (let [s (datom.store.ets/open)]
+    (datom.store.ets/close s)
     (is (not (datom.store/alive? s)))))
 
 (deftest a-store-dies-with-the-process-that-opened-it

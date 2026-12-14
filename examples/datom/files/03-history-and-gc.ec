@@ -12,7 +12,7 @@
 ;                  the whole history (an upload whose transaction never landed)
 
 (ns example.datom.files.history
-  (:require [datom] [datom.file] [datom.blob]))
+  (:require [datom] [datom.store.file] [datom.blob]))
 
 (defn- show [label value] (println (str "  " label "  " (pr-str value))))
 (defn- heading [text] (println (str "\n" text)))
@@ -37,7 +37,7 @@
 (show "now:" (datom/file-bytes (datom/db conn) v2))
 (show "as-of before, the OLD bytes:" (datom/file-bytes before v1))
 (show "changes to the attachment:"
-      (mapv (fn [c] [(:added c) (datom.file/sha-hex (:value c))]) (datom/changes (datom/db conn) doc :doc/attachment)))
+      (mapv (fn [c] [(:added c) (datom.store.file/sha-hex (:value c))]) (datom/changes (datom/db conn) doc :doc/attachment)))
 
 ;; ═════════════════════════════════════════════════════════════════════
 (heading "── retract: gone from the present, kept by history ──")

@@ -1,8 +1,8 @@
 (ns datom.generation-owner-test
- (:require [datom.generation :as generation] [datom.offline.root :as root]
+ (:require [datom.db.generation :as generation] [datom.offline.root :as root]
            [datom.offline.fs :as fs] [datom.offline.journal :as journal]
-           [datom.offline.layout :as l] [datom.store-fjall :as fj]
-           [datom.blob-fs :as blob-fs] [datom.blob :as blob] [datom.file :as file]
+           [datom.offline.layout :as l] [datom.store.fjall :as fj]
+           [datom.blob.fs :as blob-fs] [datom.blob :as blob] [datom.store.file :as file]
            [datom.store :as s] [reload.generation :as source]))
 (def spec {:version 1 :application "fixture.app" :key-format 2 :data-version 1
            :stores [{:id "control" :path "control.fjall" :blobs {:kind :fs :path "control.fjall.blobs"}}
@@ -188,9 +188,9 @@
        input (str parent "/input") path (str (:path root) "/control.fjall.blobs")
        graph (source/prepare!
               {:application-id "generation-blob-writer"
-               :stable-namespaces #{"datom.blob" "datom.blob-fs" "datom.file" "datom.store" "datom.generation"}
+               :stable-namespaces #{"datom.blob" "datom.blob.fs" "datom.store.file" "datom.store" "datom.db.generation"}
                :sources {"fixture.blob-writer"
-                "(ns fixture.blob-writer (:require [datom.blob :as b] [datom.blob-fs :as fs] [datom.file :as f] [datom.store :as s] [datom.generation :as g]))
+                "(ns fixture.blob-writer (:require [datom.blob :as b] [datom.blob.fs :as fs] [datom.store.file :as f] [datom.store :as s] [datom.db.generation :as g]))
                  (defn write [path input]
                   (let [bs (fs/open path) sha (f/sha256 \"Source content\")]
                    (try (b/-blob-put bs sha \"Source content\")
@@ -384,9 +384,9 @@
  (let [{:keys [app root]} (fixture) owner (generation/claim! app root spec)
        graph (source/prepare!
               {:application-id "generation-blob-reader"
-               :stable-namespaces #{"datom.blob" "datom.blob-fs" "datom.file" "datom.store"}
+               :stable-namespaces #{"datom.blob" "datom.blob.fs" "datom.store.file" "datom.store"}
                :sources {"fixture.blob-reader"
-                "(ns fixture.blob-reader (:require [datom.blob :as b] [datom.blob-fs :as fs] [datom.file :as f] [datom.store :as s]))
+                "(ns fixture.blob-reader (:require [datom.blob :as b] [datom.blob.fs :as fs] [datom.store.file :as f] [datom.store :as s]))
                  (defn read [path]
                   (let [bs (fs/open path) sha (f/sha256 \"current attachment\")]
                    (try [(b/-blob-get bs sha)

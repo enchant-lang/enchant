@@ -10,7 +10,7 @@
             [dev.source.syntax :as sx]
             [dev.source.org :as org]
             [workbench.editor :as ed]
-            [workbench.editor.views :as views]
+            [workbench.editor.analysis :as views]
             [workbench.editor.lessons :as lessons]))
 
 (def pass (atom 0))

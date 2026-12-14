@@ -29,7 +29,7 @@
 ; file makes the failure concrete so the fix has something to fix.
 
 (ns example.semantic.naive-rag
-  (:require [datom] [datom.vector]
+  (:require [datom] [datom.index.vector]
             [semantic.corpus-util :as corpus] [semantic.gemini :as gemini]))
 
 (defn- heading [text] (println (str "\n" text)))

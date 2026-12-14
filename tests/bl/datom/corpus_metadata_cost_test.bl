@@ -1,5 +1,5 @@
 (ns datom.corpus-metadata-cost-test
- (:require [datom :as d] [datom.query.corpus :as corpus] [datom.vector :as v]))
+ (:require [datom :as d] [datom.query.corpus :as corpus] [datom.index.vector :as v]))
 (def S [{:db/ident :vec :db/valueType :db.type/vector}])
 (defn call-corpus [name args]
  (BeamLisp.Ns.Rt/invoke (BeamLisp.Env/fetch! "datom.query.corpus" name) args))

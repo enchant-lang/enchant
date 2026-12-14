@@ -19,13 +19,13 @@
 ;; POST /api/clear
 (ns ecvmd
   (:require [clojure.string :as str]
-            [ecvm.fleet :as fleet]
-            [ecvm.cpio :as cpio]))
+            [ecvm.control.fleet :as fleet]
+            [ecvm.guest.cpio :as cpio]))
 
 (defn env [k default] (or (ec.sys/env k) default))
 
 (def here (str (ec.sys/cwd)))
-(def page (ec.io.files/read (str here "/ecvm/fleet.html")))
+(def page (ec.io.files/read (str here "/ecvm/control/fleet.html")))
 
 (defn json [x] {:status 200 :headers {"content-type" "application/json" "cache-control" "no-store"}
                 :resp-body (ec.data.json/encode x)})

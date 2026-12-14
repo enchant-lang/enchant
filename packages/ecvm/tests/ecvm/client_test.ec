@@ -1,4 +1,4 @@
-(ns ecvm.client-test (:require [ecvm.client :as c] [ecvm.profile :as p]))
+(ns ecvm.client-test (:require [ecvm.control.client :as c] [ecvm.guest.profile :as p]))
 (assert (not (re-find #"[\r\n]" (c/console "printf hello\necho done"))))
 (assert (try (c/console (apply str (repeat 4000 "x"))) false (catch _ true)))
 (assert (p/attribute? "nodePackages.typescript"))

@@ -1,9 +1,9 @@
 (ns connector.test
   (:require [datom]
-            [datom.query.parse :as parse]
+            [compiler.datalog.parse :as parse]
             [apis :as conn]
-            [apis.google.gmail :as gmail]
-            [apis.google.gdrive :as gdrive]
+            [apis.provider.google.gmail :as gmail]
+            [apis.provider.google.gdrive :as gdrive]
             [msg]
             [files]))
 
@@ -144,10 +144,10 @@
     (is (not (includes? (pr-str spec) "#<")) "no closures in a spec")))
 
 (deftest both-domain-relations-are-registered
-  (is (datom.query.relation/computed? :~msg/messages))
-  (is (datom.query.relation/computed? :~file/files))
-  (is (= 4 (get (datom.query.relation/relation :~msg/messages) :arity)))
-  (is (= 1 (get (datom.query.relation/relation :~file/files) :arity))
+  (is (compiler.datalog.relation/computed? :~msg/messages))
+  (is (compiler.datalog.relation/computed? :~file/files))
+  (is (= 4 (get (compiler.datalog.relation/relation :~msg/messages) :arity)))
+  (is (= 1 (get (compiler.datalog.relation/relation :~file/files) :arity))
       "a computed relation carries identity only; attributes are facts"))
 
 ;; ── two spellings, one relation ──────────────────────────────────────

@@ -1,7 +1,7 @@
 (ns datom.offline-snapshot-test
  (:require [datom.offline.manifest :as manifest] [datom.offline.snapshot :as snapshot]
            [datom.offline.layout :as layout] [bl.json :as json]
-           [datom.offline.fs :as fs] [datom.store :as s] [datom.store-fjall :as fj]))
+           [datom.offline.fs :as fs] [datom.store :as s] [datom.store.fjall :as fj]))
 
 (def spec
  {:version 1 :application "fixture.app" :key-format 1 :data-version 1

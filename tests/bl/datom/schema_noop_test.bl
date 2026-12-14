@@ -1,6 +1,6 @@
 (ns datom.schema-noop-test
- (:require [datom :as d] [datom.conn :as dc] [datom.store-map :as sm]
-           [datom.index-coverage :as coverage]))
+ (:require [datom :as d] [datom.conn :as dc] [datom.store.map :as sm]
+           [datom.index.coverage :as coverage]))
 (def definitions
  [{:db/ident :tests/id :db/valueType :db.type/string :db/unique :db.unique/identity}
   {:db/ident :tests/value :db/valueType :db.type/long :db/index true}])

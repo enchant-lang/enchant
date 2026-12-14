@@ -1,5 +1,5 @@
 (ns datom.text-keys-test
-  (:require [datom.index :as index] [datom.text-keys :as native] [vm.native :as capability]))
+  (:require [datom.index :as index] [datom.index.text-keys :as native] [vm.native :as capability]))
 (def prefix (ec.data.bytes/from-iolist (to-list [0 120])))
 (defn oracle [ds]
   (mapv (fn [d] [:put (ec.data.bytes/from-iolist (list prefix (index/key-for :avet d))) d]) ds))

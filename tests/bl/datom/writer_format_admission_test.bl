@@ -1,6 +1,6 @@
 (ns datom.writer-format-admission-test
- (:require [datom :as d] [datom.key-format :as format] [datom.store :as s]
-           [datom.store-ets :as se] [datom.store-map :as sm] [datom.store-fjall :as fj]))
+ (:require [datom :as d] [datom.codec.key :as format] [datom.store :as s]
+           [datom.store.ets :as se] [datom.store.map :as sm] [datom.store.fjall :as fj]))
 
 (defn refusal [compute] (try (compute) nil (catch error (ex-data error))))
 

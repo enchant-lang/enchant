@@ -5,8 +5,8 @@
 ; out of the graph, naming an entity by a unique value, and folding a
 ; result set. The assertions state Datomic's contract.
 
-(ns datom.pull.test
-  (:require [datom] [datom.conn] [datom.db] [datom.pull] [datom.query.engine]))
+(ns datom.query.pull.test
+  (:require [datom] [datom.conn] [datom.db] [datom.query.pull] [datom.query.engine]))
 
 (defn- fixture
   "Three people; Alan refers to the other two."
@@ -39,24 +39,24 @@
 (deftest pull-reads-the-attributes-the-pattern-names
   (let [f (fixture)]
     (is (= {:db/id (:ada f) :p/name "Ada" :p/age 36}
-           (datom.pull/pull (:db f) [:p/name :p/age] (:ada f))))))
+           (datom.query.pull/pull (:db f) [:p/name :p/age] (:ada f))))))
 
 (deftest pull-omits-an-attribute-the-entity-lacks
   ; Absent rather than nil-valued: a key present with nil would claim the
   ; entity HAS the attribute and its value is nothing.
   (let [f (fixture)]
     (is (= {:db/id (:grace f) :p/name "Grace"}
-           (datom.pull/pull (:db f) [:p/name :p/email] (:grace f))))))
+           (datom.query.pull/pull (:db f) [:p/name :p/email] (:grace f))))))
 
 (deftest pull-returns-nil-for-an-entity-with-no-datoms
   ; Distinct from `{}`, which would claim the entity exists but matched
   ; nothing in the pattern.
   (let [f (fixture)]
-    (is (nil? (datom.pull/pull (:db f) [:p/name] 999999)))))
+    (is (nil? (datom.query.pull/pull (:db f) [:p/name] 999999)))))
 
 (deftest the-wildcard-takes-every-attribute
   (let [f (fixture)
-        result (datom.pull/pull (:db f) '[*] (:ada f))]
+        result (datom.query.pull/pull (:db f) '[*] (:ada f))]
     (is (= "Ada" (:p/name result)))
     (is (= 36 (:p/age result)))
     (is (= "London" (:p/city result)))
@@ -67,7 +67,7 @@
   ; The reason pull exists: one call for a TREE, rather than one query
   ; per level stitched together by hand.
   (let [f (fixture)
-        result (datom.pull/pull (:db f) [:p/name {:p/friend [:p/name]}] (:alan f))]
+        result (datom.query.pull/pull (:db f) [:p/name {:p/friend [:p/name]}] (:alan f))]
     (is (= "Alan" (:p/name result)))
     (is (= 2 (count (:p/friend result))))
     (is (= (set ["Ada" "Grace"])
@@ -75,7 +75,7 @@
 
 (deftest nesting-composes-to-any-depth
   (let [f (fixture)
-        result (datom.pull/pull (:db f)
+        result (datom.query.pull/pull (:db f)
                                 [:p/name {:p/friend [:p/name {:p/friend [:p/name]}]}]
                                 (:alan f))]
     ; Ada and Grace have no friends, so the third level is simply absent
@@ -88,24 +88,24 @@
   ; of the attribute and filtering by value.
   (let [f (fixture)]
     (is (= [(:alan f)]
-           (get (datom.pull/pull (:db f) [:p/name :p/_friend] (:ada f)) :p/_friend)))))
+           (get (datom.query.pull/pull (:db f) [:p/name :p/_friend] (:ada f)) :p/_friend)))))
 
 (deftest a-reverse-reference-can-be-nested-too
   (let [f (fixture)
-        result (datom.pull/pull (:db f) [:p/name {:p/_friend [:p/name]}] (:ada f))]
+        result (datom.query.pull/pull (:db f) [:p/name {:p/_friend [:p/name]}] (:ada f))]
     (is (= [{:db/id (:alan f) :p/name "Alan"}] (get result :p/_friend)))))
 
 (deftest cardinality-decides-the-shape-not-the-data
   ; A `many` attribute yields a VECTOR even holding one value, so a
   ; consumer never has to test which shape it received.
   (let [f (fixture)
-        result (datom.pull/pull (:db f) [:p/tag :p/name] (:ada f))]
+        result (datom.query.pull/pull (:db f) [:p/tag :p/name] (:ada f))]
     (is (vector? (:p/tag result)) "many -> vector, even with one value")
     (is (= "Ada" (:p/name result)) "one -> the bare value")))
 
 (deftest pull-many-shapes-several-entities
   (let [f (fixture)
-        results (datom.pull/pull-many (:db f) [:p/name] [(:ada f) (:grace f)])]
+        results (datom.query.pull/pull-many (:db f) [:p/name] [(:ada f) (:grace f)])]
     (is (= 2 (count results)))
     (is (= ["Ada" "Grace"] (mapv (fn [m] (:p/name m)) results)))))
 
@@ -113,8 +113,8 @@
   (let [f (fixture)
         c (:conn f)]
     (datom.conn/transact! c [[:db/add (:ada f) :p/age 37]])
-    (is (= 37 (:p/age (datom.pull/pull (datom.conn/db c) [:p/age] (:ada f)))))
-    (is (= 36 (:p/age (datom.pull/pull (:db f) [:p/age] (:ada f))))
+    (is (= 37 (:p/age (datom.query.pull/pull (datom.conn/db c) [:p/age] (:ada f)))))
+    (is (= 36 (:p/age (datom.query.pull/pull (:db f) [:p/age] (:ada f))))
         "and an older db value still sees the older world")))
 
 ;; ── lookup refs ─────────────────────────────────────────────────────
@@ -122,30 +122,30 @@
 (deftest a-lookup-ref-names-an-entity-by-a-unique-value
   ; How you refer to a person without knowing their id.
   (let [f (fixture)]
-    (is (= (:ada f) (datom.pull/lookup-ref (:db f) [:p/email "ada@example.com"])))))
+    (is (= (:ada f) (datom.query.pull/lookup-ref (:db f) [:p/email "ada@example.com"])))))
 
 (deftest a-lookup-ref-that-matches-nothing-is-nil
   (let [f (fixture)]
-    (is (nil? (datom.pull/lookup-ref (:db f) [:p/email "nobody@example.com"])))))
+    (is (nil? (datom.query.pull/lookup-ref (:db f) [:p/email "nobody@example.com"])))))
 
 (deftest a-lookup-ref-requires-a-unique-attribute
   ; `find the entity with this value` is only well formed when at most
   ; one entity can have it. Returning an arbitrary match would be a
   ; different, silently wrong answer.
   (let [f (fixture)]
-    (is (= :raised (try (do (datom.pull/lookup-ref (:db f) [:p/name "Ada"]) :ran)
+    (is (= :raised (try (do (datom.query.pull/lookup-ref (:db f) [:p/name "Ada"]) :ran)
                         (catch e :raised))))))
 
 (deftest a-lookup-ref-does-not-resolve-a-retracted-value
   (let [f (fixture)
         c (:conn f)]
     (datom.conn/transact! c [[:db/retract (:ada f) :p/email "ada@example.com"]])
-    (is (nil? (datom.pull/lookup-ref (datom.conn/db c) [:p/email "ada@example.com"])))))
+    (is (nil? (datom.query.pull/lookup-ref (datom.conn/db c) [:p/email "ada@example.com"])))))
 
 (deftest resolve-entity-accepts-both-spellings
   (let [f (fixture)]
-    (is (= (:ada f) (datom.pull/resolve-entity (:db f) (:ada f))))
-    (is (= (:ada f) (datom.pull/resolve-entity (:db f) [:p/email "ada@example.com"])))))
+    (is (= (:ada f) (datom.query.pull/resolve-entity (:db f) (:ada f))))
+    (is (= (:ada f) (datom.query.pull/resolve-entity (:db f) [:p/email "ada@example.com"])))))
 
 ;; ── aggregates ──────────────────────────────────────────────────────
 
@@ -209,7 +209,7 @@
         ra (datom.conn/transact! c [{:db/id -1 :name "A"}])
         a (get (:tempids ra) -1)]
     (datom.conn/transact! c [{:db/id -2 :name "B" :friend a}])
-    (let [result (datom.pull/pull (datom.conn/db c) [:name {:_friend [:name]}] a)]
+    (let [result (datom.query.pull/pull (datom.conn/db c) [:name {:_friend [:name]}] a)]
       (is (= "A" (:name result)))
       (is (= 1 (count (:_friend result))) "B refers to A and must be found")
       (is (= "B" (:name (first (:_friend result))))))))
@@ -221,10 +221,10 @@
   ; for an entity that plainly exists.
   (let [f (fixture)
         db (:db f)
-        by-ref (datom.pull/pull db [:p/name] [:p/email "ada@example.com"])]
+        by-ref (datom.query.pull/pull db [:p/name] [:p/email "ada@example.com"])]
     (is (some? by-ref) "a lookup ref names an entity as well as an id does")
     (is (= "Ada" (:p/name by-ref)))
-    (is (= by-ref (datom.pull/pull db [:p/name] (:db/id by-ref)))
+    (is (= by-ref (datom.query.pull/pull db [:p/name] (:db/id by-ref)))
         "both spellings give the same result")))
 
 (deftest a-nested-pull-requires-a-reference-attribute
@@ -233,9 +233,9 @@
   ; of the pattern error this API promises. A scalar has no sub-structure
   ; to pull.
   (let [f (fixture)
-        ada (:db/id (datom.pull/pull (:db f) [:p/name] [:p/email "ada@example.com"]))]
+        ada (:db/id (datom.query.pull/pull (:db f) [:p/name] [:p/email "ada@example.com"]))]
     (is (= :rejected
-           (try (do (datom.pull/pull (:db f) [{:p/name [:p/age]}] ada) :accepted)
+           (try (do (datom.query.pull/pull (:db f) [{:p/name [:p/age]}] ada) :accepted)
                 (catch e :rejected))))))
 
 ;; ── pull-many: the plain-attribute fast path ─────────────────────────
@@ -247,14 +247,14 @@
 (defn- pull-general
   "The reference answer: the per-element path, one entity at a time."
   [db pattern es]
-  (mapv (fn [e] (datom.pull/pull db pattern e)) es))
+  (mapv (fn [e] (datom.query.pull/pull db pattern e)) es))
 
 (deftest pull-many-plain-pattern-equals-the-general-path
   (let [f (fixture)
         db (:db f)
         es [(:alan f) (:ada f) 999999 (:grace f)]
         pattern [:p/name :p/age :p/email :p/tag :p/friend :p/nonexistent]]
-    (is (= (pull-general db pattern es) (datom.pull/pull-many db pattern es)))))
+    (is (= (pull-general db pattern es) (datom.query.pull/pull-many db pattern es)))))
 
 (deftest pull-many-union-pattern-over-heterogeneous-entities
   ; a wide union pattern (most attrs absent per entity) answers like per-kind
@@ -264,8 +264,8 @@
         narrow [:p/name :p/city]
         es [(:ada f) (:grace f) (:alan f)]]
     (is (= (mapv (fn [m] (select-keys m [:db/id :p/name :p/city]))
-                 (datom.pull/pull-many db union es))
-           (datom.pull/pull-many db narrow es)))))
+                 (datom.query.pull/pull-many db union es))
+           (datom.query.pull/pull-many db narrow es)))))
 
 (deftest pull-many-non-plain-patterns-keep-the-general-path
   (let [f (fixture)
@@ -275,7 +275,7 @@
                      [:p/name :p/_friend]
                      [(quote *)]
                      [:p/name (list :p/age :as :years)]]]
-      (is (= (pull-general db pattern es) (datom.pull/pull-many db pattern es))
+      (is (= (pull-general db pattern es) (datom.query.pull/pull-many db pattern es))
           (str "pattern " (pr-str pattern))))))
 
 ;; ── datom/eids-by and datom/group-eids: AVET reads by value ───────────

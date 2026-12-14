@@ -1,7 +1,7 @@
 (ns bench.ring-process-b
   "Frontier 4.5 Process B: Separate OS process polling live /dev/shm Δ-Ring
    with zero sockets, zero serialization, and Acquire atomic ordering."
-  (:require [datom.slab :as slab]))
+  (:require [datom.store.slab :as slab]))
 
 (let [now-us (fn [] (ec.core.time/monotonic-time :microsecond))
       t0 (now-us)

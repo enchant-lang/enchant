@@ -1,4 +1,4 @@
-(ns datom.open-failure-test (:require [datom.store-fjall :as fjall]))
+(ns datom.open-failure-test (:require [datom.store.fjall :as fjall]))
 (deftest failed-open-reports-its-cause-before-a-malformed-handle-can-escape
   (let [path (str (System/tmp_dir!) "/not-a-directory-" (System/unique_integer (list :positive)))]
     (try

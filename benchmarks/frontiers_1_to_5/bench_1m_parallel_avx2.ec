@@ -1,6 +1,6 @@
 (ns bench.parallel-avx2-1m
   "Track B: 1,000,000-row Multi-Threaded Parallel AVX2 Fused x86_64 Query Benchmark."
-  (:require [datom.columnar :as col]))
+  (:require [datom.store.columnar :as col]))
 
 (defn now-ms [] (/ (ec.core.time/monotonic-time :microsecond) 1000.0))
 

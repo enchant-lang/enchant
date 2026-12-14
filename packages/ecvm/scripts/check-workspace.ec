@@ -1,5 +1,5 @@
 (ns ecvm.workspace-test
-  (:require [ecvm.workspace :as workspace]))
+  (:require [ecvm.guest.workspace :as workspace]))
 
 (defn api [op fields] (workspace/api (assoc fields :op op)))
 (def request {:request "test-workspace" :task "cat original.txt" :packages ["coreutils"]})

@@ -1,6 +1,6 @@
 (ns document.xberg-owned-test
  (:require [document.xberg :as xb] [proc.table :as table] [reload.generation :as generation]
-           [datom.query.functions :as functions] [env] [bl.json :as json]))
+           [compiler.datalog.functions :as functions] [env] [bl.json :as json]))
 
 (defn- down! [pid]
  (let [monitor (Process/monitor pid)]

@@ -18,7 +18,7 @@ class CompilerProductIdentityTests(unittest.TestCase):
             names = ['runtime/bootstrap', 'priv/host', 'packages/compiler/seed', 'priv/bootstrap/seed', 'packages/dev/bootstrap',
                      'packages/ec/src/multi.ec', 'packages/compiler/src/bl/env.ec.org', 'packages/compiler/src/bl/util.ec.org',
                      'packages/compiler/src/bl/loading-policy.ec', 'packages/compiler/src/bl/native-declarations.ec',
-                     'packages/ec/src/proc/owner-registry.ec', 'packages/dev/src/vm/native.ec', 'env.bl', 'bl.lock',
+                     'packages/ec/src/proc/owner-registry.ec', 'packages/compiler/src/vm/native.ec', 'env.bl', 'bl.lock',
                      'bin/bl-producer', 'bin/bl-stage-hosts', 'scripts/qualify-artifact-generation',
                      'scripts/check-source-floor', 'scripts/assemble-compiler-generations.py',
                      'scripts/check-produced-compiler.py', 'scripts/compiler-unit-baseline.py',

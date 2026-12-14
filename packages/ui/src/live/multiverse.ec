@@ -1,12 +1,12 @@
 (ns live.multiverse
-  "Layer 2: Reactive Facade over `datom.multiverse` (Frontier 2).
+  "Layer 2: Reactive Facade over `datom.db.multiverse` (Frontier 2).
 
    Preserves 100% backward compatibility for callers of `live.multiverse/*`
    while placing the core Z-set time-travel and zero-copy overlay engine in
-   Layer 1 (`datom.multiverse`). Also provides `rewind-with-wire-patch!` and
+   Layer 1 (`datom.db.multiverse`). Also provides `rewind-with-wire-patch!` and
    `fast-forward-with-wire-patch!` to stream O(Δ) time-travel frames directly
    to connected browsers."
-  (:require [datom.multiverse :as dm]
+  (:require [datom.db.multiverse :as dm]
             [live.wire-patch :as wp]))
 
 (def create-world dm/create-world)

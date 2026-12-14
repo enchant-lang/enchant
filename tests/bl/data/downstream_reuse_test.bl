@@ -1,5 +1,5 @@
 (ns data.downstream-reuse-test
-  (:require [datom :as d] [datom.profile :as profile] [datom.cache-validity :as validity]
+  (:require [datom :as d] [datom.query.profile :as profile] [datom.change.cache-validity :as validity]
             [lsp] [data.provenance :as provenance]))
 
 (deftest ordinary-datom-queries-share-results-and-invalidate-after-code-publication
@@ -24,7 +24,7 @@
           (profile/reset! watched)
           (d/q q view)
           (is (= 0 (:rows (profile/counters watched))))
-          (BeamLisp.Env/put_key (tuple "datom.value-codec" "reuse-receipt") 1)
+          (BeamLisp.Env/put_key (tuple "datom.codec.value" "reuse-receipt") 1)
           (is (not= before (validity/definition-stamp)))
           (profile/reset! watched)
           (is (= 64 (count (d/q q view))))

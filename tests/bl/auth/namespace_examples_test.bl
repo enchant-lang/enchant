@@ -1,5 +1,5 @@
 (ns auth.namespace-examples-test
- (:require [bl.env :as project] [auth.imports :as imports]))
+ (:require [bl.env :as project] [auth.boundary.imports :as imports]))
 (deftest all-five-example-sets-execute-with-native-project-imports
  (let [root (str (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd)) "/examples/namespace-world")]
   (BeamLisp/with_cwd root

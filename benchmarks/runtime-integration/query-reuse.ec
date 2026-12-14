@@ -1,7 +1,7 @@
 ;; Mechanism benchmark, not full-app navigation. ABBA schedule, identical result
 ;; oracle outside timing, actual store rows and caller reductions reported.
 (ns bench.runtime-integration.query-reuse
- (:require [datom :as d] [datom.db :as db] [datom.profile :as profile]
+ (:require [datom :as d] [datom.db :as db] [datom.query.profile :as profile]
            [datom.query.engine :as engine]))
 (def schema [{:db/ident :item/name :db/valueType :db.type/string}
              {:db/ident :item/blocked :db/valueType :db.type/boolean}])

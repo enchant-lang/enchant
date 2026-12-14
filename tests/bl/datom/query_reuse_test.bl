@@ -1,7 +1,7 @@
 (ns datom.query-reuse-test
-  (:require [datom] [datom.db :as dbv] [datom.profile :as profile]
+  (:require [datom] [datom.db :as dbv] [datom.query.profile :as profile]
             [datom.query.engine :as engine] [data.bounded-cache :as cache]
-            [datom.cache-validity :as validity] [test.bl.sdk-query-race :as race]))
+            [datom.change.cache-validity :as validity] [test.bl.sdk-query-race :as race]))
 
 (def schema [{:db/ident :p/name :db/valueType :db.type/string}
              {:db/ident :p/group :db/valueType :db.type/string}
@@ -93,10 +93,10 @@
     (datom/q query pd "g")
     (is (= 0 (:rows (profile/counters watch))))
     (let [before (validity/definition-stamp)]
-      (BeamLisp.Env/intern "datom.query.agg" "__generation_test" :yes)
+      (BeamLisp.Env/intern "compiler.datalog.agg" "__generation_test" :yes)
       (is (not= before (validity/definition-stamp))))
     (let [before (validity/definition-stamp)]
-      (BeamLisp.Env/intern "datom.value-codec" "__generation_test" :yes)
+      (BeamLisp.Env/intern "datom.codec.value" "__generation_test" :yes)
       (is (not= before (validity/definition-stamp))))
     (profile/reset! watch)
     (is (= 64 (count (datom/q query pd "g"))))
@@ -171,7 +171,7 @@
   (when (and @(:armed state) (= name (:name state)))
    (reset! (:armed state) false)
    (reset! (:observed state) (:hit? hit))
-   (BeamLisp.Env/intern "datom.query.agg" "__racing_model_generation" :changed))
+   (BeamLisp.Env/intern "compiler.datalog.agg" "__racing_model_generation" :changed))
   hit))
 
 (deftest code-publication-during-lookup-invalidates-a-retained-model-result
@@ -207,7 +207,7 @@
        result (ec.core.functions/apply (:body state) (:fname state) (list elements))]
   (when @(:armed state)
    (reset! (:armed state) false)
-   (BeamLisp.Env/intern "datom.query.agg" "__cold_admission_reload" :changed))
+   (BeamLisp.Env/intern "compiler.datalog.agg" "__cold_admission_reload" :changed))
   result))
 
 (deftest publication-during-first-computation-refuses-result-admission

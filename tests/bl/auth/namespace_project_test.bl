@@ -1,5 +1,5 @@
 (ns auth.namespace-project-test
- (:require [bl.env :as project] [bl.auth-imports :as config] [auth.contract :as contract] [auth.transport :as transport]))
+ (:require [bl.env :as project] [bl.auth-imports :as config] [auth.boundary.contract :as contract] [auth.boundary.transport :as transport]))
 (def declarations
  {:auth/imports {'world.catalog {:from :catalog :namespace 'example.catalog :version 1 :only '[services-in]}}
   :auth/realms {:catalog {:root "provider" :transport :local}}})

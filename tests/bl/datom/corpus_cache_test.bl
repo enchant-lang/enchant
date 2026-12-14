@@ -12,8 +12,8 @@
 ;   3. under a byte budget, memory stays bounded and eviction is LRU.
 
 (ns datom.corpus-cache.test
-  (:require [datom :as d] [datom.vector :as v] [datom.index]
-            [datom.query.corpus :as corpus] [datom.db] [datom.attr-basis]))
+  (:require [datom :as d] [datom.index.vector :as v] [datom.index]
+            [datom.query.corpus :as corpus] [datom.db] [datom.schema.basis]))
 
 (def BIG-BUDGET (* 512 1024 1024))
 
@@ -202,11 +202,11 @@
   ; read as "nothing changed" — that would serve a corpus the caller is not
   ; reading. Unknown ⇒ the store's basis ⇒ a rebuild.
   (corpus/forget!)
-  (datom.attr-basis/forget!)
+  (datom.schema.basis/forget!)
   (let [c (vec+tag-conn)]
     (d/transact! c [{:db/id -1 :vec (v/embedding [1.0 0.0 0.0])}])
     (let [db (d/db c)]
       (is (= 1 (count (corpus/column db :vec))))
-      (datom.attr-basis/forget!)
+      (datom.schema.basis/forget!)
       (is (= 1 (count (corpus/column db :vec))) "still correct after the map is dropped"))))
 

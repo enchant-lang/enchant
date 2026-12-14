@@ -47,7 +47,7 @@
 ; request-file path — a runner that named an existing file would have the load
 ; open it (and, with XBERG_RUNTIME set, probe the carrier). Bind empty argv for
 ; that one initialization, exactly as ward does for examples whose runners also
-; inherit argv (`packages/compiler/src/reload/ward.ec`). With no argv the entrypoint answers
+; inherit argv (`packages/dev/src/reload/ward.ec`). With no argv the entrypoint answers
 ; its own `:request` refusal: no file, no runtime probe, no side effect.
 (BeamLisp/with_argv (list) (fn [] (xw/request-budget {})))
 

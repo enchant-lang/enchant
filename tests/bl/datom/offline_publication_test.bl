@@ -2,8 +2,8 @@
  (:require [datom.offline.publication :as publication] [datom.offline.reindex :as reindex]
            [datom.offline.verify :as verify] [datom.offline.audit :as audit]
            [datom.offline.layout :as l] [datom.offline.unique :as unique]
-           [datom.store-fjall :as fj] [datom.store :as s] [datom.index :as index]
-           [datom.schema :as schema] [datom.index-coverage :as coverage]))
+           [datom.store.fjall :as fj] [datom.store :as s] [datom.index :as index]
+           [datom.schema :as schema] [datom.index.coverage :as coverage]))
 (def definition {:db/ident :fixture/key :db/valueType :db.type/tuple
                  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity})
 (def bound (reindex/job-binding (l/digest :source-runtime) (l/digest :tool)

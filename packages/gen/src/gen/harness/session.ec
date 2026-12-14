@@ -299,7 +299,7 @@
            ;; the keeper waits on it, and `rerun` or `tail` would call back in.
            (when (nil? (BeamLisp.Env/refer_source (:ns s) "smells"))
              (try (require '[clojure.repl :refer [apropos dir source source-fn]]
-                           '[gen.harness.repl :refer [smells]])
+                           '[dev.migrate.advice :refer [smells]])
                   (catch _ nil)))
            (run-cell s src parent tag)))
         r (receive

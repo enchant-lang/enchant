@@ -33,7 +33,7 @@
 ; how much that saves against the naive "recompute everything each round".
 
 (ns example.datom.recursive-rules
-  (:require [datom] [datom.query.rules] [datom.query.fixpoint] [datom.query.engine]))
+  (:require [datom] [compiler.datalog.rules] [compiler.datalog.fixpoint] [datom.query.engine]))
 
 (defn- show [l v] (println (str "  " l "  " (pr-str v))))
 (defn- heading [t] (println (str "\n" t)))
@@ -221,12 +221,12 @@
         ;; the bl fallback fixpoint (the SOLE bl evaluator, normally reserved
         ;; for arbitrary-predicate recursion) vs the native kernel that
         ;; `materialise` dispatches to for this program
-        bl-rel (datom.query.rules/derive-semi-naive cdb REACH eval-plain)
-        nv-rel (datom.query.fixpoint/materialise cdb REACH eval-plain)
+        bl-rel (compiler.datalog.rules/derive-semi-naive cdb REACH eval-plain)
+        nv-rel (compiler.datalog.fixpoint/materialise cdb REACH eval-plain)
         bl (get (get bl-rel 0) 'reachable)
         nv (get nv-rel 'reachable)
-        bt (ms (fn [] (datom.query.rules/derive-semi-naive cdb REACH eval-plain)))
-        nt (ms (fn [] (datom.query.fixpoint/materialise cdb REACH eval-plain)))]
+        bt (ms (fn [] (compiler.datalog.rules/derive-semi-naive cdb REACH eval-plain)))
+        nt (ms (fn [] (compiler.datalog.fixpoint/materialise cdb REACH eval-plain)))]
     (println (str "       " n "      |      " bt "      |    " nt "    |   "
                   (if (> nt 0) (ec.core.numbers/quot bt nt) "-") "x   |   " (count nv)
                   "   |   " (= bl nv)))))

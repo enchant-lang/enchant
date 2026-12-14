@@ -1,5 +1,5 @@
 (ns server (:require [clojure.string :as str] [wire :as w] [session :as s]
-                     [images :as images] [ecvm.client :as c]))
+                     [images :as images] [ecvm.control.client :as c]))
 (def secret (str/trim (ec.io/read-line)))
 (when-not (re-matches #"[0-9a-f]{64}" secret) (throw "Missing session secret"))
 

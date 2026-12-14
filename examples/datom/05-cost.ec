@@ -23,7 +23,7 @@
 ; notice something has gone badly wrong.
 
 (ns example.datom.cost
-  (:require [datom] [datom.store] [datom.store-ets] [datom.index]))
+  (:require [datom] [datom.store] [datom.store.ets] [datom.index]))
 
 (defn- heading [text] (println (str "\n" text)))
 (defn- row [& cells] (println (str "  " (join "  " cells))))
@@ -59,7 +59,7 @@
 (defn- loaded
   "A connection holding `n` people, over a counting store."
   [n]
-  (let [c (datom/connect-with (->CountingStore (datom.store-ets/open)) SCHEMA)]
+  (let [c (datom/connect-with (->CountingStore (datom.store.ets/open)) SCHEMA)]
     (datom/transact! c (mapv (fn [i] {:db/id (- 0 (+ i 1))
                                       :p/name (str "n" i)
                                       :p/age i
@@ -126,7 +126,7 @@
    so the schema installation (itself a transaction, since schema is
    written as datoms) is excluded."
   [n]
-  (let [c (datom/connect-with (->CountingStore (datom.store-ets/open)) SCHEMA)]
+  (let [c (datom/connect-with (->CountingStore (datom.store.ets/open)) SCHEMA)]
     (reset! COUNTER {})
     (datom/transact! c (mapv (fn [i] {:db/id (- 0 (+ i 1))
                                       :p/name (str "n" i)

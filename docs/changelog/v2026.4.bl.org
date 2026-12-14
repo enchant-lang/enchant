@@ -567,8 +567,8 @@ which are the ones `release.yml` makes:
 $ T=$(mktemp -d); cp bl-v2026.4 "$T/bl"; cd "$T"; export BL_DAEMON=off
 $ ./bl version                                     beam-lisp 0.1.0
 $ ./bl eval '(+ 1 2)'                              3
-$ ./bl eval '(datom.store-fjall/available?)'       true     ← the CI failure
-$ ./bl eval '(datom.frame/available?)'             true
+$ ./bl eval '(datom.store.fjall/available?)'       true     ← the CI failure
+$ ./bl eval '(datom.codec.frame/available?)'             true
 $ ./bl eval '(BeamLisp.LazyMemo/fast_lane_bytes)'  65536
 $ ./bl eval '(let [p (z3/open) r (z3/check p "(assert true)")] (or (:status r) r))'
 :sat

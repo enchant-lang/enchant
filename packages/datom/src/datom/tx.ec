@@ -42,7 +42,7 @@
 ; real id -1 became.
 
 (ns datom.tx
-  (:require [datom.current] [datom.file] [datom.index] [datom.schema] [datom.store]
+  (:require [datom.change.current] [datom.store.file] [datom.index] [datom.schema] [datom.store]
             [reload.declaration :as declaration]))
 
 ;; ── expansion ───────────────────────────────────────────────────────
@@ -559,7 +559,7 @@
   (let [pend (if (map? pending)
                (or (get pending [e a]) [])
                (filterv (fn [d] (and (= (get d 0) e) (= (get d 1) a))) pending))]
-    (datom.current/apply-pending (datom.current/values store e a) pend)))
+    (datom.change.current/apply-pending (datom.change.current/values store e a) pend)))
 
 (defn- realize-op
   "One operation as the datoms it implies, given the transaction's datoms
@@ -763,7 +763,7 @@
                        (not (or (int? e) (= e TX-SELF)))
                          (throw (ex-info "load-facts!: entity id must be an integer"
                                          {:op op :entity e}))
-                       (datom.file/file? v)
+                       (datom.store.file/file? v)
                          (throw (ex-info "load-facts!: a file value needs its bytes staged, which only transact! does"
                                          {:op op}))
                        :else

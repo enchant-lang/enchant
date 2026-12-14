@@ -14,8 +14,8 @@
 ; nothing.
 
 (ns datom.fjall.stats.test
-  (:require [datom :as d] [datom.db] [datom.store] [datom.store-fjall :as fjall]
-            [datom.profile :as profile]))
+  (:require [datom :as d] [datom.db] [datom.store] [datom.store.fjall :as fjall]
+            [datom.query.profile :as profile]))
 
 (defn- fresh []
   (fjall/open (datom.store/fresh-path "/tmp/bl-stats")))

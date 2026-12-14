@@ -78,7 +78,7 @@ when strong application identity is required.
 ## What happens on a call
 
 1. The program writes one EDN line to the broker's Unix socket.
-2. The kernel says who connected (`SO_PEERCRED`, read by `auth.unix/peer!`).
+2. The kernel says who connected (`SO_PEERCRED`, read by `auth.boundary.unix/peer!`).
    The broker reads `/proc` for the process's executable, the script it runs,
    and its systemd unit. Those are the program's ids:
    `script:/abs/app.ec`, `exe:/abs/bin/tool`, `unit:app.service`.

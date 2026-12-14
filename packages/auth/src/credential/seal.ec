@@ -1,5 +1,5 @@
 ; Storage-independent authenticated bytes. Keys and context belong to the caller.
-(ns credential.seal (:require [datom.identity :as identity]))
+(ns credential.seal (:require [datom.schema.identity :as identity]))
 
 (defn- refuse []
   (throw (ex-info "credential.seal: authenticated bytes unavailable"

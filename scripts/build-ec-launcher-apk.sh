@@ -11,15 +11,11 @@ ABI="${1:-arm64-v8a}"
 ENCHANT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PH_ROOT="/home/othman/projects/tiny-tools/mobile-app"
 NDK_BIN="/nix/store/09fv8qh8c4hr2wl7azlqhr6cp6dmic00-android-sdk-ndk-27.2.12479018/libexec/android-sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin"
-ENCHANT_BIN="$ENCHANT_ROOT/enchant-native/target/release/enchant-native"
+ENCHANT_BIN="$ENCHANT_ROOT/runtime/target/release/enchant-native"
 
-case "$ABI" in
-  x86_64)    RUST_TARGET="x86_64-linux-android" ;;
-  arm64-v8a) RUST_TARGET="aarch64-linux-android" ;;
-  *) echo "unsupported ABI: $ABI (expected arm64-v8a or x86_64)" >&2; exit 2 ;;
-esac
+RUST_TARGET=$(cd "$ENCHANT_ROOT" && "$ENCHANT_BIN" run scripts/android-target.ec "$ABI")
 
-SO_SRC="$ENCHANT_ROOT/enchant-native/target/$RUST_TARGET/release/libenchant_android.so"
+SO_SRC="$ENCHANT_ROOT/runtime/target/$RUST_TARGET/release/libenchant_android.so"
 BASE_PROJ="$PH_ROOT/_build/android/x86_64/android"
 OUT_PROJ="/tmp/ec-launcher-build/$ABI/android"
 RELEASE_DIR="$ENCHANT_ROOT/research/enchant-phone/release"
@@ -44,7 +40,7 @@ PY
 
 cat > "$TMP_DIR/entry.ec" <<'EOF'
 (ns ec.phone.entry
-  (:require [ec.android.host]
+  (:require [ui.platform.android.host]
             [android.app]
             [android.ui]
             [ec.phone.config]

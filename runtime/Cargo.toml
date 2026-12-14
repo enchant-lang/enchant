@@ -5,15 +5,15 @@ edition = "2021"
 
 [lib]
 name = "enchant_android"
-path = "src/lib.rs"
+path = "../apps/mobile/lib.rs"
 crate-type = ["cdylib", "staticlib"]
 
 [[bin]]
 name = "enchant-native"
-path = "src/main.rs"
+path = "../apps/cli/main.rs"
 
 [dependencies]
-# Pure Rust engines linked into the runtime.
+# Full product diagnostics. The standalone kernel has no engine dependencies.
 datom_datalog = { path = "../packages/datom/native/datom_datalog", default-features = false }
 datom_vector = { path = "../packages/datom/native/datom_vector", default-features = false }
 

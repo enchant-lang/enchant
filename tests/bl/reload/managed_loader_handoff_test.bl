@@ -24,8 +24,8 @@
   (try
    (g/with! graph
     (fn []
-     (BeamLisp.Loader/ensure_loaded "auth.wire")
-     (is (BeamLisp.Env/loaded_ns? "auth.wire"))
-     (is (= true ((BeamLisp.Env/fetch! "auth.wire" "text?") "native")))
+     (BeamLisp.Loader/ensure_loaded "auth.boundary.wire")
+     (is (BeamLisp.Env/loaded_ns? "auth.boundary.wire"))
+     (is (= true ((BeamLisp.Env/fetch! "auth.boundary.wire" "text?") "native")))
      (is (= 29 (g/invoke! graph "loader.lazy/value" [])))))
    (finally (g/retire! graph)))))

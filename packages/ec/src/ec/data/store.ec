@@ -15,7 +15,8 @@
    heap, holds the cold data.
 
    Keys order by bytes. Strings and byte buffers compare by their bytes, so a
-   caller may use either.")
+   caller may use either."
+  (:require [ec.data.store.format :as wal]))
 
 ;; ── formats ─────────────────────────────────────────────────────────────────
 
@@ -287,26 +288,6 @@
 
 ;; ── the write-ahead log ─────────────────────────────────────────────────────
 
-(defn- frame
-  "One WAL record: magic, op, payload length, payload, CRC-32 of the rest."
-  [op payload]
-  (let [head (pack [:bytes WAL-MAGIC :u8 op :u32 (size payload)])
-        crc (ec.data.bytes/crc32 payload (ec.data.bytes/crc32 head 0))]
-    (cat-bytes [head payload (pack [:u32 crc])])))
-
-(defn- put-payload [k v]
-  (cat-bytes [(pack [:u32 (size k)]) k v]))
-
-(defn- batch-payload [ops]
-  (cat-bytes
-    (into [(pack [:u32 (count ops)])]
-          (mapcat (fn [op]
-                    (let [put? (= :put (nth op 0)) k (nth op 1) v (nth op 2)]
-                      [(pack [:u8 (if put? OP-PUT OP-DEL) :u32 (size k) :u32 (if put? (size v) 0)])
-                       k
-                       (if put? v "")])))
-          ops)))
-
 (defn- apply-batch [tree payload]
   (let [n (if (>= (size payload) 4) (u32 payload 0) 0)
         len (size payload)]
@@ -353,12 +334,6 @@
 
 (defn- path [dir file] (str dir "/" file))
 
-(defn- legacy-fjall? [dir]
-  (and (ec.io.files/dir? dir)
-       (or (ec.io.files/file? (path dir "version")) (ec.io.files/dir? (path dir "partitions")))
-       (not (ec.io.files/exists? (path dir "ec.wal")))
-       (not (ec.io.files/exists? (path dir "ec.snap")))))
-
 (defn- live! [h]
   (let [st @(:state h)]
     (when-not (:open? st)
@@ -369,7 +344,7 @@
   (ec.system.process/with-lock (:lock h)
     (fn []
       (let [st (live! h)
-            fr (frame op payload)]
+            fr (wal/frame op payload)]
         (ec.io.fd/append (:wal st) fr)
         (when sync? (ec.io.fd/sync (:wal st)))
         (swap! (:state h) (fn [s] (-> s
@@ -383,7 +358,7 @@
    lock on its WAL; another open handle on the same directory raises
    `{:reason :store-already-open}`."
   [dir]
-  (when (legacy-fjall? dir)
+  (when (wal/legacy-fjall? dir)
     (throw (ex-info (str "refusing to open legacy BEAM fjall store in place at `" dir
                          "` (no ec.wal); migrate a snapshot first")
                     {:reason :legacy-store :dir dir})))
@@ -448,7 +423,7 @@
   "Write `v` at `k`; with `sync?`, fsync the WAL before returning."
   ([h k v] (put! h k v false))
   ([h k v sync?]
-   (write! h OP-PUT (put-payload k v) sync? (fn [t] (tree-put t k v)))))
+   (write! h OP-PUT (wal/put-payload k v) sync? (fn [t] (tree-put t k v)))))
 
 (defn delete!
   "Delete key `k`."
@@ -468,7 +443,7 @@
     (fn []
       (let [st (live! h)]
         (if (same? (raw-get st k) expected)
-          (do (write! h OP-PUT (put-payload k new-v) true (fn [t] (tree-put t k new-v))) true)
+          (do (write! h OP-PUT (wal/put-payload k new-v) true (fn [t] (tree-put t k new-v))) true)
           false)))))
 
 (defn- op-form
@@ -495,7 +470,7 @@
            (if (and guard (not (same? (raw-get st (nth guard 0)) (nth guard 1))))
              nil
              (do
-               (write! h OP-BATCH (batch-payload ops) sync?
+               (write! h OP-BATCH (wal/batch-payload ops) sync?
                        (fn [t] (reduce (fn [t op]
                                          (tree-put t (nth op 1) (if (= :put (nth op 0)) (nth op 2) TOMB)))
                                        t ops)))

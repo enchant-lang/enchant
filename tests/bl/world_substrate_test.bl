@@ -1,7 +1,7 @@
 (ns test.bl.world-substrate-test
   (:require [datom]
-            [datom.domain :as dom]
-            [datom.schedule :as sched]
+            [datom.query.domain :as dom]
+            [datom.time.schedule :as sched]
             [auth]
             [gen.harness.session]
             [ui.patterns.activity.beat :as beat]))

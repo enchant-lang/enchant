@@ -150,7 +150,7 @@
               ; either is a cycle and the build dies with
               ; "1st argument: not a tuple". A shared helper belongs at the edge
               ; (see BUG-044).
-              _ (try (BeamLisp.AOT/ensure_loaded "datom.store-fjall") (catch e nil))
+              _ (try (BeamLisp.AOT/ensure_loaded "datom.store.fjall") (catch e nil))
               ; A run that still cannot cache must SAY so: the only other sign of
               ; it is a footer that stays silent when nothing hits (FUP-062).
               _ (if (codebase/cache-available?)

@@ -31,4 +31,4 @@ echo '{:packages ["jq"] :in "literal"}' > config.ec
 "$ec" nix compile config.ec > config.nix
 grep -F 'packages = [ "jq" ];' config.nix
 grep -F '"in" = "literal";' config.nix
-"$ec" eval "(do (require '[ecvm.client :as vm]) (assert (= 10 (count (vm/random-id 5)))))"
+"$ec" eval "(do (require '[ecvm.control.client :as vm]) (assert (= 10 (count (vm/random-id 5)))))"

@@ -1,6 +1,6 @@
 (ns datom.counter-admission-test
  (:require [datom :as d] [datom.conn :as conn] [datom.store :as s]
-           [datom.store-ets :as se] [datom.store-map :as sm] [datom.store-fjall :as fj]))
+           [datom.store.ets :as se] [datom.store.map :as sm] [datom.store.fjall :as fj]))
 
 (defn refusal [compute] (try (compute) nil (catch error (ex-data error))))
 

@@ -3,7 +3,7 @@
 //! # Why this crate exists
 //!
 //! beam-lisp already has a Datalog query engine, and it now has recursive
-//! rules evaluated semi-naively (see `priv/datom/query/rules.bl`). But that
+//! rules evaluated semi-naively (see `priv/compiler/datalog/rules.bl`). But that
 //! evaluator runs *in the interpreter*: every tuple is a boxed BEAM term,
 //! every join a nested loop over bl sets, every round a bl `reduce`. Profiling
 //! showed the fixpoint of a length-60 transitive-closure chain takes ~800ms

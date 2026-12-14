@@ -2,8 +2,8 @@
 ;
 ; The transition CLAUSES are STORED facts; :~step is a COMPUTED relation that
 ; expands a state through them; :~reachable is a DERIVED fixpoint over :~step on
-; the SHIPPED datom.query.fixpoint engine — which cannot tell a computed edge
-; from a stored one (the seven-axis relation thesis, datom/query/relation.bl).
+; the SHIPPED compiler.datalog.fixpoint engine — which cannot tell a computed edge
+; from a stored one (the seven-axis relation thesis, compiler/datalog/relation.bl).
 ;
 ; This makes the state graph a queryable VIEW: "is the bad state reachable?" and
 ; "what path leads there?" become datalog over :~step, not bespoke search. The
@@ -15,7 +15,7 @@
 ; with the fixpoint engine and introspects via catalog-datoms.
 
 (ns system.step
-  (:require [datom.query.relation :as rel]))
+  (:require [compiler.datalog.relation :as rel]))
 
 ; ── the step function: a concrete state → its successors ────────────────
 ;

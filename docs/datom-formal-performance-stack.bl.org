@@ -22,22 +22,22 @@ The stack has two halves that reinforce each other:
 1. *Runtime performance engine* (=datom=, =auth=, =live=): tracks exact
    attribute footprints, caches verified tokens and pure derived reads, counts
    datoms without value decoding, and eliminates redundant LiveView renders.
-2. *Static and formal verification stack* (=datom.query.read-plan=,
+2. *Static and formal verification stack* (=compiler.datalog.read-plan=,
    =system.{footprint,evidence,prove,ownership}=, =lsp=, =codebase=,
-   =datalog-shape=, =deodorant=, =typed=, =errors=, =veritas.model=): statically
+   =compiler.datalog.shape=, =deodorant=, =typed=, =errors=, =veritas.model=): statically
    proves read/write footprints, catches transitive N+1 and schema bugs before
    runtime, rewrites anti-patterns mechanically, and model-checks stateful
    invariants over randomized histories.
 
 * Runtime layer
 
-** Process-local Datom read-footprint tracking (=datom.attr-marks=)
+** Process-local Datom read-footprint tracking (=datom.schema.marks=)
 
-[[file:../priv/lib/datom/attr-marks.bl][datom.attr-marks]] maintains a lightweight process-dictionary tracker recording
+[[file:../priv/lib/datom/attr-marks.bl][datom.schema.marks]] maintains a lightweight process-dictionary tracker recording
 every Datom store and attribute touched during a dynamic extent:
 
 #+begin_src clojure
-(require '[datom.attr-marks :as marks] '[datom])
+(require '[datom.schema.marks :as marks] '[datom])
 
 (let [{:keys [value reads]}
       (marks/with-tracking
@@ -73,7 +73,7 @@ without asking the caller to list dependent attributes:
 
 On a cache miss, =datom/memo= wraps =(f db)= in =marks/with-tracking= and stores
 the computed value alongside the observed per-attribute basis vector
-(=datom.attr-basis=). On subsequent calls with newer database snapshots:
+(=datom.schema.basis=). On subsequent calls with newer database snapshots:
 
 - If none of the observed attributes changed since the memoized basis (even
   after hundreds of unrelated transactions on =:audit/*= or other attributes),
@@ -105,13 +105,13 @@ stays exact across assertions, retractions, =datom/load-facts!=, =datom/excise!=
 and =datom/as-of= snapshots; when a retraction or historical basis requires
 point-in-time filtering, it falls back seamlessly to exact filtered counting.
 
-** Batched =get-else= / =missing?= and =datom.query.read-plan=
+** Batched =get-else= / =missing?= and =compiler.datalog.read-plan=
 
 [[file:../priv/lib/datom/query/engine.bl][datom.query.engine]] executes =[(get-else $ ?e :attr default) ?v]= and
 =[(missing? $ ?e :attr)]= with a single index scan per query rather than one
 lookup per candidate row.
 
-[[file:../priv/lib/datom/query/read-plan.bl][datom.query.read-plan]] extracts exact attribute dependencies for:
+[[file:../priv/lib/datom/query/read-plan.bl][compiler.datalog.read-plan]] extracts exact attribute dependencies for:
 
 - closed =get-else= and =missing?= clauses (database =$=, literal keyword attribute),
 - closed pure-value predicate and function clauses (37 whitelisted pure ops such
@@ -121,18 +121,18 @@ lookup per candidate row.
   (cycle-safe traversal over rule bodies).
 
 Whenever a query hits the =:datom.query.results= cache in
-[[file:../priv/lib/datom/query/engine.bl][datom.query.engine]], =datom.cache-validity/record-read-attrs!= replays the
-exact attribute set into =datom.attr-marks= so enclosing =datom/memo= calls and
+[[file:../priv/lib/datom/query/engine.bl][datom.query.engine]], =datom.change.cache-validity/record-read-attrs!= replays the
+exact attribute set into =datom.schema.marks= so enclosing =datom/memo= calls and
 LiveView renders never lose track of cached query dependencies.
 
 In addition, single-pattern =:scalar= (=[:find ?e . :where ...]=) and =:tuple=
 (=[:find [?e ?v] :where ...]=) queries without aggregates use an O(1) early-exit
-fast-path (=datom.cache-validity/first-datom= backed by =store/page-datoms= with
+fast-path (=datom.change.cache-validity/first-datom= backed by =store/page-datoms= with
 =limit = 1= on append-only attributes), stopping at the first visible datom
 instead of scanning the entire column:
 
 #+begin_src clojure
-(require '[datom.query.parse :as qparse] '[datom.query.read-plan :as qplan])
+(require '[compiler.datalog.parse :as qparse] '[compiler.datalog.read-plan :as qplan])
 
 (qplan/attributes
   (qparse/parse '[:find ?e ?l
@@ -149,7 +149,7 @@ call expression fails closed to =nil=.
 
 ** Auth token verification cache and =auth/prepare=
 
-[[file:../priv/lib/auth.bl][auth]] and [[file:../priv/lib/auth/authorizer.bl][auth.authorizer]] keep Biscuit authorization fast under fan-out
+[[file:../priv/lib/auth.bl][auth]] and [[file:../priv/lib/auth/policy/authorizer.bl][auth.policy.authorizer]] keep Biscuit authorization fast under fan-out
 workloads (such as listing 50+ libraries or folders per request):
 
 - *Transparent ETS verified-token cache*: Ed25519 signature verification and
@@ -197,7 +197,7 @@ bottlenecks automatically:
 [[file:../priv/lib/system/footprint.bl][system.footprint]] compiles source forms to bl-ANF and derives per-attribute
 Datom read/write effects directly from the IR:
 
-- =datom/q= (closed literal query via =datom.query.read-plan=), =datom/pull=,
+- =datom/q= (closed literal query via =compiler.datalog.read-plan=), =datom/pull=,
   =datom/pull-many=, =datom/datoms=, =datom/count-datoms=, =datom/eids-by=, and
   =datom/attribute-page= emit ={[:datom/attr :a] :R}= for each literal
   attribute.
@@ -249,12 +249,12 @@ contract for capability-gated tenant Datom stores:
   a document and emits a =system.footprint= warning if the memoized closure is
   not read-only (for example, if it logs, performs IO, or transacts).
 
-** Whole-program Datalog codebase audits (=codebase=, =datalog-shape=, =errors=, =diag=)
+** Whole-program Datalog codebase audits (=codebase=, =compiler.datalog.shape=, =errors=, =diag=)
 
 [[file:../priv/std/codebase.bl][codebase]] indexes every namespace's functions, call edges, loop bodies, Datom
 schema declarations (=:schema/*=), and query/pull/lookup-ref call sites
 (=:qsite/*=) into a Datom database (=FACTS-VERSION "facts-9"=). Built on top of
-[[file:../priv/std/datalog-shape.bl][datalog-shape]], it exposes five whole-program queries:
+[[file:../priv/std/compiler/datalog/shape.bl][compiler.datalog.shape]], it exposes five whole-program queries:
 
 | Audit function | What it catches |
 |---+---|

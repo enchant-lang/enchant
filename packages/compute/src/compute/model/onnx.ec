@@ -1,7 +1,7 @@
 ;; Memory-guarded scoring and tensor graphs share a local ONNX worker.
 ;; No model download happens here. Each worker request owns one ORT session.
 (ns compute.model.onnx
-  (:require [bl.json :as json]))
+  (:require [ec.data.json :as json]))
 
 ;; ── constants & defaults ────────────────────────────────────────────────────
 

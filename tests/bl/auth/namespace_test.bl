@@ -1,6 +1,6 @@
 (ns auth.namespace-test
- (:require [auth.interface :as namespace] [auth.identity :as identity]
-           [auth.imports :as imports] [auth.logic :as logic] [env]))
+ (:require [auth.boundary.interface :as namespace] [auth.identity :as identity]
+           [auth.boundary.imports :as imports] [auth.policy.logic :as logic] [env]))
 (def fixture (File/read! (str (or (System/get_env "SERVICE_WORLD_SOURCE") "research/service-world") "/test/fixtures/catalog.bl")))
 (def actor {:subject "person:alice" :application "qa-app" :kind :person})
 (defn provider [roles effects]

@@ -806,7 +806,7 @@ fn fjall_count_range<'a>(
 
 // ══ the datom read path: one crossing, decoded natively ═════════════
 //
-// The storage slot (datom.value-codec, the "datom lane") packs a datom
+// The storage slot (datom.codec.value, the "datom lane") packs a datom
 // field-wise, so a reader recovers e/tx/op/a/v by OFFSET, with no ETF parse of
 // a container and no per-field BEAM call. This module is that reader.
 //
@@ -836,7 +836,7 @@ fn fjall_count_range<'a>(
 // They are decoded with `binary_to_term` exactly as they always were (lane
 // LEGACY), so a store upgrades lazily and a mixed keyspace reads correctly.
 
-/// Lane tags, mirrored from `datom.value-codec`. Kept as plain constants so
+/// Lane tags, mirrored from `datom.codec.value`. Kept as plain constants so
 /// this module and the bl codec can be read side by side.
 const LANE_LONG: u8 = 1;
 const LANE_BOOL: u8 = 2;
@@ -997,7 +997,7 @@ fn read_row(val: &[u8]) -> Result<Row<'_>, Error> {
 
 /// One stored value, decoded — the whole slot, not just a datom's `v`.
 ///
-/// This is `datom.value-codec/decode-slot` executed in Rust. The port's generic
+/// This is `datom.codec.value/decode-slot` executed in Rust. The port's generic
 /// `-range` needs decoded values, and doing that decode in the BEAM made the port
 /// FOUR TIMES SLOWER on packed values than on the ETF they replaced (measured on
 /// 50 000 rows: 1964 ms against 479 ms) — because the packed payload is cheap

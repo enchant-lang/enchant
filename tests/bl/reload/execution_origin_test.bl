@@ -2,7 +2,7 @@
 ; to every shared allocation/start boundary. These are not fabricated PDict proofs.
 (ns reload.execution-origin-test
  (:require [reload.generation :as g] [env] [datom :as d]
-           [datom.store-ets :as store] [datom.store-fjall :as fjall]
+           [datom.store.ets :as store] [datom.store.fjall :as fjall]
            [proc.task :as task] [proc.callback :as callback]
            [proc.dispatch :as dispatch] [proc.framework :as framework]
            [reload.state :as state] [test.support.source-fixtures :as fixtures]))
@@ -14,7 +14,7 @@
   (File/mkdir_p! (Path/dirname file))
   (File/write! file
    "(ns origin.fixture (:require [env] [datom :as d] [datom.store :as storage]
-      [datom.store-ets :as store] [datom.store-fjall :as fjall]
+      [datom.store.ets :as store] [datom.store.fjall :as fjall]
       [proc.server :as server] [proc.task :as task] [proc.callback :as callback]
       [proc.dispatch :as dispatch] [reload.execution :as execution]))
     (defn operation [op payload]

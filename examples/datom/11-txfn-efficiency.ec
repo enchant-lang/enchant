@@ -31,7 +31,7 @@
 ; store-op that decides all-or-nothing.
 
 (ns example.datom.txfn-efficiency
-  (:require [datom] [datom.store] [datom.store-ets] [datom.db]))
+  (:require [datom] [datom.store] [datom.store.ets] [datom.db]))
 
 (defn- show [l v] (println (str "  " l "  " (pr-str v))))
 (defn- heading [t] (println (str "\n" t)))
@@ -124,7 +124,7 @@
    {:db/ident :person/name :db/valueType :db.type/string}
    {:db/ident :person/email :db/valueType :db.type/string}])
 
-(def conn (datom/connect-with (->CommitCounter (datom.store-ets/open)) schema))
+(def conn (datom/connect-with (->CommitCounter (datom.store.ets/open)) schema))
 (def acc-r (datom/transact! conn [{:db/id -1 :account/id :acc :account/balance 100}]))
 (def acc (get (:tempids acc-r) -1))
 

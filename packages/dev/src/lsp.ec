@@ -145,7 +145,7 @@
   []
   (ready-analysis!)
   (ready-engines! :diagnostics ["system.typecheck" "system.ir.identity" "system.emission"
-                                "system.source" "datalog-shape" "system.arity" "system.arity.anf" "diag" "errors"])
+                                "system.source" "compiler.datalog.shape" "system.arity" "system.arity.anf" "diag" "errors"])
   (cache/ready! analyzed-cache)
   (cache/ready! diagnostics-cache))
 

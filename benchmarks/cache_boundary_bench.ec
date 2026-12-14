@@ -13,7 +13,7 @@
 ; BeamLisp.LazyMemo/stats returns them as a diff-able map.
 
 (ns bench.cache-boundary
-  (:require [datom.store-fjall :as fj]))
+  (:require [datom.store.fjall :as fj]))
 
 (defn- now-us [] (ec.core.time/monotonic-time :microsecond))
 (defn- stats [] (BeamLisp.LazyMemo/stats))
@@ -145,7 +145,7 @@
       (row "run queues (loaded)" (:run-queues-loaded q)))
     (File/rm_rf! path)
     (File/rm_rf! (str path ".blobs")))
-  (println "  SKIPPED — datom.store-fjall NIF unavailable"))
+  (println "  SKIPPED — datom.store.fjall NIF unavailable"))
 
 (println "== final NIF stats")
 (println " " (stats))

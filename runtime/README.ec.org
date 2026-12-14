@@ -2,9 +2,24 @@
 
 The execution engine, scheduler, values and host evaluator live in =src/=.
 The three sources in =bootstrap/= provide core definitions and compatibility
-operations. Cargo assembles the product through =src/main.rs= and =src/lib.rs=.
-They also compile native modules from the owning packages and Workbench.
-Keep the repository layout intact when building this crate.
+operations. The root Cargo manifest builds the full product. Its assembly
+roots are [[file:../apps/cli/main.rs][the CLI]] and [[file:../apps/mobile/lib.rs][the mobile library]]. Both depend on package-specific modules.
+
+* Independent execution kernel
+=kernel/Cargo.toml= builds the register VM, arithmetic operations, numeric
+tower, values and ownership accounting without a compiler or external crate.
+It accepts trusted bytecode. Lowering from ANF belongs to
+=packages/compiler/native/bytecode.rs=. The full host can trace captured
+Enchant frames while the kernel treats foreign closures as opaque roots.
+
+The kernel library does not include the separate image evaluator in
+=src/ec_vm.rs=, the REPL, source loading, JIT, host services or the scheduler.
+A kernel build cannot run an arbitrary Enchant source file on its own.
+
+#+begin_src sh
+cargo test --locked --offline --manifest-path runtime/kernel/Cargo.toml
+nix build .#kernel
+#+end_src
 
 For generation, browser control, storage, compilation and other libraries see
 [[file:../docs/architecture/packages.ec.org][the package guide]]. For compiler self-hosting see the [[file:../packages/compiler/ROADMAP.ec.org][compiler roadmap]].

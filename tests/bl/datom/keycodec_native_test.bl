@@ -10,7 +10,7 @@
 ; the native path declines (nil) where it should not, fails here.
 
 (ns datom.keycodec-native.test
-  (:require [datom.store-fjall :as fj] [datom.codec :as codec]))
+  (:require [datom.store.fjall :as fj] [datom.codec :as codec]))
 
 ;; Native encode for a value already classified into a lane. The NIF takes all
 ;; four slots positionally; we fill the one that matters and dummy the rest.

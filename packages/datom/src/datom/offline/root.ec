@@ -6,7 +6,7 @@
            [datom.offline.worker :as worker] [datom.offline.journal :as journal]
            [datom.offline.seal :as seal] [datom.offline.reindex :as reindex]
            [datom.offline.layout :as l] [datom.offline.tool :as tool]
-           [datom.store-fjall :as fj]))
+           [datom.store.fjall :as fj]))
 
 (def PROTOCOL #{"READY.json" ".bl-generation"})
 (def READY-FIELDS #{"version" "protocol" "application" "generation" "sourceRuntime" "tool"

@@ -12,7 +12,7 @@
 ; inert, and says so.
 ;
 ; Only possible because every change is kept, with its intent and its
-; author (datom.domain/moments), and the store answers as of any of them
+; author (datom.query.domain/moments), and the store answers as of any of them
 ; (datom/as-of). The motif is given the moments as words:
 ;
 ;   (scrubber {:id "rewind" :moments [{:label "Finish · Prove every paint"
@@ -202,7 +202,7 @@
 ; Your changes, newest first, each in the words it was made with and when,
 ; each with its own Undo. A change taken back stays in the trail, struck
 ; through, so the trail is what happened, not what is left. The trail is read
-; from the log (datom.domain/trail): nothing is kept beside the store, so it
+; from the log (datom.query.domain/trail): nothing is kept beside the store, so it
 ; survives a restart and reads the same in every window.
 ;
 ;   (undo-trail {:label "Your changes" :entries [{:id t :says "…" :when "2 min ago"
@@ -253,7 +253,7 @@
 ;
 ; Two moments of the same things, side by side: for each thing that changed,
 ; each of its values as it was and as it is. Given rows as words
-; (datom.domain/compare-dbs says them):
+; (datom.query.domain/compare-dbs says them):
 ;
 ;   (before-after {:from "52 min ago" :to "now"
 ;             :things [{:title "Prove every paint" :came false :went false
@@ -302,7 +302,7 @@
 ; changed last first: who changed it, what they did (the newest two, in the
 ; words the changes were made with), and whether they mentioned you. Done
 ; (E) marks it read; Later (S) puts it off until tomorrow morning; both are
-; marks in the store (datom.domain/news, :seen), so a thing read on one
+; marks in the store (datom.query.domain/news, :seen), so a thing read on one
 ; device is read on all. The page moves the focus to the next row after
 ; either, so a run of news is cleared with E E E.
 ;

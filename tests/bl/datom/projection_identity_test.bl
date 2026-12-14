@@ -1,5 +1,5 @@
 (ns datom.projection-identity-test
- (:require [datom :as d] [datom.projection :as pj] [datom.reconcile :as rc]
+ (:require [datom :as d] [datom.change.projection :as pj] [datom.change.reconcile :as rc]
            [proc.reconcile :as pr] [proc.queue :as q] [proc.queue-runtime :as qr]))
 (def SCHEMA
  [{:db/ident :scope/id :db/valueType :db.type/string :db/unique :db.unique/identity}

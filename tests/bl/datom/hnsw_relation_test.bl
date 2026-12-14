@@ -8,8 +8,8 @@
 ; catalog says which relations are approximate.
 
 (ns datom.hnsw-relation.test
-  (:require [datom] [datom.db] [datom.time] [datom.vector :as v]
-            [datom.query.relation :as rel] [datom.query.relations :as rels]))
+  (:require [datom] [datom.db] [datom.time] [datom.index.vector :as v]
+            [compiler.datalog.relation :as rel] [datom.query.relations :as rels]))
 
 ;; ── a deterministic clustered corpus (same LCG as the benches) ──────
 

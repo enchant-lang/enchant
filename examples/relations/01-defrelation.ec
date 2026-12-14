@@ -12,7 +12,7 @@
 
 (ns example.relations.defrelation
   (:require [datom] [relations.corpus :as c]
-            [datom.query.relation :as rel] [datom.query.relations :as rels]))
+            [compiler.datalog.relation :as rel] [datom.query.relations :as rels]))
 
 (def db (c/db))
 

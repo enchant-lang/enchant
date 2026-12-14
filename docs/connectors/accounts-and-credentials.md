@@ -121,7 +121,7 @@ Three properties make this safe rather than merely possible:
 
 ### Does `auth` scope these automatically? Yes — and the connector owes it three things
 
-`auth.rls` answers "which rows may they see?" by **clause injection**: the app writes
+`auth.policy.rls` answers "which rows may they see?" by **clause injection**: the app writes
 one query, innocent of who is asking, and `auth` rewrites its `:where` for this
 principal before it runs. What makes it safe is monotonicity — *"adding a
 conjunctive `:where` clause can only REMOVE rows from the answer, never add any"* —
@@ -153,7 +153,7 @@ just more clauses"*):
        [row-var :conn/account-id acct]])))
 ;; (auth/guard all-mail [(account-filter '?m principal)])
 
-;; scoping by ANY relation, through a join path (docs: auth.rls ns doc):
+;; scoping by ANY relation, through a join path (docs: auth.policy.rls ns doc):
 ;;   (rls/scope q {:var '?c :via [:chunk/src :src/origin]
 ;;                 :allow {:clauses [[principal :~acl/source-reads '?key]]}})
 ;;   (rls/scope-all q {:attrs {:chunk/text {:path [...]}} :allow {...}})  ; auto, fail-closed
@@ -174,7 +174,7 @@ bug rather than a breach. So the filter builder parses the query, collects its
 variables, and chooses names it does not use. Mechanical, and testable, which is the
 point.
 
-**3 · A fill is not scoped by RLS at all.** This is the correction. `auth.rls` injects
+**3 · A fill is not scoped by RLS at all.** This is the correction. `auth.policy.rls` injects
 `:where` clauses; a fill is an **action**, and an injected clause cannot stop an
 action — it can only remove rows that already exist. So:
 

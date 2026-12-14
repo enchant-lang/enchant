@@ -15,7 +15,7 @@
 ; parameter rather than an architecture.
 
 (ns example.datom.terms
-  (:require [datom] [datom.store-fjall] [datom.codec]))
+  (:require [datom] [datom.store.fjall] [datom.codec]))
 
 (defn- show [label value] (println (str "  " label "  " (pr-str value))))
 (defn- heading [text] (println (str "\n" text)))
@@ -33,14 +33,14 @@
 
 (def conn
   (datom/connect-with
-    (datom.store-fjall/open db-path)
+    (datom.store.fjall/open db-path)
     [{:db/ident :doc/title :db/valueType :db.type/string}
      ; No :db/valueType at all, so this attribute accepts ANY term.
      {:db/ident :doc/payload}
      {:db/ident :doc/version :db/valueType :db.type/long :db/index true}]))
 
 (show "database file:" db-path)
-(show "native backend loaded:" (datom.store-fjall/available?))
+(show "native backend loaded:" (datom.store.fjall/available?))
 
 ;; The same `connect-with` takes `store-ets/open` for an in-memory
 ;; database, or `store-map/open`, or anything else implementing the six

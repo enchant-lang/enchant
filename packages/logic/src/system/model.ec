@@ -305,7 +305,7 @@
 ; The transition CLAUSES are STORED facts (extracted once from source). :~step
 ; is a COMPUTED relation over a finite state instance — its provider expands a
 ; state through the clauses. :~reachable is a DERIVED fixpoint over :~step,
-; evaluated by the SHIPPED datom.query.fixpoint engine, which cannot tell a
+; evaluated by the SHIPPED compiler.datalog.fixpoint engine, which cannot tell a
 ; computed edge from a stored one.
 ;
 ; Here we expose the model as data + the step function; the datalog rule

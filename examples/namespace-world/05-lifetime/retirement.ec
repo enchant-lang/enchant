@@ -1,5 +1,5 @@
 (ns example.import-retirement
- (:require [auth.imports :as imports] [bl.env :as project] [example.entry :as entry] [env]))
+ (:require [auth.boundary.imports :as imports] [bl.env :as project] [example.entry :as entry] [env]))
 (let [owner (env/fork)]
  (try
   (env/with-env owner

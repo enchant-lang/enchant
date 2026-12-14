@@ -34,6 +34,8 @@ pub mod ecimg;
 pub mod html_ec;
 #[path = "../../../../runtime/src/macro_eval.rs"]
 pub mod macro_eval;
+#[path = "../../../../runtime/src/closure_edges.rs"]
+mod closure_edges;
 
 pub mod wasm_host;
 pub use wasm_host as host_ec;

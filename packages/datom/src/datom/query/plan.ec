@@ -33,7 +33,7 @@
 ; model is worse than an honest heuristic.
 
 (ns datom.query.plan
-  (:require [datom.query.parse] [datom.schema]))
+  (:require [compiler.datalog.parse] [datom.schema]))
 
 ;; ── binding state ───────────────────────────────────────────────────
 
@@ -42,8 +42,8 @@
    already in `bindings`."
   [bindings term]
   (cond
-    (datom.query.parse/blank? term) false
-    (datom.query.parse/variable? term) (contains? bindings term)
+    (compiler.datalog.parse/blank? term) false
+    (compiler.datalog.parse/variable? term) (contains? bindings term)
     :else true))
 
 (defn pattern-terms
@@ -80,7 +80,7 @@
    query language that only understood one would be quietly demanding
    the author guess which."
   [clause]
-  (if (not (datom.query.parse/predicate-clause? clause))
+  (if (not (compiler.datalog.parse/predicate-clause? clause))
     nil
     (let [form (get clause 0)
           op (first form)
@@ -95,10 +95,10 @@
               flip (fn [k] (if (= k :lower) :upper :lower))]
           (cond
             ; [(> ?age 30)] — variable first
-            (and (datom.query.parse/variable? a) (not (datom.query.parse/variable? b)))
+            (and (compiler.datalog.parse/variable? a) (not (compiler.datalog.parse/variable? b)))
               [a kind inclusive b]
             ; [(> 30 ?age)] — constant first, so the bound reverses
-            (and (datom.query.parse/variable? b) (not (datom.query.parse/variable? a)))
+            (and (compiler.datalog.parse/variable? b) (not (compiler.datalog.parse/variable? a)))
               [b (flip kind) inclusive a]
             :else nil))))))
 
@@ -138,7 +138,7 @@
         e (get terms 0)
         a (get terms 1)
         v (get terms 2)
-        resolve (fn [t] (if (datom.query.parse/variable? t) (get bindings t) t))
+        resolve (fn [t] (if (compiler.datalog.parse/variable? t) (get bindings t) t))
         e? (bound? bindings e)
         a? (bound? bindings a)
         v? (bound? bindings v)]
@@ -217,7 +217,7 @@
    emitted it FIRST. `?a` was unbound, the comparison saw nil, every row
    survived, and the filter silently did nothing."
   [clause]
-  (datom.query.parse/all-variables clause))
+  (compiler.datalog.parse/all-variables clause))
 
 (defn- remove-first
   "`coll` without the FIRST element equal to `x`.
@@ -275,7 +275,7 @@
   [on-pick initial-bindings clauses]
   (let [pick! (fn [clause b] (when on-pick (on-pick {:clause clause :bound b})))
         outer (into [] (mapcat (fn [c]
-                                 (if (and (datom.query.parse/rule-clause? c)
+                                 (if (and (compiler.datalog.parse/rule-clause? c)
                                           (= :not (get c 0)))
                                    []
                                    (clause-variables c)))
@@ -285,8 +285,8 @@
          ordered []]
     (if (empty? remaining)
       ordered
-      (let [patterns (filterv datom.query.parse/pattern-clause? remaining)
-            others (filterv (fn [c] (not (datom.query.parse/pattern-clause? c))) remaining)
+      (let [patterns (filterv compiler.datalog.parse/pattern-clause? remaining)
+            others (filterv (fn [c] (not (compiler.datalog.parse/pattern-clause? c))) remaining)
             ; A non-pattern whose variables are all bound can run NOW,
             ; and running it early shrinks the rows every later clause
             ; sees — the cheapest possible filter placement.
@@ -303,10 +303,10 @@
             ; bare `[?e :title ?t]` projection — running as a generator, so k
             ; still means k.
             selective-pattern? (fn [c]
-                                 (and (datom.query.parse/pattern-clause? c)
+                                 (and (compiler.datalog.parse/pattern-clause? c)
                                       (> (count c) 2)
-                                      (datom.query.parse/constant? (get c 2))))
-            pattern-bound (set (into [] (mapcat datom.query.parse/binding-variables
+                                      (compiler.datalog.parse/constant? (get c 2))))
+            pattern-bound (set (into [] (mapcat compiler.datalog.parse/binding-variables
                                                (filterv selective-pattern? patterns))))
             ready (filterv (fn [c]
                              (and
@@ -315,7 +315,7 @@
                                        ; A negation's variables are local
                                        ; except those it shares with the
                                        ; outer query.
-                                       (and (datom.query.parse/rule-clause? c)
+                                       (and (compiler.datalog.parse/rule-clause? c)
                                             (= :not (get c 0)))
                                          (negation-inputs c outer)
 
@@ -335,15 +335,15 @@
                                        ; written in a different order,
                                        ; which is precisely the coupling
                                        ; a planner exists to remove.
-                                       (datom.query.parse/predicate-clause? c)
-                                         (datom.query.parse/predicate-inputs c)
+                                       (compiler.datalog.parse/predicate-clause? c)
+                                         (compiler.datalog.parse/predicate-inputs c)
 
                                        :else (clause-variables c)))
                                ; defer an analytic clause while a pattern can
                                ; still bind its output entity.
-                               (not (and (datom.query.parse/analytic-clause? c)
+                               (not (and (compiler.datalog.parse/analytic-clause? c)
                                          (some (fn [v] (contains? pattern-bound v))
-                                               (datom.query.parse/binding-variables c))))))
+                                               (compiler.datalog.parse/binding-variables c))))))
                            others)]
         (if (seq ready)
           (let [chosen (first ready)]
@@ -351,7 +351,7 @@
             (recur (remove-first remaining chosen)
                    ; A function clause BINDS its output, so later clauses
                    ; can depend on it.
-                   (into bound (datom.query.parse/binding-variables chosen))
+                   (into bound (compiler.datalog.parse/binding-variables chosen))
                    (conj ordered chosen)))
           (if (empty? patterns)
             ; Only non-ready predicates left: emit them in order and let
@@ -361,7 +361,7 @@
                                   (pick! c (get acc 1))
                                   [(conj (get acc 0) c)
                                    (into (get acc 1)
-                                         (datom.query.parse/binding-variables c))])
+                                         (compiler.datalog.parse/binding-variables c))])
                                 [ordered bound]
                                 remaining)]
               (get final 0))
@@ -374,7 +374,7 @@
             ; query then fails with a clear message).
             (let [attr-ready? (fn [c]
                                 (let [a (get (pattern-terms c) 1)]
-                                  (or (not (datom.query.parse/variable? a))
+                                  (or (not (compiler.datalog.parse/variable? a))
                                       (contains? bound a))))
                   runnable (filterv attr-ready? patterns)
                   pick-from (if (seq runnable) runnable patterns)
@@ -417,19 +417,19 @@
   "`[?v C]` when `clause` is `[(= ?v C)]` / `[(= C ?v)]` with C a scalar
    constant, else nil."
   [clause]
-  (when (and (datom.query.parse/predicate-clause? clause)
+  (when (and (compiler.datalog.parse/predicate-clause? clause)
              (= 1 (count clause)))
     (let [call (get clause 0)
           args (into [] (rest call))
-          scalar? (fn [x] (and (datom.query.parse/constant? x)
+          scalar? (fn [x] (and (compiler.datalog.parse/constant? x)
                                (not (coll? x))
                                (not (symbol? x))
                                (not (nil? x))))]
       (when (and (= (symbol "=") (first call)) (= 2 (count args)))
         (let [a (get args 0) b (get args 1)]
           (cond
-            (and (datom.query.parse/variable? a) (scalar? b)) [a b]
-            (and (datom.query.parse/variable? b) (scalar? a)) [b a]
+            (and (compiler.datalog.parse/variable? a) (scalar? b)) [a b]
+            (and (compiler.datalog.parse/variable? b) (scalar? a)) [b a]
             :else nil))))))
 
 (defn- mentions? [clause v] (some (fn [x] (= x v)) (clause-variables clause)))
@@ -445,7 +445,7 @@
             v (get pin 0)
             c (get pin 1)
             users (filterv (fn [x] (mentions? x v)) acc)
-            pats (filterv datom.query.parse/pattern-clause? users)
+            pats (filterv compiler.datalog.parse/pattern-clause? users)
             pat (first pats)]
         (if (and (not (contains? protected v))
                  (= 2 (count users))
@@ -465,9 +465,9 @@
 (defn protected-variables
   "The variables a rewrite may not remove: the :find, :with and :in ones."
   [parsed]
-  (into #{} (concat (datom.query.parse/all-variables (:find parsed))
-                    (datom.query.parse/all-variables (or (:with parsed) []))
-                    (datom.query.parse/all-variables (:in parsed)))))
+  (into #{} (concat (compiler.datalog.parse/all-variables (:find parsed))
+                    (compiler.datalog.parse/all-variables (or (:with parsed) []))
+                    (compiler.datalog.parse/all-variables (:in parsed)))))
 
 (defn order-clauses
   "Order `clauses` so each runs with as much bound as possible."
@@ -504,7 +504,7 @@
                    :components (get chosen 1)
                    :cost (clause-cost bound clause)
                    :bound bound})))
-       (datom.query.parse/input-variables parsed)
+       (compiler.datalog.parse/input-variables parsed)
        (normalize-where (protected-variables parsed) (:where parsed)))
      {:order (into [] (map (fn [s] (get s :clause)) (deref steps)))
       :steps (deref steps)})))
@@ -515,5 +515,5 @@
   [parsed]
   (assoc parsed
          :where
-         (order-clauses (datom.query.parse/input-variables parsed)
+         (order-clauses (compiler.datalog.parse/input-variables parsed)
                         (normalize-where (protected-variables parsed) (:where parsed)))))

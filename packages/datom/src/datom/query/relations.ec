@@ -28,7 +28,7 @@
 ; DB gives you generate only.
 
 (ns datom.query.relations
-  (:require [datom.db] [datom.index] [datom.time] [datom.query.corpus] [datom.vector :as v]))
+  (:require [datom.db] [datom.index] [datom.time] [datom.query.corpus] [datom.index.vector :as v]))
 
 ;; ── the embedding corpus of a column ────────────────────────────────
 
@@ -78,7 +78,7 @@
                 av (lookup db attr a)]
             (if (nil? av)
               []
-              (let [hits (datom.vector/search av all (+ k 1) 0)]
+              (let [hits (datom.index.vector/search av all (+ k 1) 0)]
                 (reduce (fn [acc hit]
                           (let [e (get hit 0) s (get hit 1)]
                             (if (and (not (= e a)) (>= s threshold) (< (count acc) k))
@@ -90,14 +90,14 @@
           (if (empty? all)
             []
             (let [ids (mapv (fn [p] (get p 0)) all)
-                  dim (datom.vector/dim (get (first all) 1))
+                  dim (datom.index.vector/dim (get (first all) 1))
                   body (ec.data.bytes/from-iolist
                          (to-list (mapv (fn [p] (:body (get p 1))) all)))]
               (mapv (fn [trip]
                       (emit (ec.core.collections.tuple/element-at-1 1 trip)
                             (ec.core.collections.tuple/element-at-1 2 trip)
                             (ec.core.collections.tuple/element-at-1 3 trip)))
-                    (into [] (datom.vector/vec-knn-all
+                    (into [] (datom.index.vector/vec-knn-all
                                (to-list ids) body dim k threshold))))))))))
 
 ;; ── threshold adjacency (no embeddings — a business rule) ───────────

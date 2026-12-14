@@ -20,7 +20,7 @@
 ;
 ; ── How this engine realises it ───────────────────────────────────────
 ;
-; The recursive-rules engine (datom.query.rules) materialises a relation as
+; The recursive-rules engine (compiler.datalog.rules) materialises a relation as
 ; a SET of tuples. PreM adds a per-round REDUCTION: after each fixpoint
 ; round, collapse the relation to the extremum value per group key, so a
 ; node keeps only its best cost. This is the monotone-aggregate-in-recursion

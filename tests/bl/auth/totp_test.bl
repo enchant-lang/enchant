@@ -1,4 +1,4 @@
-(ns auth.totp-test (:require [auth.totp :as totp] [auth.password :as password]))
+(ns auth.totp-test (:require [auth.factor.totp :as totp] [auth.factor.password :as password]))
 (deftest rfc4226-and-rfc6238-vectors
  (let [secret (Base/encode32 "12345678901234567890" (list (tuple :padding false)))]
   (is (= ["755224" "287082" "359152" "969429" "338314" "254676" "287922" "162583" "399871" "520489"]

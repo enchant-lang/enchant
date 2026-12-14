@@ -1,4 +1,4 @@
-(ns datom.attr-marks-test (:require [datom.attr-marks :as marks]))
+(ns datom.attr-marks-test (:require [datom.schema.marks :as marks]))
 
 (deftest stale-and-malformed-observations-cannot-lower-evidence
   (is (= {:a 5 :b 7} (marks/merge-marks {:a 5 :b 7} {:a 2})))

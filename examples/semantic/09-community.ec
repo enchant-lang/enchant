@@ -24,7 +24,7 @@
 ; implementations; the recursive-rules example shows the pure-datalog form.
 
 (ns example.semantic.community
-  (:require [datom] [datom.vector] [semantic.embed :as embed]))
+  (:require [datom] [datom.index.vector] [semantic.embed :as embed]))
 
 (defn- show [label v] (println (str "  " label "  " (pr-str v))))
 (defn- heading [text] (println (str "\n" text)))

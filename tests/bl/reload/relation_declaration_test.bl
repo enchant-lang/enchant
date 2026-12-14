@@ -1,11 +1,11 @@
 (ns reload.relation-declaration-test
- (:require [reload.generation :as g] [datom.query.relation :as rel]
+ (:require [reload.generation :as g] [compiler.datalog.relation :as rel]
            [datom :as d] [env]))
 (defn- kind [f] (try (f) nil (catch e (:kind (ex-data e)))))
 (defn- options [version]
- {:application-id "relation-declaration" :stable-namespaces #{"datom.query.relation" "datom"}
+ {:application-id "relation-declaration" :stable-namespaces #{"compiler.datalog.relation" "datom"}
   :sources {"declared.relations"
-   (str "(ns declared.relations (:require [datom.query.relation :as rel] [datom :as d])) "
+   (str "(ns declared.relations (:require [compiler.datalog.relation :as rel] [datom :as d])) "
         "(defn version [] " (pr-str version) ") "
         "(rel/defrelation :~release/value {:arity 2 :reads #{:release/value} :provider (fn [db mode bounds args] [[1 (version)]])}) "
         "(defn read [] (rel/eval-relation nil :~release/value [] {})) "
@@ -75,31 +75,31 @@
                "{:arity 2 :provider (fn [_ _ _ _] []) :extension :unknown}"]]
   (is (= :invalid-executable-declaration
        (kind (fn [] (g/prepare!
-         {:stable-namespaces #{"datom.query.relation"}
-          :sources {"declared.invalid" (str "(ns declared.invalid (:require [datom.query.relation :as rel])) (rel/defrelation :~invalid " spec ")")}}))))))
- (let [source (fn [ns] (str "(ns " ns " (:require [datom.query.relation :as rel])) (rel/defrelation :~duplicate {:arity 2 :provider (fn [_ _ _ _] [])})"))]
+         {:stable-namespaces #{"compiler.datalog.relation"}
+          :sources {"declared.invalid" (str "(ns declared.invalid (:require [compiler.datalog.relation :as rel])) (rel/defrelation :~invalid " spec ")")}}))))))
+ (let [source (fn [ns] (str "(ns " ns " (:require [compiler.datalog.relation :as rel])) (rel/defrelation :~duplicate {:arity 2 :provider (fn [_ _ _ _] [])})"))]
   (is (= :duplicate-executable-declaration
-       (kind #(g/prepare! {:stable-namespaces #{"datom.query.relation"}
+       (kind #(g/prepare! {:stable-namespaces #{"compiler.datalog.relation"}
                            :sources {"declared.first" (source "declared.first")
                                      "declared.second" (source "declared.second")}})))))
  (let [key "BL_DECLARATION_EFFECT_PROBE" before (System/get_env key)]
   (try
    (System/delete_env key)
    (is (= :effectful-generation
-        (kind #(g/prepare! {:native-modules #{"System"} :stable-namespaces #{"datom.query.relation"}
-                            :sources {"declared.effect" "(ns declared.effect (:require [datom.query.relation :as rel])) (defn factory [] (System/put_env \"BL_DECLARATION_EFFECT_PROBE\" \"unsafe\") {:arity 2 :provider (fn [_ _ _ _] [])}) (rel/defrelation :~effect (factory))"}}))))
+        (kind #(g/prepare! {:native-modules #{"System"} :stable-namespaces #{"compiler.datalog.relation"}
+                            :sources {"declared.effect" "(ns declared.effect (:require [compiler.datalog.relation :as rel])) (defn factory [] (System/put_env \"BL_DECLARATION_EFFECT_PROBE\" \"unsafe\") {:arity 2 :provider (fn [_ _ _ _] [])}) (rel/defrelation :~effect (factory))"}}))))
    (is (nil? (System/get_env key)))
    (finally (if before (System/put_env key before) (System/delete_env key)))))
  ;; A failed compile must not leave preparation capture installed in the caller.
  (is (= :~after-failure
-        (env/eval "(ns declared.after-failure (:require [datom.query.relation :as rel])) (rel/defrelation :~after-failure {:arity 2 :provider (fn [_ _ _ _] [])})"))))
+        (env/eval "(ns declared.after-failure (:require [compiler.datalog.relation :as rel])) (rel/defrelation :~after-failure {:arity 2 :provider (fn [_ _ _ _] [])})"))))
 
 (deftest existing-relation-extension-metadata-is-preserved
  (doseq [extension [:stored :derived :computed]]
   (let [graph (g/prepare!
-               {:stable-namespaces #{"datom.query.relation"}
+               {:stable-namespaces #{"compiler.datalog.relation"}
                 :sources {"declared.extension"
-                 (str "(ns declared.extension (:require [datom.query.relation :as rel])) "
+                 (str "(ns declared.extension (:require [compiler.datalog.relation :as rel])) "
                       "(rel/defrelation :~extension {:arity 2 :extension " (pr-str extension)
                       " :provider (fn [_ _ _ _] [[1 :ok]])}) "
                       "(defn metadata [] (:extension (rel/relation :~extension))) "

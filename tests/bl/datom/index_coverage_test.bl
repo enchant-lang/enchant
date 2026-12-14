@@ -1,7 +1,7 @@
 (ns datom.index-coverage-test
   (:require [datom] [datom.conn :as conn] [datom.db :as db] [datom.time :as time]
-            [datom.index :as index] [datom.schema :as schema] [datom.index-coverage :as coverage]
-            [datom.store :as store] [datom.store-ets :as ets] [datom.store-fjall :as fjall]
+            [datom.index :as index] [datom.schema :as schema] [datom.index.coverage :as coverage]
+            [datom.store :as store] [datom.store.ets :as ets] [datom.store.fjall :as fjall]
             [datom.query.page :as page]))
 
 (def components [{:db/ident :p/firm :db/valueType :db.type/long}
@@ -48,7 +48,7 @@
           basis (db/basis-t (conn/db c))]
       ;; Checkpoint has an impossible past cursor; a changed basis must not
       ;; resume from it and skip either old or new data.
-      (store/-put s (datom.derived/record-key (coverage/ident :p/at))
+      (store/-put s (datom.index.derived/record-key (coverage/ident :p/at))
         {:status :building :definition (coverage/definition after :p/at) :basis basis
          :after (index/prefix-end (index/key-prefix :aevt :p/at)) :rows 1})
       (datom/transact! c [{:db/id -2 :p/at 2}])

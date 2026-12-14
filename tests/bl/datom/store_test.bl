@@ -18,7 +18,7 @@
 ; substrate is named.
 
 (ns datom.store.test
-  (:require [datom.store] [datom.store-ets]))
+  (:require [datom.store] [datom.store.ets]))
 
 (defn open-store
   "The substrate under test.
@@ -27,7 +27,7 @@
    runs against Hobbes and ETS both. Until then it names the development
    substrate exactly once."
   []
-  (datom.store-ets/open))
+  (datom.store.ets/open))
 
 ;; ── point access ────────────────────────────────────────────────────────────
 

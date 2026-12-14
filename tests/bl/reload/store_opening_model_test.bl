@@ -1,7 +1,7 @@
 ; Bounded history evidence over the SAME pure SDK admission/claim/publication
 ; decisions. Symbolic model rows are data only, never native authority receipts.
 (ns reload.store-opening-model-test
- (:require [veritas.model :as model] [datom.store-opening :as opening]))
+ (:require [veritas.model :as model] [datom.store.opening :as opening]))
 (def APP "opening-model")
 (def ROOT "/opening-model")
 (def RAW {:path "/opening-model/store" :model-store true})

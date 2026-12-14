@@ -10,7 +10,7 @@ The lower-level `ecvm template` command accepts `:guest DIR`, `:init FILE`, `:pr
 
 ## Lease protocol
 
-Use the installed release as a module path with `enchant-native run -p "$ECVM_RELEASE/init" app.ec`. Create an `ecvm.client/machine`, call `restore!` with the snapshot, tree and profile paths, then use `exec!` and `connect`. Commands on one machine must be serialized. Call `renew!` every 20 seconds and `close!` in a finally block. The daemon expires leases after 90 seconds. Use `ecvm.profile/registry` once per session and pass the pin to `ecvm.profile/profile`.
+Use the installed release as a module path with `enchant-native run -p "$ECVM_RELEASE/init" app.ec`. Create an `ecvm.control.client/machine`, call `restore!` with the snapshot, tree and profile paths, then use `exec!` and `connect`. Commands on one machine must be serialized. Call `renew!` every 20 seconds and `close!` in a finally block. The daemon expires leases after 90 seconds. Use `ecvm.guest.profile/registry` once per session and pass the pin to `ecvm.guest.profile/profile`.
 
 The SDK posts JSON to `/api/lease` with the service credential in both `x-ecvm-key` and `x-ecvm-local`. The second header excludes requests forwarded by the showcase gateway. It is not a separate identity or a network boundary. Only trusted Build clients should have the service key. Never send it or the 256-bit lease token to a browser.
 

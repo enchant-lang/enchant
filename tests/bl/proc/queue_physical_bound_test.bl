@@ -2,7 +2,7 @@
 ; This independent fixture explicitly opts into the NEW physical lifetime bound.
 (ns proc.queue-physical-bound-test
  (:require [proc.queue :as q] [proc.queue-runtime :as runtime]
-           [datom :as d] [datom.store-fjall :as fjall]))
+           [datom :as d] [datom.store.fjall :as fjall]))
 (defn await! [predicate]
  (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 10000)]
   (loop [] (when-not (predicate)

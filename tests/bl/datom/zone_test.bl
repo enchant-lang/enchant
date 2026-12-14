@@ -1,4 +1,4 @@
-(ns datom.zone-test (:require [datom.zone :as zone] [datom.time :as time] [bl.json :as json]))
+(ns datom.zone-test (:require [datom.time.zone :as zone] [datom.time :as time] [bl.json :as json]))
 
 (defn fixture-file [name]
   ;; The installed drop can run this suite with explicit data, without adding

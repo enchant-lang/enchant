@@ -1,6 +1,6 @@
 ; Native low-level retention controls. Not application/SDK actor authority proof.
 (ns datom.conn-lifetime-borrow-test
- (:require [datom :as d] [datom.conn :as conn] [datom.store-ets :as store]))
+ (:require [datom :as d] [datom.conn :as conn] [datom.store.ets :as store]))
 (defn- kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- connection [] (d/connect [{:db/ident :borrow/value :db/valueType :db.type/long}]))
 (defn- return-active! [ticket]

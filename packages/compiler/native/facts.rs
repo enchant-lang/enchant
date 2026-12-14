@@ -1,6 +1,6 @@
 //! Proof-directed Fact Pass and Checked Rewrite Optimizer over flat bl-ANF.
 //!
-//! Mirrors packages/compiler/src/optimize.ec and packages/compiler/src/native/eligible.ec, running over
+//! Mirrors packages/compiler/src/optimize.ec and packages/logic/src/native/eligible.ec, running over
 //! dense u32 NodeIds with zero map lookups:
 //!   - infers value tags (Int, Bool, Float, ByteSlice, Unknown) & purity
 //!   - detects unboxed-eligible pure functions (for Tier-1 native JIT)

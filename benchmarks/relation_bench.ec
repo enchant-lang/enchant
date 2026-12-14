@@ -34,9 +34,9 @@
 ;                          and a polymorphic attribute left unbound.
 
 (ns bench.relation
-  (:require [datom] [datom.vector :as v]
-            [datom.query.relation :as rel] [datom.query.relations :as rels]
-            [datom.query.fixpoint :as fp] [datom.query.engine :as eng]))
+  (:require [datom] [datom.index.vector :as v]
+            [compiler.datalog.relation :as rel] [datom.query.relations :as rels]
+            [compiler.datalog.fixpoint :as fp] [datom.query.engine :as eng]))
 
 ;; ── timing (median of trials after warmup) — same harness as the others ──
 

@@ -20,7 +20,7 @@
             [ui.render.session :as live]
             [ui.render.portable :as portable]
             [workbench.editor :as ed]
-            [workbench.editor.view :as view]))
+            [workbench.editor.screen :as view]))
 
 (def sample-path "examples/enchant_edit/pricing.ec")
 

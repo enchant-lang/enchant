@@ -5,7 +5,7 @@
 ; No browser, no channel — the whole server-side loop, deterministically.
 
 (ns live.socket.test
-  (:require [live.socket :as s] [datom] [datom.store-ets] [data.tap] [diagnostics :as diag]))
+  (:require [live.socket :as s] [datom] [datom.store.ets] [data.tap] [diagnostics :as diag]))
 
 ;; ── a shared world + a view + a performer, reused across tests ──────
 

@@ -1,8 +1,8 @@
 (ns datom.sequential-key-test
- (:require [datom :as d] [datom.codec :as codec] [datom.value-codec :as payload]
-  [datom.index :as index] [datom.identity :as identity] [datom.current :as current]
+ (:require [datom :as d] [datom.codec :as codec] [datom.codec.value :as payload]
+  [datom.index :as index] [datom.schema.identity :as identity] [datom.change.current :as current]
   [datom.db :as db] [datom.schema :as schema] [datom.conn :as conn]
-  [datom.store :as store] [datom.store-ets :as ets-store] [datom.store-fjall :as fjall]
+  [datom.store :as store] [datom.store.ets :as ets-store] [datom.store.fjall :as fjall]
   [decimal :as decimal]))
 
 (defn- sign [a b] (cond (ec.core.compare/< a b) -1 (ec.core.compare/> a b) 1 :else 0))

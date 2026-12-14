@@ -1,5 +1,5 @@
 (ns ec.datom.schema-identity-test
-  (:require [datom :as d] [datom.store-ec :as disk]))
+  (:require [datom :as d] [datom.store.ec :as disk]))
 
 (def path (str (ec.sys/env "TMPDIR" "/tmp") "/schema-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (def base {:db/ident :sample/count :db/valueType :db.type/long})

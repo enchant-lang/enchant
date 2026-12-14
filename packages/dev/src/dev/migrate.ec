@@ -51,7 +51,7 @@
 ; The registry is OPEN: a project declares its house idioms in its own
 ; file with `defsmell`, no library edit.
 (ns dev.migrate
-  (:require [rewrite] [span-rewrite] [reader-node :as rn] [datalog-shape :as shape]))
+  (:require [rewrite] [span-rewrite] [reader-node :as rn] [compiler.datalog.shape :as shape]))
 
 ; --- the registry --------------------------------------------------------
 
@@ -246,7 +246,7 @@
 ; query took 62s over 28 files). The fix is a RESTRUCTURE — hoist the
 ; sub-query's answer out of the loop, or index the attribute — so there
 ; is no local rewrite that is always right and the rule is ADVISORY.
-; A file with no readable schema can only flag the RISK; `datom.explain`
+; A file with no readable schema can only flag the RISK; `datom.query.explain`
 ; is resolved LAZILY so `bl lint` on ordinary code never pays for it.
 (defsmell datalog/nested-scan :idiomatic
   (quote ?q) => (quote ?q)
@@ -257,8 +257,8 @@
             (and (vector? q)
                  (try
                    (do
-                     (BeamLisp.Loader/ensure_loaded "datom.explain")
-                     (let [smells (BeamLisp.Env/fetch! "datom.explain" "smells")]
+                     (BeamLisp.Loader/ensure_loaded "datom.query.explain")
+                     (let [smells (BeamLisp.Env/fetch! "datom.query.explain" "smells")]
                        (not (empty? (smells q nil)))))
                    (catch _ false))))))
 
@@ -281,13 +281,13 @@
 ; the rule cannot see that, so a `datom/db` call (O(1), a snapshot) is
 ; excluded by name and everything else is reported for a human to judge.
 
-; The vocabulary is read from its one home (`datalog-shape`) at each use
+; The vocabulary is read from its one home (`compiler.datalog.shape`) at each use
 ; site, never re-bound here: a top-level `def` dereferencing another
 ; namespace makes LOAD ORDER load-bearing (the same line in codebase.bl
 ; crashed `bl test tests/bl/bl_ask_test.bl` alone while passing whenever a
 ; lint test loaded the vocabulary first).
 
-; The vocabulary's ONE home is `datalog-shape` (shared with codebase); this is
+; The vocabulary's ONE home is `compiler.datalog.shape` (shared with codebase); this is
 ; the door to it, and it EXISTS on demand rather than being read as a bare var.
 ; The reason: this code can run in an Env that has the core seeded and nothing
 ; else (the durable analysis path is one — see the door's note in codebase.bl),
@@ -295,20 +295,20 @@
 ; becomes a lint that finds nothing. `ensure_loaded` is idempotent, so in the
 ; CLI's Env this costs one dictionary hit.
 (defn- vocab
-  "`{:loops :reads}` from `datalog-shape`, loaded if this Env has not
+  "`{:loops :reads}` from `compiler.datalog.shape`, loaded if this Env has not
    initialised it."
   []
   (let [hit (ec.system.process/pdict-get :datalog-shape-vocab)]
     ; Accept both native nil and the legacy :undefined marker for an empty cache.
     (if (and (some? hit) (not= :undefined hit))
       hit
-      (let [v (do (try (BeamLisp.Loader/ensure_loaded "datalog-shape")
+      (let [v (do (try (BeamLisp.Loader/ensure_loaded "compiler.datalog.shape")
                        (catch _ nil))
-                  {:loops datalog-shape/LOOP-HEADS
-                   :reads datalog-shape/STORE-READ-NAMES
-                   :auth datalog-shape/EXPENSIVE-AUTH-NAMES
-                   :wildcards datalog-shape/WILDCARD-READ-NAMES
-                   :callee-name datalog-shape/callee-name})]
+                  {:loops compiler.datalog.shape/LOOP-HEADS
+                   :reads compiler.datalog.shape/STORE-READ-NAMES
+                   :auth compiler.datalog.shape/EXPENSIVE-AUTH-NAMES
+                   :wildcards compiler.datalog.shape/WILDCARD-READ-NAMES
+                   :callee-name compiler.datalog.shape/callee-name})]
         (ec.system.process/pdict-put :datalog-shape-vocab v)
         v))))
 
@@ -433,8 +433,8 @@
   :when (fn [b]
           (let [form (cons (get b '?head) (get b '?*args))
                 f (per-element-fn form)
-                auth-names (try (do (BeamLisp.Loader/ensure_loaded "datalog-shape")
-                                    datalog-shape/EXPENSIVE-AUTH-NAMES)
+                auth-names (try (do (BeamLisp.Loader/ensure_loaded "compiler.datalog.shape")
+                                    compiler.datalog.shape/EXPENSIVE-AUTH-NAMES)
                                 (catch _ #{"authorize" "issue" "attenuate"}))
                 has-auth? (fn has-auth? [x]
                             (cond

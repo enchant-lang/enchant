@@ -1,7 +1,7 @@
 //! Handle accounting and conservative trial deletion. Lock order is hub, then
 //! owners. Value::drop only queues work and never takes the hub lock.
 use super::*;
-use crate::macro_eval::{EnvFrame, UserFn};
+
 
 #[derive(Default)]
 struct Owners {
@@ -77,11 +77,11 @@ struct Node {
     edges: Vec<usize>,
 }
 
-struct Trial<'a> {
+pub(crate) struct Trial<'a> {
     hub: &'a AtomHub,
     nodes: Vec<Node>,
     ids: HashMap<usize, usize>,
-    fuel: usize,
+    pub(crate) fuel: usize,
 }
 
 impl Trial<'_> {
@@ -94,7 +94,7 @@ impl Trial<'_> {
         self.nodes[*n].incoming += 1;
         (self.nodes[*n].incoming == refs).then_some(*n)
     }
-    fn arc<T: ?Sized>(&mut self, p: usize, a: &Arc<T>) -> Option<usize> {
+    pub(crate) fn arc<T: ?Sized>(&mut self, p: usize, a: &Arc<T>) -> Option<usize> {
         if Arc::weak_count(a) != 0 {
             return None;
         }
@@ -103,18 +103,6 @@ impl Trial<'_> {
             Arc::as_ptr(a) as *const () as usize,
             Arc::strong_count(a),
         )
-    }
-    fn frame(&mut self, p: usize, frame: &Arc<EnvFrame>, d: usize) {
-        if d == 0 || self.fuel == 0 {
-            return;
-        }
-        let Some(n) = self.arc(p, frame) else { return };
-        for (_, v) in &frame.slots {
-            self.value(n, v, d - 1);
-        }
-        if let Some(up) = &frame.parent {
-            self.frame(n, up, d - 1);
-        }
     }
     fn champ(&mut self, p: usize, map: &ChampNode, d: usize) {
         if d == 0 || self.fuel == 0 {
@@ -130,7 +118,7 @@ impl Trial<'_> {
             }
         }
     }
-    fn value(&mut self, p: usize, v: &Value, d: usize) {
+    pub(crate) fn value(&mut self, p: usize, v: &Value, d: usize) {
         if d == 0 || self.fuel == 0 {
             return;
         }
@@ -216,26 +204,7 @@ impl Trial<'_> {
                     self.value(n, c, d);
                 }
             }
-            BoxedClosure(a) => {
-                if let Some(f) = a.downcast_ref::<UserFn>() {
-                    if let Some(id) = self.arc(n, a) {
-                        if let Some(env) = &f.env {
-                            self.frame(id, env, d);
-                        }
-                        for clause in &f.clauses {
-                            for x in clause
-                                .params
-                                .iter()
-                                .chain(&clause.body)
-                                .chain(&clause.guard)
-                                .chain(&clause.variadic)
-                            {
-                                self.value(id, x, d);
-                            }
-                        }
-                    }
-                }
-            }
+            BoxedClosure(a) => crate::closure_edges::trace(self, n, a, d),
             LazySeq(a) => {
                 if let Some(id) = self.arc(n, a) {
                     if let Ok(state) = a.try_lock() {

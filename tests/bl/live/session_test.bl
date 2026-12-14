@@ -8,7 +8,7 @@
 ;      it dies with the socket — leak-free by process lifetime, no teardown.
 
 (ns live.session.test
-  (:require [live.socket :as s] [datom] [datom.store-ets] [datom.store]))
+  (:require [live.socket :as s] [datom] [datom.store.ets] [datom.store]))
 
 (defn- shared-conn []
   (datom/connect

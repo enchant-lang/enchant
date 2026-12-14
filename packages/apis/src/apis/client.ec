@@ -14,7 +14,7 @@
 ;;   {:error :not-granted :message "not granted: run  ec api grant github script:/…/app.ec"}
 (ns ^:native apis.client
   (:refer-clojure :exclude [get])
-  (:require [apis.wire :as wire]))
+  (:require [apis.broker.wire :as wire]))
 
 (defn- send-rpc [req timeout-ms]
   ;; ec.broker/rpc is native: the runtime adds which realm/program is asking.

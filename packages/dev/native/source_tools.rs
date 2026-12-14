@@ -104,6 +104,55 @@ fn files(paths: &[String]) -> Result<Vec<PathBuf>> {
 fn module_guide(name: &str) -> &'static str {
     match name {
         "ec" => "Explore a running project and the standard library",
+        "ecvm.hypervisor" => "Boot, isolate and snapshot virtual machines with KVM",
+        "ecvm.device" => "Attach virtual disks, consoles and sockets",
+        "ecvm.guest" => "Build guest filesystems, profiles and workspaces",
+        "ecvm.network" => "Relay guest connections and enforce egress policy",
+        "ecvm.control" => "Manage VM leases, gateways and fleets",
+        "ecvm.test" => "Exercise virtual devices with generated inputs",
+        "apis.broker" => "Run the credential broker and relay approved requests",
+        "apis.client" => "Call services through the local broker",
+        "apis.provider" => "Adapt provider-specific HTTP APIs",
+        "apis.sync" => "Project remote observations into local Datom facts",
+        "apis.access" => "Check service scopes and projection access",
+        "apis.service" => "Use shared calendar, event and identity operations",
+        "apis.catalog" => "Discover service capabilities",
+        "auth.boundary" => "Validate incoming requests and isolate host operations",
+        "auth.factor" => "Verify passwords and time-based codes",
+        "auth.policy" => "Authorize resources, delegations and record access",
+        "auth.session" => "Register identities and establish sessions",
+        "auth.biscuit" => "Encode and validate Biscuit tokens",
+        "auth.engine" => "Evaluate authorization rules",
+        "auth.identity" => "Represent and resolve identities",
+        "auth.audit" => "Record access decisions",
+        "datom.store" => "Choose, open and manage storage engines",
+        "datom.index" => "Search indexes and check coverage",
+        "datom.blob" => "Store and retain large values",
+        "datom.query" => "Plan, explain and run queries",
+        "datom.time" => "Work with valid time, zones and scheduled observations",
+        "datom.change" => "Watch, project and reconcile database changes",
+        "datom.schema" => "Describe attributes, identity and schema changes",
+        "datom.codec" => "Encode keys, values and frames",
+        "datom.migrate" => "Plan and admit database migrations",
+        "datom.db" => "Read immutable database values",
+        "datom.conn" => "Manage database connections",
+        "datom.tx" => "Validate and apply transactions",
+        "datom.replica" => "Replicate committed data",
+        "datom.offline" => "Work with disconnected replicas",
+        "compiler.datalog" => "Parse and analyze Datalog expressions and recursive rules",
+        "workbench.editor" => "Edit source and inspect definitions",
+        "workbench.editor.screen" => "Render the editor across terminal, native and web surfaces",
+        "workbench.editor.analysis" => "Maintain outlines, references and inferred facts across edits",
+        "workbench.workspace" => "Coordinate files and workspace state",
+        "workbench.notebook" => "Edit and evaluate notebook cells",
+        "workbench.review" => "Inspect proposed changes",
+        "workbench.dashboard" => "Monitor terminal and training activity",
+        "workbench.settings" => "Configure the workspace and service connections",
+        "workbench.connections" => "Manage workspace service connections",
+        "gen.harness.document" => "Read and update session transcripts",
+        "gen.harness.mcp" => "Expose session tools over MCP",
+        "gen.harness.repl" => "Control interactive sessions at the prompt",
+        "gen.harness.model" => "Run one model step against the transcript",
         "ecvm" => "Build and run Enchant virtual machines and manage guest workspaces",
         "ec.core" => "Work with values, collections, time and conditions",
         "ec.data" => "Encode data, store records and maintain incremental views",
@@ -157,7 +206,11 @@ fn module_guide(name: &str) -> &'static str {
 fn visibility(name: &str, file: &str) -> &'static str {
     let root = name.split('.').next().unwrap_or("");
     let path = Path::new(file);
-    if name == "workbench.commands.api" { return "internal"; }
+    if matches!(name, "workbench.commands.api" | "workbench.experiment" | "apis.broker.wire")
+        || name.starts_with("workbench.mcp.") || name.starts_with("workbench.editor.")
+        || name.starts_with("workbench.notebook.") || name.starts_with("workbench.workspace.") {
+        return "internal";
+    }
     if name == "ecvmd" && path.ends_with("packages/ecvm/src/ecvmd.ec") {
         return "internal";
     }

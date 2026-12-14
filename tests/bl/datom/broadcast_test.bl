@@ -12,8 +12,8 @@
 ; arrive is asserted by timing out. The timeouts are generous enough to
 ; be reliable and short enough to keep the suite quick.
 
-(ns datom.broadcast.test
-  (:require [datom] [datom.conn] [datom.broadcast]))
+(ns datom.change.broadcast.test
+  (:require [datom] [datom.conn] [datom.change.broadcast]))
 
 (defn- order-conn []
   (datom/connect

@@ -45,7 +45,7 @@
 ; NIF reads as SKIP (the `migrate_durable_test` rule), not as a failure.
 
 (ns datom.store-lock.test
-  (:require [datom.blob] [datom.file] [datom.store] [datom.store-fjall :as fj] [vm.native]))
+  (:require [datom.blob] [datom.store.file] [datom.store] [datom.store.fjall :as fj] [vm.native]))
 
 (defn- tmp-store
   "A fresh durable path. Unique per call, so a test never inherits the lock of
@@ -257,7 +257,7 @@
               b (fj/open alias)
               k (ec.data.bytes/from-iolist (to-list [107]))
               body (ec.data.bytes/from-iolist (to-list [98 111 100 121]))
-              sha (datom.file/sha256 body)]
+              sha (datom.store.file/sha256 body)]
           ; the alias resolves to the store's ONE identity, so these are not two
           ; records of two differently-named stores ...
           (is (= (:path a) (:path b))

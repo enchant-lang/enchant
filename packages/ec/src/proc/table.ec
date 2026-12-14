@@ -96,8 +96,8 @@
 ;
 ; ══ SEE ALSO ════════════════════════════════════════════════════════════════
 ;
-; packages/ec/src/proc/sched.ec      — the store, and the first user of this pattern
-; packages/datom/src/datom/store_ets.ec — documents the same hazard ("the table belongs to
+; packages/datom/src/proc/sched.ec      — the store, and the first user of this pattern
+; packages/datom/src/datom/store/ets.ec — documents the same hazard ("the table belongs to
 ;   the creating process and dies with that process") and is the next user
 ;
 ; db_connection/holder.ex, under projects/*/*/deps/ — the SAME primitive in

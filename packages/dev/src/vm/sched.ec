@@ -46,7 +46,7 @@
 ;
 ; ══ SEE ALSO ════════════════════════════════════════════════════════════════
 ;
-; packages/ec/src/proc/sched.ec       — the wheel itself, and the clause this uses
+; packages/datom/src/proc/sched.ec       — the wheel itself, and the clause this uses
 ; packages/dev/src/vm/spec.ec          — where a tree's declarations are read
 ; docs/scheduling/the-clock-and-the-wheel.md §5 — the pane
 

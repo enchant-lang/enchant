@@ -1,5 +1,5 @@
 (ns data.metered-join-test
- (:require [datom :as d] [datom.store-ets :as ets] [datom.query.read-only :as closed]
+ (:require [datom :as d] [datom.store.ets :as ets] [datom.query.read-only :as closed]
            [proc.work-budget :as budget] [datom.query.engine :as engine]))
 (def Q '[:find ?e ?f :where [?e :meter/value ?x] [?f :meter/value ?y]])
 (defn- connection [n]

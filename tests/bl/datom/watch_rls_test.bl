@@ -6,13 +6,13 @@
 ; principal. If it can, the whole "filter = security" claim is empty.
 ;
 ; The mechanism is the same monotonic clause injection RLS uses for reads
-; (packages/auth/src/auth/rls.ec): a conjunctive `:where` clause can only REMOVE rows,
+; (packages/auth/src/auth/policy/rls.ec): a conjunctive `:where` clause can only REMOVE rows,
 ; never add one, so a guarded query — and therefore a guarded watch — is
 ; incapable of returning a row the guard excludes. This test proves the
 ; property holds for the LIVE feed, mirroring examples/auth/05.
 
-(ns datom.watch.rls.test
-  (:require [datom] [datom.watch] [auth]))
+(ns datom.change.watch.rls.test
+  (:require [datom] [datom.change.watch] [auth]))
 
 (defn- docs-conn []
   (datom/connect
@@ -25,7 +25,7 @@
 (defn- feed-for [conn principal me]
   (let [q (auth/guard '[:find ?id :where [?e :doc/id ?id] [?e :doc/title _]]
                       [(auth/owner-filter '?e :doc/owner principal)])]
-    (datom.watch/watch conn q
+    (datom.change.watch/watch conn q
       (fn [d] (ec.system.process/send me [:feed principal d])))))
 
 ;; drain everything currently delivered for a principal, collecting added rows
@@ -64,7 +64,7 @@
     (datom/transact! conn [{:db/id -2 :doc/id 2 :doc/owner "alice" :doc/title "Alice's plan"}])
     (is (= #{[2]} (drain-added "alice" 1000))
         "alice's own document does reach her feed")
-    (datom.watch/unwatch wa)))
+    (datom.change.watch/unwatch wa)))
 
 (deftest two-principals-get-disjoint-feeds
   ; The same app query, two principals, two watches — each sees only its
@@ -85,8 +85,8 @@
       (is (= #{[2]} bob-saw) "bob sees only his one document")
       (is (= #{} (reduce (fn [s x] (if (contains? bob-saw x) (conj s x) s)) #{} alice-saw))
           "and the two feeds are disjoint — no shared row"))
-    (datom.watch/unwatch wa)
-    (datom.watch/unwatch wb)))
+    (datom.change.watch/unwatch wa)
+    (datom.change.watch/unwatch wb)))
 
 (deftest a-guarded-watch-is-silent-when-only-forbidden-rows-change
   ; If every change in a commit belongs to another principal, the guarded
@@ -100,4 +100,4 @@
                            {:db/id -2 :doc/id 2 :doc/owner "dave"  :doc/title "D1"}])
     (is (= :silent (receive [:feed _ _] :fired (after 400 :silent)))
         "a commit of only other principals' rows leaves alice's feed silent")
-    (datom.watch/unwatch wa)))
+    (datom.change.watch/unwatch wa)))

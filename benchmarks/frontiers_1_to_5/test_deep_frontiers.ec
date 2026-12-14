@@ -1,8 +1,8 @@
 (ns bench.test-deep-frontiers
   "End-to-end verification of all Deep Frontiers (1, 2, 4.5, 5) + Dev Pin integration."
   (:require [live.wire-patch :as wp]
-            [datom.multiverse :as mv]
-            [datom.slab :as slab]
+            [datom.db.multiverse :as mv]
+            [datom.store.slab :as slab]
             [live.self-evolving :as se]
             [live.dev-pin :as pin]))
 

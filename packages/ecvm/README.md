@@ -1,6 +1,6 @@
 # ECVM
 
-Import `ecvm.client` for interactive leases and `ecvm.profile` for cached package disks. The source root is `packages/ecvm/src`. The checkout, installed CLI and Nix package register this root. The Enchant hypervisor uses the Linux KVM bindings in `packages/ecvm/native/kvm_ec.rs`.
+Import `ecvm.control.client` for interactive leases and `ecvm.guest.profile` for cached package disks. The source root is `packages/ecvm/src`. The checkout, installed CLI and Nix package register this root. The Enchant hypervisor uses the Linux KVM bindings in `packages/ecvm/native/kvm_ec.rs`.
 
 - `src/ecvm.ec` and `src/ecvm/` own the VM, disks, snapshots, transports and shared fleet.
 - `src/ecvmd.ec` serves the fleet and lease API. Start it from the installed release’s `init` directory.
@@ -12,7 +12,7 @@ Read the [lease protocol](LEASES.md) before implementing a client.
 
 ## Interactive workspace
 
-The client is importable as `ecvm.workspace`. Supply the path of a private
+The client is importable as `ecvm.guest.workspace`. Supply the path of a private
 session file in `ECVM_SESSION`. It contains the service URL and a bearer
 token separated by a hash sign. Never print its contents. The workspace
 server and guest assets live under `packages/ecvm/workspace`. The example

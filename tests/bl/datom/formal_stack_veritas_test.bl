@@ -1,7 +1,7 @@
 ;; tests/bl/datom/formal_stack_veritas_test.bl — End-to-end verification &
 ;; Veritas model-checking of the full Datom/Auth/LiveView formal performance
 ;; stack:
-;;   1. Layer 1: `datom.query.read-plan` caching of `get-else` and `missing?`
+;;   1. Layer 1: `compiler.datalog.read-plan` caching of `get-else` and `missing?`
 ;;   2. Layer 2: `system.{footprint,evidence,prove,ownership}` + `lsp`
 ;;   3. Layer 3: `codebase` whole-program audits + `errors/render` + `deodorant`
 ;;   4. Layer 4: `typed/check-source-with-schema`
@@ -11,9 +11,9 @@
 
 (ns datom.formal-stack-veritas-test
   (:require [datom]
-            [datom.query.parse :as qparse]
-            [datom.query.read-plan :as qplan]
-            [datom.attr-marks :as marks]
+            [compiler.datalog.parse :as qparse]
+            [compiler.datalog.read-plan :as qplan]
+            [datom.schema.marks :as marks]
             [system.footprint :as fp]
             [system.analyze :as sa]
             [system.evidence :as ev]
@@ -39,7 +39,7 @@
    {:db/ident :audit/note    :db/valueType :db.type/string}])
 
 ;; ============================================================================
-;; 1. Layer 1: `datom.query.read-plan` for `get-else` and `missing?`
+;; 1. Layer 1: `compiler.datalog.read-plan` for `get-else` and `missing?`
 ;; ============================================================================
 
 (deftest read-plan-admits-closed-get-else-and-missing-and-caches-results
@@ -525,7 +525,7 @@
 ;; ============================================================================
 ;; 6. Ecosystem-learned Enchant upgrades:
 ;;    - Pure predicates + closed Datalog rules in read-plan & query result cache
-;;    - Cache-hit read-footprint replay into datom.attr-marks
+;;    - Cache-hit read-footprint replay into datom.schema.marks
 ;;    - O(1) first-datom / scalar `.` & tuple `[?a ?b]` early-exit fast-path
 ;;    - bl.ask CLI/MCP formal audit questions + batched codebase/transact-sources!
 ;;    - New deodorant autofixes (entity-db-id, entity-attr-read, entity-get-read, count-q-single)

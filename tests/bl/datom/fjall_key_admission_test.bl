@@ -2,7 +2,7 @@
 ; candidate, together with the durable queue and generation ownership suites.
 (ns datom.fjall-key-admission-test
  (:require [datom :as d] [datom.conn :as conn] [datom.index :as index]
-           [datom.store :as s] [datom.store-fjall :as fj]))
+           [datom.store :as s] [datom.store.fjall :as fj]))
 
 (defn refused [f]
  (try (f) nil (catch error (:kind (ex-data error)))))

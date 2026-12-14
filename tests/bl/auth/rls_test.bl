@@ -8,9 +8,9 @@
 ; rows are ABSENT, never an error (enumeration-safe).
 
 (ns auth.rls-test
-  (:require [auth.rls :as rls]
+  (:require [auth.policy.rls :as rls]
             [datom]
-            [datom.query.parse :as parse]))
+            [compiler.datalog.parse :as parse]))
 
 ;; ── a small owned-documents database ────────────────────────────────
 

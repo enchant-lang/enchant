@@ -1,5 +1,5 @@
 (ns auth.unix-test
- (:require [auth.unix :as unix] [auth.identity :as identity] [proc.task :as task]
+ (:require [auth.boundary.unix :as unix] [auth.identity :as identity] [proc.task :as task]
            [reload.generation :as generation] [bl.json :as json]))
 
 (defn- fixture [action]
@@ -71,7 +71,7 @@
   (fn [socket root]
    (let [sources (str root "/source") file (str sources "/peer_probe/sample.bl")]
     (File/mkdir_p! (Path/dirname file))
-    (File/write! file "(ns peer-probe.sample (:require [auth.unix :as unix]))
+    (File/write! file "(ns peer-probe.sample (:require [auth.boundary.unix :as unix]))
       (defn run [socket] (unix/with-peer! socket \"messages\"
         (fn [_] {:subject \"forged-root\" :kind :person}) (fn [] :forged)))")
     (let [graph (BeamLisp.Loader/with_load_path sources

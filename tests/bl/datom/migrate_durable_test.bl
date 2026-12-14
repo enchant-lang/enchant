@@ -18,17 +18,17 @@
 
 (ns datom.migrate.durable.test
   (:require [datom.conn] [datom.db] [datom.migrate] [datom.query.engine]
-            [datom.schema] [datom.store-ets] [datom.store-map] [datom.store-fjall]))
+            [datom.schema] [datom.store.ets] [datom.store.map] [datom.store.fjall]))
 
 (defn- impls
   "Every Store implementation as `[name open-fn]`. fjall only when its NIF
    loaded — a missing backend is absent, not broken. Each file-backed engine
    mints its own fresh path via `open-fresh`; no suffix is hardcoded here."
   []
-  (let [base [["ets" datom.store-ets/open]
-              ["map" datom.store-map/open]]]
-    (if (datom.store-fjall/available?)
-      (conj base ["fjall" datom.store-fjall/open-fresh])
+  (let [base [["ets" datom.store.ets/open]
+              ["map" datom.store.map/open]]]
+    (if (datom.store.fjall/available?)
+      (conj base ["fjall" datom.store.fjall/open-fresh])
       base)))
 
 (def base-schema

@@ -4,7 +4,7 @@ Status: design of record, 2026-10-04. **§2, §3 (`:~ident/member-of`, `:~acl/so
 [entities-and-projections.md](entities-and-projections.md) (identity
 `[provider namespace id]`, `:conn/seen-via` proposed),
 [mirror-and-reconcile.md](mirror-and-reconcile.md) (the keep, M1–M5), and the
-`auth` package (Biscuit capabilities, `auth.rls`). Consumer: knowledger
+`auth` package (Biscuit capabilities, `auth.policy.rls`). Consumer: knowledger
 docs/21 §5–§6 (upper-bound check, teams, walls).
 
 ## 0. The question, and why it is upstream
@@ -103,7 +103,7 @@ place the two answers are combined, stated as data on the mount/library:
 | `:source` | source ACL alone (product grant = membership in the firm) | later; requires complete identity linking |
 
 Intersection, not union: a product grant can only NARROW what the source
-allows in `:mirror` — the same monotonicity that makes `auth.rls` safe (an
+allows in `:mirror` — the same monotonicity that makes `auth.policy.rls` safe (an
 injected clause can only remove rows). Unknowns resolve to **deny** in
 `:mirror` and to **:unknown** in the check — never to allow.
 
@@ -115,7 +115,7 @@ A principal links to an identity only by an explicit, audited fact:
    (Entra `mail`/`userPrincipalName`, Google `email`); the link is proposed
    and an admin confirms in bulk. Never auto-trusted from a free-text email.
 2. **By SSO claim** — when the product signs people in with Entra/Google
-   (`auth.strategy/claims-strategy`), the claim `oid`/`sub` IS the identity
+   (`auth.session.strategy/claims-strategy`), the claim `oid`/`sub` IS the identity
    key → link is automatic and exact.
 
 Unlinked principals: in `:mirror` mode they read **nothing** from that scope

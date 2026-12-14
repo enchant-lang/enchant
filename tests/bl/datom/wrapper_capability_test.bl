@@ -10,7 +10,7 @@
 ; only `Store` does not merely fail to help — it silently DELETES the fast
 ; paths of everything beneath it, and nothing raises.
 ;
-; `datom.store-overlay` shipped that way. Measured through it, on the same
+; `datom.store.overlay` shipped that way. Measured through it, on the same
 ; store: the engine's semi-join could not be chosen (`multi-scan?` was false),
 ; so a join over a bound entity set read the whole column (4.1–6.4 s on
 ; 64 708 rows) instead of the bound entities' datoms (0.73 s); a datom scan
@@ -31,7 +31,7 @@
 
 (ns datom.wrapper.capability.test
   (:require [datom.conn] [datom.db] [datom.index] [datom.store]
-            [datom.store-ets] [datom.store-overlay] [datom.query.engine]))
+            [datom.store.ets] [datom.store.overlay] [datom.query.engine]))
 
 ;; ── a substrate that declares every capability, and logs ─────────────
 
@@ -89,7 +89,7 @@
           (Application/put_env :beam_lisp :lazy_cache_budget_bytes previous))))))
 
 (deftest finite-buffer-probes-and-merged-prefixes-need-no-optional-memo
-  (let [base (->CapableStore (datom.store-ets/open)) ov (datom.store-overlay/open base)
+  (let [base (->CapableStore (datom.store.ets/open)) ov (datom.store.overlay/open base)
         a [1 :p/n "buffer-a" 10 true] b [2 :p/n "base-b" 10 true]
         z [3 :p/n "buffer-z" 10 true] bounds [["z" "z"] ["a" "b"] ["a" "a"]]]
     (datom.store/-put base "b" b)
@@ -97,7 +97,7 @@
     ;; Startup/protocol resolution is separate from finite read execution.
     (datom.store/count-range ov "m" "n" 10)
     (is (= [z a b a] (datom.store/scan-prefixes ov bounds)))
-    (let [opened (without-optional-memo #(datom.store-overlay/open base))]
+    (let [opened (without-optional-memo #(datom.store.overlay/open base))]
       (is (nil? (:error opened)))
       (is (= [["b" b]] (datom.store/-range (:value opened) nil nil))))
     (doseq [[lo hi expected-reads] [["m" "n" [:count]] ["a" "a" []] [nil nil []] ["b" "b" [:count]]]]
@@ -128,7 +128,7 @@
    a second fixture over the same store would inherit the first's data."
   []
   (or (deref CONN)
-      (let [c (datom.conn/connect-with (->CapableStore (datom.store-ets/open)) SCHEMA)]
+      (let [c (datom.conn/connect-with (->CapableStore (datom.store.ets/open)) SCHEMA)]
         (datom.conn/transact!
           c
           (mapv (fn [i] {:db/id (- 0 (+ i 1))
@@ -154,8 +154,8 @@
 ;; ── 1. the capabilities survive the wrapper ──────────────────────────
 
 (deftest a-wrapper-still-declares-the-capabilities
-  (let [base (->CapableStore (datom.store-ets/open))
-        o (datom.store-overlay/open base)]
+  (let [base (->CapableStore (datom.store.ets/open))
+        o (datom.store.overlay/open base)]
     (is (datom.store/multi-scan? o)
         "an overlay over a MultiScan store must declare it")
     (is (satisfies? datom.store/Scan o) "an overlay must declare Scan")
@@ -224,7 +224,7 @@
   (let [c (fixture)
         db (datom.conn/db c)
         base (:store c)
-        o (datom.store-overlay/open base)
+        o (datom.store.overlay/open base)
         prefix (datom.index/key-prefix :aevt :p/n)
         hi (datom.index/prefix-end prefix)]
     (is (datom.store/count-capable? base) "the substrate counts")
@@ -248,7 +248,7 @@
 (deftest a-page-through-the-wrapper-is-still-a-page
   (let [c (fixture)
         db (datom.conn/db c)
-        o (datom.store-overlay/open (:store c))
+        o (datom.store.overlay/open (:store c))
         o-db (datom.db/db-value o (datom.conn/schema c) (datom.db/basis-t db)
                                 (datom.db/blobs-of db))]
     (reset-ops!)
@@ -269,11 +269,11 @@
 ;; ── 5. the wrapper is not a cache key ────────────────────────────────
 
 (deftest an-instrumented-store-does-not-fork-the-derived-column-cache
-  ; The caches above the port key by store value (`datom.attr-basis`,
+  ; The caches above the port key by store value (`datom.schema.basis`,
   ; `datom.query.corpus`). A wrapper keyed by itself would hold a SECOND copy
   ; of the same column — so a measured query would measure a cache build.
-  (let [base (->CapableStore (datom.store-ets/open))
-        o (datom.store-overlay/open base)]
+  (let [base (->CapableStore (datom.store.ets/open))
+        o (datom.store.overlay/open base)]
     (is (= 1 (count (into #{} [(datom.store/identity-of o)
                                (datom.store/identity-of base)])))
         "a wrapper and its base are ONE cache identity")))

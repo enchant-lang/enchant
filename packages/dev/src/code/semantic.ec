@@ -44,7 +44,7 @@
 ; combine it, not a reason to reach for it always.
 
 (ns code.semantic
-  (:require [code.embed] [codebase] [typed] [datom] [datom.vector] [env]))
+  (:require [code.embed] [codebase] [typed] [datom] [datom.index.vector] [env]))
 
 ;; ── the schema: one more column ─────────────────────────────────────
 ;;
@@ -833,7 +833,7 @@
 ;;
 ;; Neither is "the k nearest in the set", and neither says so. So the
 ;; restricted search is not a clause: it is the same kernel `similar-to` calls
-;; (`datom.vector/search`), handed the candidate corpus in one piece.
+;; (`datom.index.vector/search`), handed the candidate corpus in one piece.
 
 (defn embeddings
   "Every `[entity dvec]` in the embedding column, at the current basis."
@@ -879,8 +879,8 @@
     (if (empty? candidates)
       []
       (ranked (hits->rows (fn-index db)
-                          (datom.vector/search dvec candidates k
-                                               (datom.vector/default-rerank k)))))))
+                          (datom.index.vector/search dvec candidates k
+                                               (datom.index.vector/default-rerank k)))))))
 
 (defn search-in-ns
   "The `k` functions nearest to `dvec`, restricted to ONE namespace."

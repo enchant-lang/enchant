@@ -22,14 +22,14 @@
 
 (ns datom.corpus.durable.test
   (:require [datom :as d] [datom.conn] [datom.db] [datom.index] [datom.store]
-            [datom.store-fjall] [datom.attr-basis] [datom.query.corpus :as corpus]
-            [datom.profile :as profile] [datom.vector :as v] [datom.derived :as derived]))
+            [datom.store.fjall] [datom.schema.basis] [datom.query.corpus :as corpus]
+            [datom.query.profile :as profile] [datom.index.vector :as v] [datom.index.derived :as derived]))
 
 ;; ── a store that counts, over a durable backend ──────────────────────
 
 (defn- counting-fjall
   "A fjall store behind the library's own profiler, so every store operation a
-   restore makes is counted. Using `datom.profile` here rather than a test-local
+   restore makes is counted. Using `datom.query.profile` here rather than a test-local
    decorator is deliberate: the instrument under test is the same one the
    library ships, and it is asserted (profile_test.bl) to report what the
    SUBSTRATE did rather than what the caller asked for.
@@ -38,7 +38,7 @@
    atom. A test-local counter that nothing writes makes every zero-rows
    assertion pass vacuously, which is how a staleness bug hides."
   []
-  (profile/watch (datom.store-fjall/open-fresh)))
+  (profile/watch (datom.store.fjall/open-fresh)))
 
 (defn- reset-ops! [store] (profile/reset! store))
 (defn- ops [store] (profile/counters store))
@@ -60,7 +60,7 @@
   "What a new process starts with: no process-lifetime cache, no hydrated marks."
   []
   (corpus/forget!)
-  (datom.attr-basis/forget!))
+  (datom.schema.basis/forget!))
 
 ;; ── 0. the durable pointer tier itself ───────────────────────────────
 
@@ -102,9 +102,9 @@
         db (with-embeddings c 5)
         tx (datom.db/basis-t db)]
     (restart!)
-    (is (= tx (datom.attr-basis/basis-t-for (datom.db/store-of db) :vec 0))
+    (is (= tx (datom.schema.basis/basis-t-for (datom.db/store-of db) :vec 0))
         "after a restart the mark is READ BACK from the store, not guessed")
-    (is (contains? (datom.attr-basis/durable-marks-of (datom.db/store-of db)) :vec)
+    (is (contains? (datom.schema.basis/durable-marks-of (datom.db/store-of db)) :vec)
         "and it is really in the store")))
 
 ;; ── 2. a restart restores the column WITHOUT reading it ──────────────
@@ -252,7 +252,7 @@
     (restart!)
     (d/excise! c [[:entity other]])
     (let [db2 (d/db c)]
-      (is (> (datom.attr-basis/basis-t-for (datom.db/store-of db2) :tag 0) 0)
+      (is (> (datom.schema.basis/basis-t-for (datom.db/store-of db2) :tag 0) 0)
           "the erased entity's own attribute DID move — so the zero below is not vacuous")
       (reset-ops! store)
       (is (= 10 (v/packed-count (corpus/packed db2 :vec))))

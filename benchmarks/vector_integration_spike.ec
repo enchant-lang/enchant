@@ -30,8 +30,8 @@
 ; numbers decide the order, not the intuition.
 
 (ns bench.vector-integration-spike
-  (:require [datom.conn] [datom.db] [datom.index] [datom.vector :as v]
-            [datom.store-fjall] [datom.query.engine :as eng]))
+  (:require [datom.conn] [datom.db] [datom.index] [datom.index.vector :as v]
+            [datom.store.fjall] [datom.query.engine :as eng]))
 
 ;; ── timing: median of trials after warmup ───────────────────────────
 
@@ -71,7 +71,7 @@
 
 (defn- fjall-conn [n]
   (let [c (datom.conn/connect-with
-            (datom.store-fjall/open-fresh)
+            (datom.store.fjall/open-fresh)
             [{:db/ident :doc/label :db/valueType :db.type/string}
              {:db/ident :doc/embedding :db/valueType :db.type/vector}])]
     ; transact in batches so no single tx is enormous

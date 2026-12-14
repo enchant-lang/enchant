@@ -1,4 +1,4 @@
-(ns example.host (:require [auth.interface :as interface]))
+(ns example.host (:require [auth.boundary.interface :as interface]))
 ;; Trusted host fixture. Capture state references once when opening a provider;
 ;; namespace vars in a consumer Env are not the provider's authority store.
 (def roles (atom {["person:alice" "project-a"] #{:viewer :operator}}))

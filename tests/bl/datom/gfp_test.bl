@@ -6,7 +6,7 @@
 ; The greatest fixpoint now lives IN the engine, beside the least.
 
 (ns datom.gfp-test
-  (:require [datom.query.rules :as rules]))
+  (:require [compiler.datalog.rules :as rules]))
 
 ; ── the driver shrinks to the largest stable set ─────────────────────────
 

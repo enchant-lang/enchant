@@ -5,7 +5,7 @@
            [continuity.receipts :as receipts]
            [proc.queue :as queue] [proc.queue-runtime :as runtime]
            [reload.generation :as generation] [datom :as d] [datom.conn :as conn]
-           [datom.store-fjall :as fjall] [datom.migrate :as migrate] [web]))
+           [datom.store.fjall :as fjall] [datom.migrate :as migrate] [web]))
 
 (def schema receipts/schema)
 (defn totals [c] (receipts/totals c))

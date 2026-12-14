@@ -15,7 +15,7 @@
 ; from the head); the disconnected graph is the discriminating oracle.
 
 (ns datom.reach-demand.test
-  (:require [datom] [datom.query.rules] [datom.query.engine]))
+  (:require [datom] [compiler.datalog.rules] [datom.query.engine]))
 
 ;; ── graphs ──────────────────────────────────────────────────────────
 
@@ -145,9 +145,9 @@
 
 (deftest forward-seed-fires-the-demand-scoped-path
   (let [db (datom/db (graph SPLIT))
-        seeds (datom.query.rules/invocation-seeds
+        seeds (compiler.datalog.rules/invocation-seeds
                 REACH '[(reaches ?from ?to)] {'?from "a"})
-        rel (datom.query.rules/materialise
+        rel (compiler.datalog.rules/materialise
               db REACH eval-plain (:all seeds) (:query seeds))]
     ;; magic-sets materialises every reaches tuple INSIDE the demand cone
     ;; (b is demanded because a reaches it, so [b c] is derived en route to
@@ -162,9 +162,9 @@
         ;; impact asked of the UNFLIPPED rules pins position 1: not the
         ;; first-arg shape the kernel demand-scopes, so the full path runs.
         ;; (codebase.bl's REACH-REV is how impact gets the scoped path.)
-        seeds (datom.query.rules/invocation-seeds
+        seeds (compiler.datalog.rules/invocation-seeds
                 REACH '[(reaches ?who ?target)] {'?target "c"})
-        rel (datom.query.rules/materialise
+        rel (compiler.datalog.rules/materialise
               db REACH eval-plain (:all seeds) (:query seeds))]
     (is (contains? rel 'reaches)
         "full path materialises the demanded predicate")
@@ -176,9 +176,9 @@
         ;; reaches is seeded, calls is read UNSEEDED: magic materialises only
         ;; the demanded predicate, so firing here would silently drop the
         ;; calls rows. The dispatch must refuse.
-        seeds (datom.query.rules/invocation-seeds
+        seeds (compiler.datalog.rules/invocation-seeds
                 REACH '[(reaches ?from ?to) (calls ?x ?y)] {'?from "a"})
-        rel (datom.query.rules/materialise
+        rel (compiler.datalog.rules/materialise
               db REACH eval-plain (:all seeds) (:query seeds))]
     (is (contains? rel 'calls)
         "a query that also reads the base rule gets the full materialisation")

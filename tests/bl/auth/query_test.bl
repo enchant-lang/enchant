@@ -1,10 +1,10 @@
 (ns auth.query-test
- (:require [auth.interface :as namespace] [auth.identity :as identity] [auth.logic :as logic]
+ (:require [auth.boundary.interface :as namespace] [auth.identity :as identity] [auth.policy.logic :as logic]
            [datom :as d]))
 (def source "(ns ^{:auth {:version 1
  :exports {find-in {:roles #{:viewer} :resource {:arg 0} :effects {:read #{:messages}}}}
  :grants {\"native-client\" #{find-in}}}}
- native.lookup (:require [auth.resource :as resource]))
+ native.lookup (:require [auth.policy.resource :as resource]))
  (defn find-in [project query] (resource/query :messages query))")
 (def actor {:subject "person:alice" :application "native-client" :kind :person})
 (defn- failure [action] (try (action) nil (catch error (ex-data error))))

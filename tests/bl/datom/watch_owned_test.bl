@@ -1,7 +1,7 @@
 (ns datom.watch-owned-test
- (:require [datom :as d] [datom.conn :as conn] [datom.watch :as watch]
+ (:require [datom :as d] [datom.conn :as conn] [datom.change.watch :as watch]
            [datom.db :as db] [proc.callback :as callback]
-           [reload.generation :as generation] [datom.query.functions :as functions]))
+           [reload.generation :as generation] [compiler.datalog.functions :as functions]))
 
 (def SCHEMA [{:db/ident :watch/value :db/valueType :db.type/long :db/index true}])
 (def PATTERN '[?e :watch/value ?v])
@@ -86,9 +86,9 @@
 (deftest subscriptions-keep-the-original-graph-and-retire-after-drain
  (let [c (d/connect SCHEMA) parent (atom nil)
        graph (generation/prepare! {:application-id "watch-owned-graph"
-                 :stable-namespaces #{"datom.watch"}
+                 :stable-namespaces #{"datom.change.watch"}
                  :sources {"watch.owner"
-                   "(ns watch.owner (:require [datom.watch :as watch]))
+                   "(ns watch.owner (:require [datom.change.watch :as watch]))
                     (defn answer [] 42)
                     (defn start [conn parent]
                       (watch/watch conn '[?e :watch/value ?v]
@@ -105,7 +105,7 @@
 (deftest creator-death-before-publication-never-executes-queued-callbacks
  (let [c (d/connect SCHEMA) calls (atom 0) reply (ec.system.process/create-alias)
        ticket (ec.system.process/make-ref) parent (spawn #(receive :stop nil))
-       start (BeamLisp.Env/fetch_exact! "datom.watch" "await-start")
+       start (BeamLisp.Env/fetch_exact! "datom.change.watch" "await-start")
        [pid monitor] (spawn-monitor #(start c PATTERN [] ticket reply parent))
        registration (callback/register! (fn [_] (swap! calls inc)))]
   (try
@@ -123,7 +123,7 @@
 (deftest creator-death-before-admission-never-subscribes
  (let [c (d/connect SCHEMA) reply (ec.system.process/create-alias) ticket (ec.system.process/make-ref)
        parent (spawn #(receive :stop nil))
-       start (BeamLisp.Env/fetch_exact! "datom.watch" "await-start")]
+       start (BeamLisp.Env/fetch_exact! "datom.change.watch" "await-start")]
   (try
    (ec.system.process/exit parent :kill) (is (down! parent))
    (let [pid (spawn #(start c PATTERN [] ticket reply parent))]

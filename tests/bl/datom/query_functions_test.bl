@@ -1,6 +1,6 @@
 (ns datom.query-functions-test
- (:require [datom] [datom.query.functions :as functions]
-           [datom.query.relation :as relation]))
+ (:require [datom] [compiler.datalog.functions :as functions]
+           [compiler.datalog.relation :as relation]))
 
 (def effects (atom 0))
 (defn dangerous [value] (swap! effects inc) value)

@@ -16,12 +16,12 @@
 ; is written to the store — the M1 law; `bl sync status --store PATH` shows it.
 
 (ns connectors.keep-folder
-  (:require [datom] [datom.store-fjall] [files]
-            [datom.projection :as pj]
+  (:require [datom] [datom.store.fjall] [files]
+            [datom.change.projection :as pj]
             [apis :as conn]
-            [apis.keep :as keep]
-            [apis.console :as console]
-            [apis.google.gdrive :as gdrive]
+            [apis.sync.keep :as keep]
+            [apis.sync.console :as console]
+            [apis.provider.google.gdrive :as gdrive]
             [credential.store :as store]
             [credential.env :as env]))
 
@@ -65,7 +65,7 @@
 (defn- keep-folder [folder-id]
   (File/mkdir_p! ".local/examples")
   (let [path (str ".local/examples/keep-" folder-id ".fjall")
-        sc (datom/connect-with (datom.store-fjall/open path)
+        sc (datom/connect-with (datom.store.fjall/open path)
                                (-> (keep/full-schema) (into pj/schema) (into console/schema) (into MOUNT-SCHEMA)))
         root [:gdrive account-id folder-id]
         k {:conn sc :feed (gdrive/feed account-id) :get get :roots (fn [_] [root])}

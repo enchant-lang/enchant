@@ -3,7 +3,7 @@
 (ns proc.capacity-completion-test
  (:require [proc.capacity :as cap] [proc.queue :as q] [proc.queue-runtime :as runtime]
            [datom :as d] [datom.conn :as dc] [datom.store :as ds]
-           [datom.store-fjall :as fjall] [veritas.model :as vm]))
+           [datom.store.fjall :as fjall] [veritas.model :as vm]))
 (defn await! [predicate]
  (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 10000)]
   (loop [] (when-not (predicate)

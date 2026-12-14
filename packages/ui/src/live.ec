@@ -1,6 +1,6 @@
 ; live.bl — MVP-F: proven live queries.
 ;
-; datom.watch re-runs a query on every relevant commit and ships the
+; datom.change.watch re-runs a query on every relevant commit and ships the
 ; diff. That re-derivation is SOUND only when two things hold:
 ;
 ;   1. MONOTONICITY — the query contains no negation. With [:not …] a
@@ -20,8 +20,8 @@
 ; the reason — never a silent refusal, never a guess.
 
 (ns live
-  (:require [typed] [effects] [datom.watch]
-            [datom.query.parse :as parse]))
+  (:require [typed] [effects] [datom.change.watch]
+            [compiler.datalog.parse :as parse]))
 
 ; --- monotonicity -----------------------------------------------------------
 
@@ -96,6 +96,6 @@
       (not (:monotone qcheck))
         {:error {:non-monotone (:violations qcheck)}}
       :else
-        {:ok (datom.watch/watch conn query inputs
+        {:ok (datom.change.watch/watch conn query inputs
                                 (BeamLisp.Env/fetch! ns cb-name))
          :callback-effect (callback-effect ns cb-name)})))

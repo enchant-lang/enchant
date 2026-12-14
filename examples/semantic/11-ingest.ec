@@ -28,7 +28,7 @@
 ; build that up. This one lays the foundation: the passages themselves.
 
 (ns example.semantic.ingest
-  (:require [datom] [datom.vector]
+  (:require [datom] [datom.index.vector]
             [semantic.corpus-util :as corpus] [semantic.gemini :as gemini]))
 
 (defn- show [label v] (println (str "  " label "  " (pr-str v))))

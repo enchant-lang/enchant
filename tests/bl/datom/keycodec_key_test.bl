@@ -9,7 +9,7 @@
 ; bool op).
 
 (ns datom.keycodec-key.test
-  (:require [datom.store-fjall :as fj] [datom.index :as idx]))
+  (:require [datom.store.fjall :as fj] [datom.index :as idx]))
 
 ;; Classify a datom component into the NIF's {lane ival sval bval} tuple.
 (defn- classify [x]

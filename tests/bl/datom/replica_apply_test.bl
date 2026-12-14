@@ -1,5 +1,5 @@
 (ns datom.replica-apply-test
- (:require [datom :as d] [datom.replica.apply :as replica] [datom.store-fjall :as fjall]))
+ (:require [datom :as d] [datom.replica.apply :as replica] [datom.store.fjall :as fjall]))
 
 (defn refuse [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defn entry [position id value]

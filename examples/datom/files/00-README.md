@@ -26,7 +26,7 @@ idempotent to upload (retries are free), and "edited" by asserting a new fact.
 | database store | bytes go to | opt-in |
 |---|---|---|
 | `store-ets` / `store-map` (memory) | `blob-ets` (memory) | `{:blobs :tmp}` — a temp directory |
-| `store-fjall` (disk) | `blob-fs` at `<db>.blobs`, a sibling dir | `{:blobs (datom.blob-s3/open …)}` — Garage, MinIO, AWS, R2 |
+| `store-fjall` (disk) | `blob-fs` at `<db>.blobs`, a sibling dir | `{:blobs (datom.blob.s3/open …)}` — Garage, MinIO, AWS, R2 |
 | `store-hobbes` (cluster, later) | `blob-s3`, required | — |
 
 The store declares its default via `datom.blob/DefaultBlobs`; the choice is a

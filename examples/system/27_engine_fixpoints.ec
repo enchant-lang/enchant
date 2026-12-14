@@ -9,7 +9,7 @@
 ; (safe-region, bisimulation, liveness) are thin surfaces over it.
 
 (ns example.system.engine-fixpoints
-  (:require [datom.query.rules :as rules] [datom]))
+  (:require [compiler.datalog.rules :as rules] [datom]))
 
 (defn- h [t] (println (str "\n── " t " ──")))
 

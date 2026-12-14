@@ -13,7 +13,7 @@
 ;   community  — an entity's discovered community id + that community's summary
 
 (ns semantic.holmes-graph
-  (:require [datom] [datom.vector]
+  (:require [datom] [datom.index.vector]
             [semantic.corpus-util :as corpus]
             [semantic.gemini :as gemini] [semantic.shape :as shape]))
 

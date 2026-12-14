@@ -2,7 +2,7 @@
 ;
 ; ── What this is, and why it exists ───────────────────────────────────
 ;
-; An embedding column is read by SIMILARITY, not by a range (datom/vector.bl):
+; An embedding column is read by SIMILARITY, not by a range (datom/index/vector.bl):
 ; every analytic clause — `similar-to`, `cluster`, `project-2d`, and the
 ; semantic-graph providers in query/relations.bl — first ASSEMBLES the corpus,
 ; the list of `[entity dvec]` for every current datom of the column, and then
@@ -39,11 +39,11 @@
 
 ;; Cached artifacts per column, chosen by what the caller strides:
 ;;   :rows     — the `[[entity dvec] …]` pair list (clustering, projection, knn-all)
-;;   :resident — a datom.vector/Resident (native decoded+quantised index) for the
+;;   :resident — a datom.index.vector/Resident (native decoded+quantised index) for the
 ;;               SEARCH hot path: decode+quantise happen ONCE per basis, a query
 ;;               only quantises itself. Supersedes the raw packed corpus for
 ;;               search (PLAN-132 Phase 5c).
-;;   :packed   — a datom.vector/PackedCorpus (raw corpus binary) for callers that
+;;   :packed   — a datom.index.vector/PackedCorpus (raw corpus binary) for callers that
 ;;               want the bytes directly.
 ;; All are pure functions of (store, attr, basis), share one slot key and
 ;; discriminator, and are built lazily and independently on first demand.
@@ -74,8 +74,8 @@
 ;; {:__evictions__ N}, {:__budget_bytes__ N}.
 
 (ns datom.query.corpus
-  (:require [datom.db] [datom.index] [datom.vector] [datom.attr-basis]
-            [datom.store] [datom.derived] [datom.cache-validity] [env]))
+  (:require [datom.db] [datom.index] [datom.index.vector] [datom.schema.basis]
+            [datom.store] [datom.index.derived] [datom.change.cache-validity] [env]))
 
 ;; ── the table ────────────────────────────────────────────────────────
 
@@ -229,7 +229,7 @@
    at and the basis `db` reads.
 
    O(1), from the per-attribute marks the connection records at every commit
-   (`datom.attr-basis`) plus the mark a build LEAVES BEHIND: a build at tx T
+   (`datom.schema.basis`) plus the mark a build LEAVES BEHIND: a build at tx T
    proves the artifact holds the column as of T, so readers may ask from T
    onward rather than from the beginning of the store's history.
 
@@ -242,8 +242,8 @@
    unknown happens once per (store, attribute) per VM."
   [db attr built]
   (let [now (datom.db/basis-t db)
-        mark (datom.attr-basis/basis-t-for (datom.db/store-of db) attr 0)]
-    (not (datom.cache-validity/reusable? now built mark))))
+        mark (datom.schema.basis/basis-t-for (datom.db/store-of db) attr 0)]
+    (not (datom.change.cache-validity/reusable? now built mark))))
 
 (defn- discriminator
   "The db state a corpus of `attr` depends on: the basis it was BUILT at plus
@@ -284,7 +284,7 @@
 
 (defn- has-blobs?
   "Whether this database value has a blob tier — the same question
-   `datom.derived` asks before it can persist anything. Absent (a value built
+   `datom.index.derived` asks before it can persist anything. Absent (a value built
    without a connection) means memory-only, which is a correct degradation: the
    cache still works inside the process."
   [db]
@@ -299,7 +299,7 @@
   (filterv some?
            (mapv (fn [d]
                    (let [e (datom.index/-e d) v (datom.index/-v d)]
-                     (if (datom.vector/vec? v) [e v] nil)))
+                     (if (datom.index.vector/vec? v) [e v] nil)))
                  (datom.db/attr-datoms db attr))))
 
 ;; ── the durable tier: an artifact that outlives the process ─────────
@@ -310,7 +310,7 @@
 ;; resident index — to arrive at a value that is bit-for-bit the one that
 ;; existed a moment before the restart.
 ;;
-;; `datom.derived` carries those artifacts across the gap: bytes in the store's
+;; `datom.index.derived` carries those artifacts across the gap: bytes in the store's
 ;; blob tier, a pointer in the store's internal keyspace. Nothing here decides
 ;; whether a loaded artifact is still TRUE — that is `attr-changed?`'s question,
 ;; asked against the pointer's recorded basis, and it is why a loaded column can
@@ -340,15 +340,15 @@
    unreadable artifact is a MISS, and a miss is rebuilt — a cache is not a
    reason a query fails."
   [db attr]
-  (let [hit (datom.derived/load db (artifact-ident attr :packed))]
+  (let [hit (datom.index.derived/load db (artifact-ident attr :packed))]
     (when (and (some? hit) (durable-usable? db attr (get hit :pointer)))
       (try
         (let [meta (get (get hit :pointer) :meta)
               parts (get hit :parts)
-              pc (datom.vector/pack-from (BeamLisp.Env/decode_data_term! (get parts :ids))
+              pc (datom.index.vector/pack-from (BeamLisp.Env/decode_data_term! (get parts :ids))
                                          (get parts :corpus)
                                          (get meta :dim))]
-          (datom.attr-basis/note! (datom.db/store-of db) attr (get (get hit :pointer) :basis-t))
+          (datom.schema.basis/note! (datom.db/store-of db) attr (get (get hit :pointer) :basis-t))
           pc)
         (catch _ nil)))))
 
@@ -359,7 +359,7 @@
    have grown."
   [db attr pc]
   (when (and (complete-column-view? db) (> (get pc :n) 0))
-    (datom.derived/save! db (artifact-ident attr :packed)
+    (datom.index.derived/save! db (artifact-ident attr :packed)
       {:ids (ec.data.bytes/term-encode (get pc :ids))
        :corpus (get pc :corpus)}
       {:basis (datom.db/basis-t db)
@@ -368,15 +368,15 @@
 (defn- load-resident-artifact
   "The durable `Resident` index for `attr`, or nil."
   [db attr]
-  (let [hit (datom.derived/load db (artifact-ident attr :resident))]
+  (let [hit (datom.index.derived/load db (artifact-ident attr :resident))]
     (when (and (some? hit) (durable-usable? db attr (get hit :pointer)))
       (try
         (let [meta (get (get hit :pointer) :meta)
               parts (get hit :parts)
-              r (datom.vector/resident-load (get parts :index)
+              r (datom.index.vector/resident-load (get parts :index)
                                             (BeamLisp.Env/decode_data_term! (get parts :ids))
                                             (get meta :dim))]
-          (datom.attr-basis/note! (datom.db/store-of db) attr (get (get hit :pointer) :basis-t))
+          (datom.schema.basis/note! (datom.db/store-of db) attr (get (get hit :pointer) :basis-t))
           r)
         (catch _ nil)))))
 
@@ -385,9 +385,9 @@
    empty index has no native handle (`resident-dump` answers nil), and the
    caller must not have to know that before saving."
   [db attr r]
-  (let [blob (datom.vector/resident-dump r)]
+  (let [blob (datom.index.vector/resident-dump r)]
     (when (and (complete-column-view? db) (some? blob))
-      (datom.derived/save! db (artifact-ident attr :resident)
+      (datom.index.derived/save! db (artifact-ident attr :resident)
         {:index blob
          :ids (ec.data.bytes/term-encode (get r :ids))}
         {:basis (datom.db/basis-t db)
@@ -444,7 +444,7 @@
             n (count rows)
             dim (corpus-dim rows)
             _ (when (complete-column-view? db)
-                (datom.attr-basis/note! (datom.db/store-of db) attr (datom.db/basis-t db)))]
+                (datom.schema.basis/note! (datom.db/store-of db) attr (datom.db/basis-t db)))]
         (attach! row (->row (r-key row) (now-tick) 0 (r-disc row)
                             rows (r-packed row) (r-resident row) n dim))))))
 
@@ -465,22 +465,22 @@
     (assemble db attr)))
 
 (defn packed
-  "The `datom.vector/PackedCorpus` of embedding column `attr` in `db` — the ids
-   plus one contiguous corpus binary, ready for `datom.vector/search-packed`.
+  "The `datom.index.vector/PackedCorpus` of embedding column `attr` in `db` — the ids
+   plus one contiguous corpus binary, ready for `datom.index.vector/search-packed`.
 
    Three tiers, cheapest first: this process's ETS slot, the DURABLE artifact
    (bytes an earlier process already concatenated), and the assembly. A durable
    hit is stamped into the slot, so every later caller pays an ETS lookup."
   [db attr]
   (if-not (complete-column-view? db)
-    (datom.vector/pack-corpus (assemble db attr))
+    (datom.index.vector/pack-corpus (assemble db attr))
     (let [row (slot db attr :packed)]
       (if (and (some? row) (some? (r-packed row)))
         (r-packed row)
         (let [base (or row (blank-row db attr))
               pc (or (load-packed-artifact db attr)
                      (let [r (with-rows db attr)
-                           p (datom.vector/pack-corpus (r-rows r))]
+                           p (datom.index.vector/pack-corpus (r-rows r))]
                        (when (has-blobs? db) (save-packed-artifact! db attr p))
                        p))]
           (attach! base (->row (r-key base) (now-tick) 0 (r-disc base)
@@ -489,8 +489,8 @@
           pc)))))
 
 (defn resident
-  "The `datom.vector/Resident` index of embedding column `attr` in `db` — a
-   native decoded+quantised index ready for `datom.vector/search-resident`. This
+  "The `datom.index.vector/Resident` index of embedding column `attr` in `db` — a
+   native decoded+quantised index ready for `datom.index.vector/search-resident`. This
    is the hot search path; `packed` remains for callers that want the raw corpus
    binary, and `resident-from-packed` makes that a real intermediate rather than
    a rewrite.
@@ -500,14 +500,14 @@
    READ instead of the arithmetic."
   [db attr]
   (if-not (complete-column-view? db)
-    (datom.vector/resident-from-packed (packed db attr))
+    (datom.index.vector/resident-from-packed (packed db attr))
     (let [row (slot db attr :resident)]
       (if (and (some? row) (some? (r-resident row)))
         (r-resident row)
         (let [base (or row (blank-row db attr))
               r (or (load-resident-artifact db attr)
                     (let [p (packed db attr)
-                          built (datom.vector/resident-from-packed p)]
+                          built (datom.index.vector/resident-from-packed p)]
                       (when (has-blobs? db) (save-resident-artifact! db attr built))
                       built))]
           (attach! base (->row (r-key base) (now-tick) 0 (r-disc base)

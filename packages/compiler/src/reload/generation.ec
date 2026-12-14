@@ -126,11 +126,11 @@
   "reload.generation" #{"schema-publication-evidence!" "reserve-schema-publication!" "record-schema-publication!"}
   "proc.queue-family-root" #{"succeed-schema-policy!" "confirm-schema-policy-publication!" "schema-policy-succession-admission!" "require-policy-available!" "delegate-schema-phase!" "with-delegated-schema-phase!" "schema-phase-admission!"
       "phase-worker!" "phase-row!" "phase-spec!"}
-  "datom.store-ets" #{"__allocate-native!"}
-  "datom.store-fjall" #{"__allocate-native!" "fjall-open" "fjall-canonical-path"
+  "datom.store.ets" #{"__allocate-native!"}
+  "datom.store.fjall" #{"__allocate-native!" "fjall-open" "fjall-canonical-path"
                          "fjall-put" "fjall-delete" "fjall-cas" "fjall-commit"}
   "proc.queue-family-storage" #{"allocation-evidence!" "consume-allocation-opening!" "claim-attempt!" "update-attempt!" "uncertain-attempt!"}
-  "datom.store-opening" #{"queue-allocation-evidence!" "allocate!" "assert-producer!" "claim" "finish-claim!"
+  "datom.store.opening" #{"queue-allocation-evidence!" "allocate!" "assert-producer!" "claim" "finish-claim!"
                             "confirm-ets-closed!" "check-publication!" "readiness!" "registry" "decide!"
                             "matching-gate?" "cleanup!" "begin!" "fail" "admit" "lose-owner"}})
 (defn- unmanaged-producer? [namespace name]
@@ -693,7 +693,7 @@
  (or (contains? (get STORE-PRODUCERS namespace #{}) name)
      ;; This fixed SDK namespace reserves these families for its raw native
      ;; backend. Source uses its checked Store methods, including for reads.
-     (and (= namespace "datom.store-fjall")
+     (and (= namespace "datom.store.fjall")
           (or (String/starts_with? name "fjall-")
               (String/starts_with? name "keycodec-")))))
 

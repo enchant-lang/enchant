@@ -1,6 +1,6 @@
 (ns connected.export
-  (:require [datom :as d] [datom.store-durable :as durable]
-            [apis.observation :as obs] [apis.projection :as projection]))
+  (:require [datom :as d] [datom.store.durable :as durable]
+            [apis.sync.observation :as obs] [apis.sync.projection :as projection]))
 
 ;; Synthetic fixture. No provider identifiers or credentials leave the host.
 (let [store (durable/open-fresh)

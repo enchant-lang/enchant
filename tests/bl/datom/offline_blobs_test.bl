@@ -1,7 +1,7 @@
 (ns datom.offline-blobs-test
  (:require [datom.offline.blobs :as blobs] [datom.offline.audit :as audit]
            [datom.offline.layout :as l] [datom.offline.fs :as fs]
-           [datom.file :as file] [datom.store-fjall :as fj] [datom.store :as s]
+           [datom.store.file :as file] [datom.store.fjall :as fj] [datom.store :as s]
            [datom.schema :as schema] [datom.index :as index]))
 
 (def definition {:db/ident :fixture/attachment :db/valueType :db.type/file

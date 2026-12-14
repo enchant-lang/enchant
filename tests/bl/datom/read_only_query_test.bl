@@ -1,6 +1,6 @@
 (ns datom.read-only-query-test
  (:require [datom :as d] [datom.query.read-only :as readonly]
-           [datom.query.functions :as functions] [datom.conn :as conn]))
+           [compiler.datalog.functions :as functions] [datom.conn :as conn]))
 (def QUERY '[:find ?id ?amount :where [?e :observation/id ?id] [?e :observation/amount ?amount]])
 (defn- refusal [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (deftest fixed-reader-reads-current-native-data-and-keeps-closed-policy-scoped

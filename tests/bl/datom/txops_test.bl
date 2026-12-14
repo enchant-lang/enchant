@@ -12,7 +12,7 @@
 ; pointers, and a cas that does not actually compare is just an assert.
 
 (ns datom.txops.test
-  (:require [datom.conn] [datom.db] [datom.index] [datom.pull]
+  (:require [datom.conn] [datom.db] [datom.index] [datom.query.pull]
             [datom.query.engine] [datom.time]))
 
 (defn- data-datoms

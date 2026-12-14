@@ -27,8 +27,8 @@
 ; makes a rule read as the sentence. `next`, `prev`, `validate` and `explain` stay
 ; qualified — `next` because BL's core already has one, the rest because they are
 ; the model's verbs rather than the sentence's words.
-(ns datom.recur.test
-  (:require [datom.recur :as recur
+(ns datom.time.recur.test
+  (:require [datom.time.recur :as recur
              :refer [rule on at in day every times until starting lasting
                      taking weeks-start preview count-in occurrences]]
             [datom.time :as time]))

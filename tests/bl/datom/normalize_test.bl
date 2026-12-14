@@ -14,8 +14,8 @@
 ;      matching datoms only.
 
 (ns datom.normalize.test
-  (:require [datom.conn] [datom.db] [datom.store] [datom.store-ets]
-            [datom.query.engine] [datom.query.plan] [datom.query.parse]))
+  (:require [datom.conn] [datom.db] [datom.store] [datom.store.ets]
+            [datom.query.engine] [datom.query.plan] [compiler.datalog.parse]))
 
 (def ^:private SCHEMA
   [{:db/ident :j/state :db/valueType :db.type/keyword :db/index true}
@@ -30,7 +30,7 @@
    are refs. Small enough to answer every query in the family, wide enough
    that every constant has 0, 1 or many matches."
   []
-  (let [c (datom.conn/connect-with (datom.store-ets/open) SCHEMA)]
+  (let [c (datom.conn/connect-with (datom.store.ets/open) SCHEMA)]
     (datom.conn/transact! c [{:db/id -1 :j/tag "firm-a"} {:db/id -2 :j/tag "firm-b"}])
     (datom.conn/transact!
       c
@@ -109,7 +109,7 @@
         "the whole family was enumerated")))
 
 (deftest the-rewrite-takes-exactly-the-safe-shapes
-  (let [p (fn [q] (:where (datom.query.plan/plan (datom.query.parse/parse q))))]
+  (let [p (fn [q] (:where (datom.query.plan/plan (compiler.datalog.parse/parse q))))]
     (is (= [['?j :j/state :queued]]
            (p '[:find ?j :where [?j :j/state ?v] [(= ?v :queued)]])))
     (is (= [['?j :j/state :queued]]

@@ -1,6 +1,6 @@
 (ns datom.query-provider-authority-test
  (:require [datom :as d] [datom.query.engine :as engine]
-           [datom.query.relation :as relation] [datom.cache-validity :as validity]
+           [compiler.datalog.relation :as relation] [datom.change.cache-validity :as validity]
            [data.bounded-cache :as cache] [test.bl.sdk-query-race :as race]))
 (def LOOKUP-BARRIER (atom nil))
 (defn lookup-barrier [name key revision]

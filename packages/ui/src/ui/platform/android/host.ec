@@ -1,4 +1,4 @@
-;; runtime/library/ec/android_host.ec — Pure Enchant-Native Android Host Runtime
+;; ui/platform/android/host.ec — Pure Enchant-Native Android Host Runtime
 ;;
 ;; Replaces ALL of Mob's Elixir runtime (`Mob.App`, `Mob.Screen`, `Mob.Socket`,
 ;; `Mob.Nav.Registry`, `Mob.Sender`, `Mob.Listener`, `Mob.Theme`, `Mob.Permissions`,
@@ -8,7 +8,8 @@
 ;; Also provides `android.debug` (a tiny loopback TCP eval/reload server for
 ;; `adb forward`, replacing EPMD / Erlang Distribution in debug builds).
 
-(ns ^:native ui.platform.android.host)
+(ns ^:native ui.platform.android.host
+  (:require [compiler.targets.android.compat]))
 
 ;; ── Tree-to-Compose-JSON serializer with callback handle registry ───────────
 
@@ -491,9 +492,6 @@
 
 (ns mob_nif)
 (defn platform [] (if (ec.android/attached?) :android :host))
-
-(ns BeamLisp.Emit)
-(defn module_for [ns-str] (keyword (str ns-str)))
 
 (ns Mob.App)
 (defn configure_ios_inet_db [] :ok)

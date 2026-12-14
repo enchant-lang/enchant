@@ -1,5 +1,5 @@
 (ns datom.blob-import-test
-  (:require [datom] [datom.blob-fs :as fs] [datom.file]))
+  (:require [datom] [datom.blob.fs :as fs] [datom.store.file]))
 (defn check [label value] (is value label))
 (deftest streamed-import-preserves-bytes-and-closes-resources
 (let [dir (str (System/tmp_dir!) "/blob-import-" (ec.system/unique-id) "-" (Base/encode16 (crypto/strong_rand_bytes 8)))
@@ -10,8 +10,8 @@
       conn (datom/connect [] {:blobs (fs/open (str dir "/blobs"))})]
   (try
     (let [f (datom/put-file-path! conn input {:media-type "application/octet-stream"})]
-      (check "streamed import hashes the same bytes as binary import" (= (datom.file/sha256 bytes) (:sha f)))
-      (check "streamed import returns an at-rest descriptor" (and (datom.file/file? f) (not (datom.file/staged? f))))
+      (check "streamed import hashes the same bytes as binary import" (= (datom.store.file/sha256 bytes) (:sha f)))
+      (check "streamed import returns an at-rest descriptor" (and (datom.store.file/file? f) (not (datom.store.file/staged? f))))
       (check "streamed import retains size and MIME" (and (= (ec.str/byte-size bytes) (:size f)) (= "application/octet-stream" (:media-type f))))
       (check "readback is exact" (= bytes (datom/file-bytes (datom/db conn) f)))
       (check "retry is idempotent" (= f (datom/put-file-path! conn input {:media-type "application/octet-stream"})))

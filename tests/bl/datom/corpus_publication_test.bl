@@ -1,6 +1,6 @@
 (ns datom.corpus-publication-test
  (:require [datom :as d] [datom.query.corpus :as corpus]
-           [datom.vector :as v] [env]))
+           [datom.index.vector :as v] [env]))
 (def S [{:db/ident :vec :db/valueType :db.type/vector}
         {:db/ident :tag :db/valueType :db.type/string}])
 (defn rows []

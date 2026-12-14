@@ -1,6 +1,6 @@
 ; PURE metadata decision controls, not execution/native authority proofs.
 (ns datom.dynamic-opening-model-test
- (:require [datom.store-opening :as opening] [datom.migration-policy :as policy]))
+ (:require [datom.store.opening :as opening] [datom.migrate.policy :as policy]))
 (defn kind [action] (try (action) nil (catch error (:kind (ex-data error)))))
 (deftest indexed-opening-and-phase-permit-prevent-the-preflight-publication-race
  (let [permit (ec.system.process/make-ref) policy-ticket (ec.system.process/make-ref) ticket (ec.system.process/make-ref)

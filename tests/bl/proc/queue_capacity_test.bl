@@ -2,7 +2,7 @@
 ; never inferred; shared multi-journal authority has separate tests.
 (ns proc.queue-capacity-test
  (:require [proc.queue :as q] [datom :as d] [datom.conn :as dc]
-           [datom.store-fjall :as fjall] [datom.store :as ds] [env :as env]))
+           [datom.store.fjall :as fjall] [datom.store :as ds] [env :as env]))
 (def POLICY {:max-outstanding 3
              :scopes [{:keys [:work/property] :max 2}
                       {:keys [:work/property :work/provider] :max 1}]})

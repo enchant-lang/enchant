@@ -3,7 +3,7 @@
 (ns proc.capacity-indexed-test
  (:require [proc.capacity :as cap] [proc.queue :as q] [proc.queue-runtime :as runtime]
   [datom :as d] [datom.conn :as dc] [datom.index :as index]
-  [datom.store :as ds] [datom.store-fjall :as fjall] [datom.current :as current] [datom.derived :as derived]))
+  [datom.store :as ds] [datom.store.fjall :as fjall] [datom.change.current :as current] [datom.index.derived :as derived]))
 (defrecord SpyStore [inner scans])
 (extend-type SpyStore
  datom.store/Store

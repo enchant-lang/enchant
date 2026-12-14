@@ -59,7 +59,7 @@
 ; loses a value that should have accumulated. It is the most consequential
 ; thing schema says.
 
-(ns datom.schema (:require [datom.value-codec]))
+(ns datom.schema (:require [datom.codec.value]))
 
 ;; ── value types ─────────────────────────────────────────────────────
 
@@ -93,11 +93,11 @@
     ; rather than order. It is the one value type the covering indexes
     ; cannot serve — there is no order-preserving key for a metric space —
     ; so `indexed?` must never route it to AVET (see below). It lives in
-    ; EAVT/AEVT like any value and is read by `datom.vector/search`, not by
+    ; EAVT/AEVT like any value and is read by `datom.index.vector/search`, not by
     ; a range scan.
     :db.type/vector
     ; A file: a content-addressed DESCRIPTOR `{sha size media-type}` whose
-    ; bytes live in the blob port (see datom/file.bl, datom/blob.bl). The
+    ; bytes live in the blob port (see datom/store/file.bl, datom/blob.bl). The
     ; datom is small on purpose; like a vector it is never AVET-indexed (a
     ; map descriptor has no meaningful order — look files up by a sibling
     ; `:file/sha` string attribute if you need to).
@@ -329,7 +329,7 @@
            (ec.core.types/integer? (get v :to))
            (<= (get v :from) (get v :to))
            (keyword? (get v :resolution))
-           (datom.value-codec/typed-record-admitted? v t))
+           (datom.codec.value/typed-record-admitted? v t))
 
     ; Every BEAM term inhabits `:db.type/term`. This is not a hole in the
     ; type system, it is the point of one: codec.bl gives a total order to
@@ -341,7 +341,7 @@
     ; thought about yet, and those should not silently become indexable.
     (= t :db.type/term) true
 
-    ; A `:db.type/vector` value is a `DVec` (see datom/vector.bl): a struct
+    ; A `:db.type/vector` value is a `DVec` (see datom/index/vector.bl): a struct
     ; carrying its dimensionality and a packed, normalised f32 body. It is
     ; checked structurally rather than by importing the vector namespace here
     ; — schema is a leaf that the vector layer depends on, not the other way
@@ -351,7 +351,7 @@
     ; length here — not just the presence of the keys — is what stops a
     ; malformed value from being written and only failing later, deep in a
     ; similarity read. Checked structurally (schema is a leaf below the vector
-    ; namespace); `datom.vector/embedding` is the only constructor that
+    ; namespace); `datom.index.vector/embedding` is the only constructor that
     ; produces a conforming value.
     (= t :db.type/vector)
       (and (map? v)
@@ -359,9 +359,9 @@
            (> (get v :dim) 0)
            (ec.core.types/binary? (get v :body))
            (= (ec.str/byte-size (get v :body)) (* 4 (get v :dim)))
-           (datom.value-codec/typed-record-admitted? v t))
+           (datom.codec.value/typed-record-admitted? v t))
 
-    ; A `:db.type/file` value is a `DFile` (see datom/file.bl): a 32-byte
+    ; A `:db.type/file` value is a `DFile` (see datom/store/file.bl): a 32-byte
     ; sha256, a non-negative size, an optional media-type string. A STAGED
     ; file additionally carries `:body`, which must be a binary of exactly
     ; `:size` bytes — checked here, cheaply, so the writer never re-hashes.
@@ -376,7 +376,7 @@
            (or (nil? (get v :body))
                (and (ec.core.types/binary? (get v :body))
                     (= (ec.str/byte-size (get v :body)) (get v :size))))
-           (datom.value-codec/typed-record-admitted? v t))
+           (datom.codec.value/typed-record-admitted? v t))
 
     :else false))
 
@@ -467,7 +467,7 @@
       ; order-preserving key — the scan would bracket the wrong window and
       ; return silently wrong results. Refuse it at declaration time, the
       ; one place the mistake is cheap to catch. Similarity search reaches
-      ; the attribute through EAVT/AEVT and `datom.vector/search`, never
+      ; the attribute through EAVT/AEVT and `datom.index.vector/search`, never
       ; through AVET, so nothing is lost by forbidding it.
       (and (= t :db.type/vector)
            (or (some? u) (= true (get definition :db/index))))

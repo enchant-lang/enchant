@@ -3,7 +3,7 @@
 (ns datom.offline.blobs
  (:require [datom.offline.layout :as l] [datom.offline.audit :as audit]
            [datom.offline.fs :as fs] [datom.offline.manifest :as manifest]
-           [datom.file :as file] [datom.store-fjall :as fj]))
+           [datom.store.file :as file] [datom.store.fjall :as fj]))
 
 (def CACHE-PREFIX (l/bytes [0 98]))
 (defn- descriptor! [value]

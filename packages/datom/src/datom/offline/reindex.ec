@@ -3,8 +3,8 @@
 ;; verification must succeed before any building descriptor can be removed.
 (ns datom.offline.reindex
  (:require [datom.offline.layout :as l] [datom.offline.audit :as audit]
-           [datom.offline.unique :as unique] [datom.store-fjall :as fj]
-           [datom.value-codec :as slot] [datom.index :as index]))
+           [datom.offline.unique :as unique] [datom.store.fjall :as fj]
+           [datom.codec.value :as slot] [datom.index :as index]))
 
 (def STATE-KEY (l/bytes [0 109 0]))
 (def PAGE-ROWS 128)

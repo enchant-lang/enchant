@@ -1,7 +1,7 @@
 (ns datom.blob-retention-test
- (:require [datom.blob :as blob] [datom.blob-fs :as fs] [datom.blob-ets :as memory]
-           [datom.blob-overlay :as overlay] [datom.file :as file] [datom.store :as store]
-           [datom :as d] [datom.store-fjall :as fjall]))
+ (:require [datom.blob :as blob] [datom.blob.fs :as fs] [datom.blob.ets :as memory]
+           [datom.blob.overlay :as overlay] [datom.store.file :as file] [datom.store :as store]
+           [datom :as d] [datom.store.fjall :as fjall]))
 (defn refused [f] (try (f) nil (catch e (:kind (ex-data e)))))
 (deftest pins-exclude-every-delete-and-close-without-blocking-content-addressed-puts
  (doseq [bs [(fs/open :tmp) (memory/open)]]

@@ -255,11 +255,11 @@
 
 (defn json
   "Send a JSON response. `body` may be a pre-encoded string/iodata or any
-   JSON-encodable value (encoded with bl.json). The seam an API/MCP endpoint
+   JSON-encodable value (encoded with ec.data.json). The seam an API/MCP endpoint
    answers on. Returns the sent conn."
   ([conn body] (json conn 200 body))
   ([conn status body]
-   (let [payload (if (string? body) body (bl.json/encode body))]
+   (let [payload (if (string? body) body (ec.data.json/encode body))]
      (ec.core.functions/apply Conn :send_resp
        (list (content-type conn "application/json") status payload)))))
 

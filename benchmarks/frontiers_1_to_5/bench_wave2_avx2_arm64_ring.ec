@@ -3,8 +3,8 @@
      - Frontier 3.5: AVX2 4-Wide Branchless SIMD Fused x86_64 Query Kernels
      - ARM64 Parity: Real A64 machine-code instruction stream generation
      - Frontier 4.5: Live-Writable `/dev/shm` Lock-Free Δ-Ring Publisher"
-  (:require [datom.columnar :as col]
-            [datom.slab :as slab]))
+  (:require [datom.store.columnar :as col]
+            [datom.store.slab :as slab]))
 
 (defn now-ms [] (/ (ec.core.time/monotonic-time :microsecond) 1000.0))
 (defn now-us [] (ec.core.time/monotonic-time :microsecond))

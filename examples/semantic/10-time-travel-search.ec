@@ -15,7 +15,7 @@
 ; adding a different topic — all without snapshots or separate vector indexes.
 
 (ns example.semantic.time-travel-search
-  (:require [datom] [datom.vector] [semantic.embed :as embed]))
+  (:require [datom] [datom.index.vector] [semantic.embed :as embed]))
 
 (defn- show [label v] (println (str "  " label "  " (pr-str v))))
 (defn- heading [text] (println (str "\n" text)))

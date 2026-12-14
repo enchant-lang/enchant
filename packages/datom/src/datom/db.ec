@@ -39,7 +39,7 @@
 ; it is the mode wave 5's `history` selects.
 
 (ns datom.db
-  (:require [datom.index] [datom.schema] [datom.store] [datom.attr-marks :as marks]))
+  (:require [datom.index] [datom.schema] [datom.store] [datom.schema.marks :as marks]))
 
 ; `blobs` is the bytes port (datom.blob) a `:db.type/file` datom resolves
 ; through. It rides on the VALUE so `file-bytes` needs no registry lookup and

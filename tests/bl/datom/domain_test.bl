@@ -2,8 +2,8 @@
 ;
 ; Run: bl test tests/bl/datom/domain_test.bl
 
-(ns datom.domain.test
-  (:require [datom] [datom.domain :as d]))
+(ns datom.query.domain.test
+  (:require [datom] [datom.query.domain :as d]))
 
 (def person {:id {:type :string :key true} :name {:type :string :means :name}})
 

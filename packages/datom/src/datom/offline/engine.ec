@@ -1,7 +1,7 @@
 ;; Fixed native coordinator entry. No Conn or application initializer runs;
 ;; scoped opens can touch only disposable extraction/target/scratch children.
 (ns datom.offline.engine
- (:require [datom.store-fjall :as fj] [datom.offline.layout :as l]
+ (:require [datom.store.fjall :as fj] [datom.offline.layout :as l]
            [datom.offline.manifest :as manifest]))
 
 (defrecord Scope [handle path])

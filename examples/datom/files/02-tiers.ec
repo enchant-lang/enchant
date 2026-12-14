@@ -18,15 +18,15 @@
 ; connection asking for a different one is refused. Bytes have one home.
 
 (ns example.datom.files.tiers
-  (:require [datom] [datom.blob] [datom.blob-ets] [datom.blob-fs] [datom.blob-s3]
-            [datom.store-fjall]))
+  (:require [datom] [datom.blob] [datom.blob.ets] [datom.blob.fs] [datom.blob.s3]
+            [datom.store.fjall]))
 
 (defn- show [label value] (println (str "  " label "  " (pr-str value))))
 (defn- heading [text] (println (str "\n" text)))
 (defn- tier-of [conn]
   (let [b (:blobs conn)]
-    (cond (instance? datom.blob-fs/BlobFs b) (str "blob-fs @ " (:dir b))
-          (instance? datom.blob-ets/BlobEts b) "blob-ets (memory)"
+    (cond (instance? datom.blob.fs/BlobFs b) (str "blob-fs @ " (:dir b))
+          (instance? datom.blob.ets/BlobEts b) "blob-ets (memory)"
           :else (pr-str b))))
 
 (def SCHEMA
@@ -62,7 +62,7 @@
 (def again (datom/connect-with (:store tmp) SCHEMA))
 (show "second conn shares the blob store:" (= (:blobs again) (:blobs tmp)))
 (show "a different tier on the same store:"
-      (try (do (datom/connect-with (:store tmp) SCHEMA {:blobs (datom.blob-fs/open :tmp)}) :accepted)
+      (try (do (datom/connect-with (:store tmp) SCHEMA {:blobs (datom.blob.fs/open :tmp)}) :accepted)
            (catch e :refused)))
 
 ; close! deletes the :tmp directory — it was ours alone.
@@ -75,8 +75,8 @@
 
 ; A durable database keeps its bytes at <path>.blobs: a sibling directory,
 ; so the database and its files are moved and backed up as one thing.
-(if (datom.store-fjall/available?)
-  (let [store (datom.store-fjall/open-fresh)
+(if (datom.store.fjall/available?)
+  (let [store (datom.store.fjall/open-fresh)
         disk (datom/connect-with store SCHEMA)
         f (attach! disk)]
     (show "tier:" (tier-of disk))
@@ -85,7 +85,7 @@
     ; close! SYNCS a durable store and keeps its data — then the database
     ; reopens with every file resolvable.
     (datom/close! disk)
-    (let [reopened (datom/connect-with (datom.store-fjall/open (:path store)))
+    (let [reopened (datom/connect-with (datom.store.fjall/open (:path store)))
           e (first (first (datom/q '[:find ?e :where [?e :doc/attachment _]] (datom/db reopened))))
           f2 (:doc/attachment (datom/entity (datom/db reopened) e))]
       (show "after close! + reopen, bytes intact:" (= png (datom/file-bytes (datom/db reopened) f2)))
@@ -97,10 +97,10 @@
 
 ; `datom/file-url` exists so a client can fetch bytes WITHOUT crossing the
 ; BEAM: a presigned S3 GET the browser fetches directly. The same
-; `{:blobs (datom.blob-s3/open {...})}` at connect time is the whole
+; `{:blobs (datom.blob.s3/open {...})}` at connect time is the whole
 ; configuration — nothing else in the database changes.
 (if (and (System/get_env "BL_S3_ENDPOINT") (System/get_env "BL_S3_ACCESS_KEY_ID"))
-  (let [s3 (datom/connect SCHEMA {:blobs (datom.blob-s3/open
+  (let [s3 (datom/connect SCHEMA {:blobs (datom.blob.s3/open
                                            {:bucket (System/get_env "BL_S3_BUCKET")
                                             :region (or (System/get_env "BL_S3_REGION") "garage")
                                             :endpoint (System/get_env "BL_S3_ENDPOINT")

@@ -1,7 +1,7 @@
 ;; Pinned filesystem capabilities. This is the substrate for the whole-root
 ;; coordinator, not permission to convert a live application directory.
 (ns datom.offline.fs
- (:require [datom.store-fjall] [datom.offline.layout :as l]))
+ (:require [datom.store.fjall] [datom.offline.layout :as l]))
 
 (defrecord Directory [handle path readonly])
 (defn- call! [operation compute]

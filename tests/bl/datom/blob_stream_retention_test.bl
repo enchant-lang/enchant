@@ -1,5 +1,5 @@
 (ns datom.blob-stream-retention-test
- (:require [datom.blob :as blob] [datom.blob-ets :as memory] [datom.file :as file] [datom.store :as store]))
+ (:require [datom.blob :as blob] [datom.blob.ets :as memory] [datom.store.file :as file] [datom.store :as store]))
 (deftest memory-stream-is-bounded-and-preserves-empty-and-large-content
  (let [bs (memory/open) bytes (String/duplicate "x" 150000) sha (file/sha256 bytes)
        empty (file/sha256 "")]

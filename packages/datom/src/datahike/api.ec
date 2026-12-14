@@ -28,7 +28,7 @@
   (:require [datom]
             [datom.conn]
             [datom.db]
-            [datom.pull]
+            [datom.query.pull]
             [datom.query.engine]
             [datom.time]))
 
@@ -283,12 +283,12 @@
    difference: datom always includes the top-level `:db/id`, datahike only when
    the pattern asks — so the shim drops it unless requested."
   [db pattern eid]
-  (let [r (datom.pull/pull db pattern eid)]
+  (let [r (datom.query.pull/pull db pattern eid)]
     (if (or (nil? r) (pattern-wants-id? pattern)) r (dissoc r :db/id))))
 
 (defn pull-many
   [db pattern eids]
-  (datom.pull/pull-many db pattern eids))
+  (datom.query.pull/pull-many db pattern eids))
 
 (defn entity
   "Entity as a map. datom now resolves lookup-ref entity args natively

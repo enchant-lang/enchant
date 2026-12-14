@@ -9,8 +9,8 @@
       automatically promotes hot queries into Frontier 3 fused x86_64 native
       kernels (`ec.col/compile-query`) while the app is running. Range predicates
       (`:>`, `:>=`, `:<`, `:<=`, `:!=`) promote immediately on call 1 for exactness."
-  (:require [datom.columnar :as col]
-            [datom.multiverse :as mv]))
+  (:require [datom.store.columnar :as col]
+            [datom.db.multiverse :as mv]))
 
 (defn anf-available?
   "True iff native in-process `ec.anf/analyze-source` is available."
@@ -253,7 +253,7 @@
 (defn shadow-canary-reload!
   "Self-Healing Shadow Canary (Frontier 5 + Frontier 2):
      1. Gate `new-source` on ANF syntax, arity/purity drift, AND architectural invariants.
-     2. Fork a zero-copy `datom.multiverse` shadow world and run `(canary-fn shadow-branch)`.
+     2. Fork a zero-copy `datom.db.multiverse` shadow world and run `(canary-fn shadow-branch)`.
      3. Commit the live module reload ONLY if BOTH ANF invariants and shadow canary pass!"
   [graph world mod-id new-source canary-fn]
   (let [anf-res (ec.anf/analyze-source new-source)

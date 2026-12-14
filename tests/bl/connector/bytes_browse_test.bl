@@ -2,8 +2,8 @@
 ; P5) and browsing that writes nothing (P4).
 
 (ns connector.bytes-browse-test
-  (:require [apis.http :as http] [apis.google.gdrive :as gdrive]
-            [apis.google.fake-drive :as fd] [datom] [files]))
+  (:require [apis.provider.http :as http] [apis.provider.google.gdrive :as gdrive]
+            [apis.provider.google.fake-drive :as fd] [datom] [files]))
 
 ;; ── a one-shot local HTTP server: serves `responses` in order ───────────────
 

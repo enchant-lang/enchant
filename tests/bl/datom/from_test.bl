@@ -1,5 +1,5 @@
 (ns datom.from.test
-  (:require [datom] [datom.store-ets]))
+  (:require [datom] [datom.store.ets]))
 
 (deftest build-from-query-shape
   ; the builder produces the expected datalog query vector
@@ -11,7 +11,7 @@
     (is (= :find (get q 0)))))
 
 (deftest from-runs-a-real-query
-  (let [store (datom.store-ets/open)
+  (let [store (datom.store.ets/open)
         conn (datom/connect-with store
                [{:db/ident :spend/model :db/valueType :db.type/string}
                 {:db/ident :spend/cost :db/valueType :db.type/long}])
@@ -26,7 +26,7 @@
     (is (= #{["gpt-4o" 30] ["claude" 5]} res))))
 
 (deftest from-with-where-filter
-  (let [store (datom.store-ets/open)
+  (let [store (datom.store.ets/open)
         conn (datom/connect-with store
                [{:db/ident :spend/model :db/valueType :db.type/string}
                 {:db/ident :spend/provider :db/valueType :db.type/string}

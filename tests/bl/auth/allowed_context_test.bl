@@ -1,5 +1,5 @@
 (ns auth.allowed-context-test
-  (:require [auth.rls :as rls] [datom] [datom.db :as dbv]))
+  (:require [auth.policy.rls :as rls] [datom] [datom.db :as dbv]))
 
 (def schema [{:db/ident :doc/title :db/valueType :db.type/string}])
 

@@ -1,4 +1,4 @@
-(ns datom.cache-validity-test (:require [datom.cache-validity :as validity]))
+(ns datom.cache-validity-test (:require [datom.change.cache-validity :as validity]))
 
 (deftest unknown-and-malformed-evidence-is-never-reused
   (doseq [bad [nil :unknown -1 1.0 "1"]]

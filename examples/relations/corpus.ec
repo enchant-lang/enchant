@@ -6,7 +6,7 @@
 ; data to bite on, without each file rebuilding it.
 
 (ns relations.corpus
-  (:require [datom] [datom.vector] [semantic.embed :as embed]))
+  (:require [datom] [datom.index.vector] [semantic.embed :as embed]))
 
 ;; ── schema ──────────────────────────────────────────────────────────
 ;;

@@ -1,4 +1,4 @@
-(ns example.identity-adapters (:require [auth.ingress :as ingress]))
+(ns example.identity-adapters (:require [auth.boundary.ingress :as ingress]))
 ;; Gateway evidence is injected in this fixture. Real ingress uses the actual
 ;; connecting socket UID or a host-owned verifier; raw headers grant nothing.
 (doseq [[provider header] ingress/ADAPTERS]

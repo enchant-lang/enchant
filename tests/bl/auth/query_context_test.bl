@@ -1,5 +1,5 @@
 (ns auth.query-context-test
-  (:require [auth] [datom] [datom.db :as dbv] [datom.profile :as profile]
+  (:require [auth] [datom] [datom.db :as dbv] [datom.query.profile :as profile]
             [data.bounded-cache :as cache]))
 
 (def schema [{:db/ident :doc/title :db/valueType :db.type/string}

@@ -32,7 +32,7 @@
 ; `embed-doc` and `embed-query` set these; `embed` defaults to document.
 
 (ns semantic.gemini
-  (:require [datom.vector] [semantic.shape]))
+  (:require [datom.index.vector] [semantic.shape]))
 
 (def MODEL "gemini-embedding-001")
 (def DIM 768)                      ; Matryoshka-truncated from 3072; smaller
@@ -124,10 +124,10 @@
   [text task]
   (let [cached (read-cache text task)]
     (if (some? cached)
-      (datom.vector/embedding cached)
+      (datom.index.vector/embedding cached)
       (let [floats (call-gemini text task)]
         (write-cache text task floats)
-        (datom.vector/embedding floats)))))
+        (datom.index.vector/embedding floats)))))
 
 (defn embed-doc
   "Embed a DOCUMENT for storage/retrieval (RETRIEVAL_DOCUMENT)."

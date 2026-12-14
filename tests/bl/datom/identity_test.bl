@@ -1,4 +1,4 @@
-(ns datom.identity-test (:require [datom.identity :as identity]))
+(ns datom.identity-test (:require [datom.schema.identity :as identity]))
 (deftest native-identity-ignores-storage-order-and-metadata
  (let [vector (vec (range 70)) dense (maps/put :items (ec.core.collections.tuple/from-list (BeamLisp.Vector/to_list vector)) vector)
        m (into {} (map (fn [n] [(str n) n]) (range 45)))

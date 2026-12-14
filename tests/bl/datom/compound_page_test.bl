@@ -1,8 +1,8 @@
 (ns datom.compound-page-test
-  (:require [datom] [datom.conn :as conn] [datom.db :as db] [datom.compound :as compound]
-            [datom.query.page :as page] [datom.query.engine :as engine] [datom.profile :as profile]
-            [datom.store :as store] [datom.store-ets :as ets] [datom.store-fjall :as fjall]
-            [auth.rls :as rls] [data.bounded-cache :as cache]))
+  (:require [datom] [datom.conn :as conn] [datom.db :as db] [datom.index.compound :as compound]
+            [datom.query.page :as page] [datom.query.engine :as engine] [datom.query.profile :as profile]
+            [datom.store :as store] [datom.store.ets :as ets] [datom.store.fjall :as fjall]
+            [auth.policy.rls :as rls] [data.bounded-cache :as cache]))
 
 (def schema [{:db/ident :p/scope :db/valueType :db.type/string}
              {:db/ident :p/at :db/valueType :db.type/long :db/index true}

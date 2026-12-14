@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory(prefix='bl-drop-startup-', dir=temporary_parent
         env['BL_DAEMON'] = 'off'
         env['DROP_STORE_ROOT'] = str(directory / 'data/drop')
         hello = directory / 'hello.bl'
-        hello.write_text('(ns drop-startup.probe (:require [datom.vector]))\n(println (+ 40 2))\n')
+        hello.write_text('(ns drop-startup.probe (:require [datom.index.vector]))\n(println (+ 40 2))\n')
         elapsed, _ = run([str(artifact), '--cold', 'run', str(hello)], directory, env)
         times.append(round(elapsed, 3))
         print(f'fresh-install-{sample + 1}: {elapsed:.3f}s', flush=True)

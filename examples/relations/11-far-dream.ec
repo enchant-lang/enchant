@@ -16,8 +16,8 @@
 
 (ns example.relations.far-dream
   (:require [datom] [relations.corpus :as c] [semantic.embed :as embed]
-            [datom.query.relation :as rel] [datom.query.relations :as rels]
-            [datom.vector :as v]))
+            [compiler.datalog.relation :as rel] [datom.query.relations :as rels]
+            [datom.index.vector :as v]))
 
 ;; ── the relations ───────────────────────────────────────────────────
 

@@ -3,9 +3,9 @@
 ; origins). Fixed cases for each rule, then a model with crashes (gate G2).
 
 (ns datom.reconcile-test
-  (:require [datom] [files] [datom.projection :as pj] [datom.reconcile :as rc]
-            [apis.keep :as keep] [apis.google.gdrive :as gdrive]
-            [apis.google.fake-drive :as fd] [veritas.model :as vm]))
+  (:require [datom] [files] [datom.change.projection :as pj] [datom.change.reconcile :as rc]
+            [apis.sync.keep :as keep] [apis.provider.google.gdrive :as gdrive]
+            [apis.provider.google.fake-drive :as fd] [veritas.model :as vm]))
 
 (files/register-under!)
 

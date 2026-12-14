@@ -3,7 +3,7 @@
            [datom.offline.manifest :as manifest] [datom.offline.snapshot :as snapshot]
            [datom.offline.blobs :as blobs] [datom.offline.reindex :as reindex]
            [datom.offline.verify :as verify] [datom.offline.layout :as l]
-           [datom.store-fjall :as fj] [datom.store :as s]))
+           [datom.store.fjall :as fj] [datom.store :as s]))
 (def spec
  {:version 1 :application "fixture.app" :key-format 1 :data-version 1
   :stores [{:id "control" :path "control.fjall" :blobs {:kind :fs :path "control.fjall.blobs"}}

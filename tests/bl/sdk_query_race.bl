@@ -13,7 +13,7 @@
        cache-name (keyword id "results") modules (atom []) previous (BeamLisp.Env/capture)
        rename (fn [source]
         (-> source (String/replace "data.bounded-cache" cache-ns)
-                   (String/replace "datom.query.agg" agg-ns)
+                   (String/replace "compiler.datalog.agg" agg-ns)
                    (String/replace "datom.query.engine" engine-ns)
                    (String/replace ":datom.query.results" (str ":" id "/results"))))]
   (File/mkdir_p! dir)
@@ -28,7 +28,7 @@
           "(defn put! [name key revision value] (sdk-cache/put! name key revision value))\n"))
     (let [beams (BeamLisp.AOT/compile_file path (list (tuple :output_dir dir) (tuple :mark_loaded? true)))]
      (swap! modules into (mapv #(elem % 0) beams))))
-   (doseq [[file suffix] [["packages/datom/src/datom/query/agg.ec" "agg"]
+   (doseq [[file suffix] [["packages/compiler/src/compiler/datalog/agg.ec" "agg"]
                           ["packages/datom/src/datom/query/engine.ec" "engine"]]]
     (let [path (Path/join dir (str suffix ".bl"))]
      (File/write! path (rename (File/read! (Path/join root file))))

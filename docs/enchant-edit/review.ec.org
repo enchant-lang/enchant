@@ -46,9 +46,9 @@ node editor | workbench.editor | modes, commands as data | 1,1 | station
 node ops | ec.dev.source.ops | structural edits as splices | 2,0 | station
 node syntax | ec.dev.source.syntax | lossless reader, local re-read | 2,1 | station
 node history | ec.dev.source.history | ec.image transactions | 3,0 | builder
-node views | workbench.editor.views | Z-set deltas | 3,1 | builder
+node views | workbench.editor.analysis | Z-set deltas | 3,1 | builder
 node lessons | workbench.editor.lessons | what the form means | 2,2 | station
-node view | workbench.editor.view | one tree for every target | 3,2 | door
+node view | workbench.editor.screen | one tree for every target | 3,2 | door
 edge keys -> editor | :on-key | solid
 edge editor -> ops | a change | solid
 edge ops -> syntax | splices | solid

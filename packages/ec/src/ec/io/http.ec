@@ -1,6 +1,6 @@
 ; Provider-neutral bounded HTTP. Redirects and implicit retries are disabled:
 ; callers decide credential audience and whether a write may be repeated.
-(ns ec.io.http (:require [bl.json :as json]))
+(ns ec.io.http (:require [ec.data.json :as json]))
 
 (defn headers-map [xs]
   (into {} (map (fn [p] [(String/downcase (ec.data.bytes/from-iolist (elem p 0)))

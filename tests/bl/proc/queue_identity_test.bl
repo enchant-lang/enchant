@@ -1,6 +1,6 @@
 (ns proc.queue-identity-test
  (:require [proc.queue :as q] [datom :as d] [datom.conn :as dc]
-           [datom.store :as ds] [datom.store-fjall :as fjall]))
+           [datom.store :as ds] [datom.store.fjall :as fjall]))
 (def digest "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 (def other-digest "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 (defn fixture [srv]

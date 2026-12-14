@@ -22,7 +22,7 @@
 ; comes back as data in a declared shape.
 
 (ns example.semantic.communities
-  (:require [datom] [datom.vector]
+  (:require [datom] [datom.index.vector]
             [semantic.holmes-graph :as hg]
             [semantic.gemini :as gemini] [semantic.shape :as shape]))
 

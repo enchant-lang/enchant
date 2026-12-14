@@ -1,6 +1,6 @@
 (ns datom.registered-connection-test
- (:require [datom :as d] [datom.conn :as conn] [datom.store :as store] [datom.store-fjall :as fjall]
-           [datom.profile :as profile] [datom.store-overlay :as overlay]))
+ (:require [datom :as d] [datom.conn :as conn] [datom.store :as store] [datom.store.fjall :as fjall]
+           [datom.query.profile :as profile] [datom.store.overlay :as overlay]))
 (deftest borrowing-never-opens-missing-stores-and-shares-lifetime
  (let [path (str (System/tmp_dir!) "/registered-store-" (System/unique_integer (list :positive)))]
   (is (try (conn/registered-at path) false (catch e (= :store-not-ready (:kind (ex-data e))))))

@@ -2,8 +2,8 @@
 ;; mutation returns ops; the source writer must include them in its ONE commit.
 (ns datom.query.rank-index
  (:require [datom.db :as db] [datom.store :as store] [datom.index :as index]
-           [datom.schema :as schema] [datom.derived :as derived]
-           [datom.attr-basis :as marks] [data.ranked-tree :as rank]
+           [datom.schema :as schema] [datom.index.derived :as derived]
+           [datom.schema.basis :as marks] [data.ranked-tree :as rank]
            [data.bounded-cache :as cache]))
 (def VERSION 1)
 (def MAX-MEMBERS 65536)

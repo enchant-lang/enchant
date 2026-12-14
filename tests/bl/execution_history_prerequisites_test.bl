@@ -1,7 +1,7 @@
 ;; E63 uses the actual fixture generator and historical repaired guards. No
 ;; production module is replaced and no absent native product counts as a pass.
 (ns execution.history-prerequisites-test
- (:require [datom.store-fjall :as fj] [vm.native]))
+ (:require [datom.store.fjall :as fj] [vm.native]))
 
 (defn- source-root [] (or (System/get_env "BL_TEST_SOURCE_ROOT") (BeamLisp/cwd)))
 

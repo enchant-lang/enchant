@@ -1,8 +1,8 @@
 (ns bench.test-conn-ring-bridge
-  "Track C: End-to-end test of `datom.slab/publish-tx-report!` + `attach-conn-ring!`
+  "Track C: End-to-end test of `datom.store.slab/publish-tx-report!` + `attach-conn-ring!`
    bridging live `datom.conn` commits directly into `/dev/shm` lock-free Δ-Ring."
   (:require [datom.conn :as conn]
-            [datom.slab :as slab]))
+            [datom.store.slab :as slab]))
 
 (let [ring-path "/dev/shm/ec_conn_bridge_test.ring"
       c (conn/connect [{:db/ident :task/title :db/valueType :db.type/string :db/cardinality :db.cardinality/one}

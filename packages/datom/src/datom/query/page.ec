@@ -2,11 +2,11 @@
 ;; work, complete retraction groups, and server-held cursor provenance.
 (ns datom.query.page
   (:require [datom.db :as db] [datom.store :as store] [datom.index :as index]
-            [datom.schema :as schema] [datom.query.parse :as parse]
-            [datom.query.plan :as plan] [datom.cache-validity :as validity]
-            [datom.query.engine :as engine] [datom.query.relation :as relation]
-            [data.bounded-cache :as cache] [datom.compound :as compound]
-            [datom.index-coverage :as coverage] [datom.attr-marks :as read-marks]))
+            [datom.schema :as schema] [compiler.datalog.parse :as parse]
+            [datom.query.plan :as plan] [datom.change.cache-validity :as validity]
+            [datom.query.engine :as engine] [compiler.datalog.relation :as relation]
+            [data.bounded-cache :as cache] [datom.index.compound :as compound]
+            [datom.index.coverage :as coverage] [datom.schema.marks :as read-marks]))
 
 (defn- resolve-term [bindings term]
   (if (parse/variable? term) (get bindings term) term))

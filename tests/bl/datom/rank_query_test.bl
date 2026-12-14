@@ -1,6 +1,6 @@
 (ns datom.rank-query-test
- (:require [datom :as d] [datom.query.rank-plan :as plan] [datom.store :as store] [datom.store-ets :as ets-store]
-           [datom.store-fjall :as fjall] [datom.query.rank-build :as build]
+ (:require [datom :as d] [datom.query.rank-plan :as plan] [datom.store :as store] [datom.store.ets :as ets-store]
+           [datom.store.fjall :as fjall] [datom.query.rank-build :as build]
            [datom.query.rank-index :as rank] [datom.query.rank-query :as query-rank]
            [datom.conn :as conn] [data.bounded-cache :as cache] [proc.table :as table]))
 (def S [{:db/ident :item/scope :db/valueType :db.type/ref :db/index true}

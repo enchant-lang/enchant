@@ -12,7 +12,7 @@
 ; Each test below names the question that was unaskable before.
 
 (ns datom.surface.test
-  (:require [datom.conn] [datom.db] [datom.pull] [datom.query.engine]))
+  (:require [datom.conn] [datom.db] [datom.query.pull] [datom.query.engine]))
 
 (defn- people
   []
@@ -162,14 +162,14 @@
 
 (deftest an-integer-spec-bounds-the-descent
   (let [f (chain)]
-    (is (= 1 (chain-depth (datom.pull/pull (:db f) [:e/name {:e/boss 1}] (:bottom f)))))
-    (is (= 2 (chain-depth (datom.pull/pull (:db f) [:e/name {:e/boss 2}] (:bottom f)))))))
+    (is (= 1 (chain-depth (datom.query.pull/pull (:db f) [:e/name {:e/boss 1}] (:bottom f)))))
+    (is (= 2 (chain-depth (datom.query.pull/pull (:db f) [:e/name {:e/boss 2}] (:bottom f)))))))
 
 (deftest the-ellipsis-spec-descends-until-nothing-is-left
   ; A hierarchy of UNKNOWN depth — an org chart, a comment thread, a
   ; category tree — cannot be pulled with a fixed pattern at all.
   (let [f (chain)]
-    (is (= 3 (chain-depth (datom.pull/pull (:db f) [:e/name {:e/boss (quote ...)}]
+    (is (= 3 (chain-depth (datom.query.pull/pull (:db f) [:e/name {:e/boss (quote ...)}]
                                            (:bottom f)))))))
 
 (deftest a-cycle-terminates-instead-of-recurring-forever
@@ -184,7 +184,7 @@
         a (get (:tempids r) -1)
         b (get (:tempids r) -2)]
     (datom.conn/transact! c [[:db/add a :p/pal b] [:db/add b :p/pal a]])
-    (let [result (datom.pull/pull (datom.conn/db c) [:p/name {:p/pal (quote ...)}] a)]
+    (let [result (datom.query.pull/pull (datom.conn/db c) [:p/name {:p/pal (quote ...)}] a)]
       (is (some? result) "it terminates at all")
       (is (= "B" (:p/name (:p/pal result))))
       (is (nil? (:p/name (:p/pal (:p/pal result))))
@@ -197,17 +197,17 @@
         r (datom.conn/transact! c [{:db/id -1 :p/name "Solo"}])
         e (get (:tempids r) -1)]
     (datom.conn/transact! c [[:db/add e :p/pal e]])
-    (is (some? (datom.pull/pull (datom.conn/db c) [:p/name {:p/pal (quote ...)}] e)))))
+    (is (some? (datom.query.pull/pull (datom.conn/db c) [:p/name {:p/pal (quote ...)}] e)))))
 
 ;; ── pull options ────────────────────────────────────────────────────
 
 (deftest default-distinguishes-absent-from-assumed
   (let [f (people)
         db (datom.conn/db f)
-        ada (datom.pull/lookup-ref db [:p/email "ada@example.com"])]
-    (is (= "unknown" (:p/phone (datom.pull/pull db ['(default :p/phone "unknown")] ada)))
+        ada (datom.query.pull/lookup-ref db [:p/email "ada@example.com"])]
+    (is (= "unknown" (:p/phone (datom.query.pull/pull db ['(default :p/phone "unknown")] ada)))
         "absent, and here is what to assume")
-    (is (= "Ada" (:p/name (datom.pull/pull db ['(default :p/name "unknown")] ada)))
+    (is (= "Ada" (:p/name (datom.query.pull/pull db ['(default :p/name "unknown")] ada)))
         "a present value is untouched")))
 
 (deftest limit-bounds-an-unbounded-read
@@ -215,14 +215,14 @@
   ; one unbounded read that no caller asked for.
   (let [db (datom.conn/db (people))
         alan (first (first (q '[:find ?e :where [?e :p/name "Alan"]] db)))]
-    (is (= 1 (count (:p/friend (datom.pull/pull db ['(limit :p/friend 1)] alan)))))
-    (is (= 2 (count (:p/friend (datom.pull/pull db ['(limit :p/friend 99)] alan))))
+    (is (= 1 (count (:p/friend (datom.query.pull/pull db ['(limit :p/friend 1)] alan)))))
+    (is (= 2 (count (:p/friend (datom.query.pull/pull db ['(limit :p/friend 99)] alan))))
         "a limit above the count returns everything, not an error")))
 
 (deftest as-renames-a-key-for-the-consumer
   (let [db (datom.conn/db (people))
-        ada (datom.pull/lookup-ref db [:p/email "ada@example.com"])
-        result (datom.pull/pull db ['(:p/name :as :name)] ada)]
+        ada (datom.query.pull/lookup-ref db [:p/email "ada@example.com"])
+        result (datom.query.pull/pull db ['(:p/name :as :name)] ada)]
     (is (= "Ada" (:name result)))
     (is (nil? (:p/name result)) "renamed, not duplicated")))
 
@@ -238,7 +238,7 @@
              {:db/ident :e/boss :db/valueType :db.type/ref}])
         r (datom.conn/transact! c [{:db/id -1 :e/name "L1" :e/secret "classified"}
                                    {:db/id -2 :e/name "L2" :e/secret "also" :e/boss -1}])
-        result (datom.pull/pull (datom.conn/db c)
+        result (datom.query.pull/pull (datom.conn/db c)
                                 [:e/name {:e/boss (quote ...)}]
                                 (get (:tempids r) -2))]
     (is (= "L2" (:e/name result)))
@@ -268,7 +268,7 @@
         r (datom.conn/transact! c [{:db/id -1 :e/name "top"}
                                    {:db/id -2 :e/name "mid" :e/boss -1}
                                    {:db/id -3 :e/name "low" :e/boss -2}])
-        tree (datom.pull/pull (datom.conn/db c)
+        tree (datom.query.pull/pull (datom.conn/db c)
                               [:e/name {:e/_boss (quote ...)}]
                               (get (:tempids r) -1))
         mid (first (:e/_boss tree))]

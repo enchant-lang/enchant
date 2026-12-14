@@ -4,7 +4,7 @@
 (ns eval.closed
  (:require [eval.closed-syntax :as syntax] [reader-node :as rn]
            [data.first-order :as data] [proc.fence :as fence]
-           [datom.query.functions :as query-functions]))
+           [compiler.datalog.functions :as query-functions]))
 
 (def ^:private DEFAULTS
  {:timeout-ms 20000 :max-steps 1000000 :max-output-bytes 65536

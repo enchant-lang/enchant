@@ -22,9 +22,9 @@
 ; successors survive" both satisfy this; the driver does not check it.
 
 (ns system.gfp
-  (:require [datom.query.rules :as rules]))
+  (:require [compiler.datalog.rules :as rules]))
 
-; The greatest-fixpoint DRIVER lives in the engine (datom.query.rules/derive-gfp)
+; The greatest-fixpoint DRIVER lives in the engine (compiler.datalog.rules/derive-gfp)
 ; — the dual of its least-fixpoint derive-semi-naive, with the same semi-naive
 ; delta. This module is the verification-facing surface: it wraps the engine
 ; primitive with the model-checking decisions (safe-region, bisimulation, af)

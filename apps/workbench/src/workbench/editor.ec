@@ -19,13 +19,13 @@
 ;; screen, the which-key strip, the command palette and the form card read the
 ;; same list. Every change goes through `dev.source.ops` (so it is structural),
 ;; is committed to `dev.source.history` (so it is a bitemporal transaction) and
-;; flows into `workbench.editor.views` as a delta.
+;; flows into `workbench.editor.analysis` as a delta.
 (ns ^:native workbench.editor
   (:require [clojure.string :as str]
             [dev.source.syntax :as sx]
             [dev.source.ops :as ops]
             [dev.source.history :as hist]
-            [workbench.editor.views :as views]
+            [workbench.editor.analysis :as views]
             [workbench.editor.lessons :as lessons]
             [dev.source.deduce :as deduce]
             [dev.source.org :as org]))

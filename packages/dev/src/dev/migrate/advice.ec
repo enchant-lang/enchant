@@ -188,3 +188,5 @@
                  (not (polling? ancestors))))
    :message "A fixed sleep waits for a time, not for the thing it is waiting for: slow when the page is fast, flaky when it is slow."
    :suggest "Wait for the condition, bounded by a timeout: (page/wait! p \"…predicate…\") or (page/wait-url! p pred). If the time itself is the point, say why: ^{:smell/allow {:fixed-sleep \"why\"}} on the definition."})
+
+(defn smells "Return file advice for interactive sessions." [path] (advise path))

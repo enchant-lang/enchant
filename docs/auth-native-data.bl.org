@@ -1,6 +1,6 @@
 #+title: Native data through authorized namespace imports
 
-Local =auth.interface= calls and ordinary imports validate bounded first-order
+Local =auth.boundary.interface= calls and ordinary imports validate bounded first-order
 values directly. Datom pull results, transaction maps, keywords, sets and
 numbers stay native. No JSON serialization or field-name projection occurs.
 The existing logic proof, application ceiling, resource membership, fresh roles,
@@ -33,7 +33,7 @@ This does not qualify a production account directory or persistent service.
 
 * Parameterized native reads
 
-=auth.resource/query= is a native read-port intrinsic. [[file:../research/field-station/integration/evidence/auth-native-query.json][19 new assertions pass]],
+=auth.policy.resource/query= is a native read-port intrinsic. [[file:../research/field-station/integration/evidence/auth-native-query.json][19 new assertions pass]],
 with 44 existing authorization assertions green in the same exact SDK run.
 It admits one bounded native data argument under the existing =:read= budget:
 
@@ -42,7 +42,7 @@ It admits one bounded native data argument under the existing =:read= budget:
              :exports {thread-state {:roles #{:member} :resource {:arg 0}
                                       :effects {:read #{:thread-state}}}}
              :grants {"station-cli" #{thread-state}}}}
-  messages (:require [auth.resource :as resource]))
+  messages (:require [auth.policy.resource :as resource]))
 (defn thread-state [station thread]
   (resource/query :thread-state {:thread/id thread}))
 #+end_src

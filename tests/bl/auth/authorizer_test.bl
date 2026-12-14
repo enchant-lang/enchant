@@ -15,7 +15,7 @@
 (ns auth.authorizer-test
   (:require [auth.biscuit.codec :as codec]
             [auth.biscuit.crypto :as crypto]
-            [auth.authorizer :as az]))
+            [auth.policy.authorizer :as az]))
 
 (defn- hex->bytes [s] (Base/decode16! (String/upcase s)))
 

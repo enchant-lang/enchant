@@ -5,6 +5,8 @@
         compiler {:local/root "../compiler"}}
  :install {:standard ["datahike"
                       "datalog"
-                      "datalog-shape.ec"
                       "datom"
-                      "datom.ec"]}}
+                      "datom.ec"
+                      "logic/proof/request_record.ec"
+                      "veritas/fault.ec"
+                      "veritas/ledger.ec"]}}

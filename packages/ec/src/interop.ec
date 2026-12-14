@@ -16,7 +16,7 @@
 ;      be a third mismatch — a JSON boundary failed deep in Jason's encoder
 ;      naming a struct the caller never wrote — and this namespace carried a
 ;      `jsonable` pre-walk to get a value past it. JSON now has its own home
-;      (`bl.json`), so the walk is gone: `->json` encodes a beam-lisp value
+;      (`ec.data.json`), so the walk is gone: `->json` encodes a beam-lisp value
 ;      directly.
 ;
 ; Each conversion is mechanical, total, and — measured — written IDENTICALLY in
@@ -31,7 +31,7 @@
 ; a JSON encoder in its floor. Use it with `(:require [interop])` (or `:as`),
 ; the same way `datom` is required.
 
-(ns interop (:require [bl.json]))
+(ns interop (:require [ec.data.json]))
 
 ;; ── result tuples ────────────────────────────────────────────────────────────
 
@@ -101,14 +101,14 @@
 
 (defn ->json
   "A beam-lisp value → a JSON string. One line, because the mapping is
-   `bl.json`'s: a vector is an array, a lazy seq is an array, a set is an array
+   `ec.data.json`'s: a vector is an array, a lazy seq is an array, a set is an array
    in a stable order, `nil` is null, a keyword is its name. This namespace used
    to carry a `jsonable` pre-walk to get a value past `Jason`'s encoder; that
    walk existed in four places in this tree (`jsonable` here, `plain` in
    `bl.util`, `json-safe` in `lsp.rpc`, and inline in `tooling.pulse`) and all
    four are gone."
   [x]
-  (bl.json/encode x))
+  (ec.data.json/encode x))
 
 (defn json->
   "A JSON string → beam-lisp data: an object is a map with string keys, an
@@ -116,7 +116,7 @@
    JSON-native subset (a keyword crosses as its name, so it does not come back
    a keyword)."
   [s]
-  (bl.json/decode s))
+  (ec.data.json/decode s))
 
 ;; ── module atoms ─────────────────────────────────────────────────────────────
 

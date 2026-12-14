@@ -4,7 +4,7 @@
 ;
 ; `datom.store/Store` is the ordered key/value seam every index rests on.
 ; File bodies are the one kind of value that must NOT go through it (see
-; datom/file.bl: a body copied into every index is the failure mode). So
+; datom/store/file.bl: a body copied into every index is the failure mode). So
 ; bytes get their own port — content-addressed, unordered, four methods plus
 ; one for GC — and the same discipline: the layers above are written against
 ; the protocol; a substrate never leaks upward.

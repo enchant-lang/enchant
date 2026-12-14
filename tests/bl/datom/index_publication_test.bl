@@ -1,8 +1,8 @@
 (ns datom.index-publication-test
   (:require [datom] [datom.conn :as conn] [datom.db :as db]
             [datom.schema :as schema] [datom.time :as time]
-            [datom.store :as store] [datom.store-ets :as ets-store]
-            [datom.store-fjall :as fjall]))
+            [datom.store :as store] [datom.store.ets :as ets-store]
+            [datom.store.fjall :as fjall]))
 
 (defrecord ObservedStore [inner observe]
   store/Store

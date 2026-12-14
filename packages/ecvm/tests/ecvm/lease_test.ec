@@ -1,5 +1,5 @@
 (ns ecvm.lease-test
-  (:require [ecvm.fleet :as f]))
+  (:require [ecvm.control.fleet :as f]))
 
 (defn restore-fields []
   (assert (= "" (f/disk-args {})))

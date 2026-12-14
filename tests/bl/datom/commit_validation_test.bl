@@ -1,7 +1,7 @@
 ;; Invalid batch input must never become a deletion or a partial transaction.
 (ns datom.commit-validation-test
- (:require [datom.store :as s] [datom.store-ets :as se] [datom.store-map :as sm]
-           [datom.store-fjall :as fj] [datom.store-overlay :as overlay]))
+ (:require [datom.store :as s] [datom.store.ets :as se] [datom.store.map :as sm]
+           [datom.store.fjall :as fj] [datom.store.overlay :as overlay]))
 
 (def factories [se/open sm/open fj/open-fresh #(overlay/open (sm/open))])
 (defn refusal [compute]

@@ -76,9 +76,9 @@
 (defn- executable? [p]
   (and (string? p) (String/starts_with? p "/") (File/regular? p)))
 
-(defn- signal-group! [sig pgid]
-  (when (and (int? pgid) (> pgid 1) (tool "kill"))
-    (try (System/cmd (tool "kill") (list sig "--" (str "-" pgid))
+(defn- signal-group! [resolve-tool sig pgid]
+  (when (and (int? pgid) (> pgid 1) (resolve-tool "kill"))
+    (try (System/cmd (resolve-tool "kill") (list sig "--" (str "-" pgid))
                      (list (tuple :stderr_to_stdout true)))
          (catch e nil)))
   nil)
@@ -87,12 +87,12 @@
   "SIGKILL process group `pgid`. Idempotent: an already-gone group is not an
    error."
   [pgid]
-  (signal-group! "-KILL" pgid))
+  (signal-group! tool "-KILL" pgid))
 
 (defn term-group!
   "SIGTERM process group `pgid` (a polite stop)."
   [pgid]
-  (signal-group! "-TERM" pgid))
+  (signal-group! tool "-TERM" pgid))
 
 ;; The session leader's first output line: its own pid, which IS the new
 ;; session's process-group id. Reading it from the child is exact; inferring it
@@ -105,8 +105,8 @@
    stdin bytes through `head -c`, so it sees EOF — an Erlang port cannot
    half-close a child's stdin). The shell text is a fixed literal; every value
    travels as a positional parameter, never interpolated."
-  [env exe args stdin-bytes stdout-file]
-  (let [env (if (contains? (or env {}) "PATH") env (assoc (or env {}) "PATH" (tool-path)))
+  [default-path env exe args stdin-bytes stdout-file]
+  (let [env (if (contains? (or env {}) "PATH") env (assoc (or env {}) "PATH" (default-path)))
         leader (cond
                  (and stdout-file (int? stdin-bytes))
                  (str "echo \"" pgid-marker "$$\"; umask 077; set -C; out=$1; shift; head -c \"$0\" | \"$@\" >\"$out\"")
@@ -155,15 +155,15 @@
          (and (= :ok (ec.core.collections.tuple/element-at-1 1 r))
               (= 0 (ec.core.numbers/bit-and (ec.core.collections.tuple/element-at-1 8 (ec.core.collections.tuple/element-at-1 2 r)) 63))))))
 
-(defn spawn
+(defn- spawn-with
   "Start `exe` with `args`. → {:port p :pid n :pgid n} or {:error msg}. `pgid`
    is the child's own process group (kill it to stop every descendant). The
    caller owns the port (it dies with the calling BEAM process)."
-  [exe args opts]
+  [resolve-tool default-path exe args opts]
   (cond
     (and (get opts :stdout-file) (not (private-output? (get opts :stdout-file))))
     {:error "stdout-file must be new, beneath a private directory, without symlink ancestors"}
-    (nil? (tool "setsid")) {:error "setsid (util-linux) is not installed"}
+    (nil? (resolve-tool "setsid")) {:error "setsid (util-linux) is not installed"}
     (not (executable? exe)) {:error (str "executable not found or not executable: " exe)}
     (and (some? (get opts :cwd)) (not (File/dir? (get opts :cwd))))
     {:error (str "working directory not found: " (get opts :cwd))}
@@ -171,10 +171,10 @@
     (try
       (let [stdin (get opts :stdin)
             port (ec.system.process/open-port
-                   (tuple :spawn_executable (chars (tool "setsid")))
+                   (tuple :spawn_executable (chars (resolve-tool "setsid")))
                    (to-list
                      (concat [:binary :exit_status :stderr_to_stdout :use_stdio
-                              (tuple :args (to-list (map chars (env-argv (get opts :env) exe (to-list (map str args))
+                              (tuple :args (to-list (map chars (env-argv default-path (get opts :env) exe (to-list (map str args))
                                                                          (when (some? stdin) (ec.str/byte-size (str stdin))) (get opts :stdout-file)))))]
                              (if (some? (get opts :cwd)) [(tuple :cd (chars (get opts :cwd)))] []))))
             pid (ec.core.collections.tuple/element-at-1 2 (ec.system.process/port-info port :os_pid))
@@ -185,6 +185,8 @@
           (ec.system.process/send (ec.system.process/self) (tuple port (tuple :data leftover))))
         {:port port :pid pid :pgid pgid})
       (catch e {:error (str "could not start " exe ": " (ex-message e))}))))
+
+(defn spawn [exe args opts] (spawn-with tool tool-path exe args opts))
 
 (defn- now-ms [] (System/monotonic_time :millisecond))
 
@@ -197,7 +199,7 @@
 (defn- collect
   "Receive from `port` until exit, deadline or cancel. State threads the
    buffer, kept text, byte count and truncation. `pid` is the process group."
-  [port pid st opts]
+  [resolve-tool port pid st opts]
   (let [deadline (get st :deadline)
         left (max 0 (- deadline (now-ms)))
         poll (min left (or (get opts :poll-ms) 250))
@@ -214,7 +216,7 @@
         (when (fn? on-line) (doseq [l lines] (on-line l)))
         (when (and over? (not (get st :truncated)) (fn? (get opts :on-truncate)))
           ((get opts :on-truncate) limit))
-        (collect port pid
+        (collect resolve-tool port pid
                  (assoc st :bytes (+ (get st :bytes) (ec.str/byte-size keep))
                         :buf rest
                         :out (str (get st :out) keep)
@@ -226,12 +228,12 @@
       (after poll
         (cond
           (>= (now-ms) deadline)
-          (do (kill-group! pid) (assoc st :status :timed-out))
+          (do (signal-group! resolve-tool "-KILL" pid) (assoc st :status :timed-out))
           (and (fn? cancel?) (cancel?))
-          (do (term-group! pid)
+          (do (signal-group! resolve-tool "-TERM" pid)
               (receive [p [:exit_status code]] :when (== p port) (assoc st :status :cancelled :exit code)
-                (after 500 (do (kill-group! pid) (assoc st :status :cancelled)))))
-          :else (collect port pid st opts))))))
+                (after 500 (do (signal-group! resolve-tool "-KILL" pid) (assoc st :status :cancelled)))))
+          :else (collect resolve-tool port pid st opts))))))
 
 (defn- flush-port!
   "Drop any message still queued from `port`, so a long-lived caller's mailbox
@@ -241,7 +243,7 @@
     [p _] :when (== p port) (flush-port! port)
     (after 0 nil)))
 
-(defn- guard-owner! [pgid]
+(defn- guard-owner! [resolve-tool pgid]
   ;; A killed diagnostic worker cannot run its finally block. Monitor its
   ;; lifetime in another BEAM process so its OS process group cannot survive.
   (let [owner (ec.system.process/self)]
@@ -249,26 +251,25 @@
       (fn []
         (let [ref (ec.system.process/watch :process owner)]
           (receive
-            [:DOWN r :process p _reason] :when (and (= r ref) (= p owner)) (kill-group! pgid)
+            [:DOWN r :process p _reason] :when (and (= r ref) (= p owner)) (signal-group! resolve-tool "-KILL" pgid)
             :finished (ec.system.process/unwatch ref (list :flush))))))))
 
-(defn run
+(defn run-with-tools
   "Run `exe` with `args` to completion. opts: :env :cwd :stdin :timeout-ms
    :limit :on-line :on-truncate :cancel? :on-spawn. Never throws."
-  ([exe args] (run exe args {}))
-  ([exe args opts]
-   (let [s (spawn exe args opts)]
+  [resolve-tool default-path exe args opts]
+   (let [s (spawn-with resolve-tool default-path exe args opts)]
      (if (:error s)
        {:status :spawn-failed :exit nil :out "" :truncated false :pid nil :error (:error s)}
        (let [port (:port s) pid (:pgid s)
-             guardian (guard-owner! pid)
+             guardian (guard-owner! resolve-tool pid)
              _ (when (fn? (get opts :on-spawn)) ((get opts :on-spawn) pid))
              st (try
-                  (collect port pid {:deadline (+ (now-ms) (or (get opts :timeout-ms) 60000))
+                  (collect resolve-tool port pid {:deadline (+ (now-ms) (or (get opts :timeout-ms) 60000))
                                      :bytes 0 :buf "" :out "" :truncated false}
                            opts)
                   (finally
-                    (kill-group! pid)
+                    (signal-group! resolve-tool "-KILL" pid)
                     (try (ec.system.process/port-close port) (catch e nil))
                     (flush-port! port)
                     (ec.system.process/send guardian :finished)))
@@ -282,7 +283,12 @@
                    :timed-out (str "timeout after " (quot (or (get opts :timeout-ms) 60000) 1000) " s")
                    :cancelled "cancelled"
                    :exited (when (not= 0 (get st :exit)) (str "exited with code " (get st :exit)))
-                   nil)})))))
+                   nil)}))))
+
+(defn run
+  "Run a bounded job with the project's tool lookup policy."
+  ([exe args] (run exe args {}))
+  ([exe args opts] (run-with-tools tool tool-path exe args opts)))
 
 (defn ok? [r] (and (= :exited (:status r)) (= 0 (:exit r))))
 

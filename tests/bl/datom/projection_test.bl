@@ -2,7 +2,7 @@
 ; that says the generator is right for every order of events (gate G1).
 
 (ns datom.projection-test
-  (:require [datom] [datom.projection :as pj] [veritas.model :as vm]))
+  (:require [datom] [datom.change.projection :as pj] [veritas.model :as vm]))
 
 (def schema
   (into [{:db/ident :k           :db/valueType :db.type/term :db/unique :db.unique/identity}

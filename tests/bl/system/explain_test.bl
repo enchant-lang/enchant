@@ -1,7 +1,7 @@
 ; tests/bl/system/explain_test.bl — the datalog plan explainer.
 ; Run: bl test tests/bl/system/explain_test.bl
 ;
-; `datom.explain` reads the planner's own trace and names the clauses that
+; `datom.query.explain` reads the planner's own trace and names the clauses that
 ; re-read a whole attribute column once per OUTER ROW. These assertions
 ; pin the two halves of that claim: the trace AGREES with the planner
 ; (step 1), and a smell appears exactly when a nested clause resolves to a
@@ -10,7 +10,7 @@
 
 (ns system.explain-test
   (:require [codebase :as cb] [datom] [datom.conn]
-            [datom.explain :as ex] [datom.query.parse :as parse]
+            [datom.query.explain :as ex] [compiler.datalog.parse :as parse]
             [datom.query.plan :as plan]))
 
 ; ── fixtures ────────────────────────────────────────────────────────

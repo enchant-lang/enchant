@@ -31,9 +31,9 @@
 ;   4. ATOMIC `-update`. Id allocation and `:db/cas` both rest on it.
 
 (ns datom.conformance.test
-  (:require [datom.conn] [datom.db] [datom.index] [datom.pull]
-            [datom.query.engine] [datom.store] [datom.store-ets]
-            [datom.store-map] [datom.store-fjall] [datom.time]))
+  (:require [datom.conn] [datom.db] [datom.index] [datom.query.pull]
+            [datom.query.engine] [datom.store] [datom.store.ets]
+            [datom.store.map] [datom.store.fjall] [datom.time]))
 
 
 (defn- impls
@@ -48,10 +48,10 @@
   ;; (no `.fjall` suffix hardcoded here — that knowledge belongs to the
   ;; store, behind datom.store/FileBacked). A backend whose NIF did not load
   ;; reads as ABSENT and is simply omitted.
-  (let [base [["ets" datom.store-ets/open]
-              ["map" datom.store-map/open]]]
-    (if (datom.store-fjall/available?)
-      (conj base ["fjall" datom.store-fjall/open-fresh])
+  (let [base [["ets" datom.store.ets/open]
+              ["map" datom.store.map/open]]]
+    (if (datom.store.fjall/available?)
+      (conj base ["fjall" datom.store.fjall/open-fresh])
       base)))
 
 (defn- each-impl
@@ -125,7 +125,7 @@
         (str (get r 0) ": no match, a single-key window, and everything"))))
 
 (deftest range-spans-many-native-chunks-without-a-gap-or-a-repeat
-  ; A wide scan is read in CHUNKS (datom.store-fjall reads 512 rows per
+  ; A wide scan is read in CHUNKS (datom.store.fjall reads 512 rows per
   ; native crossing, resuming after the last key it received). A boundary
   ; bug there is the worst kind: it drops or repeats exactly one row at a
   ; chunk edge, in the middle of the index, and everything above it — the
@@ -236,12 +236,12 @@
 
 (deftest pull-shapes-the-same-tree
   (is (= "Ada"
-         (both-agree (fn [f] (:c/name (datom.pull/pull (datom.conn/db (:conn f))
+         (both-agree (fn [f] (:c/name (datom.query.pull/pull (datom.conn/db (:conn f))
                                                        [:c/name] (:ada f))))))))
 
 (deftest a-lookup-ref-resolves-the-same
   (is (= "Grace"
-         (both-agree (fn [f] (:c/name (datom.pull/pull (datom.conn/db (:conn f))
+         (both-agree (fn [f] (:c/name (datom.query.pull/pull (datom.conn/db (:conn f))
                                                        [:c/name]
                                                        [:c/email "grace@example.com"])))))))
 

@@ -17,7 +17,7 @@
 //! overhead, and every embed would cross the boundary twice. Behind a
 //! `ResourceArc` the weights live in Rust's heap for the lifetime of the
 //! handle, the tokenizer is built once, and a batch crosses exactly once — as
-//! packed f32 bytes, which is already the shape `datom.vector`'s `DVec` wants.
+//! packed f32 bytes, which is already the shape `datom.index.vector`'s `DVec` wants.
 //!
 //! It is its own crate for the same reason `datom_vector` is: rustler binds
 //! every `#[nif]` in a crate to ONE Erlang module, so a second capability

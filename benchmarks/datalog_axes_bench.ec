@@ -14,8 +14,8 @@
 ;   3  native full recompute vs incremental    (delta maintenance)
 
 (ns bench.datalog-axes
-  (:require [datom] [datom.query.rules :as rules] [datom.query.engine :as eng]
-            [datom.query.prem :as prem] [datom.datalog :as nd]))
+  (:require [datom] [compiler.datalog.rules :as rules] [datom.query.engine :as eng]
+            [datom.query.prem :as prem] [compiler.datalog :as nd]))
 
 ;; ── timing: median of N trials after a warmup ────────────────────────
 

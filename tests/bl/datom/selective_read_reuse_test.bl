@@ -1,8 +1,8 @@
 (ns datom.selective-read-reuse.test
   (:require [datom :as d] [datom.db] [datom.store :as store]
-            [datom.store-fjall :as fjall] [datom.profile :as profile]
-            [datom.query.corpus :as corpus] [datom.attr-basis :as marks]
-            [datom.vector :as v] [datom.derived :as derived]))
+            [datom.store.fjall :as fjall] [datom.query.profile :as profile]
+            [datom.query.corpus :as corpus] [datom.schema.basis :as marks]
+            [datom.index.vector :as v] [datom.index.derived :as derived]))
 
 (defn- fixture []
   (let [s (profile/watch (fjall/open-fresh))]

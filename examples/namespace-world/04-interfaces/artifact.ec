@@ -1,4 +1,4 @@
-(ns example.interface-artifact (:require [auth.contract :as contract]))
+(ns example.interface-artifact (:require [auth.boundary.contract :as contract]))
 (def file (str (System/tmp_dir!) "/namespace-interface-" (ec.system/unique-id (list :positive)) ".edn"))
 (try
  (let [published (contract/publish! (Path/expand "provider/src/example/catalog.bl" (BeamLisp/cwd)) file)

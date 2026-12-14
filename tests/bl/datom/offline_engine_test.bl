@@ -1,6 +1,6 @@
 (ns datom.offline-engine-test
  (:require [datom.offline.engine :as engine] [datom.offline.fs :as fs]
-           [datom.offline.layout :as l] [datom.store-fjall :as fj] [datom.store :as s]))
+           [datom.offline.layout :as l] [datom.store.fjall :as fj] [datom.store :as s]))
 (def marker (ec.data.bytes/term-encode {:version 1 :job (l/digest :fixture-job)}))
 (defn kind [f] (try (f) nil (catch error (:kind (ex-data error)))))
 (defn native-refused? [value]

@@ -2,40 +2,29 @@
 #+subtitle: Package boundaries and the source graph at 38adc3c6c
 #+date: 2026-12-14
 
-* Outcome of the next package cutover
+* Current outcome
 
-The investigation below describes the parent revision. The implemented layout
-is in [[file:../../docs/architecture/packages.ec.org][the package guide]]. The application lives in =apps/workbench= and the CLI
-assembles it with libraries from thirteen packages. The proposed umbrella
-package was removed. The local graph and evidence bundle below describe the
-earlier tree.
+The investigation below describes the original tree. See [[file:../../docs/architecture/packages.ec.org][the current guide]]
+and [[file:../../runtime/README.ec.org][kernel build instructions]]. The old local atlas is a historical snapshot.
 
-The new standard profile has 1,860 distinct file pairs joined by a statically
-resolved require, with 44 directed relationships between different owners.
-This count includes lazy imports and omits dynamic and ambiguous references.
-All package manifests are acyclic. One group of owners still has mutual
-source dependencies. These observations concern Enchant sources, independently
-of native linking.
+** Completed
+- [X] Separate product assembly and build the standalone register VM.
+- [X] Separate bytecode lowering and host-specific closure traversal.
+- [X] Give Datalog analysis and termination analysis to the compiler. Keep
+  database access, transaction semantics and persistence adapters in Datom.
+- [X] Remove reverse imports from development tools into Workbench and the
+  harness session's conditional import of its own REPL adapter.
+- [X] Check file and owner cycles using the native source reader.
+- [X] Group the Datom, Auth, APIs and ECVM public namespaces and migrate clients.
+- [X] Share WAL encoding, document mapping, and bounded process handling.
+  Keep snapshot validation, document schema handling and tool selection explicit.
 
-** Follow-up roster
-- [ ] Isolate the compiler's closed-query analysis in =system/footprint.ec=
-  from Datom query parsing and planning. Review the termination dependency
-  in =system/summary.ec= alongside it.
-- [ ] Separate the reload declaration and execution contracts used in Datom
-  admission, transactions and relation code from compiler implementation.
-  Preserve transaction and reload behavior with regression examples.
-- [ ] Separate temporal proofs in =datom.time= from storage. Check the reverse
-  imports in Logic's =system/gfp.ec=, =system/step.ec= and Veritas persistence.
-- [ ] Track optional providers separately. Across the whole package source
-  tree the mutually reachable owners include apis, auth, compiler, compute,
-  datom, dev, ec, gen, logic and ui. In the harness the REPL imports session,
-  which conditionally imports REPL helpers while running a cell.
-- [ ] Make the execution kernel independently buildable. Native modules now
-  live with their owners but Cargo still compiles them into a shared product.
-  Measure linked dependencies separately from the source directory size.
-- [ ] Compare the overlapping durable and store operations and build job
-  process helpers against their error and persistence contracts before sharing
-  implementations. Keep the bootstrap usable without installing dev.
+** Open questions
+- [ ] Decide whether to unify the image evaluator and register VM. Benchmark
+  actual guest programs before changing either instruction set.
+- [ ] Track imports computed at runtime separately from literal imports.
+- [ ] Qualify the remaining platform hosts and the historical coordinator.
+- [ ] Retire datom_fjall after persistence parity and rollback rehearsals.
 
 * Original proposal at 38adc3c6c
 

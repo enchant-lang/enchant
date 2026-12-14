@@ -7,12 +7,12 @@
 ;   - revocation: the per-call offline↔online choice, both oracle shapes.
 
 (ns auth.strategy-test
-  (:require [auth.strategy :as strat]
-            [auth.revocation :as rev]
+  (:require [auth.session.strategy :as strat]
+            [auth.policy.revocation :as rev]
             [auth.biscuit.datalog :as dl]
             [auth.biscuit.crypto :as crypto]
             [auth.biscuit.codec :as codec]
-            [auth.authorizer :as az]))
+            [auth.policy.authorizer :as az]))
 
 ;; ── strategies ──────────────────────────────────────────────────────
 

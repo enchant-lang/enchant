@@ -1,13 +1,13 @@
 (ns ec.api.broker-test
   (:require [clojure.string :as str]
             [bl.json :as json]
-            [apis.relationships :as rel] [apis.connected :as connected]
-            [apis.google.fake-drive :as fake]
-            [apis.keep :as keep]
-            [apis.observation :as obs] [datom :as d] [datom.query.relation :as relation]
-            [datom.store-durable :as durable]
+            [apis.sync.relationships :as rel] [apis.sync.connected :as connected]
+            [apis.provider.google.fake-drive :as fake]
+            [apis.sync.keep :as keep]
+            [apis.sync.observation :as obs] [datom :as d] [compiler.datalog.relation :as relation]
+            [datom.store.durable :as durable]
             [apis.client :as api]
-            [apis.policy :as routes]
+            [apis.access.policy :as routes]
             [apis.broker.station :as station]
             [apis.broker :as broker]))
 

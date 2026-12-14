@@ -6,7 +6,7 @@
 
 ;; ============================================================================
 ;; ui.internal.compat — Zero-JS WASM + Binary ETF + Keyed `ui.render.engine.diff` Engine
-;;                     for Classic `live.app`, Loom, `datom.domain` & Field-Station!
+;;                     for Classic `live.app`, Loom, `datom.query.domain` & Field-Station!
 ;;
 ;; 100% pure Enchant (0 lines of Rust, 0 `client.js`, 0 full-HTML JSON pushes!):
 ;;   - Serves `enchant-browser.wasm` + fixed 6-syscall `wasm_abi.js` (also mounted

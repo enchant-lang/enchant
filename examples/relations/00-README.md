@@ -47,7 +47,7 @@ bl run -p examples examples/relations/01-defrelation.ec
 ## The core API
 
 ```clojure
-(require '[datom.query.relation :as rel]
+(require '[compiler.datalog.relation :as rel]
          '[datom.query.relations :as rels])   ; provider library
 
 (rel/defrelation :~similar

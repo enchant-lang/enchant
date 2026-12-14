@@ -53,12 +53,12 @@ Layer 2 — Unified Reactive Dataflow Engine
 Layer 1 — Pure Idiomatic Enchant Libraries (Domain-Agnostic)
   • priv/lib/live/view_compiler.bl  — `defview` macro: 1 plain Hiccup body ->
                                       SSR template + hole extractor + auto `:read-set`
-  • priv/lib/datom/dbsp.bl          — O(Δ) entity store + columnar delta stream +
+  • priv/lib/datom/change/dbsp.bl          — O(Δ) entity store + columnar delta stream +
                                       relational DBSP (`Δfilter`, `Δgroup-by`, `Δjoin`)
   • priv/lib/live/frozen.bl         — TAG_IMMORTAL partial eval + request arena wrapper
   • priv/lib/live/dual_view.bl      — Dual-mode SSR + O(Δ) live patch coordinator
   • priv/lib/live/reactive_view.bl  — Versioned subtree cache + O(Δ) same-keys bypass
-  • priv/lib/datom/columnar.bl      — Snapshot-keyed lazy columnar projection cache
+  • priv/lib/datom/store/columnar.bl      — Snapshot-keyed lazy columnar projection cache
 
 Layer 0 — Minimal General-Purpose Native Core (enchant-native, Zero Domain Hacks)
   • value.rs        — 64-bit NaN-boxed Values, TAG_IMMORTAL (0-RC), TAG_ARENA +
@@ -94,6 +94,6 @@ All numbers measured on real release builds of =enchant-native= with strict corr
 - =07c426853=..=4b984f1bf= — Waves 1–5 (FBIP CHAMP, register loop fusion, zero-alloc =html_ec=, Value-Register Tier-1 JIT + =REDEF_EPOCH=)
 - =f04a15f0c= — All 5 "Past-Rust" Frontier prototypes + in-loop FBIP move optimization
 - =b475882f5= — Productized Frontiers 1 & 5 + Perspectives 1–5 (Shape Transitions, Tier-1 IC, O(N) FBIP =conj=, Dual-View, Columnar Datom)
-- =1907646a6= — Full modular hierarchy (=columnar_ec.rs=, =arena_ec.rs=, =live.frozen=, =live.view-compiler=, =datom.dbsp=, =live.dimension=)
+- =1907646a6= — Full modular hierarchy (=columnar_ec.rs=, =arena_ec.rs=, =live.frozen=, =live.view-compiler=, =datom.change.dbsp=, =live.dimension=)
 - =cb43b9a98= — Next-Wave 5 (Pinned JIT =r10/r11= + tagged =Inc/Lt=, =TAG_ARENA= escape promo, Relational DBSP =filter/group-by/join=, ARM64 IC parity)
 - =6272aa2= (Team Machine Next) — Production adoption of =TAG_IMMORTAL= =ec.mem/freeze= on cached =:shell-chrome=, WS screens, and HTTP 200 responses

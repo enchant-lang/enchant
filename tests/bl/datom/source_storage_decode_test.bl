@@ -3,7 +3,7 @@
 ; its disposable tree after VM exit, when the native resource handles are gone.
 (ns datom.source-storage-decode-test
  (:require [reload.generation :as g] [datom.store :as store]
-           [datom.store-fjall :as fjall] [datom.value-codec :as codec]))
+           [datom.store.fjall :as fjall] [datom.codec.value :as codec]))
 
 (defn- prepared []
  (g/prepare!

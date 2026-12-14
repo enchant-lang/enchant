@@ -15,6 +15,9 @@ echo '(ns example.local)' >src/example/local.ec
 "$ec" ask modules ec --json >ec.json
 "$ec" ask modules dev --json >dev.json
 "$ec" ask modules ui --tree --json >ui.json
+for root in apis auth datom ecvm workbench; do
+  "$ec" ask modules "$root" --json >"$root.json"
+done
 "$ec" ask modules --all --json >all.json
 python3 - <<'PY'
 import json
@@ -28,7 +31,21 @@ assert set(modules('dev')) == {'dev.'+n for n in 'benchmark build cli cluster mc
 ui = modules('ui')
 assert ui['ui.render.web']['visibility'] == 'advanced'
 assert not any(k.startswith('ui.internal') for k in ui)
+for root, children in {
+    'apis': 'access broker catalog client provider service sync',
+    'auth': 'audit biscuit boundary engine factor identity policy session',
+    'datom': 'blob change codec conn db index migrate offline query replica schema store time tx wal',
+    'ecvm': 'control device guest hypervisor network test',
+    'workbench': 'connections dashboard editor notebook review settings workspace',
+}.items():
+    names = modules(root)
+    assert set(names) == {root + '.' + part for part in children.split()}, names
+    assert all(module['doc'] for module in names.values()), names
 all_names = modules('all')
+for internal in ['workbench.editor.screen', 'workbench.editor.analysis', 'apis.broker.wire']:
+    assert all_names[internal]['visibility'] == 'internal'
+assert {'apis.wire', 'workbench.editor.views', 'workbench.editor.view', 'auth.password',
+        'ecvm.boot', 'datom.store-fjall'}.isdisjoint(all_names)
 assert {'ui', 'ui.internal.host', 'ecvmd', 'dev.build.nix.host', 'datom.wal', 'example.local', 'dev.migrate', 'gen.harness', 'gen.chat', 'browser.kernel', 'scenario.runner.app', 'workbench.editor'} <= all_names.keys()
 assert {'ec.datom','ui.core','ec.code.smell','dev.agent','enchant.editor','dev.nix','ec.display'}.isdisjoint(all_names)
 PY

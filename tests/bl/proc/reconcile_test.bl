@@ -13,7 +13,7 @@
 ; add it for you.
 ;
 ; ONE source of truth is under test: a row's WORK and its PUBLICATION come from
-; `datom.reconcile` (`owed-row`/`stale-row`/`apply-row!`/`retire-row!`), and the
+; `datom.change.reconcile` (`owed-row`/`stale-row`/`apply-row!`/`retire-row!`), and the
 ; retry/lease/unique machinery comes from `proc.queue`. So these tests are about
 ; the three things the clause ADDS:
 ;
@@ -29,8 +29,8 @@
             [proc.reconcile :as rec]
             [proc.queue :as queue]
             [datom :as datom]
-            [datom.projection :as pj]
-            [datom.reconcile :as rc]))
+            [datom.change.projection :as pj]
+            [datom.change.reconcile :as rc]))
 
 ;; ── the shape: a mount, files under it, a projection over both ──────────────
 

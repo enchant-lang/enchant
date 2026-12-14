@@ -32,12 +32,12 @@
 
 (ns vm.native-test
   (:require [vm.native :as native]
-            [datom.store-fjall] [test.support.source-fixtures :as fixtures]))
+            [datom.store.fjall] [test.support.source-fixtures :as fixtures]))
 
 (deftest host-module-naming-contract
   (testing "ns → BeamLisp.Native.<Camel> — THE rustler::init! contract"
     (is (= :Elixir.BeamLisp.Native.Datom.StoreFjall
-           (native/host-module "datom.store-fjall")))
+           (native/host-module "datom.store.fjall")))
     (is (= :Elixir.BeamLisp.Native.Wry.Webview
            (native/host-module "wry.webview")))
     (testing "a single-segment ns"
@@ -143,19 +143,19 @@
 ; used as it is.
 
 (deftest a-namespace-can-call-its-own-nif
-  (if (datom.store-fjall/available?)
+  (if (datom.store.fjall/available?)
     (let [path (str (System/tmp_dir!) "/bl_native_rt_"
                     (ec.system/unique-id (list :positive)) ".fjall")
-          db (datom.store-fjall/fjall-open path)]
-      (datom.store-fjall/fjall-put db "k" "v")
-      (is (= "v" (datom.store-fjall/fjall-get db "k"))
+          db (datom.store.fjall/fjall-open path)]
+      (datom.store.fjall/fjall-put db "k" "v")
+      (is (= "v" (datom.store.fjall/fjall-get db "k"))
           "a value put through the NIF reads back, no Elixir module between them")
-      (is (fn? datom.store-fjall/fjall-get)
+      (is (fn? datom.store.fjall/fjall-get)
           "a native name is a VALUE, not only a callable"))
     (is true "skipped: datom_fjall NIF is absent (no Rust toolchain)")))
 
 (deftest the-native-functions-work-through-the-host-module
-  (if (native/available? "datom.store-fjall")
+  (if (native/available? "datom.store.fjall")
     (let [host :Elixir.BeamLisp.Native.Datom.StoreFjall
           path (str (System/tmp_dir!) "/bl_native_host_"
                     (ec.system/unique-id (list :positive)) ".fjall")

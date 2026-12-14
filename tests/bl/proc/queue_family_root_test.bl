@@ -3,7 +3,7 @@
 ; Actual native fixture, HOME source draft; no current native run claimed.
 (ns proc.queue-family-root-test
  (:require [proc.queue-family-root :as root] [reload.generation :as g]
-           [datom :as d] [datom.conn :as conn] [datom.store-fjall :as fjall]))
+           [datom :as d] [datom.conn :as conn] [datom.store.fjall :as fjall]))
 (defn kind [action]
  (try (action) nil (catch error (:kind (ex-data error)))))
 (defn directory []

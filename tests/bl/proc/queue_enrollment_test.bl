@@ -1,6 +1,6 @@
 (ns proc.queue-enrollment-test
  (:require [proc :as proc] [proc.queue :as q] [datom :as d]
-           [datom.conn :as dc] [datom.store-map :as sm]))
+           [datom.conn :as dc] [datom.store.map :as sm]))
 (proc/defserver worker
  (queue {:of :tests/enrollment :server (:server start-opts) :clock (fn [] 1000)
          :unique [:tests/key] :concurrency 1})

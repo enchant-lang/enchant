@@ -106,11 +106,11 @@ The realm probe asks the tree's socket whether the VM that serves it is up (=vm.
      (fn [] {:ok true :detail (u/plural (count (code/get_path)) "dir")}))
 
    (probe "datom_fjall" false
-     (fn [] (let [ok? (native-tier "(datom.store-fjall/available?)")]
+     (fn [] (let [ok? (native-tier "(datom.store.fjall/available?)")]
               {:ok ok? :detail (native-line ok?)})))
 
    (probe "explorer" false
-     (fn [] (let [ok? (datom.frame/available?)]
+     (fn [] (let [ok? (datom.codec.frame/available?)]
               {:ok ok? :detail (native-line ok?)})))
 
    (probe "code_embed" false

@@ -12,7 +12,7 @@
 
 (ns datom.blanalysis-cache.test
   (:require [codebase :as cb] [typed :as t] [datom :as d] [datom.db]
-            [datom.conn] [datom.store-fjall] [vm.paths]))
+            [datom.conn] [datom.store.fjall] [vm.paths]))
 
 ;; A cache test owns its cache: a fresh directory per run, so "first analyze
 ;; is a miss" is about THIS run, not about whoever ran the suite last week

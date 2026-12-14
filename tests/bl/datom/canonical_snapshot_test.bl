@@ -1,6 +1,6 @@
 (ns datom.canonical-snapshot-test
   (:require [datom :as d] [datom.conn :as conn] [datom.db :as db]
-            [datom.schema :as schema] [datom.store-ets :as ets]))
+            [datom.schema :as schema] [datom.store.ets :as ets]))
 
 (def basic [{:db/ident :snap/value :db/valueType :db.type/long}])
 (def indexed [{:db/ident :snap/value :db/valueType :db.type/long :db/index true}])

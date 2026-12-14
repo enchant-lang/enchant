@@ -39,8 +39,8 @@
 ; alone.
 
 (ns datom.cost.test
-  (:require [datom.conn] [datom.db] [datom.index] [datom.pull] [datom.profile]
-            [datom.query.engine] [datom.store] [datom.store-ets] [datom.time]))
+  (:require [datom.conn] [datom.db] [datom.index] [datom.query.pull] [datom.query.profile]
+            [datom.query.engine] [datom.store] [datom.store.ets] [datom.time]))
 
 ;; ── the counting store ──────────────────────────────────────────────
 
@@ -131,7 +131,7 @@
   "`n` people, each with a name, an age and a city."
   [n]
   (let [c (datom.conn/connect-with
-            (->CountingStore (datom.store-ets/open))
+            (->CountingStore (datom.store.ets/open))
             [{:db/ident :p/n :db/valueType :db.type/string}
              {:db/ident :p/a :db/valueType :db.type/long}
              {:db/ident :p/city :db/valueType :db.type/string}
@@ -208,24 +208,24 @@
   ; The entity's datoms are one prefix. Read it once; serve every forward
   ; element of the pattern from that read. Only a REVERSE reference
   ; (`:p/_f`, VAET) and a NESTED pull (another entity) cost another read.
-  (is (= 1 (cost-of 10 (fn [db c] (datom.pull/pull db [:p/n :p/a] 1)))))
-  (is (= 1 (cost-of 10 (fn [db c] (datom.pull/pull db '[:p/n :p/a :p/city (default :p/f 0) (:p/n :as :name)] 1)))))
-  (is (= 1 (cost-of 10 (fn [db c] (datom.pull/pull db '[*] 1)))))
-  (is (= (cost-of 10 (fn [db c] (datom.pull/pull db [:p/n :p/a] 1)))
-         (cost-of 40 (fn [db c] (datom.pull/pull db [:p/n :p/a] 1))))))
+  (is (= 1 (cost-of 10 (fn [db c] (datom.query.pull/pull db [:p/n :p/a] 1)))))
+  (is (= 1 (cost-of 10 (fn [db c] (datom.query.pull/pull db '[:p/n :p/a :p/city (default :p/f 0) (:p/n :as :name)] 1)))))
+  (is (= 1 (cost-of 10 (fn [db c] (datom.query.pull/pull db '[*] 1)))))
+  (is (= (cost-of 10 (fn [db c] (datom.query.pull/pull db [:p/n :p/a] 1)))
+         (cost-of 40 (fn [db c] (datom.query.pull/pull db [:p/n :p/a] 1))))))
 
 (deftest pull-many-costs-ONE-range-for-every-entity
   ; The N+1 of screens: a list of ids, a pull each. `pull-many` is one
   ; multi-prefix read for the whole list (the same MultiScan read the
   ; semi-join uses), so a 236-row page costs one request, not 236 × 17.
-  (is (= 1 (cost-of 40 (fn [db c] (datom.pull/pull-many db [:p/n :p/a :p/city] [1 2 3 4 5 6 7 8 9 10])))))
-  (is (= 10 (count (datom.pull/pull-many (datom.conn/db (fixture 40)) [:p/n] [1 2 3 4 5 6 7 8 9 10])))))
+  (is (= 1 (cost-of 40 (fn [db c] (datom.query.pull/pull-many db [:p/n :p/a :p/city] [1 2 3 4 5 6 7 8 9 10])))))
+  (is (= 10 (count (datom.query.pull/pull-many (datom.conn/db (fixture 40)) [:p/n] [1 2 3 4 5 6 7 8 9 10])))))
 
 (deftest pull-many-gives-exactly-what-pull-gives
   (let [db (datom.conn/db (fixture 12))
         ids [1 5 9 999]
-        each (mapv (fn [e] (datom.pull/pull db '[:p/n :p/a (default :p/city "?")] e)) ids)
-        many (datom.pull/pull-many db '[:p/n :p/a (default :p/city "?")] ids)]
+        each (mapv (fn [e] (datom.query.pull/pull db '[:p/n :p/a (default :p/city "?")] e)) ids)
+        many (datom.query.pull/pull-many db '[:p/n :p/a (default :p/city "?")] ids)]
     (is (= each many) "same maps, same order, nil for a missing entity")
     (is (nil? (get many 3)))))
 
@@ -283,7 +283,7 @@
   ; Counted from an OPEN connection, so the schema installation (itself a
   ; transaction, since schema is written as datoms) is excluded.
   (let [c (datom.conn/connect-with
-            (->CountingStore (datom.store-ets/open))
+            (->CountingStore (datom.store.ets/open))
             [{:db/ident :p/n :db/valueType :db.type/string}])]
     (reset! COUNTER {})
     (datom.conn/transact! c (mapv (fn [i] {:db/id (- 0 (+ i 1)) :p/n (str "n" i)})
@@ -306,7 +306,7 @@
 (defn- indexed-fixture
   [n]
   (let [c (datom.conn/connect-with
-            (->CountingStore (datom.store-ets/open))
+            (->CountingStore (datom.store.ets/open))
             [{:db/ident :r/age :db/valueType :db.type/long :db/index true}
              {:db/ident :r/plain :db/valueType :db.type/long}])]
     (datom.conn/transact!
@@ -394,7 +394,7 @@
    and a text. `:c/src` is a ref (AVET+VAET), the others plain columns."
   [n]
   (let [c (datom.conn/connect-with
-            (->CountingStore (datom.store-ets/open))
+            (->CountingStore (datom.store.ets/open))
             [{:db/ident :c/src :db/valueType :db.type/ref :db/index true}
              {:db/ident :c/order :db/valueType :db.type/long}
              {:db/ident :c/text :db/valueType :db.type/string}
@@ -552,11 +552,11 @@
   (let [c (fixture 2000)
         db (datom.conn/db c)
         rows (datom.index/scan (datom.db/store-of db) :aevt :p/n)
-        ref (datom.profile/reduced
+        ref (datom.query.profile/reduced
               (fn [] (count (filterv (fn [d] (and (= true (datom.index/-op d))
                                                   (<= (datom.index/-tx d) 999999999)))
                                     rows))))
-        got (datom.profile/reduced (fn [] (datom.db/filter-datoms db rows)))
+        got (datom.query.profile/reduced (fn [] (datom.db/filter-datoms db rows)))
         ratio (/ (get got :reductions) 1.0 (get ref :reductions))]
     (is (= 2000 (count (get got :value)))
         "the fixture is filtered, not discarded — or this asserts nothing")
@@ -663,7 +663,7 @@
   ; regression is preserved exactly where the question cannot be answered, and
   ; a wrapper that forgets to forward the capability degrades to the old shape
   ; rather than to a wrong one.
-  (let [inner (->CountingStore (datom.store-ets/open))
+  (let [inner (->CountingStore (datom.store.ets/open))
         _ (datom.index/open-key-format! inner)
         c (datom.conn/connect-with
             (->UncountableStore inner)

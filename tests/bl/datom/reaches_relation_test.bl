@@ -16,7 +16,7 @@
 
 (ns datom.reaches-relation.test
   (:require [codebase :as cb] [datom :as d]
-            [datom.query.relation :as rel]))
+            [compiler.datalog.relation :as rel]))
 
 ;; ── a call graph with two disconnected components ───────────────────
 ;; a -> b -> c   and   x -> y   (y unreachable from a; c unreachable from x)

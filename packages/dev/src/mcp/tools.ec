@@ -41,7 +41,7 @@
             [code.index]
             [typed]
             [datom]
-            [datom.watch]
+            [datom.change.watch]
             [mcp.instructions :as instr]
             [system.core :as sys]
             [system.decide :as decide]
@@ -704,7 +704,7 @@
 (defn code-subscribe-handler [args]
   (let [callee (get args "callee")
         buf (atom [])
-        w (datom.watch/watch (conn) [(quote ?c) :call/callee callee]
+        w (datom.change.watch/watch (conn) [(quote ?c) :call/callee callee]
             (fn [changes] (swap! buf concat changes)))
         id (str "sub-" (swap! sub-counter (fn [n] (+ n 1))))]
     (swap! subscriptions assoc id {:watch w :buf buf :callee callee})

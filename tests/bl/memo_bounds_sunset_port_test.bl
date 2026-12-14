@@ -723,7 +723,7 @@
   (let [offenders (sunset-offenders)]
     (is (= [] offenders)
         (str "sunset modules re-defined in repository Elixir source (their policy "
-             "moved to beam-lisp; it lives in packages/dev/src/vm/native.ec): "
+             "moved to beam-lisp; it lives in packages/compiler/src/vm/native.ec): "
              (pr-str offenders)))))
 
 (deftest no-workaround-token-reappears-in-daemon-source

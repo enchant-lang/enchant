@@ -19,16 +19,16 @@
 ; ── The RLS tie-in ──────────────────────────────────────────────────
 ;
 ; One token, two enforcement points. The same authority block that
-; drives env caps (auth.sandbox) carries the principal fact
-; (user $p) — so it can also scope datom queries through auth.rls's
+; drives env caps (auth.boundary.sandbox) carries the principal fact
+; (user $p) — so it can also scope datom queries through auth.policy.rls's
 ; owner-filter. verified-facts refuses to read an unverified token:
 ; facts from a forged token are fiction, and no query may ever be
 ; scoped by fiction.
 
 (ns auth.audit
   (:require [auth.biscuit.codec :as codec]
-            [auth.authorizer :as authorizer]
-            [auth.rls :as rls]
+            [auth.policy.authorizer :as authorizer]
+            [auth.policy.rls :as rls]
             [datom]))
 
 ;; ── token identity ──────────────────────────────────────────────────
@@ -42,7 +42,7 @@
 
 ;; ── the schema ──────────────────────────────────────────────────────
 ;;
-;; The audit attributes, in ONE place. Every consumer (auth.sandbox admit,
+;; The audit attributes, in ONE place. Every consumer (auth.boundary.sandbox admit,
 ;; relay's bash> per-command) writes these, so the schema that reads them back
 ;; belongs to the ns that authors the rows — not copied into each caller.
 

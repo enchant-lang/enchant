@@ -3,7 +3,7 @@
 (ns ^:native apis.access
   (:require [veritas :as v]
             [datom :as d]
-            [apis.observation :as obs]))
+            [apis.sync.observation :as obs]))
 
 (defn choices
   "Only small, fully enumerated domains can become pickers in this prototype."

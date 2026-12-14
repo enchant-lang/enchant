@@ -1,6 +1,6 @@
 (ns auth.ingress-test
- (:require [auth.ingress :as ingress] [auth.identity :as identity]
-           [auth.interface :as namespace] [auth] [web] [bl.json :as json]))
+ (:require [auth.boundary.ingress :as ingress] [auth.identity :as identity]
+           [auth.boundary.interface :as namespace] [auth] [web] [bl.json :as json]))
 (defn request [header value]
  (-> (Plug.Test/conn "POST" "/" "")
      (Plug.Conn/put_req_header header value)

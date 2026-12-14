@@ -1,6 +1,6 @@
 (ns proc.queue-owned-stop-test
  (:require [proc.queue :as q] [proc.queue-runtime :as runtime]
-  [datom :as d] [datom.store-fjall :as fjall] [veritas.model :as vm]))
+  [datom :as d] [datom.store.fjall :as fjall] [veritas.model :as vm]))
 (defn await! [predicate]
  (let [deadline (+ (ec.core.time/monotonic-time :millisecond) 10000)]
   (loop [] (when-not (predicate)

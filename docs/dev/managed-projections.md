@@ -137,7 +137,7 @@ their normal behavior. The lint/deodorant preorder stacks use native list tails,
 so visiting a node shares its remaining siblings. Lint reports `:work :nodes`;
 the walk never pops and copies a pending vector of the remaining file.
 
-Eligible `datom.watch` queries share the exact before/after diff under source,
+Eligible `datom.change.watch` queries share the exact before/after diff under source,
 query, provider and code evidence. Each watch still invokes its own callback
 for every accepted relevant commit. Unknown providers and behavioral wrappers
 use authoritative query execution. Sharing a pure diff does not merge effects.

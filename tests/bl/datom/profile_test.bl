@@ -21,10 +21,10 @@
 ; No timings: see cost_test.bl on why a wall-clock assertion on this host is
 ; noise dressed as a contract.
 
-(ns datom.profile.test
-  (:require [datom.conn] [datom.db] [datom.index] [datom.profile]
-            [datom.query.engine] [datom.store] [datom.store-ets]
-            [datom.store-map]))
+(ns datom.query.profile.test
+  (:require [datom.conn] [datom.db] [datom.index] [datom.query.profile]
+            [datom.query.engine] [datom.store] [datom.store.ets]
+            [datom.store.map]))
 
 ;; ── an independent counter to validate the decorator against ─────────
 
@@ -62,7 +62,7 @@
 (defn- fixture []
   (or (deref CONN)
       (let [c (datom.conn/connect-with
-                (->CountingStore (datom.store-ets/open))
+                (->CountingStore (datom.store.ets/open))
                 [{:db/ident :q/n :db/valueType :db.type/string}
                  {:db/ident :q/a :db/valueType :db.type/long}
                  {:db/ident :q/city :db/valueType :db.type/string}])]
@@ -88,7 +88,7 @@
         db (datom.conn/db c)
         kept (eids db 40)]
     (reset! INDEPENDENT {:range 0 :multiscan 0 :rows 0})
-    (let [rep (datom.profile/analyze JOIN db kept)]
+    (let [rep (datom.query.profile/analyze JOIN db kept)]
       (is (= 40 (count (get rep :result))) "the join answers one row per entity")
       (is (= 1 (get (get rep :store) :multiscan))
           "the semi-join read is ONE multi-prefix request")
@@ -105,7 +105,7 @@
   (let [c (fixture)
         db (datom.conn/db c)
         kept (eids db 40)
-        rep (datom.profile/analyze JOIN db kept)]
+        rep (datom.query.profile/analyze JOIN db kept)]
     (is (= 1 (count (get rep :clauses))) "one pattern clause")
     (let [f (first (get rep :clauses))]
       (is (= :multiscan (get f :shape))
@@ -124,7 +124,7 @@
   ; asked for. A per-query total would hide which clause did which.
   (let [c (fixture)
         db (datom.conn/db c)
-        rep (datom.profile/analyze TWO-CLAUSE db)
+        rep (datom.query.profile/analyze TWO-CLAUSE db)
         facts (get rep :clauses)
         shapes (mapv (fn [f] (get f :shape)) facts)]
     (is (= [:scan :multiscan] shapes)
@@ -142,11 +142,11 @@
 (deftest the-report-carries-the-plan-as-well-as-the-run
   (let [c (fixture)
         db (datom.conn/db c)
-        rep (datom.profile/analyze TWO-CLAUSE db)]
+        rep (datom.query.profile/analyze TWO-CLAUSE db)]
     (is (contains? rep :plan) "the before-picture is included")
     (is (contains? rep :smells) "as is the static smell list")
     (is (string? (get rep :verdict)))
-    (is (string? (datom.profile/render rep)) "and the report renders")))
+    (is (string? (datom.query.profile/render rep)) "and the report renders")))
 
 ;; ── 4. measuring does not change the measurement ────────────────────
 
@@ -155,7 +155,7 @@
         db (datom.conn/db c)
         kept (eids db 40)]
     (is (= (datom.query.engine/q JOIN db kept)
-           (get (datom.profile/analyze JOIN db kept) :result))
+           (get (datom.query.profile/analyze JOIN db kept) :result))
         "the profiled run answers exactly the unprofiled one")))
 
 (deftest a-profile-does-not-fork-the-derived-column-caches
@@ -164,12 +164,12 @@
   ; bill the build to the query it was measuring.
   (let [c (fixture)
         db (datom.conn/db c)
-        watched-store (datom.profile/watch (datom.db/store-of db))]
+        watched-store (datom.query.profile/watch (datom.db/store-of db))]
     (is (identical? (datom.db/store-of db) (datom.store/identity-of watched-store))
         "a profiled store IS the store it wraps, for cache identity")
-    (is (identical? (datom.db/store-of db) (datom.profile/watched watched-store)))
+    (is (identical? (datom.db/store-of db) (datom.query.profile/watched watched-store)))
     (is (identical? (datom.db/store-of db)
-                    (datom.store/identity-of (:store (datom.profile/db db))))
+                    (datom.store/identity-of (:store (datom.query.profile/db db))))
         "and so is the store of a profiled db value")))
 
 ;; ── 5. the trace never leaks ────────────────────────────────────────
@@ -177,7 +177,7 @@
 (deftest a-trace-does-not-leak-into-the-next-query
   (let [c (fixture)
         db (datom.conn/db c)
-        _ (datom.profile/analyze TWO-CLAUSE db)
+        _ (datom.query.profile/analyze TWO-CLAUSE db)
         ; A plain query AFTER an analyzed one must collect nothing. If the
         ; collector were left installed, every later query in this process
         ; would keep appending to a dead atom (a slow leak with no symptom).
@@ -221,19 +221,19 @@
   ; protocols would answer `multi-scan?` YES on its behalf, the engine would
   ; choose the semi-join, and the substrate would answer with N single reads —
   ; so the report would name a shape the store never offered.
-  (let [plain (datom.profile/watch (datom.store-map/open))
-        capable (datom.profile/watch (datom.store-ets/open))]
+  (let [plain (datom.query.profile/watch (datom.store.map/open))
+        capable (datom.query.profile/watch (datom.store.ets/open))]
     (is (not (datom.store/multi-scan? plain))
         "a profiled plain store is still a plain store")
     (is (datom.store/multi-scan? capable)
         "and a profiled capable store is still capable")))
 
 (deftest the-fallback-is-counted-as-the-reads-it-really-makes
-  (let [plain (datom.profile/watch (datom.store-map/open))
+  (let [plain (datom.query.profile/watch (datom.store.map/open))
         c (small-conn plain)
         db (datom.conn/db c)
         eids (into [] (mapv datom.index/-e (datom.db/attr-datoms db :r/n)))
-        rep (datom.profile/analyze '[:find ?n :in [?e ...] :where [?e :r/n ?n]] db eids)
+        rep (datom.query.profile/analyze '[:find ?n :in [?e ...] :where [?e :r/n ?n]] db eids)
         store (get rep :store)
         f (first (get rep :clauses))]
     (is (= 20 (count (get rep :result))))
@@ -244,11 +244,11 @@
     (is (= 20 (get f :candidates)))))
 
 (deftest a-native-multi-prefix-read-is-counted-as-one
-  (let [capable (datom.profile/watch (datom.store-ets/open))
+  (let [capable (datom.query.profile/watch (datom.store.ets/open))
         c (small-conn capable)
         db (datom.conn/db c)
         eids (into [] (mapv datom.index/-e (datom.db/attr-datoms db :r/n)))
-        rep (datom.profile/analyze '[:find ?n :in [?e ...] :where [?e :r/n ?n]] db eids)
+        rep (datom.query.profile/analyze '[:find ?n :in [?e ...] :where [?e :r/n ?n]] db eids)
         store (get rep :store)]
     (is (= 20 (count (get rep :result))))
     (is (= 1 (get store :multiscan)) "one request")
@@ -262,8 +262,8 @@
   ; the tax has to be counted in the VM's own unit. A counter that does not move
   ; is not an instrument, so this asserts it MOVES — and that it attributes, i.e.
   ; a bigger computation inside the call reads a bigger delta.
-  (let [small (get (datom.profile/reduced (fn [] (reduce + (vec (range 1000))))) :reductions)
-        big (get (datom.profile/reduced (fn [] (reduce + (vec (range 100000))))) :reductions)]
+  (let [small (get (datom.query.profile/reduced (fn [] (reduce + (vec (range 1000))))) :reductions)
+        big (get (datom.query.profile/reduced (fn [] (reduce + (vec (range 100000))))) :reductions)]
     (is (> small 0) "a call that does work reports reductions")
     (is (> big small) "and 100x the work reads a bigger delta")
     (is (< small big) "monotonically, so two shapes can be compared")))
@@ -274,7 +274,7 @@
   ; syscalls), so any claim built on it would be false. The instrument that IS
   ; sound is `rchar`, and this pins the shape: an operation that reads a store
   ; reports bytes, and the field is present so a caller can attribute.
-  (let [d (datom.profile/os-reads-delta (fn [] (reduce + (vec (range 100000)))))]
+  (let [d (datom.query.profile/os-reads-delta (fn [] (reduce + (vec (range 100000)))))]
     (is (some? d) "this platform reports OS reads (nil, never 0, where it cannot)")
     (is (number? (get d :rchar)) "rchar is the usable field — bytes read")
     (is (number? (get d :syscr))

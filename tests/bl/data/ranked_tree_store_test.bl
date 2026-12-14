@@ -1,7 +1,7 @@
 (ns data.ranked-tree-store-test
  (:require [data.ranked-tree :as rank] [datom.store :as store]
-           [datom.store-ets :as ets-store] [datom.store-fjall :as fjall]
-           [datom.derived :as derived]))
+           [datom.store.ets :as ets-store] [datom.store.fjall :as fjall]
+           [datom.index.derived :as derived]))
 (defn node-key [id] (derived/record-key [:rank-test/node id]))
 (def ROOT (derived/record-key [:rank-test/root]))
 (def SOURCE (derived/record-key [:rank-test/source]))

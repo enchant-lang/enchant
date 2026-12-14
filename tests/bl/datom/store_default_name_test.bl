@@ -1,6 +1,6 @@
 (ns datom.store-default-name-test
- (:require [datom :as d] [datom.store-ets :as ets-store]
-           [datom.blob-ets :as blob-ets] [datom.store :as store]))
+ (:require [datom :as d] [datom.store.ets :as ets-store]
+           [datom.blob.ets :as blob-ets] [datom.store :as store]))
 (defn- open-close! [] (let [c (d/connect)] (d/close! c)))
 (deftest fixed-diagnostic-names-have-distinct-native-lifetimes
  (let [a (ets-store/open) b (ets-store/open) x (blob-ets/open) y (blob-ets/open)]

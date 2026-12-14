@@ -1,6 +1,6 @@
 (ns datom.profile-lifetime-test
- (:require [datom :as d] [datom.conn :as conn] [datom.profile :as profile]
-           [datom.store :as store] [datom.store-ets :as ets-store]))
+ (:require [datom :as d] [datom.conn :as conn] [datom.query.profile :as profile]
+           [datom.store :as store] [datom.store.ets :as ets-store]))
 (deftest release-removes-global-native-store-retainers
  (let [s (ets-store/open) c (d/connect-with s) watched (profile/watch s)]
   (try

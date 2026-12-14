@@ -31,7 +31,7 @@
 ; the store; nothing has to be kept in sync. That is the whole argument.
 
 (ns example.semantic.graphrag
-  (:require [datom] [datom.vector]
+  (:require [datom] [datom.index.vector]
             [semantic.holmes-graph :as hg]
             [semantic.gemini :as gemini] [semantic.shape :as shape]))
 

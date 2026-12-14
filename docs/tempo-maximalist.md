@@ -53,7 +53,7 @@ at the finest resolution. Note too that `:db.type/time` here means *any*
 temporal value, not SQL's time-of-day — the per-resolution fragmentation
 (`DATE`/`TIME`/`TIMESTAMP`) is exactly what the one type abolishes.
 
-This is the choice `priv/lib/datom/vector.bl` already made, and it made it
+This is the choice `priv/lib/datom/index/vector.bl` already made, and it made it
 against the exact temptation to avoid. An embedding *could* be a
 `:db.type/term` holding `[0.1 0.2 …]`; vector.bl refused, and gave it a
 value **type** and a packed shape, "for three reasons: storage, meaning,
@@ -479,7 +479,7 @@ reach, and it falls out of the single representation:
 | `mock` | z3 run backwards — the SAT model *is* a value | "generate a date satisfying these constraints" is §4 run backwards; the z3 model *is* a valid interval — free property-test generators for temporal data |
 | `deferred` | unknown = a constraint that retries on definition | tempo's "underspecification is uncertainty too" **is** a deferred constraint — a partly-known date tightens when a later fact grounds it, verbatim `deferred` machinery |
 | `promote` | deodorant × types, type-discharged smells | temporal smells (`end_of_day` helpers, midnight off-by-ones, naive-UTC-of-future) become lint rules the `:time` type discharges with a proof — the bug classes tempo kills *by construction* become *provable* |
-| `auth.rls` | row-level security as datalog facts | a biscuit scoped "readable `[2026-06-01, 2026-07-01)`" is an interval as an **authz fact**; expiry becomes an Allen `contains?` in the authorizer's own datalog, not a `checked_at > exp` special case |
+| `auth.policy.rls` | row-level security as datalog facts | a biscuit scoped "readable `[2026-06-01, 2026-07-01)`" is an interval as an **authz fact**; expiry becomes an Allen `contains?` in the authorizer's own datalog, not a `checked_at > exp` special case |
 | `reload.upgrade` | hot code upgrade of a running system | a **live running schedule** survives a code change to the scheduler — a library computing availability never can |
 
 ---

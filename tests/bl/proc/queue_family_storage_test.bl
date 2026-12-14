@@ -7,7 +7,7 @@
  (:require [proc.queue :as queue] [proc.queue-family :as family]
            [proc.queue-family-root :as root] [proc.queue-family-storage :as storage]
            [reload.generation :as g] [datom :as d] [datom.conn :as conn]
-           [datom.store :as store] [datom.store-fjall :as fjall] [test.support.source-fixtures :as fixtures]))
+           [datom.store :as store] [datom.store.fjall :as fjall] [test.support.source-fixtures :as fixtures]))
 (fixtures/effects!)
 (fixtures/start-gate-fault!)
 (defn kind [action] (try (action) nil (catch error (:kind (ex-data error)))))

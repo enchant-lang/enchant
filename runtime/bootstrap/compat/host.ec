@@ -1814,9 +1814,9 @@
   ((ec.ns/fetch "ui.internal.compat" "stop!") srv))
 
 ;; ── Legacy `fjall/*` and `BeamLisp.Native.Datom.StoreFjall/*` spellings ────
-;; `datom.store-fjall` and the offline tools still call the old NIF names. On
+;; `datom.store.fjall` and the offline tools still call the old NIF names. On
 ;; the native runtime each one is the Enchant store (`ec.data.store`); values
-;; are `datom.value-codec` slots, decoded in Enchant.
+;; are `datom.codec.value` slots, decoded in Enchant.
 
 (ns fjall)
 (defn open [dir] (ec.data.store/open dir))
@@ -1857,7 +1857,7 @@
         pairs? (or (= mode-kw :pairs) (= mode-kw :pairs-data))
         r (ec.data.store/page h start after hi limit rev? max-bytes)
         rows (apply list (map (fn [e]
-                                (let [d (datom.value-codec/decode-slot (nth e 1))]
+                                (let [d (datom.codec.value/decode-slot (nth e 1))]
                                   (if pairs? (tuple (nth e 0) d) d)))
                               (:entries r)))]
     {"n" (count (:entries r)) "last" (:last r) "datoms" rows "pairs" rows
@@ -1866,7 +1866,7 @@
   (let [out (volatile! [])]
     (doseq [r ranges]
       (ec.data.store/visit h (when (some? (nth r 0)) [(nth r 0) true]) (when (some? (nth r 1)) [(nth r 1) true]) false
-                           (fn [_ v] (vswap! out conj (datom.value-codec/decode-slot v)) true)))
+                           (fn [_ v] (vswap! out conj (datom.codec.value/decode-slot v)) true)))
     {"n" (count @out) "datoms" (apply list @out)}))
 (defn fjall_resolve_prefixes_data [h ranges] (fjall_resolve_prefixes h ranges))
 (defn fjall_generation_blob_open [_d] nil)

@@ -1119,8 +1119,8 @@
     (when (seq (:auth/imports p))
       (when (seq (:errors p))
         (throw (ex-info "Invalid authenticated namespace project" {:errors (:errors p)})))
-      (BeamLisp.Loader/ensure_loaded "auth.imports")
-      ((BeamLisp.Env/fetch! "auth.imports" "activate!") p))
+      (BeamLisp.Loader/ensure_loaded "auth.boundary.imports")
+      ((BeamLisp.Env/fetch! "auth.boundary.imports" "activate!") p))
     p))
 
 (defn project-value

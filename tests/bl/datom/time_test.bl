@@ -7,7 +7,7 @@
 ; reached by FILTERING rather than by copying.
 
 (ns datom.time.test
-  (:require [datom.conn] [datom.db] [datom.index] [datom.pull]
+  (:require [datom.conn] [datom.db] [datom.index] [datom.query.pull]
             [datom.query.engine] [datom.time]))
 
 (defn- history-fixture
@@ -74,7 +74,7 @@
 
 (deftest pull-works-against-a-historical-value-too
   (let [f (history-fixture)]
-    (is (= 36 (:p/age (datom.pull/pull (datom.time/as-of (:db f) (:t1 f))
+    (is (= 36 (:p/age (datom.query.pull/pull (datom.time/as-of (:db f) (:t1 f))
                                        [:p/age] (:ada f)))))))
 
 ;; ── since ───────────────────────────────────────────────────────────

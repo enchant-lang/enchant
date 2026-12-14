@@ -1,7 +1,7 @@
 ; Native journal unit facts only, no provider HTTP or synthetic live receipts.
 (ns proc.queue-defer-test
  (:require [proc.queue :as q] [proc.queue-runtime :as owner]
-           [datom :as d] [datom.conn :as dc] [datom.store-fjall :as fjall] [datom.store :as ds]))
+           [datom :as d] [datom.conn :as dc] [datom.store.fjall :as fjall] [datom.store :as ds]))
 (defn fixture []
  (let [suffix (String/downcase (Base/encode16 (crypto/strong_rand_bytes 8)))
        c (dc/connect-with (fjall/open (ds/fresh-path ".queue-defer.fjall")) [])

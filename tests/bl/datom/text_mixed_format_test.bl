@@ -1,6 +1,6 @@
 (ns datom.text-mixed-format-test
   (:require [datom] [datom.db :as db] [datom.index :as index] [datom.store :as store]
-            [datom.store-fjall :as fjall] [datom.text :as text]))
+            [datom.store.fjall :as fjall] [datom.index.text :as text]))
 (def schema [{:db/ident :note/text :db/valueType :db.type/string :db/fulltext true}])
 (deftest legacy-full-values-and-compact-deltas-coexist-across-reopen
   (let [raw (fjall/open-fresh) path (:path raw) c (datom/connect-with raw schema)

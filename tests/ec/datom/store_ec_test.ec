@@ -5,13 +5,13 @@
 (ns ec.datom.store-ec-test
   (:require [datom]
             [datom.store :as ds]
-            [datom.store-ec :as store-ec]
-            [datom.store-durable :as durable]
-            [datom.store-map :as store-map]
-            [datom.store-ets :as store-ets]
-            [datom.file :as dfile]
-            [datom.text :as dtext]
-            [datom.compound :as compound]
+            [datom.store.ec :as store-ec]
+            [datom.store.durable :as durable]
+            [datom.store.map :as store-map]
+            [datom.store.ets :as store-ets]
+            [datom.store.file :as dfile]
+            [datom.index.text :as dtext]
+            [datom.index.compound :as compound]
             [datom.index :as dindex]))
 
 (defn- fresh-dir [tag]
@@ -309,7 +309,7 @@
                                                {:rows 100 :seeks 100 :bytes 65536})))
             "fulltext finds WhatsApp message")
 
-    ;; Content-addressed file attachment via datom.blob-fs
+    ;; Content-addressed file attachment via datom.blob.fs
     (let [stored (:msg/file (datom/entity (datom/db c) m11))]
       (assert (dfile/file? stored) "stored attachment is a DFile record")
       (assert (= "fake-jpeg-bytes-for-chat-photo" (datom/file-bytes (datom/db c) stored))

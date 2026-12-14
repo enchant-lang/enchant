@@ -1,5 +1,5 @@
 (ns proc.queue-clock-checkpoint-test
- (:require [proc :as proc] [proc.queue :as q] [datom :as d] [datom.conn :as dc] [datom.store-map :as sm]))
+ (:require [proc :as proc] [proc.queue :as q] [datom :as d] [datom.conn :as dc] [datom.store.map :as sm]))
 (def logical-now (atom 1000))
 (def release-worker (atom false))
 (def observed (atom nil))

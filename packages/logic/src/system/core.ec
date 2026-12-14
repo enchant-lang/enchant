@@ -808,7 +808,7 @@
   "Implicit structural facts about enum `field`, from datalog over its phase
    graph. `reachable-from` is (edges init-tag)→#{tags reachable from init},
    injected so system.core need not require datom — the caller wires the shipped
-   datom.query.fixpoint REACHABLE rule (see examples/system). Returns
+   compiler.datalog.fixpoint REACHABLE rule (see examples/system). Returns
      {:reachable #{tags} :dead #{declared-but-unreachable} :terminal #{no-outgoing}}.
    dead tags = a variant the machine can never be in (a spec/impl mismatch);
    terminal tags = a variant nothing leaves (a sink — often correct, e.g. closed)."

@@ -574,7 +574,7 @@ pub enum LazyState {
 // ============================================================================
 // Counted generational atom handles. The hub owns payloads and watches.
 #[path = "value/ownership.rs"]
-mod ownership;
+pub(crate) mod ownership;
 
 pub fn collect_atom_cycles() -> usize {
     ownership::collect()

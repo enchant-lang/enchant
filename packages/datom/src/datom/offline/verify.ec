@@ -4,9 +4,9 @@
 (ns datom.offline.verify
  (:require [datom.offline.layout :as l] [datom.offline.audit :as audit]
            [datom.offline.reindex :as reindex] [datom.offline.unique :as unique]
-           [datom.store-fjall :as fj] [datom.index :as index]
-           [datom.value-codec :as slot] [datom.schema :as schema]
-           [datom.index-coverage :as coverage]))
+           [datom.store.fjall :as fj] [datom.index :as index]
+           [datom.codec.value :as slot] [datom.schema :as schema]
+           [datom.index.coverage :as coverage]))
 
 (defn rebuilt-coverage
  "Only complete selective indexes get new certificates. Counts come from a

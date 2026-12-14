@@ -21,7 +21,7 @@
 ; no model server; a real deployment swaps in a model embedder unchanged.
 
 (ns examples.datom.live.semantic-feed
-  (:require [datom] [datom.vector]))
+  (:require [datom] [datom.index.vector]))
 
 (defn- h [title]
   (println)
@@ -35,7 +35,7 @@
      {:db/ident :note/embedding :db/valueType :db.type/vector}]))
 
 ;; three toy topic axes: [work home money]. A note points mostly along one.
-(defn- vec-for [work home money] (datom.vector/embedding [work home money]))
+(defn- vec-for [work home money] (datom.index.vector/embedding [work home money]))
 
 ;; ── a corpus already present, mostly unrelated to our interest ──────
 

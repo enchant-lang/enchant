@@ -1,6 +1,6 @@
 (ns datom.offline-primitives-test
- (:require [datom.codec :as codec] [datom.value-codec :as slot]
-           [datom.store :as s] [datom.store-fjall :as fj] [datom.offline.layout :as l]))
+ (:require [datom.codec :as codec] [datom.codec.value :as slot]
+           [datom.store :as s] [datom.store.fjall :as fj] [datom.offline.layout :as l]))
 
 (defn fails? [f] (try (f) false (catch _ true)))
 

@@ -1,7 +1,7 @@
 ; Trusted host commands over the stock native domain. Filesystem custody is
 ; independent of Source invocation authority; no raw command fallback exists.
 (ns proc.command
- (:require [claim] [proc.admission :as admission] [bl.json :as json]))
+ (:require [claim] [proc.admission :as admission] [ec.data.json :as json]))
 
 (defn- refuse [kind] (throw (ex-info "Native command refused" {:kind kind})))
 (defn- absolute? [value]

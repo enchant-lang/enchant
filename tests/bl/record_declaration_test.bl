@@ -93,7 +93,7 @@
  ;; The SDK constructor view interns every staged binding as nil. A nil var
  ;; is not a later class binding: extend-type must still key on the record
  ;; module, or every impl lands under the bare symbol atom and dispatch on
- ;; real instances fails (datom.store-ets EtsStore regression).
+ ;; real instances fails (datom.store.ets EtsStore regression).
  (let [namespace (name!) form (first (BeamLisp.Reader/read_string "(defrecord Masked [id])"))
        _ (BeamLisp.Compiler/prelink_type form namespace)
        declared (:name (elem (BeamLisp.Env/lookup (tuple :class-declaration namespace "Masked")) 1))

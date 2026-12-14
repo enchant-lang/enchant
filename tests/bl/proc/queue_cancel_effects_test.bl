@@ -2,7 +2,7 @@
 ; Provider receipts here are explicit native unit fixtures, not HTTP proofs.
 (ns proc.queue-cancel-effects-test
  (:require [proc.queue :as q] [proc.queue-runtime :as owner]
-  [datom :as d] [datom.conn :as dc] [datom.store :as ds] [datom.store-fjall :as fjall]))
+  [datom :as d] [datom.conn :as dc] [datom.store :as ds] [datom.store.fjall :as fjall]))
 (defn fixture []
  (let [path (ds/fresh-path ".cancel-effects.fjall")
        c (dc/connect-with (fjall/open path) [])

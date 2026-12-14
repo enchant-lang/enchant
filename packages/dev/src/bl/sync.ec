@@ -7,7 +7,7 @@
 ; writes. On a live system the app's own console is the consistent view.
 
 (ns bl.sync
-  (:require [datom] [datom.store-fjall] [apis.console :as console] [bl.util :as u]))
+  (:require [datom] [datom.store.fjall] [apis.sync.console :as console] [bl.util :as u]))
 
 (defn run
   "`bl sync status --store PATH`"
@@ -21,7 +21,7 @@
       (nil? path) (do (u/io-err "bl sync status: --store PATH is required") 2)
       (not (File/exists? path)) (do (u/io-err (str "bl sync status: no store at " path)) 2)
       :else
-        (let [opened (try {:ok (datom.store-fjall/open path)} (catch e {:error (str e)}))]
+        (let [opened (try {:ok (datom.store.fjall/open path)} (catch e {:error (str e)}))]
           (if (contains? opened :error)
             (do (u/io-err (str "bl sync status: cannot open " path " (" (:error opened) ")"))
                 3)

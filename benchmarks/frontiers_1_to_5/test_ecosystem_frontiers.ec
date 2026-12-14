@@ -2,9 +2,9 @@
   "End-to-end verification of the productized 3-layer modular hierarchy across
    Frontiers 1–5 and Enchant Live (`live.dimension`, `live.app`, `live.socket`)."
   (:require [clojure.string :as str]
-            [datom.columnar :as col]
-            [datom.slab :as slab]
-            [datom.multiverse :as dm]
+            [datom.store.columnar :as col]
+            [datom.store.slab :as slab]
+            [datom.db.multiverse :as dm]
             [live.multiverse :as lmv]
             [live.wire-patch :as wp]
             [live.self-evolving :as se]
@@ -28,7 +28,7 @@
   (assert-eq "wire-view-result? predicate" (wp/wire-view-result? {:live/wire-view tpl :items []}) true)
   (assert-eq "render-wire-mount-html embeds runtime" (str/includes? mount-html "__ecWirePatch") true))
 
-;; 2. Frontier 2 + 1: datom.multiverse + live.multiverse/rewind-with-wire-patch!
+;; 2. Frontier 2 + 1: datom.db.multiverse + live.multiverse/rewind-with-wire-patch!
 (let [tpl (wp/compile-wire-template {:id "mv" :tag :tr :holes [{:attr :score}]})
       w (dm/create-world [{:id 1 :score 10} {:id 2 :score 20}] [:score] :id)
       _ (dm/transact! w [[1 :score 99 true]])
@@ -52,7 +52,7 @@
       cq (dim/compile-query eng :score [[:status := :open] [:priority :>= 3]])
       tx-res (dim/transact! eng [[1 :score 250 true]])
       after-delta (dim/run-compiled-query cq)
-      ;; Frontier 4 zero-copy slab export + attach via datom.slab facade
+      ;; Frontier 4 zero-copy slab export + attach via datom.store.slab facade
       slab-path "/tmp/ec_eco_test.slab"
       _ (dim/export-slab! eng slab-path)
       attached (slab/attach slab-path)
@@ -61,7 +61,7 @@
   (assert-eq "dimension adaptive range query promoted immediately" (:tier r-range) :promoted-to-jit-fused-x64)
   (assert-eq "dimension transact! emitted Frontier 1 wire-patch" (get-in tx-res [:wire-patches :rows :frame]) "S|1|1|250\n")
   (assert-eq "Frontier 3 compiled kernel live after transact!" after-delta 250)
-  (assert-eq "Frontier 4 datom.slab zero-copy sum" slab-sum 300))
+  (assert-eq "Frontier 4 datom.store.slab zero-copy sum" slab-sum 300))
 
 ;; 4. Frontier 5: live.self-evolving/hot-reload-module! safety gate
 (let [g (se/create-graph)

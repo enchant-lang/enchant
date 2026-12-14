@@ -9,7 +9,7 @@
 
 (ns example.relations.catalog
   (:require [datom] [relations.corpus :as c]
-            [datom.query.relation :as rel] [datom.query.relations :as rels]))
+            [compiler.datalog.relation :as rel] [datom.query.relations :as rels]))
 
 ;; declare a few relations with different tags/modes so the catalog has variety
 (rel/defrelation :~similar

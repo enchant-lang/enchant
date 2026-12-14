@@ -1,6 +1,6 @@
 (ns proc.task-owned-test
  (:require [proc.task :as task] [reload.generation :as generation] [reload.execution :as execution]
-           [env] [datom.query.functions :as functions] [anf :as a] [lower]))
+           [env] [compiler.datalog.functions :as functions] [anf :as a] [lower]))
 
 (defn- down! [pid]
  (let [monitor (Process/monitor pid)]

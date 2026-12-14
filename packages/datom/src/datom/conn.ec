@@ -23,10 +23,10 @@
 ; state in the entire system; everything else is a value derived from it.
 
 (ns datom.conn
-  (:require [datom.current] [datom.db] [datom.index] [datom.schema] [datom.store] [datom.store-ets] [datom.store-admission :as store-admission] [datom.store-opening :as opening]
-            [datom.migration-policy :as migration-policy] [datom.store-overlay] [datom.tx] [datom.broadcast] [datom.attr-basis] [env]
-            [datom.blob] [datom.blob-ets] [datom.blob-fs] [datom.blob-overlay]
-            [datom.file] [datom.index-coverage] [datom.text] [datom.query.rank-build] [datom.query.rank-demand] [data.bounded-cache] [proc.admission :as admission] [reload.declaration :as declaration] [reload.execution :as execution] [proc.callback :as callback] [proc.lifetime :as lifetime]))
+  (:require [datom.change.current] [datom.db] [datom.index] [datom.schema] [datom.store] [datom.store.ets] [datom.store.admission :as store-admission] [datom.store.opening :as opening]
+            [datom.migrate.policy :as migration-policy] [datom.store.overlay] [datom.tx] [datom.change.broadcast] [datom.schema.basis] [env]
+            [datom.blob] [datom.blob.ets] [datom.blob.fs] [datom.blob.overlay]
+            [datom.store.file] [datom.index.coverage] [datom.index.text] [datom.query.rank-build] [datom.query.rank-demand] [data.bounded-cache] [proc.admission :as admission] [reload.declaration :as declaration] [reload.execution :as execution] [proc.callback :as callback] [proc.lifetime :as lifetime]))
 
 ;; ── env conveyance (PLAN-047 W1) ─────────────────────────────────────
 ;;
@@ -271,7 +271,7 @@
 (defn- publish-report! [conn report]
   (if-let [pending (:pending-reports conn)]
     (swap! pending conj report)
-    (datom.broadcast/publish! (:subs conn) (pubsub-server) report)))
+    (datom.change.broadcast/publish! (:subs conn) (pubsub-server) report)))
 
 (defn- flush-reports! [conn pending]
   (doseq [report @pending] (publish-report! conn report)))
@@ -356,8 +356,8 @@
    store's own default when nothing was requested."
   [store requested]
   (cond
-    (nil? requested) (or (datom.blob/default-for store) (datom.blob-ets/open))
-    (= requested :tmp) (datom.blob-fs/open :tmp)
+    (nil? requested) (or (datom.blob/default-for store) (datom.blob.ets/open))
+    (= requested :tmp) (datom.blob.fs/open :tmp)
     :else requested))
 
 (defn- lifetime-cell [cell]
@@ -437,7 +437,7 @@
                       :schema-publication (atom nil)
                       :snapshot nil
                       :lifetime (atom :open) :guard-creator creator :creation-custody creation-custody
-                      :subs (datom.broadcast/new-subs)
+                      :subs (datom.change.broadcast/new-subs)
                       :blobs blobs}
                 migration (migration-policy-claim-cell reg store cell creator creation-custody migration-permit (:queue-role claim))
                 blobs (resolve-blobs store requested-blobs)
@@ -962,11 +962,11 @@
   (when-not
    (and (ec.core.types/map? store)
     (or
-     (and (ec.core.compare/equivalent? info (tuple :record "datom.store-ets" "EtsStore" (list :table)))
+     (and (ec.core.compare/equivalent? info (tuple :record "datom.store.ets" "EtsStore" (list :table)))
           (= (lists/sort (maps/keys store)) (lists/sort (list :__struct__ :table)))
           (let [table (maps/get :table store)]
            (or (ec.system.process/ref? table) (ec.core.types/atom? table) (ec.core.types/integer? table))))
-     (and (ec.core.compare/equivalent? info (tuple :record "datom.store-fjall" "FjallStore" (list :handle :path)))
+     (and (ec.core.compare/equivalent? info (tuple :record "datom.store.fjall" "FjallStore" (list :handle :path)))
           (= (lists/sort (maps/keys store)) (lists/sort (list :__struct__ :handle :path)))
           (ec.system.process/ref? (maps/get :handle store))
           (ec.core.types/binary? (maps/get :path store))
@@ -1172,7 +1172,7 @@
     ;; Guard keys and profiling wrappers also retain native handles. Retire
     ;; those owners before allowing a new lifetime over the same store.
     (when owned
-      (datom.attr-basis/release-store! (:store conn))
+      (datom.schema.basis/release-store! (:store conn))
       (let [guards (ec.system.process/lookup GUARD-REGISTRY)]
         (when (not= :undefined guards)
           (guard-association-mutation! k (fn [] (Agent/update guards (fn [reg] (dissoc reg k)) 30000)))
@@ -1182,8 +1182,8 @@
       ;; Optional instrumentation must not load a profiler in ordinary apps.
       ;; A deferred require is not an active profiler. fetch_exact initializes
       ;; declared providers; even a registered function may have deferred init.
-      (when (BeamLisp.Env/ns_ready? "datom.profile")
-        (let [cleanup (BeamLisp.Env/lookup (tuple "datom.profile" "release-store!"))]
+      (when (BeamLisp.Env/ns_ready? "datom.query.profile")
+        (let [cleanup (BeamLisp.Env/lookup (tuple "datom.query.profile" "release-store!"))]
           (when (and (tuple? cleanup) (= :ok (elem cleanup 0)))
             (BeamLisp.Ns.Rt/invoke (elem cleanup 1) (list (:store conn)))))))
     (agent-get-and-update
@@ -1230,7 +1230,7 @@
   ([schema-defs] (connect schema-defs {}))
   ([schema-defs opts]
    (store-admission/check! nil)
-   (let [store (datom.store-ets/open)]
+   (let [store (datom.store.ets/open)]
     (try (connect-with store schema-defs opts)
      (catch error
       ;; This constructor owns its new table. A racing registration refusal
@@ -1238,7 +1238,7 @@
       ;; have accepted setup work; preserve it rather than delete behind writer.
       ;; connect-with deliberately performs no borrowed-substrate cleanup.
       (let [registered (agent-get (registry) (fn [cells] (get cells (store-key store))) 30000)]
-       (when-not registered (datom.store-ets/close store)))
+       (when-not registered (datom.store.ets/close store)))
       (throw error))))))
 
 (defn db
@@ -1267,9 +1267,9 @@
   ([conn bytes] (put-file! conn bytes {}))
   ([conn bytes opts]
    (admit-blob-write! conn)
-   (let [staged (datom.file/file bytes opts)]
+   (let [staged (datom.store.file/file bytes opts)]
      (datom.blob/-blob-put (:blobs conn) (:sha staged) (:body staged))
-     (datom.file/at-rest staged))))
+     (datom.store.file/at-rest staged))))
 
 (defn put-file-path!
  "Import outside the writer queue, after the connection's write admission."
@@ -1297,13 +1297,13 @@
           (fn [acc op]
             (let [a (get op 2)
                   v (get op 3)]
-              (if (and (file-attr? a) (datom.file/file? v))
+              (if (and (file-attr? a) (datom.store.file/file? v))
                 (cond
-                  (datom.file/staged? v)
+                  (datom.store.file/staged? v)
                     (do (if (= (get op 0) :db/add)
                           (datom.blob/-blob-put blobs (:sha v) (:body v))
                           nil)
-                        (assoc acc :ops (conj (:ops acc) (assoc op 3 (datom.file/at-rest v)))))
+                        (assoc acc :ops (conj (:ops acc) (assoc op 3 (datom.store.file/at-rest v)))))
                   (or (not (= (get op 0) :db/add))
                       (datom.blob/-blob-has? blobs (:sha v)))
                     (assoc acc :ops (conj (:ops acc) op))
@@ -1311,7 +1311,7 @@
                     (assoc acc :missing (conj (:missing acc)
                                               {:error :file-missing
                                                :attr a
-                                               :sha (datom.file/sha-hex v)})))
+                                               :sha (datom.store.file/sha-hex v)})))
                 (assoc acc :ops (conj (:ops acc) op)))))
           {:ops [] :missing []}
           ops)]
@@ -1378,7 +1378,7 @@
    re-seeding. Branches are never merged back (a what-if is discarded, not
    applied). Returns `name`."
   [conn name]
-  (let [overlay (datom.store-overlay/open (:store conn))]
+  (let [overlay (datom.store.overlay/open (:store conn))]
     (agent-get-and-update
       (branch-registry)
       (fn [reg] (->tuple-2 name (assoc reg name overlay)))
@@ -1439,16 +1439,16 @@
             ; than assumed from the specs: `[:entity e]` names an entity, not its
             ; attributes, and which indexes an attribute maintains is the
             ; schema's business, not the caller's.
-            attrs (datom.broadcast/changed-attrs raw)]
+            attrs (datom.change.broadcast/changed-attrs raw)]
         ; The marks ride in the SAME commit as the deletions. A mark written
         ; after the keys have gone would leave the window this exists to close:
         ; the attribute already changed, and a column built from it still says
         ; it is valid.
         (datom.store/-commit store
-          (into ops (into (datom.attr-basis/record-ops store attrs tx)
-                          (concat (datom.current/excision-ops raw)
-                                  (datom.current/reverse-excision-ops store raw tx)
-                                  (datom.text/excision-ops store schema raw tx)
+          (into ops (into (datom.schema.basis/record-ops store attrs tx)
+                          (concat (datom.change.current/excision-ops raw)
+                                  (datom.change.current/reverse-excision-ops store raw tx)
+                                  (datom.index.text/excision-ops store schema raw tx)
                                   (datom.query.rank-build/transaction-ops
                                     (datom.db/db-value store schema (deref (:basis conn))) raw tx false)))))
         ; And the basis advances, because not every cache can ask a
@@ -1514,7 +1514,7 @@
                               cell  (val kv)]
                           {:store store
                            :basis (deref (:basis cell))
-                           :subscribers (datom.broadcast/subscribers (:subs cell))}))
+                           :subscribers (datom.change.broadcast/subscribers (:subs cell))}))
                       (filter migration-policy/registry-cell? (to-list reg))))))))
 
 ;; ── subscribing to the commit stream (L2) ───────────────────────────
@@ -1538,24 +1538,24 @@
   ([conn opts]
    (native-canonical-connection! conn)
    (if-not (native-closed-tx? (:store conn))
-    (datom.broadcast/listen! (:subs conn) (ec.system.process/self) opts)
+    (datom.change.broadcast/listen! (:subs conn) (ec.system.process/self) opts)
     (let [owner (ec.system.process/self)]
      (BeamLisp.CompilerData/check_first_order! opts {:max-nodes 4096 :max-depth 16 :max-bytes 1048576})
-     (with-canonical-writer conn :listen #(datom.broadcast/listen! (:subs conn) owner opts))))))
+     (with-canonical-writer conn :listen #(datom.change.broadcast/listen! (:subs conn) owner opts))))))
 
 (defn unlisten!
   "Unsubscribe the calling process (or `pid`) from `conn`."
   ([conn] (unlisten! conn (ec.system.process/self)))
   ([conn pid]
    (native-canonical-connection! conn)
-   (if-not (native-closed-tx? (:store conn)) (datom.broadcast/unlisten! (:subs conn) pid)
+   (if-not (native-closed-tx? (:store conn)) (datom.change.broadcast/unlisten! (:subs conn) pid)
     (do (when-not (ec.system.process/process? pid) (migration-enrollment-fail! :invalid-subscriber))
-        (with-canonical-writer conn :unlisten #(datom.broadcast/unlisten! (:subs conn) pid))))))
+        (with-canonical-writer conn :unlisten #(datom.change.broadcast/unlisten! (:subs conn) pid))))))
 
 (defn subscribers
   "The pids currently subscribed to `conn` — for tests and introspection."
   [conn]
-  (datom.broadcast/subscribers (:subs conn)))
+  (datom.change.broadcast/subscribers (:subs conn)))
 
 (defn install-schema!
   "Add attribute definitions to a live connection.
@@ -1599,14 +1599,14 @@
       (if (datom.schema/indexed? after a)
         ;; Tuples need current entity derivation in the schema transaction first.
         (when-not (seq (datom.schema/tuple-attrs after a))
-          (datom.index-coverage/ensure! store after a basis
+          (datom.index.coverage/ensure! store after a basis
                                       (not (datom.schema/indexed? before a))))
-        (datom.index-coverage/invalidate! store a)))))
+        (datom.index.coverage/invalidate! store a)))))
 
 (defn- tuple-backfill-ops [conn after]
   (let [store (:store conn) basis (deref (:basis conn))
         missing (filterv (fn [a] (and (seq (datom.schema/tuple-attrs after a))
-                                     (not (datom.index-coverage/derived-complete? store after a basis))))
+                                     (not (datom.index.coverage/derived-complete? store after a basis))))
                          (keys after))
         ;; Only current source values: introducing a tuple does not invent facts
         ;; at transactions before its schema existed. Existing views stay valid.
@@ -1627,9 +1627,9 @@
     (when (seq ops) (transact! conn ops))
     (doseq [a (keys sch)]
       (cond (datom.schema/indexed? sch a)
-              (datom.index-coverage/ensure! (:store conn) sch a (deref (:basis conn)) false)
+              (datom.index.coverage/ensure! (:store conn) sch a (deref (:basis conn)) false)
             (seq (datom.schema/tuple-attrs sch a))
-              (datom.index-coverage/mark-derived! (:store conn) sch a (deref (:basis conn)))))
+              (datom.index.coverage/mark-derived! (:store conn) sch a (deref (:basis conn)))))
     conn))
 
 (defn- sync-schema-map-in-writer [conn defs]
@@ -1644,9 +1644,9 @@
     (when (seq tuples) (transact! shadow tuples))
     (doseq [d defs]
       (if (datom.schema/indexed? after (:db/ident d))
-        (datom.index-coverage/ensure! (:store conn) after (:db/ident d) (deref (:basis conn)) false)
+        (datom.index.coverage/ensure! (:store conn) after (:db/ident d) (deref (:basis conn)) false)
         (when (seq (datom.schema/tuple-attrs after (:db/ident d)))
-          (datom.index-coverage/mark-derived! (:store conn) after (:db/ident d) (deref (:basis conn))))))
+          (datom.index.coverage/mark-derived! (:store conn) after (:db/ident d) (deref (:basis conn))))))
     (reset! (:schema conn) after)
     (publish-view! conn)
     (finish-schema-publication! conn)
@@ -1702,9 +1702,9 @@
       (when (seq ops) (transact! shadow ops)))
     (doseq [d defs]
       (if (datom.schema/indexed? after (:db/ident d))
-        (datom.index-coverage/ensure! (:store conn) after (:db/ident d) (deref (:basis conn)) false)
+        (datom.index.coverage/ensure! (:store conn) after (:db/ident d) (deref (:basis conn)) false)
         (when (seq (datom.schema/tuple-attrs after (:db/ident d)))
-          (datom.index-coverage/mark-derived! (:store conn) after (:db/ident d) (deref (:basis conn))))))
+          (datom.index.coverage/mark-derived! (:store conn) after (:db/ident d) (deref (:basis conn))))))
     (reset! (:schema conn) after)
     (publish-view! conn)
     (finish-schema-publication! conn)
@@ -2392,10 +2392,10 @@
    base that never learned the transaction happened."
   [conn tx-data]
   (let [db-before (db conn)
-        overlay (datom.store-overlay/open (:store conn))
+        overlay (datom.store.overlay/open (:store conn))
         ; Bytes are speculative too: a staged file lands in a blob overlay
         ; the real blob store never sees, and db-after resolves through it.
-        blob-overlay (datom.blob-overlay/open (:blobs conn))
+        blob-overlay (datom.blob.overlay/open (:blobs conn))
         result (run-expanded-tx-pipeline overlay blob-overlay (deref (:schema conn)) db-before tx-data)
         tx (get result :tx)]
     {:db-before db-before
@@ -2480,23 +2480,23 @@
         ; write in the store. Computed here because the writer already holds
         ; `datoms`, and `changed-attrs` is the same set the attribute-filtered
         ; subscriptions use — one answer, two readers.
-        attrs (datom.broadcast/changed-attrs datoms)]
+        attrs (datom.change.broadcast/changed-attrs datoms)]
         ; One atomic commit for every index of every datom: a transaction
         ; visible in EAVT but not AEVT would be a corrupt database. The
         ; per-attribute marks ride in the SAME commit — see `write-datoms`.
         (native-schema-journal-datoms! store schema datoms)
         (migration-policy-datoms! store schema datoms)
         (datom.index/write-datoms store schema datoms
-          (into (datom.attr-basis/record-ops store attrs tx
+          (into (datom.schema.basis/record-ops store attrs tx
                   (reduce (fn [acc d]
                             (if (datom.index/retraction? d)
                               (conj acc (datom.index/-a d))
                               acc))
                           #{}
                           datoms))
-                (concat (datom.current/transaction-ops store schema datoms tx false)
-                        (datom.text/commit-ops store schema datoms)
-                        (datom.index-coverage/transaction-ops store schema datoms tx true)
+                (concat (datom.change.current/transaction-ops store schema datoms tx false)
+                        (datom.index.text/commit-ops store schema datoms)
+                        (datom.index.coverage/transaction-ops store schema datoms tx true)
                         (datom.query.rank-build/transaction-ops db-before datoms tx true))))
         {:tx tx :tempids (get resolved 1) :tx-datoms datoms}))))
 
@@ -2587,11 +2587,11 @@
     (native-schema-journal-datoms! store schema datoms)
         (migration-policy-datoms! store schema datoms)
     (datom.index/write-datoms store schema datoms
-                              (into (datom.attr-basis/record-ops
-                                      store (datom.broadcast/changed-attrs datoms) tx #{})
-                                    (concat (datom.current/transaction-ops store schema datoms tx true)
-                                            (datom.text/commit-ops store schema datoms)
-                                            (datom.index-coverage/transaction-ops store schema datoms tx false)
+                              (into (datom.schema.basis/record-ops
+                                      store (datom.change.broadcast/changed-attrs datoms) tx #{})
+                                    (concat (datom.change.current/transaction-ops store schema datoms tx true)
+                                            (datom.index.text/commit-ops store schema datoms)
+                                            (datom.index.coverage/transaction-ops store schema datoms tx false)
                                             (datom.query.rank-build/transaction-ops db-before datoms tx false))))
     ; A HIGH-WATER MARK like `transact-in-writer`'s, and NOT a `reset!`: two
     ; writers racing can apply theirs in either order for the same result,
@@ -2706,7 +2706,7 @@
    (with-writer conn
     (fn []
      (check-schema-publication! conn)
-     (let [step (datom.current/adoption-step (:store conn) @(:schema conn) attr @(:basis conn) (:max-datoms opts))]
+     (let [step (datom.change.current/adoption-step (:store conn) @(:schema conn) attr @(:basis conn) (:max-datoms opts))]
       (when (seq (:ops step)) (datom.store/-commit (:store conn) (:ops step)))
       (dissoc step :ops))))))
 
@@ -2755,7 +2755,7 @@
        info (when (and (ec.core.types/atom? tag) (BeamLisp.AOT/sdk_generated_class? tag))
               (BeamLisp.Record/info tag))]
   (when-not (and (ec.core.types/tuple? info) (= 4 (ec.core.collections.tuple/size info))
-                 (= :record (elem info 0)) (= "datom.store-fjall" (elem info 1))
+                 (= :record (elem info 0)) (= "datom.store.fjall" (elem info 1))
                  (= "FjallStore" (elem info 2))
                  (string? (maps/get :path store nil)))
    (migration-enrollment-fail! :unsupported-migration-substrate)) store))
@@ -3325,7 +3325,7 @@
   (migration-enrollment-fail! :invalid-migration-open))
  (let [context (migration-policy-context! false) permit (migration-policy-permit! context path schema-defs)
        prior (Process/get :datom.conn/migration-connect)
-       open-store (BeamLisp.Env/sdk_callable! "datom.store-fjall" "open" 1)]
+       open-store (BeamLisp.Env/sdk_callable! "datom.store.fjall" "open" 1)]
   (try
    (Process/put :datom.conn/migration-connect permit)
    (connect-with (open-store path) schema-defs)
@@ -3978,7 +3978,7 @@
        tag (when (ec.core.types/map? store) (maps/get :__struct__ store nil))
        fjall? (or handle (and (ec.core.types/atom? tag)
                             (= (BeamLisp.Record/info tag)
-                               (tuple :record "datom.store-fjall" "FjallStore" (list :handle :path)))))
+                               (tuple :record "datom.store.fjall" "FjallStore" (list :handle :path)))))
        path (when fjall? (maps/get :path store nil))
        rows (filterv
               (fn [[_ root]]
@@ -4278,7 +4278,7 @@
 
 (def ^:private NATIVE-GUARD-DIRECTORY ".foundry-native-command-guard-v1")
 (defn- native-guard-fixed [name arity]
- (BeamLisp.Env/sdk_callable! "datom.store-fjall" name arity))
+ (BeamLisp.Env/sdk_callable! "datom.store.fjall" name arity))
 (defn- native-guard-root! [connection]
  (BeamLisp.Env/assert_native_framework_execution!)
  (let [actual (creation-evidence! connection)
@@ -4526,7 +4526,7 @@
  (when-not (and (= :active (:state root)) (Process/alive? (:owner root))
                 (= :open @(:lifetime root)) (not (native-mutation-held? cells root)))
   (migration-enrollment-fail! :native-command-known-root-close-required))
- (datom.store-opening/check-publication! cells (:application-id root) (:root root))
+ (datom.store.opening/check-publication! cells (:application-id root) (:root root))
  (doseq [[_ policy] (get cells (migration-policy/table-key) {})]
   (when (= (:resource root) (get-in policy [:root-id :resource]))
    (when-not (and (= :active (:state policy)) (empty? (:permits policy)))
@@ -4543,7 +4543,7 @@
     ;; Never dispatch a caller/custom Blob Closeable after a privileged sync.
     (when-not (and (ec.core.types/atom? tag) (BeamLisp.AOT/sdk_generated_class? tag)
                    (= (BeamLisp.Record/info tag)
-                      (tuple :record "datom.blob-fs" "BlobFs" (list :dir :ephemeral?)))
+                      (tuple :record "datom.blob.fs" "BlobFs" (list :dir :ephemeral?)))
                    (= false (:ephemeral? blob)) (= (str (:path resource) ".blobs") (:dir blob)))
      (migration-enrollment-fail! :native-command-retirement-fixed-blob-tier-required)))
    (when-not (and (= :open @(:lifetime cell)) (Process/alive? (:writer cell))

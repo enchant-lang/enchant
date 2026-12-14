@@ -1,6 +1,6 @@
 (ns proc.restoration-authority-test
  (:require [proc.queue :as q] [proc.queue-runtime :as runtime]
-           [datom.conn :as dc] [datom.store-map :as sm] [reload.generation :as generation]))
+           [datom.conn :as dc] [datom.store.map :as sm] [reload.generation :as generation]))
 
 (defn handler [srv digest]
  (runtime/prepare srv {:declaration {:of :tests/restoration :generation digest}

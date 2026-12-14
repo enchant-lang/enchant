@@ -24,7 +24,7 @@
 ; and awkward in a stack of separate systems.
 
 (ns example.semantic.entity-graph
-  (:require [datom] [datom.vector]
+  (:require [datom] [datom.index.vector]
             [semantic.corpus-util :as corpus]
             [semantic.gemini :as gemini] [semantic.shape :as shape]))
 

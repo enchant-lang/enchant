@@ -12,7 +12,7 @@
 
 (ns example.relations.label-propagation
   (:require [datom] [relations.corpus :as c] [semantic.embed :as embed]
-            [datom.query.relation :as rel] [datom.query.relations :as rels]))
+            [compiler.datalog.relation :as rel] [datom.query.relations :as rels]))
 
 ;; a corpus where only TWO documents carry a known label (:seed), the rest are
 ;; unlabelled and must be reached through the semantic graph.

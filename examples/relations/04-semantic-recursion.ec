@@ -16,8 +16,8 @@
 
 (ns example.relations.semantic-recursion
   (:require [datom] [relations.corpus :as c]
-            [datom.query.relation :as rel] [datom.query.relations :as rels]
-            [datom.query.fixpoint :as fp]))
+            [compiler.datalog.relation :as rel] [datom.query.relations :as rels]
+            [compiler.datalog.fixpoint :as fp]))
 
 (def db (c/db))
 

@@ -3,10 +3,10 @@
 ; the served fakes and the model check are appended below.
 
 (ns connector.acl-test
-  (:require [datom] [files] [apis.acl :as acl] [apis.keep :as keep]
-            [datom.query.relation :as rel]
-            [apis :as conn] [apis.microsoft.graph :as g] [apis.microsoft.fake-graph :as fg]
-            [apis.google.gdrive :as gdrive] [apis.google.fake-drive :as fd]
+  (:require [datom] [files] [apis.access.acl :as acl] [apis.sync.keep :as keep]
+            [compiler.datalog.relation :as rel]
+            [apis :as conn] [apis.provider.microsoft.graph :as g] [apis.provider.microsoft.fake-graph :as fg]
+            [apis.provider.google.gdrive :as gdrive] [apis.provider.google.fake-drive :as fd]
             [credential.store :as store] [veritas.model :as vm]))
 
 (files/register-under!)

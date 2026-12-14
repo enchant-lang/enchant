@@ -9,6 +9,27 @@
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
       rustPkgs = nixpkgs-rust.legacyPackages.${system};
+      kernel = pkgs.stdenv.mkDerivation {
+        pname = "enchant-kernel";
+        version = (builtins.fromTOML (builtins.readFile ./runtime/kernel/Cargo.toml)).package.version;
+        src = pkgs.lib.fileset.toSource {
+          root = ./.;
+          fileset = pkgs.lib.fileset.unions [
+            ./runtime/kernel/Cargo.toml ./runtime/kernel/Cargo.lock ./runtime/kernel/lib.rs
+            ./runtime/src/arithmetic.rs ./runtime/src/numeric.rs ./runtime/src/value.rs
+            ./runtime/src/value/ownership.rs ./runtime/src/vm.rs
+          ];
+        };
+        nativeBuildInputs = [ rustPkgs.cargo rustPkgs.rustc ];
+        buildPhase = ''
+          export HOME="$TMPDIR" CARGO_HOME="$TMPDIR/cargo"
+          cd runtime/kernel
+          cargo build --frozen --release
+        '';
+        doCheck = true;
+        checkPhase = "cargo test --frozen --release";
+        installPhase = "install -Dm644 target/release/libenchant_kernel.rlib $out/lib/libenchant_kernel.rlib";
+      };
       enchant = pkgs.stdenv.mkDerivation {
         pname = "enchant";
         version = (builtins.fromTOML (builtins.readFile ./runtime/Cargo.toml)).package.version;
@@ -18,7 +39,7 @@
             ./runtime/Cargo.toml ./runtime/Cargo.lock
             ./runtime/build.rs ./runtime/src
             ./packages ./tools/smell/packages.ec ./tools/mcp/src/ec.ec
-            ./runtime/bootstrap ./apps/workbench
+            ./runtime/bootstrap ./apps/workbench ./apps/cli ./apps/mobile
             ./env.ec ./tests/ec/runtime/package_boundaries_test.ec ./scripts/distribution.ec ./scripts/package-enchant ./scripts/qualify-enchant ./LICENSE ./docs/man/man1/ec.1
           ];
         };
@@ -38,11 +59,12 @@
     in {
       packages.${system} = {
         default = enchant;
-        inherit enchant;
+        inherit enchant kernel;
         artifact-platform = import ./nix/artifact-platform.nix { inherit pkgs; };
         command-executor = import ./nix/command-executor.nix { inherit pkgs; };
       };
       checks.${system}.native = enchant;
+      checks.${system}.kernel = kernel;
 
       devShells.${system} = {
         connections = pkgs.mkShell {

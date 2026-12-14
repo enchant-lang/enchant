@@ -1,6 +1,6 @@
 (ns live.lifecycle-test
  (:require [live.lifecycle :as lifecycle] [reload.generation :as generation]
-           [reload] [datom :as d] [datom.conn :as conn] [datom.store-fjall :as fjall]
+           [reload] [datom :as d] [datom.conn :as conn] [datom.store.fjall :as fjall]
            [web]))
 (defn- root! []
  (let [root (str (System/get_env "HOME") "/tmp/live-lifecycle-" (ec.system/unique-id (list :positive)))]

@@ -1,7 +1,7 @@
 ;; Explicit persisted-format readers. No Conn, initialization, application
 ;; callback or current-runtime format admission is involved in offline reads.
 (ns datom.offline.layout
- (:require [datom.codec :as codec] [datom.value-codec :as slot]))
+ (:require [datom.codec :as codec] [datom.codec.value :as slot]))
 
 (def FIRST-TX 1000000)
 (def ENTITY-KEY (ec.data.bytes/from-iolist (list 0 101)))

@@ -28,8 +28,8 @@
             [msg]
             [files]
             [apis :as conn]
-            [apis.google.gmail :as gmail]
-            [apis.google.gdrive :as gdrive]
+            [apis.provider.google.gmail :as gmail]
+            [apis.provider.google.gdrive :as gdrive]
             [credential.store :as store]
             [credential.env :as env]))
 

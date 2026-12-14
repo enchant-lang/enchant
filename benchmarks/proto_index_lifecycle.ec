@@ -35,7 +35,7 @@
 ; the exact path this prototype uses for the oracle and the as-of bypass.
 
 (ns bench.proto-index
-  (:require [datom] [datom.db] [datom.index] [datom.time] [datom.vector :as v]
+  (:require [datom] [datom.db] [datom.index] [datom.time] [datom.index.vector :as v]
             [datom.query.relations :as rels]))
 
 ;; ── harness ─────────────────────────────────────────────────────────

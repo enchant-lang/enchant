@@ -35,19 +35,19 @@
 ; retraction and time-travel filtering have already happened — a
 ; similarity search `as-of` last week sees last week's corpus for free,
 ; because it reads the same filtered datoms every other query reads. The
-; vector MATH is in Rust (`datom.vector/search`); the choice of WHICH
+; vector MATH is in Rust (`datom.index.vector/search`); the choice of WHICH
 ; vectors to compare is datalog's, here, basis-aware.
 
 (ns datom.query.analytic
-  (:require [datom.db] [datom.index] [datom.query.parse] [datom.vector]
-            [datom.query.corpus] [datom.query.relation]))
+  (:require [datom.db] [datom.index] [compiler.datalog.parse] [datom.index.vector]
+            [datom.query.corpus] [compiler.datalog.relation]))
 
 (defn- resolve-arg
   "A clause argument's value: looked up in `bindings` when it is a
    variable, taken literally otherwise. The same resolution a predicate's
    arguments get."
   [bindings term]
-  (if (datom.query.parse/variable? term)
+  (if (compiler.datalog.parse/variable? term)
     (get bindings term)
     term))
 
@@ -60,8 +60,8 @@
    error worth failing on rather than scoring as garbage."
   [v]
   (cond
-    (datom.vector/vec? v) v
-    (or (vector? v) (seq? v)) (datom.vector/embedding v)
+    (datom.index.vector/vec? v) v
+    (or (vector? v) (seq? v)) (datom.index.vector/embedding v)
     :else (throw (ex-info "similar-to: query is not an embedding or number sequence"
                           {:value v}))))
 
@@ -70,7 +70,7 @@
 
    `attr` is the embedding column, `query` an embedding (or numbers), `k`
    how many neighbours. Optional `rerank` overrides the binary-quantisation
-   candidate width (see datom.vector); omitted, it scales with k, and `0`
+   candidate width (see datom.index.vector); omitted, it scales with k, and `0`
    forces an exact flat scan.
 
    The corpus is every CURRENT datom of `attr` (basis-filtered upstream),
@@ -80,12 +80,12 @@
   (let [attr (get args 0)
         query (as-embedding (get args 1))
         k (get args 2)
-        rerank (if (> (count args) 3) (get args 3) (datom.vector/default-rerank k))]
+        rerank (if (> (count args) 3) (get args 3) (datom.index.vector/default-rerank k))]
     (if (nil? bound-entities)
       ; HOT PATH: the entity is free — search the whole column. Use the memoised
       ; RESIDENT index so decode+quantise are paid ONCE per basis and a query
       ; only quantises itself (PLAN-132 Phase 5c). Memoised by (store, attr, basis).
-      (datom.vector/search-resident query (datom.query.corpus/resident db attr) k rerank)
+      (datom.index.vector/search-resident query (datom.query.corpus/resident db attr) k rerank)
       ; PREFILTERED: upstream bound the output entity, so the k nearest must be
       ; the k nearest OF THE CANDIDATE SET, not the k nearest globally that then
       ; happen to survive a filter (this is what lets `[?e :tag :x]
@@ -94,7 +94,7 @@
       ; then pack just the survivors.
       (let [all (datom.query.corpus/column db attr)
             candidates (filterv (fn [c] (contains? bound-entities (get c 0))) all)]
-        (datom.vector/search query candidates k rerank)))))
+        (datom.index.vector/search query candidates k rerank)))))
 
 ;; ── the corpus of an embedding column ───────────────────────────────
 
@@ -119,14 +119,14 @@
         k (or (get opts :k) 5)
         iters (or (get opts :iters) 20)
         seed (or (get opts :seed) 42)]
-    (datom.vector/cluster (embedding-corpus db attr) k iters seed)))
+    (datom.index.vector/cluster (embedding-corpus db attr) k iters seed)))
 
 ;; ── dimensionality reduction ────────────────────────────────────────
 
 (defn- project-2d-op
   "`(project-2d attr)` → `[[e x y] …]`, PCA coordinates per entity."
   [db args]
-  (datom.vector/project-2d (embedding-corpus db (get args 0))))
+  (datom.index.vector/project-2d (embedding-corpus db (get args 0))))
 
 ;; ── community detection over the reference graph ─────────────────────
 ;;
@@ -255,7 +255,7 @@
 ;; ── promotion: the built-in analytic ops ARE registered relations ───
 ;;
 ;; Each built-in op registers itself in the ONE relation catalog
-;; (datom.query.relation) as a provider with the universal signature
+;; (compiler.datalog.relation) as a provider with the universal signature
 ;; `(db mode bound args) → tuples`. The old 5-way `cond` in `eval-op` is gone:
 ;; dispatch is now a registry lookup, identical for a built-in and a
 ;; user-defined `defrelation`. `similar-to` et al. are no longer special —
@@ -279,9 +279,9 @@
  "Legacy development registration uses the fixed SDK descriptor table.
   Managed queries already have that immutable catalogue and mutate nothing."
  []
- (when-not (datom.query.relation/managed?)
-  (doseq [[ident spec] (datom.query.relation/builtin-specs)]
-   (datom.query.relation/register-relation! ident spec)))
+ (when-not (compiler.datalog.relation/managed?)
+  (doseq [[ident spec] (compiler.datalog.relation/builtin-specs)]
+   (compiler.datalog.relation/register-relation! ident spec)))
  :ok)
 
 ; register at load (when this ns's body is evaluated)
@@ -299,7 +299,7 @@
   []
   ; One Agent round trip per built-in on EVERY query is a serialisation
   ; point for all datalog in the VM. Register once per VM, then a flag read.
-  (when (and (not (datom.query.relation/managed?)) (not (deref REGISTERED?)))
+  (when (and (not (compiler.datalog.relation/managed?)) (not (deref REGISTERED?)))
     (register-builtins!)
     (reset! REGISTERED? true))
   :ok)
@@ -308,7 +308,7 @@
   "Dispatch an analytic operator to OUTPUT TUPLES via the relation catalog.
 
    Thin now: resolve args, compute the prefilter set from a bound entity
-   column, and hand off to `datom.query.relation/eval-relation`. Every
+   column, and hand off to `compiler.datalog.relation/eval-relation`. Every
    operator — built-in or user `defrelation` — takes the same path. The
    per-op knowledge that used to live in a `cond` here now lives in each
    relation's registered provider."
@@ -321,11 +321,11 @@
                           (get out-terms i) nil))
         bound-of (fn [term]
                    (if (and (some? term)
-                            (datom.query.parse/variable? term)
+                            (compiler.datalog.parse/variable? term)
                             (contains? bindings term))
                      (get bindings term)
-                     (if (and (some? term) (not (datom.query.parse/variable? term)))
+                     (if (and (some? term) (not (compiler.datalog.parse/variable? term)))
                        term
                        nil)))
-        bnds (datom.query.relation/bounds (bound-of (term-at 0)) (bound-of (term-at 1)))]
-    (datom.query.relation/eval-relation db op args bnds)))
+        bnds (compiler.datalog.relation/bounds (bound-of (term-at 0)) (bound-of (term-at 1)))]
+    (compiler.datalog.relation/eval-relation db op args bnds)))

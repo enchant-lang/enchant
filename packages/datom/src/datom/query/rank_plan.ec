@@ -1,8 +1,8 @@
 ;; Admission for automatically maintained exact membership. Input must be the
 ;; authorization-rewritten query. This module grants no permission to read data.
 (ns datom.query.rank-plan
- (:require [datom.query.parse :as parse] [datom.schema :as schema]
-           [datom.query.relation :as relation] [data.bounded-cache :as cache]))
+ (:require [compiler.datalog.parse :as parse] [datom.schema :as schema]
+           [compiler.datalog.relation :as relation] [data.bounded-cache :as cache]))
 
 (def SCALAR-TYPES #{:db.type/string :db.type/keyword :db.type/long :db.type/ref
                     :db.type/boolean :db.type/instant :db.type/uuid})

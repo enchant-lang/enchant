@@ -1,6 +1,6 @@
 ;; Same VM/actor/store, ABCCBA order, one updated entity. Timers exclude boot.
 (ns bench.proc-client-leases
- (:require [proc.evolve :as evolve] [datom :as d] [datom.store-fjall :as fjall] [bl.json :as json]))
+ (:require [proc.evolve :as evolve] [datom :as d] [datom.store.fjall :as fjall] [bl.json :as json]))
 (defn summarize [xs]
  (let [times (vec (sort xs)) n (count times) q (fn [p] (get times (min (dec n) (quot (* p n) 100))))]
   {:n n :p50-ms (q 50) :p95-ms (q 95) :max-ms (last times)}))

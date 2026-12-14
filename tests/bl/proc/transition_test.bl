@@ -1,7 +1,7 @@
 (ns proc.transition-test
  (:require [proc.queue-runtime :as runtime] [proc.transition :as transition]
            [proc.queue :as q] [proc.evolve :as evolve]
-           [datom :as d] [datom.conn :as dc] [datom.store-map :as sm]
+           [datom :as d] [datom.conn :as dc] [datom.store.map :as sm]
            [reload.generation :as generation] [reload.state :as state]))
 
 ; Each case owns actual sealed graphs, one initializer lifetime, scoped queues,

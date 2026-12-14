@@ -5,7 +5,7 @@
  (:require [datom.offline.engine :as engine] [datom.offline.reindex :as reindex]
            [datom.offline.publication :as publication] [datom.offline.verify :as verify]
            [datom.offline.blobs :as blobs] [datom.offline.audit :as audit]
-           [datom.offline.layout :as l] [datom.store-fjall :as fj]))
+           [datom.offline.layout :as l] [datom.store.fjall :as fj]))
 
 (defn- nonce [] (String/downcase (binary/encode_hex (crypto/strong_rand_bytes 16))))
 (defn- scratch! [scope name]

@@ -1,5 +1,5 @@
 ; Finite mechanism fixture, not a production acceptor. Three actual OS users.
-(ns unix-identity-server (:require [auth.unix :as unix] [auth.identity :as identity] [bl.json :as json]))
+(ns unix-identity-server (:require [auth.boundary.unix :as unix] [auth.identity :as identity] [bl.json :as json]))
 (let [path "/run/peercheck/socket"
       opened (gen_tcp/listen 0 (list (tuple :inet_backend :inet) :local :binary
                                    (tuple :ifaddr (tuple :local (String/to_charlist path)))

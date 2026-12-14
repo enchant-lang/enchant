@@ -1,10 +1,10 @@
 ; Closed, bounded query reads for native owner-state conversion. No supplied
 ; function, computed provider, rules, pull or query-namespace code is executed.
 (ns datom.query.read-only
- (:require [datom :as d] [datom.conn :as conn] [datom.query.parse :as parse]
-           [datom.query.read-plan :as plan] [datom.query.functions :as functions]
+ (:require [datom :as d] [datom.conn :as conn] [compiler.datalog.parse :as parse]
+           [compiler.datalog.read-plan :as plan] [compiler.datalog.functions :as functions]
            [data.first-order :as data] [data.bounded-cache :as cache]
-           [datom.cache-validity :as validity] [datom.query.work-store :as work-store]
+           [datom.change.cache-validity :as validity] [datom.query.work-store :as work-store]
            [proc.work-budget :as budget]))
 (defn plan!
  "Validate the complete stored-attribute read fragment. This is data analysis,
@@ -27,7 +27,7 @@
   ;; admits only actual SDK substrates, preserving native lifetime/custody;
   ;; a caller-supplied class spelling or path is not implementation evidence.
   (when-not (and (ec.core.types/tuple? info) (= 4 (ec.core.collections.tuple/size info)) (= :record (elem info 0))
-                 (contains? #{["datom.store-ets" "EtsStore"] ["datom.store-fjall" "FjallStore"]}
+                 (contains? #{["datom.store.ets" "EtsStore"] ["datom.store.fjall" "FjallStore"]}
                             [(elem info 1) (elem info 2)]))
    (throw (ex-info "Owner observation requires a live native SDK connection"
                    {:kind :unproved-state-observation}))) canonical))

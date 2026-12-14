@@ -4,12 +4,12 @@
   (:require [datom :as d]
             [datom.db :as db]
             [datom.store :as store]
-            [datom.store-ets :as ets-store]
-            [datom.attr-marks :as marks]
-            [datom.profile :as profile]
+            [datom.store.ets :as ets-store]
+            [datom.schema.marks :as marks]
+            [datom.query.profile :as profile]
             [auth]
-            [auth.authorizer :as az]
-            [auth.revocation :as rev]))
+            [auth.policy.authorizer :as az]
+            [auth.policy.revocation :as rev]))
 
 (def SCHEMA
   [{:db/ident :item/kind  :db/valueType :db.type/string :db/index true}

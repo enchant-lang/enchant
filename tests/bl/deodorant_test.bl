@@ -337,7 +337,7 @@
 
 (deftest n+1-read-fires-on-a-pull-in-a-mapv-lambda
   (is (fires? 'datalog/n+1-read '(mapv (fn [e] (datom/pull db [:p/n] e)) ids)))
-  (is (fires? 'datalog/n+1-read '(map (fn [r] (datom.pull/pull db pattern (get r 0))) rows))))
+  (is (fires? 'datalog/n+1-read '(map (fn [r] (datom.query.pull/pull db pattern (get r 0))) rows))))
 
 (deftest n+1-read-fires-on-a-q-in-a-reduce-and-a-for-body
   (is (fires? 'datalog/n+1-read

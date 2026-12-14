@@ -6,13 +6,13 @@
 ; reports the callback's declared effect honestly.
 
 (ns typing-demo-06
-  (:require [datom] [datom.conn] [datom.store-map] [datom.watch]
+  (:require [datom] [datom.conn] [datom.store.map] [datom.change.watch]
             [live] [effects]))
 
 (println "── MVP-F: proven live queries ──")
 
 (def conn (datom.conn/connect-with
-            (datom.store-map/open)
+            (datom.store.map/open)
             [{:db/ident :order/id :db/valueType :db.type/long}
              {:db/ident :order/status :db/valueType :db.type/keyword}
              {:db/ident :order/total :db/valueType :db.type/long}]))
@@ -66,7 +66,7 @@
                                  (name (:effect w)) " effect")))
             liars))
 
-(datom.watch/unwatch (:ok reg))
+(datom.change.watch/unwatch (:ok reg))
 
 (println (str (if (and (:monotone mono)
                        (not (:monotone nonmono))

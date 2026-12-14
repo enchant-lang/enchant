@@ -1,5 +1,5 @@
 (ns datom.generation-nonroot-test
- (:require [datom.generation :as generation] [datom.codec :as codec] [datom.offline.root :as root]
+ (:require [datom.db.generation :as generation] [datom.codec :as codec] [datom.offline.root :as root]
            [datom.offline.fs :as fs] [datom.offline.journal :as journal]
            [datom.offline.layout :as l] [datom.store :as s]))
 (def spec {:version 1 :application "fixture.app" :key-format 2 :data-version 1

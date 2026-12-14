@@ -122,4 +122,4 @@ So strictness has three states, all reported, never silent:
   return `explain` as the error body.
 - Gate: `test/bl/boundary_test.bl` — a JSON handler with a deliberate
   unknown key proves no atom is created (`:erlang.system_info(:atom_count)`
-  before/after, exact); absence vs nil round-trips through `datom.pull`.
+  before/after, exact); absence vs nil round-trips through `datom.query.pull`.

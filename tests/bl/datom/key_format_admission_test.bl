@@ -1,9 +1,9 @@
 (ns datom.key-format-admission-test
  (:require [datom :as d] [datom.conn :as conn] [datom.db :as db]
-           [datom.index :as index] [datom.key-format :as format] [datom.schema :as schema]
+           [datom.index :as index] [datom.codec.key :as format] [datom.schema :as schema]
            [datom.codec :as codec]
-           [datom.store :as s] [datom.store-ets :as se] [datom.store-map :as sm]
-           [datom.store-fjall :as fj]))
+           [datom.store :as s] [datom.store.ets :as se] [datom.store.map :as sm]
+           [datom.store.fjall :as fj]))
 
 (defrecord ReadSpy [inner calls]
  s/Store

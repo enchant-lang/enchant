@@ -11,7 +11,7 @@
 ; searches), and asserts the warm result is bit-identical to the cold one.
 
 (ns bench.corpus-cache
-  (:require [datom :as d] [datom.vector :as v] [datom.query.corpus :as corpus]))
+  (:require [datom :as d] [datom.index.vector :as v] [datom.query.corpus :as corpus]))
 
 (defn- now-ms [] (ec.core.time/monotonic-time :millisecond))
 

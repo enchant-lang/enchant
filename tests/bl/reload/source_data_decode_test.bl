@@ -1,18 +1,18 @@
 ; HOME review candidate; actual managed ingress + SDK codecs, native UNRUN.
 (ns reload.source-data-decode-test
  (:require [reload.generation :as g] [reload.native-target-fixture :as sdk]
-           [datom.value-codec :as codec] [vm.wire :as wire]))
+           [datom.codec.value :as codec] [vm.wire :as wire]))
 (defn- unsafe-kind [action]
  (try (action) nil (catch error (:kind (ex-data error)))))
 (defn- fixture []
  (g/prepare!
   {:sources {"data.decode.app"
-   "(ns data.decode.app (:require [reload.native-target-fixture :as sdk] [datom.value-codec :as codec] [vm.wire :as wire]))
+   "(ns data.decode.app (:require [reload.native-target-fixture :as sdk] [datom.codec.value :as codec] [vm.wire :as wire]))
     (defn decode [bytes] (sdk/decode-term bytes))
     (defn slot [bytes] (codec/decode-slot bytes))
     (defn value [bytes] (codec/decode bytes))
     (defn frame [bytes] (wire/decode bytes))"}
-   :stable-namespaces #{"reload.native-target-fixture" "datom.value-codec" "vm.wire"}}))
+   :stable-namespaces #{"reload.native-target-fixture" "datom.codec.value" "vm.wire"}}))
 
 (deftest actual-source-decodes-closed-storage-data-with-tuple-abi-preserved
  (let [generation (fixture)
