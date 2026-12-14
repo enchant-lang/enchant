@@ -69,21 +69,32 @@ The limit bounds receipts in each count store. It does not bound live join suppo
 :END:
 Run =ec run examples/datom-live/quorum-counts.ec=. Use this mode when
 workers must resume a small ordered join after permanent publisher loss.
-Provision a dedicated =datom.replica.ballot/group= and stream from
+Provision a dedicated =datom.replica.ballot/count-group= and stream from
 position zero. Each of the three voters must be allowed to retain the
 private input rows. Use separate durable disks and pin each remote
 voter with the ballot relay. Each worker needs its own local count log
 and fence. Keep the voter group and plan fixed across restarts.
 
+For example, provision the same group on all three hosts and enroll
+each voter once. Here the replay window is 32 batches.
+
+#+begin_src enchant
+(def group (datom.replica.ballot/count-group "shifts" ["east" "west" "witness"] 32))
+#+end_src
+
+Connect two or three enrolled peers using =ballot/directory=. On a
+fresh local =counts/schema= cache, use the enrolled local writer token
+to restore a base. This example allows 128 subsequent local batches.
+
 #+begin_src enchant
 (def plan (datom.change.dbsp.counts/plan "visits" [1]))
+(def base (datom.change.dbsp.publication/seed-counts! directory plan cache token 128))
 (def worker (datom.change.dbsp.publication/count-worker directory plan cache token 2 :cpu))
 (def ready (loop []
              (let [result ((:follow! worker))]
                (if (zero? (:pending result)) result (recur)))))
-;; The following edit assumes the initial empty prefix.
-(assert (zero? (get-in ready [:pin :position])))
-((:publish! worker) ["visits" 1 (get-in ready [:pin :receipt]) [[1 101 1]] [[1 7 1]]])
+(when (zero? (get-in ready [:pin :position]))
+  ((:publish! worker) ["visits" 1 (get-in ready [:pin :receipt]) [[1 101 1]] [[1 7 1]]]))
 #+end_src
 
 Each proposal includes the previous receipt. Two voters must accept
@@ -97,10 +108,31 @@ own event identity for deduplication beyond the current head.
 
 This mode requires a reachable majority for progress. Offline work can
 continue in the source replicas. The ballot value including metadata
-must fit 8,192 encoded bytes. Voters retain history for replay. Budget
-for that storage even if the local caches rotate. Never mix direct
+must fit 8,192 encoded bytes including any checkpoint descriptor.
+The original =ballot/group= retains the entire input history. Select
+the group type when provisioning a new stream. Never mix direct
 cache writes, generation decisions or subscription pages into this
 stream. An existing pending generation still needs its own recovery.
+
+With a window of 32, publishing batch 33 first freezes the chosen
+state at 32. The worker sends 8 KiB pieces over the private ballot
+route. Two voters must sync each piece. The vote for 33 selects the
+checkpoint by digest. Subsequent votes repeat the descriptor until
+65 selects the checkpoint at 64. Two alternating sets of piece keys
+keep the previous checkpoint readable throughout staging. A failed
+transfer can retry against the same chosen prefix.
+
+After restart, open the existing cache and call =count-worker= and
+=:follow!= directly. A reader behind the replay window receives
+=:resnapshot-required=. Use a new cache and seed it from the current
+majority, then follow. Repeat if the window advanced during recovery.
+Leave local capacity beyond the replay window for new work. Rotate
+before that capacity fills. Keep required event archives independently.
+
+The window bounds reachable ballot slots per stream. Checkpoint keys
+grow to the largest image in each of two sets. Input bags, memory for
+a full checkpoint, old storage pages, WAL and external archives still
+need budgets. Compact the voter stores as in the storage guide.
 
 ** Read a public count snapshot
 :PROPERTIES:

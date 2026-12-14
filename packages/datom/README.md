@@ -46,6 +46,14 @@ Run [count-window.ec](../../examples/datom-live/count-window.ec) with
 directory. Drain old readers and retain any required recovery copies
 before reclaiming the retired directory. See [checkpoint transfer](../../docs/connectors/projection-relay.ec.org#replace-a-count-window).
 
+For independent publishers of small ordered batches, run
+[`ec run examples/datom-live/quorum-counts.ec`](../../examples/datom-live/quorum-counts.ec).
+The replacement rebuilds both input bags from two voters after losing
+the first worker. Use `ballot/count-group` to cap replay, then
+`publication/seed-counts!` on a fresh local cache and
+`publication/count-worker` to catch up and propose edits.
+All voters retain private data. See [quorum recovery and storage limits](../../docs/connectors/projection-relay.ec.org#vote-on-private-count-inputs).
+
 For automatic catch-up run [supervised repair](../../examples/datom-live/supervised.ec)
 with `ec run examples/datom-live/supervised.ec`. A lost worker starts again
 from the committed cursor while the other office keeps serving. See
