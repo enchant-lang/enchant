@@ -116,10 +116,11 @@
 ;; order: a comparator is a function, and functions are not data.
 
 (declare ->wire)
-(defn- wire-map [m] (into {} (map (fn [e] [(->wire (key e)) (->wire (val e))])) m))
+(defn- wire-map [m] (into {} (mapv (fn [[k v]] [(->wire k) (->wire v)]) m)))
 
 (defn- ->wire [v]
   (cond
+    (or (int? v) (keyword? v) (string? v)) v
     (record? v) (assoc (wire-map v) :__ec_record true
                        :__ec_type (:__ec_type (ec.val/raw-meta v)))
     (sorted-map? v) {:__ec_sorted_map (mapv (fn [e] [(->wire (key e)) (->wire (val e))]) v)}
@@ -133,6 +134,7 @@
 (declare <-wire)
 (defn- <-wire [v]
   (cond
+    (or (int? v) (keyword? v) (string? v)) v
     (map? v)
     (cond
       (contains? v :__ec_sorted_map)
@@ -145,7 +147,7 @@
         (if (some? (:__ec_type v))
           {:__ec_record true :__ec_type (:__ec_type v)}
           {:__ec_record true}))
-      :else (into {} (map (fn [e] [(<-wire (key e)) (<-wire (val e))])) v))
+      :else (into {} (mapv (fn [[k x]] [(<-wire k) (<-wire x)]) v)))
     (vector? v) (mapv <-wire v)
     (set? v) (into #{} (map <-wire) v)
     (seq? v) (apply list (map <-wire v))

@@ -1,5 +1,6 @@
 (ns datom.binary-codec-test
   (:require [clojure.test :refer [deftest is testing run-ns-report]]
+           [datom.file :as file]
            [datom.value-codec :as codec]))
 (def values [nil true false 0 1 -1 127 128 255 256 9007199254740991
              9223372036854775807 -9223372036854775808 9223372036854775808
@@ -30,6 +31,24 @@
       (is (= original (codec/encode-slot d)))
       (is (= d (codec/decode-slot original)))
       (is (= d (codec/decode-slot raw))))))
+
+(deftest nested-plain-maps-retain-term-bytes-and-key-types
+  (let [plain {:basis 23 :epoch 19 :values [12 "text" :a {:k [false true nil]}]
+               :typed {12 "number" "12" :string :id 14}}
+        encoded (codec/term->bytes plain)]
+    (is (= (ec.data.bytes/term-encode plain) encoded))
+    (is (= plain (codec/bytes->term encoded)))))
+
+(deftest staged-files-and-nested-descriptors-keep-their-record-type
+  (let [staged (file/file "text")
+        descriptor (file/at-rest staged)
+        restored (:descriptor (codec/bytes->term (codec/term->bytes {:descriptor descriptor})))]
+    (is (file/staged? staged))
+    (is (file/file? restored))
+    (is (= descriptor restored))
+    (is (not (file/staged? restored)))
+    (is (not (file/file? {:sha (:sha descriptor) :size 4 :media-type nil})))
+    (is (not (file/file? "text")))))
 
 (let [r (run-ns-report 'datom.binary-codec-test)]
   (assert (pos? (:total r)))

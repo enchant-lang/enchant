@@ -137,12 +137,13 @@
    Trailing position matters: `op` must not disturb the sort within a
    transaction, only separate two otherwise-identical keys."
   [index d]
-  (cond
-    (= index :eavt) [(-e d) (-a d) (-v d) (-tx d) (-op d)]
-    (= index :aevt) [(-a d) (-e d) (-v d) (-tx d) (-op d)]
-    (= index :avet) [(-a d) (-v d) (-e d) (-tx d) (-op d)]
-    (= index :vaet) [(-v d) (-a d) (-e d) (-tx d) (-op d)]
-    :else (throw (ex-info (str "unknown index: " index) {:index index}))))
+  (let [[e a v tx op] d]
+    (case index
+      :eavt [e a v tx op]
+      :aevt [a e v tx op]
+      :avet [a v e tx op]
+      :vaet [v a e tx op]
+      (throw (ex-info (str "unknown index: " index) {:index index})))))
 
 (defn- index-tag
   [index]
@@ -158,8 +159,7 @@
    :avet (idx-byte IDX-AVET) :vaet (idx-byte IDX-VAET)})
 
 (defn- encoded-key [index fields]
-  (ec.data.bytes/from-iolist
-    (to-list [(get index-prefixes index) (to-list (index-components index fields))])))
+  (ec.data.bytes/from-iolist [(get index-prefixes index) (index-components index fields)]))
 
 (defn key-for
   "The full store key for `d` in `index`."

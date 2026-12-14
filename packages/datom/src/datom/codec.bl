@@ -445,11 +445,11 @@
     (int? v)
       (if (and (<= v MAX-EXACT-INT) (>= v (- 0 MAX-EXACT-INT)))
         (ec.data.bytes/from-iolist
-          (to-list [(tag-byte TAG-NUM) (encode-float (ec.lang.numbers/float v)) (tag-byte 1)]))
+          [TAG-NUM (encode-float (ec.lang.numbers/float v)) 1])
         (let [prefix (ec.lang.numbers/float v) rounded (ec.lang.numbers/truncate prefix)]
           (if (and (= 2 encoding) (= v rounded))
             (ec.data.bytes/from-iolist
-              (to-list [(tag-byte TAG-NUM) (encode-float prefix) (tag-byte 1)]))
+              [TAG-NUM (encode-float prefix) 1])
             (ec.data.bytes/from-iolist
               (to-list [(tag-byte TAG-NUM) (encode-float prefix)
                         (tag-byte (if (= 1 encoding) (if (>= v 0) 2 0)
@@ -457,7 +457,7 @@
                         (encode-bignum-magnitude v)])))))
 
     (float? v) (ec.data.bytes/from-iolist
-                 (to-list [(tag-byte TAG-NUM) (encode-float v) (tag-byte 1)]))
+                 [TAG-NUM (encode-float v) 1])
     ; The string's OWN bytes, never `term_to_binary`: that wraps a value
     ; in a tagged envelope carrying a LENGTH PREFIX, so encoded strings
     ; sort by length before content (`z` < `aa`, `abc` > `b`). A first
@@ -465,11 +465,9 @@
     ; UTF-8 byte order IS lexicographic order, so raw bytes need no
     ; transformation — only ESCAPING (see `escape-nul`).
     (string? v) (ec.data.bytes/from-iolist
-                  (to-list [(tag-byte TAG-STR) (escape-nul v) (tag-byte 0)]))
+                  [TAG-STR (escape-nul v) 0])
     (keyword? v) (ec.data.bytes/from-iolist
-                   (to-list [(tag-byte TAG-KEYWORD)
-                             (escape-nul (ec.data.codec/atom-to-string v :utf8))
-                             (tag-byte 0)]))
+                   [TAG-KEYWORD (escape-nul (ec.data.codec/atom-to-string v :utf8)) 0])
     ; ── composites ───────────────────────────────────────
     ;
     ; A tuple encodes its ARITY FIRST, then its elements. That is not a
