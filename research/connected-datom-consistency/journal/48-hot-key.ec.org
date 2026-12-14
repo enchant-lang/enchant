@@ -22,7 +22,7 @@ and retraction of the heads and visible value. Cached repeats hid the cost.
 
 Read only the heads when taking a snapshot or offering edits to a peer.
 A writer also needs the current value for retraction and the entity ID.
-=datom.current/lookup-fields= checks the pair epoch and transaction
+=datom.change.current/lookup-fields= checks the pair epoch and transaction
 against the captured basis. On missing coverage, an intervening write
 or a tracked read, use the historical index for that field. Keep the
 immutable edit hash checks, floor validation and sync barrier intact.

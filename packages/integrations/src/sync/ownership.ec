@@ -1,0 +1,182 @@
+(ns ^:native integrations.sync.ownership
+  "One reviewed disclosure stream on a trusted three-voter directory.
+   This additional fence cannot grant provider access. Keep the stream
+   dedicated to one principal, policy revision and set of covered tasks."
+  (:require [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]
+            [datom.replica.repair :as repair] [datom.replica.routing :as route]))
+
+(defn- placement? [{:keys [copies epoch directory]}]
+  (and (int? copies) (<= 2 copies 64) (int? epoch) (pos? epoch)
+       (string? directory) (re-matches #"[a-f0-9]{64}" directory)))
+
+(defn- check-state [dir stream policy scope state]
+  (let [{:keys [floor through epoch tenure revision]} state]
+    (a/check (and (= (:ballot/group dir) (:group state))
+                  (= stream (:stream state)) (= scope (:scope state)) (a/label? scope)
+                  (= (:version policy) (:policy state)) (a/valid-plan? policy)
+                  (int? (:revision state)) (pos? (:revision state))
+                  (contains? state :owner)
+                  (or (nil? (:owner state)) (a/label? (:owner state)))
+                  (if (= :gateway.v1 (:kind state))
+                    (and (vector? floor) (<= (count floor) 32)
+                         (every? #(and (string? %) (re-matches #"[a-f0-9]{64}" %)) floor)
+                         (= floor (vec (sort (distinct floor)))))
+                    (and (case (:kind state)
+                           :gateway.v2 (not (contains? state :placement))
+                           :gateway.v3 (placement? (:placement state))
+                           false)
+                         (int? epoch) (pos? epoch) (int? tenure) (<= 1 tenure revision)
+                         (map? through) (int? (:high through)) (<= 0 (:high through) 100000000)
+                         (string? (:prefix through)) (re-matches #"[a-f0-9]{64}" (:prefix through))
+                         (or (pos? (:high through)) (= (:version policy) (:prefix through)))))) :wrong-gateway)
+    state))
+
+(defn current!
+  "Recover the current assignment. Propagate quorum failure to the caller."
+  [dir stream policy scope]
+  (when-let [state (ballot/latest! dir stream nil)]
+    (check-state dir stream policy scope state)))
+
+(defn- commit! [dir stream policy scope prior owner evidence]
+  (let [state (check-state dir stream policy scope
+                (assoc evidence :group (:ballot/group dir) :stream stream
+                       :policy (:version policy) :scope scope :owner owner
+                       :revision (inc (get prior :revision 0))))]
+    (ballot/decide! dir stream prior state)
+    state))
+
+(defn assign!
+  "Trusted coordinator only. Check the target's durable source before
+   changing owners. Carry every prior requirement across this bounded
+   handoff chain. A withdrawn stream requires fresh provisioning."
+  [dir stream policy scope prior owner target required]
+  (a/check (and (a/label? owner) (vector? required) (<= (count required) 32)
+                (every? string? required)) :invalid-assignment)
+  (when prior
+    (check-state dir stream policy scope prior)
+    (a/check (:owner prior) :withdrawn)
+    (a/check (= :gateway.v1 (:kind prior)) :cut-required))
+  (let [floor (vec (sort (distinct (into required (:floor prior)))))]
+    (a/check (<= (count floor) 32) :floor-limit)
+    (a/snapshot! target policy floor)
+    (commit! dir stream policy scope prior owner {:kind :gateway.v1 :floor floor})))
+
+(defn- placement! [client policy owner epoch db prior]
+  (when (= :gateway.v3 (:kind prior))
+    (a/check client :copies-required))
+  (when (some? client)
+    (a/check (= policy (:plan client)) :schema-mismatch)
+    (let [now (route/confirm-through! client owner epoch db)
+          old (:placement prior)]
+      (when old
+        (a/check (>= (:copies now) (:copies old)) :copies-required)
+        (a/check (or (> (:epoch now) (:epoch old))
+                     (= (select-keys now [:epoch :directory]) (select-keys old [:epoch :directory])))
+                 :membership-regression))
+      now)))
+
+(defn assign-through!
+  "Install a trusted repair source [owner epoch]. Check coverage of the
+   previous owner. With a routing client require two or more independent
+   copies before each new decision. A protected stream cannot downgrade."
+  ([dir stream policy scope prior owner target epoch]
+   (assign-through! dir stream policy scope prior owner target epoch nil))
+  ([dir stream policy scope prior owner target epoch client]
+   (a/check (and (a/label? owner) (int? epoch) (pos? epoch)) :invalid-assignment)
+   (when prior
+     (check-state dir stream policy scope prior)
+     (a/check (:owner prior) :withdrawn))
+   (let [db (a/snapshot! target policy (get prior :floor []))
+         through (a/head db policy)]
+     (when (:through prior)
+       (repair/check-coverage! db policy (:through prior) through [(:owner prior) (:epoch prior)]))
+     (let [placement (placement! client policy owner epoch db prior)]
+       (commit! dir stream policy scope prior owner
+         (cond-> {:kind :gateway.v2 :epoch epoch :through through :tenure (inc (get prior :revision 0))}
+           placement (assoc :kind :gateway.v3 :placement placement)))))))
+
+(defn standby
+  "Trusted coordinator for one observed tenure. Call the returned step
+   serially on a supervised cadence. A bounded probe returns :alive or
+   :unreachable. Consecutive misses only trigger a proposal. The current
+   quorum decision, coverage and placement checks remain authoritative.
+   Stop on promotion or error. Recover current! before rearming."
+  [dir stream policy scope observed owner target epoch client probe threshold]
+  (check-state dir stream policy scope observed)
+  (a/check (and (:through observed) (:owner observed) (not= owner (:owner observed))
+                (a/label? owner) (int? epoch) (pos? epoch) (fn? probe)
+                (int? threshold) (<= 1 threshold 1000000)) :invalid-standby)
+  (let [misses (atom 0)
+        identity-keys [:owner :epoch :tenure]]
+    (fn []
+      (let [prior @misses
+            _ (reset! misses 0)
+            status (probe)]
+        (a/check (contains? #{:alive :unreachable} status) :invalid-probe)
+        (when (= :unreachable status)
+          (if (< (inc prior) threshold)
+            (do (reset! misses (inc prior)) nil)
+            (let [current (current! dir stream policy scope)]
+              (a/check (and (= (select-keys observed identity-keys)
+                               (select-keys current identity-keys))
+                            (<= (:revision observed) (:revision current))) :route-changed)
+              (assign-through! dir stream policy scope current owner target epoch client))))))))
+
+(defn- protect! [dir stream policy scope state source client]
+  ;; A competing transfer or withdrawal races for the same majority slot.
+  (let [db (a/snapshot! source policy)
+        through (a/head db policy)]
+    (a/check-cut! db policy (:through state) [])
+    (when (not= through (:through state))
+      (let [placement (placement! client policy (:owner state) (:epoch state) db state)]
+        (commit! dir stream policy scope state (:owner state)
+          (cond-> (assoc state :through through) placement (assoc :placement placement)))))
+    ;; Advancing the input never extends the lifetime of an old owner.
+    (a/digest [(:kind state) (:group state) stream (:version policy) scope
+               (:owner state) (:epoch state) (:tenure state)])))
+
+(defn withdraw!
+  "Close the shared disclosure gate. On a lost reply recover current!
+   before acknowledging withdrawal. Retire the local grants separately."
+  [dir stream policy scope prior]
+  (check-state dir stream policy scope prior)
+  (a/check (:owner prior) :withdrawn)
+  (commit! dir stream policy scope prior nil prior))
+
+(defn- authority [dir stream policy scope owner source client tenure]
+  (a/check (a/label? owner) :invalid-assignment)
+  (fn []
+    (let [state (current! dir stream policy scope)]
+      (when (and (= owner (:owner state))
+                 (or (nil? tenure) (= tenure (:tenure state))))
+        (if (= :gateway.v3 (:kind state))
+          (a/check (and (= policy (:plan client)) (int? (:copies client))
+                        (<= (get-in state [:placement :copies]) (:copies client) 64)) :copies-required)
+          (a/check (nil? client) :copies-required))
+        (if (= :gateway.v1 (:kind state))
+          (do
+            (a/snapshot! source policy (:floor state))
+            (a/digest [(:group state) stream (:version policy) scope owner (:revision state) (:floor state)]))
+          (protect! dir stream policy scope state source client))))))
+
+(defn resolver
+  "Pass this callback to disclosure on the trusted gateway. Pin the
+   source used by the local sample and the host's principal/policy scope.
+   A new owner tenure requires a fresh channel. In cut mode protect the
+   local head by majority before returning. Read current! again before a
+   handoff or withdrawal, as new inputs can advance the decision revision."
+  ([dir stream policy scope owner source]
+   (resolver dir stream policy scope owner source nil))
+  ([dir stream policy scope owner source client]
+   (authority dir stream policy scope owner source client nil)))
+
+(defn successor-resolver
+  "Like resolver for a dedicated replacement endpoint. Supply the trusted
+   preceding current! decision. Admit only the next ownership tenure after
+   that exact revision. Later input advances within the tenure remain valid.
+   An intervening decision requires a fresh observation and endpoint."
+  [dir stream policy scope owner source client preceding]
+  (check-state dir stream policy scope preceding)
+  (a/check (and (:tenure preceding) (:owner preceding)
+                (not= owner (:owner preceding))) :invalid-predecessor)
+  (authority dir stream policy scope owner source client (inc (:revision preceding))))

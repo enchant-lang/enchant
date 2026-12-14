@@ -1,5 +1,5 @@
 (ns example.repair
-  (:require [datom :as d] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store.durable :as disk]
             [datom.replica.repair :as r] [datom.replica.attributes :as a]))
 (def p (a/plan "desk" {:hours :counter}))
 (def root (str (ec.sys/tmp-dir) "/repair-" (ec.sys/pid) "-" (ec.sys/unique-id)))
@@ -37,4 +37,4 @@
                             (empty? (:changes %))) ((first restarted) 300)))))
   (finally
     (doseq [c stores] (d/close! c))
-    (doseq [[name _] members ext ["" ".blobs"]] (ec.io.fs/rm-rf (str root name ext)))))
+    (doseq [[name _] members ext ["" ".blobs"]] (ec.io.files/rm-rf (str root name ext)))))

@@ -1,6 +1,6 @@
 (ns connected.export
-  (:require [datom :as d] [datom.store-durable :as durable]
-            [connector.observation :as obs] [connector.projection :as projection]))
+  (:require [datom :as d] [datom.store.durable :as durable]
+            [integrations.sync.observation :as obs] [integrations.sync.projection :as projection]))
 
 ;; Synthetic fixture. No provider identifiers or credentials leave the host.
 (let [store (durable/open-fresh)
@@ -18,5 +18,5 @@
       (println (:digest page) (ec.io.crypto/b64-encode (:bytes page))))
     (finally
       (d/close! conn)
-      (ec.io.fs/rm-rf (:path store))
-      (ec.io.fs/rm-rf (str (:path store) ".blobs")))))
+      (ec.io.files/rm-rf (:path store))
+      (ec.io.files/rm-rf (str (:path store) ".blobs")))))

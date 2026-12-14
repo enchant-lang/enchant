@@ -10,7 +10,7 @@ callers with independent admission, transaction reports and errors.
 #+begin_src sh
 ec run examples/datom-live/group-commit.ec
 DATOM_TIMINGS=1 ec run examples/datom-live/group-commit.ec
-ec test test/ec/datom/group_commit_test.ec
+ec test tests/ec/datom/group_commit_test.ec
 nix build -j0 -L --no-link --print-out-paths .#datom-peers
 #+end_src
 
@@ -24,7 +24,7 @@ Neither a queue length guess nor a fixed sleep is needed.
 * Two writer turns
 
 Set =:wal-mode :sealed= and =:replica-group-size= from 1 through 64
-on a private replica opened with [[file:../../../packages/datom/src/datom/store-durable.ec][datom.store-durable]]. This is a
+on a private replica opened with [[file:../../../packages/datom/src/store/durable.ec][datom.store.durable]]. This is a
 per-open choice. Omit the group size to retain individual reservations.
 The private log and its local counters live on the same store.
 
@@ -61,7 +61,7 @@ existing paths. Multiple writable offices each run their own groups.
 
 * Regression checks
 
-The [[file:../../../test/ec/datom/group_commit_test.ec][controlled interleavings]] pause three independent callers
+The [[file:../../../tests/ec/datom/group_commit_test.ec][controlled interleavings]] pause three independent callers
 between turns. An observation cannot write, a missing parent fails
 independently and no duplicate can get a confirmed receipt from an
 unpublished log. One successful seal releases three individual

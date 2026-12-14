@@ -51,7 +51,7 @@ jobs:
 
       - name: Verify Cargo.lock stays locked and valid
         if: steps.bump.outputs.changed == 'true'
-        run: cargo metadata --format-version 1 --locked --offline --manifest-path enchant-native/Cargo.toml > /dev/null
+        run: cargo metadata --format-version 1 --locked --offline --manifest-path runtime/Cargo.toml > /dev/null
 
       - name: Commit and push bumped version
         if: steps.bump.outputs.changed == 'true'
@@ -61,7 +61,7 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add enchant-native/Cargo.toml enchant-native/Cargo.lock docs/man/man1/ec.1
+          git add runtime/Cargo.toml runtime/Cargo.lock docs/man/man1/ec.1
           if git diff --cached --quiet; then
             exit 0
           fi

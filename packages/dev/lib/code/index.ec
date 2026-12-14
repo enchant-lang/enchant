@@ -1,0 +1,700 @@
+; code/index.bl — ONE index per tree, and every question reads it.
+;
+; ── why this namespace exists ───────────────────────────────────────────
+;
+; `bl ask`, `bl search`, the MCP `code/*` tools and the LSP's graph answers all
+; ask the same kind of question — "what does this tree's code look like?" — and
+; each used to build its own answer. Three callers, three caches, three conns:
+;
+;   bl ask     facts.<sha>.term + askset.<pathset>.fjall   (key = the PATH SET)
+;   bl search  <ns>.<sha>.fjall + manifest.<corpus>.term  (one fjall per file)
+;   MCP mount  codebase/index-source, nothing on disk at all
+;
+; So the same analysis was paid up to three times per tree, and — this is the
+; part the numbers make obvious — even a run whose report said "corpus cached"
+; still pushed every fact through `datom/transact!` into a FRESH conn. On
+; blueprint's 43-source tree the memo read was 30 ms and the reassembly was
+; 41 s. The caching was already right; there was no one to HOLD the result.
+;
+; This namespace is that holder's beam-lisp half. The analysis is a pure
+; function of a source's bytes, so:
+;
+;   a file's FACTS are cached under its content hash (one term file, one read);
+;   a TREE's index is those facts in one conn, named by every file's hash in
+;   order — and the conn itself is held, so an unchanged tree costs ZERO work
+;   rather than a re-assembly.
+;
+; ── who owns the conn ───────────────────────────────────────────────────
+;
+; A datom conn's ETS tables live exactly as long as the process that opened
+; them. A command process dies with its answer, so a conn it built is gone by
+; the time the next question arrives — which is why every command rebuilt one.
+; The conn must therefore be owned by something that outlives requests, and in
+; a warm session that something already exists: the daemon's index worker
+; (vm.index; the HTTP MCP mount owner before it).
+;
+; So the rule is: the DAEMON VM owns the index when there is one in this VM, and
+; the calling process owns it when there is not. `ensure` is the single place
+; that decides, and every caller — CLI or HTTP or editor — comes through it.
+; A standalone command (no daemon) still works and still caches to disk; it just
+; cannot hand its conn to the next command, because it does not outlive it.
+
+(ns code.index
+  (:require [code.embed]
+            [code.semantic]
+            [codebase]
+            [datom]
+            [typed]
+            [bl.env :as env]
+            [bl.util :as u]
+            [vm.index] [data.single-flight :as flight] [data.provenance :as provenance]))
+
+(def MANIFEST-VERSION
+  "Bumped when the SHAPE of a memo changes — not when a source does. A memo
+   written by an older version is read as absent and re-derived."
+  1)
+
+; ── what a tree is ───────────────────────────────────────────────────────
+
+(defn- declared-ns
+  "The namespace `f` declares — `u/ns-of`'s answer — or nil when the file
+   cannot be READ at all.
+
+   nil is NOT `\"user\"`: `\"user\"` is a readable file that declares no
+   namespace (left out of a tree's sources), while nil is a file with no text to
+   ask (kept as a candidate so the build can report it as a skip rather than
+   drop it silently). One raise here used to fail the WHOLE walk — every door
+   that needs the index went down because one path could not be read."
+  [f]
+  (try (u/ns-of (BeamLisp.Loader/read_source f))
+       (catch e nil)))
+
+(defn tree-sources
+  "The tree's OWN sources: every loader source under env.bl's `:paths`, as
+   `[ns path]` pairs, sorted — or nil when there is no project file, no roots,
+   or nothing loadable under them.
+
+   `root` is the tree, not the shell's cwd, so a question about a tree resolves
+   against THAT tree however it was launched. A file the tree cannot own is left
+   out: a namespace declared `user`, a duplicate ns, and `codebase`/`typed` —
+   which the language indexes as its own engine (see `mcp.tools/engine-mount`)
+   and would otherwise be indexed twice into one conn.
+
+   Files that only DECLARE nothing (no ns head parseable) get the name the
+   loader's own rule gives them, `user` — and are skipped for the same reason.
+
+   A file that cannot be READ is neither: it stays a CANDIDATE, named by its
+   file, so `readable-corpus` records it as a skip and the tree still indexes
+   everything else. Dropping it here would be a smaller index that looks
+   complete, which is the failure the skip record exists to prevent."
+  [root]
+  (let [p (env/project root)
+        roots (to-list (:paths p))]
+    (when (seq roots)
+      (let [sources (reduce
+                      (fn [acc f]
+                        (let [ns-str (declared-ns f)]
+                          (cond
+                            (nil? ns-str) (conj acc [(Path/basename f) f])
+                            (= "user" ns-str) acc
+                            (contains? #{ "codebase" "typed"} ns-str) acc
+                            (some (fn [pr] (= ns-str (get pr 0))) acc) acc
+                            :else (conj acc [ns-str f]))))
+                      []
+                      (sort (mapcat u/expand-targets roots)))]
+        (when (seq sources) sources)))))
+
+(defn sources
+  "Every loader source under each of `roots`, as `[ns-string path]` pairs, sorted.
+
+   Sorted because an index's id bands follow the ORDER (source `i` gets band
+   `i`), so the same tree must give the same order on every machine and every
+   run — that is what makes two runs comparable and a memo reusable.
+
+   `roots` are the tree's own library paths (env.bl's `:paths`), not the shell's
+   cwd: a question about a tree resolves against THAT tree."
+  [roots]
+  (reduce
+    (fn [acc root]
+      (concat acc
+              (mapv (fn [p] [(u/ns-of (try (File/read! p) (catch e ""))) p])
+                    (to-list (sort (Path/wildcard (str root "/**/*.bl")))))))
+    []
+    (to-list roots)))
+
+
+(defn- sha-of
+  "A source's content hash. Content and nothing else: a file moved or renamed
+   with its text intact is the same analysis, and the same memo key."
+  [pair]
+  (sha256-hex (code.semantic/source-of (get pair 0) (get pair 1))))
+
+(defn key-of
+  "The identity of a corpus: every source's namespace and content hash, IN
+   ORDER, plus this namespace's memo version AND codebase's fact schema version.
+   A warm held connection with old columns must never survive a schema bump.
+
+   Takes `[ns sha]` ENTRIES — the shape an index's `:sources` already has —
+   rather than `[ns path]` pairs, so the key and the sources it names come from
+   ONE read of each source and cannot disagree. It reads no file at all, which
+   is what lets the walk drop a source it cannot read BEFORE the key is taken
+   (see `readable-corpus`).
+
+   Order is part of the key rather than an accident of the filesystem — the id
+   bands follow position, so the same files in another order are a different
+   index, and a memo that ignored the order would hand back facts banded for a
+   corpus that no longer exists."
+  [entries]
+  (sha256-hex
+    (str (BeamLisp.Tiers/priv_root) "|" MANIFEST-VERSION "|" codebase/FACTS-VERSION "|"
+         (join ";" (map (fn [e] (str (get e 0) " " (get e 1))) (to-list entries))))))
+
+(defn- readable-corpus
+  "`{:pairs [...] :sources [...] :skipped [...]}` — the pairs whose bytes can
+   be read, IN ORDER, their `[ns sha]` identities, and one record per pair that
+   cannot be read.
+
+   A source this process cannot READ is a fact about that one FILE — a
+   permission bit, a path that moved, a directory where a file was expected —
+   not about the tree. The index is complete for every source that IS readable,
+   and `:skipped` is how the walk says which files it had to leave out, with
+   the path AND the reason (a reason alone names a problem but not the file it
+   is about, which is the half a reader needs to act). A build that failed
+   instead would cost the caller every other source to report one.
+
+   The read happens ONCE, here, so the corpus key, the assembly and the report
+   all describe the same corpus; three readers that disagreed would produce an
+   index nobody can name."
+  [pairs]
+  (reduce
+    (fn [acc p]
+      (try
+        (-> acc
+            (update :pairs conj p)
+            (update :sources conj [(get p 0) (sha-of p)]))
+        (catch e
+          (update acc :skipped conj {:path (get p 1) :reason (ex-message e)}))))
+    {:pairs [] :sources [] :skipped []}
+    (to-list pairs)))
+
+(defn- with-read-skips
+  "`stats` with the walk's own skips appended to whatever the assembly
+   reported. ONE list in ONE shape — `\"path — reason\"` — so a caller (the CLI's
+   `bl search` footer, the pane) prints `:skipped` without asking which layer
+   left a file out."
+  [stats skips]
+  (update stats :skipped
+          (fn [s] (vec (concat (to-list (or s []))
+                               (map (fn [x] (str (get x :path) " — " (get x :reason)))
+                                    (to-list skips)))))))
+
+(defn- band-of
+  "The id band for source `i`. Files never collide because no two files share a
+   band, and the band is derived from POSITION so an index is reproducible."
+  [i] (* i 1000000))
+
+(defn- shift [facts delta]
+  (mapv (fn [f] (assoc f :db/id (+ (get f :db/id) delta))) (to-list facts)))
+
+; ── one file's facts, cached under its content hash ──────────────────────
+
+(defn- facts-path
+  "Where a source's facts live: `facts.<sha>.term`, keyed by content and
+   nothing else.
+
+   Deliberately the SAME artifact `bl.ask` already writes (`source-facts`): one
+   source analyzed is then cached once for every door, and a tree that has been
+   asked a question does not re-analyze those files to answer a search. The ns
+   is not in the name because the bytes already identify the analysis — a file
+   moved or renamed with its text intact is the same analysis.
+
+   A whole-file term, not a store per file: reopening one fjall directory per
+   source was measured at 94 s over 101 files, while every fact together is a
+   few MB that ONE read delivers."
+  [root sha]
+  (str (codebase/blanalysis-dir root) "/facts." codebase/FACTS-VERSION "." sha ".term"))
+
+(defn- read-facts [path]
+  (try
+    (let [v (BeamLisp.Env/decode_data_term! (File/read! path))]
+      (if (map? v) v nil))
+    (catch e nil)))
+
+(defn- write-facts! [path facts]
+  (try
+    (File/mkdir_p (Path/dirname path))
+    (let [temporary (str path ".tmp-" (ec.system/unique-id (list :positive)))]
+      (try (File/write! temporary (ec.data.bytes/term-encode facts) (list :exclusive))
+           (File/rename! temporary path) true
+           (finally (File/rm temporary))))
+    (catch e false)))
+
+(defn- norm-facts
+  "An analysis with all three fact streams present.
+
+   `bl.ask` writes `{:ns :fn :calls}` — its questions never need instructions —
+   so an entry this reads back may lack `:instr`. Normalised here rather than at
+   each use, so one reader tolerates both writers."
+  [facts]
+  (assoc facts :fn (to-list (or (:fn facts) []))
+               :calls (to-list (or (:calls facts) []))
+               :instr (to-list (or (:instr facts) []))))
+
+(defn facts-from-source
+  "One immutable facts artifact shared by code/index and bl ask. Namespace,
+   source, type seeds, mode and SDK are all part of its persistent identity."
+  [sigs root ns-str src]
+  (let [sha (sha256-hex src) identity (codebase/analysis-key sigs ns-str src {})
+        key (when identity (Base/encode16 identity (list (tuple :case :lower))))
+        path (when key (facts-path root key))
+        requires (codebase/requires-facts ns-str src)
+        read (fn [] (when path (read-facts path)))
+        run (fn []
+          (if-let [hit (read)] {:facts (assoc (norm-facts hit) :requires requires) :from :cache :sha sha}
+            (let [facts (norm-facts (codebase/index-source sigs ns-str src))]
+              (when path (write-facts! path facts))
+              {:facts facts :from :analyzed :sha sha})))]
+    (if identity (flight/with-key [:code.index/facts identity] run) (run))))
+
+(defn facts-for [sigs root ns-str path]
+  (facts-from-source sigs root ns-str (code.semantic/source-of ns-str path)))
+
+; ── the conn ─────────────────────────────────────────────────────────────
+
+(defn- unbanded
+  "A file's facts with their band removed, so `band-of` can place them."
+  [f]
+  (assoc f :db/id (mod (get f :db/id) 1000000)))
+
+(defn- load-facts!
+  "Write `facts` into `conn` through the bulk path.
+
+   `datom/load-facts!` skips everything the general pipeline must do for data a
+   caller warrants to be new and clean (no tx fns, no tempids, no store scans
+   per op): `assemble!` hands it a FRESH conn and one band per source, so every
+   id it writes names nothing yet. See `datom/load-facts!` for the warrant."
+  [conn facts]
+  (datom/load-facts! conn facts))
+
+(defn- one-band
+  "`acc` grown by source `i`'s facts — its id band applied, its stats counted.
+
+   A source the analyzer cannot read is RECORDED as a skip and the corpus goes
+   on, the same rule the embedded path already keeps
+   (`code.semantic/analyze-one`): a corpus must not be a fraction of itself on
+   the one path where the model happens to be absent. The record carries the
+   path AND the reason, in the same `\"path — reason\"` shape the embedded
+   stats carry, so a caller prints one list."
+  [acc i pair sigs root report n]
+  (let [path (or (get pair 1) (get pair 0))
+        r (try (facts-for sigs root (get pair 0) (get pair 1))
+               (catch e {:reason (ex-message e)}))
+        from (:from r)
+        _ (if (some? report)
+            (report {:phase :file :i i :n n :file path :from (or from :skipped)})
+            nil)]
+    (if (some? (:reason r))
+      (update acc :skipped conj (str path " — " (:reason r)))
+      (let [facts (:facts r)
+            d (band-of i)]
+        (-> acc
+            (update :facts into (concat (shift (:fn facts) d)
+                                        (shift (:calls facts) d)
+                                        (shift (:instr facts) d)
+                                        (shift (:requires facts) d)))
+            (update :analyzed + (if (= :analyzed from) 1 0))
+            (update :cached + (if (= :cache from) 1 0))
+            (update :functions + (count (:fn facts)))
+            ; The per-source tally, kept where the facts were read: a caller that
+            ; wants to report what a corpus is made of (the MCP `code/list` groups)
+            ; would otherwise re-read every source's cache to count what this pass
+            ; already counted.
+            (update :per-source conj {:ns (get pair 0)
+                                      :file (get pair 1)
+                                      :functions (count (:fn facts))
+                                      :calls (count (:calls facts))
+                                      :names (mapv (fn [f] (get f :fn/name)) (:fn facts))}))))))
+
+(defn- assemble-plain!
+  "The model-less assembly: facts only, from the per-source term cache.
+
+   Used when this build carries no embedding model (`--no-embed`, or a missing
+   NIF). The facts are the ones every code question is answered from; the only
+   thing missing is the vector column, which is exactly what `bl search` says
+   when it cannot rank them."
+  [sigs pairs root report]
+  (let [n (count (to-list pairs))
+        v (vec (to-list pairs))
+        _ (if (some? report) (report {:phase :start :n n}) nil)
+        acc (reduce (fn [a i] (one-band a i (get v i) sigs root report n))
+                    {:facts [] :analyzed 0 :cached 0 :functions 0 :skipped [] :per-source []}
+                    (range n))
+        conn (codebase/connect-codebase)]
+    (load-facts! conn (to-list (:facts acc)))
+    {:conn conn
+     ; The ENGINE's rows are in here too, with a nil `:file` — they are what
+     ; `code/list` reports for the language's own group, and dropping them (as
+     ; this did) told every client that the engine holds zero functions. Caught
+     ; by `examples/mcp-demo.ec`, which asserts the first group is non-empty: the
+     ; demo is the client that reads this at face value.
+     :per-source (to-list (:per-source acc))
+     :stats {:files n :functions (:functions acc)
+             :analyzed (:analyzed acc) :cached (:cached acc)
+             :skipped (to-list (:skipped acc))}}))
+
+(defn- assemble-embedded!
+  "The one assembly: `code.semantic` analyzes the corpus, into a conn whose
+   schema carries the embedding column.
+
+   This is the shape this namespace was FOR. Before it, a tree needed two
+   databases: this one (facts — what `bl ask`, `bl lsp` and the MCP mount read)
+   and `code.semantic`'s (facts + vectors — what `bl search` read). The same
+   analysis, paid for twice, cached twice, into two conns that could not see
+   each other. Now: ONE analysis (`code.semantic`'s, which is the only one that
+   knows how to attach a vector to a function), one per-source cache and one
+   corpus memo behind it, and one conn in front of every door.
+
+   The banding is the same rule in both namespaces — source `i` lands at
+   `(* i 1000000)` — so a door sees the same ids whichever path assembled them,
+   and a memo hit stays byte-identical to a fresh run. What is NOT the same is
+   the cache behind it, which is why this is a delegation rather than a copy.
+
+   `opts` is forwarded whole to `code.semantic/index!`, so a caller's `:workers`
+   (the CLI's `$BL_INDEX_WORKERS` knob) still reaches the fan-out: the library
+   takes a number, the CLI parses a string, and neither has learned about the
+   other."
+  [pairs root report opts]
+  (let [n (count (to-list pairs))
+        _ (if (some? report) (report {:phase :start :n n}) nil)
+        conn (codebase/connect-codebase [code.semantic/EMBEDDING])
+        rows (to-list (code.semantic/index! conn (to-list pairs) (assoc opts :root root)))
+        sum (fn [k] (reduce (fn [a r] (+ a (or (get r k) 0))) 0 rows))]
+    {:conn conn
+     :per-source (mapv (fn [r] {:ns (:ns r) :file (:file r)
+                                :functions (:functions r) :calls (:calls r)
+                                :names (:names r)})
+                       rows)
+     :stats {:files n
+             :functions (sum :functions)
+             :analyzed (count (filter (fn [r] (= :indexed (:analysis r))) rows))
+             :cached (count (filter (fn [r] (and (not (:skipped r))
+                                                 (not= :indexed (:analysis r)))) rows))
+             ; The two numbers a caller's footer reports about HOW the analysis
+             ; was answered: the memo (one file for the whole corpus) and the
+             ; per-file stores' vector columns. Derived from the pass's own
+             ; results rather than re-measured, so they cannot disagree with it.
+             :manifested (count (filter (fn [r] (= :manifest (:analysis r))) rows))
+             :vectors-cached (count (filter (fn [r] (= :cached (:vectors r))) rows))
+             ; The PATH comes along with the reason: which file was left out is
+             ; the actionable half of the message, and a reason on its own reads
+             ; as if the whole run had a problem rather than one file.
+             :skipped (to-list (map (fn [r] (str (:file r) " — " (:skipped r)))
+                                    (filter :skipped rows)))}}))
+
+(defn assemble!
+  "A conn holding every source's facts, in `pairs` order, with ONE bulk write.
+
+   Fresh conn per assembly, and the caller swaps it in whole: a reader never
+   sees a conn with half a corpus in it, which is the failure mode a partial
+   merge into a live conn would produce.
+
+   WHICH analysis runs is decided by whether this build can fill the vector
+   column, and by nothing else. Both paths return the same keys, so a caller
+   never asks which one ran; the difference a caller CAN see is `:vectors` in
+   the semantic results, and `bl search` is the door that cares."
+  [sigs pairs root report opts]
+  (if (code.embed/available?)
+    (assemble-embedded! pairs root report opts)
+    (assemble-plain! sigs pairs root report)))
+
+; ── the held index ───────────────────────────────────────────────────────
+
+; A memo of the indexes built in this VM, by CORPUS key: conn, stats, sources.
+; Process-wide rather than per-caller, because the whole point is that the second
+; question does not rebuild what the first one built.
+;
+; A MAP, not a single slot, because a tree asks about more than one corpus in
+; practice: its declared sources (env.bl `:paths` — `bl ask`, `bl lsp`, the MCP
+; mount) and every `.bl` under the root (`bl search`'s default, which includes
+; `tests/` and `examples/`). One slot made those two evict each other, so
+; alternating `bl search` and `bl ask` rebuilt an index every time — the exact
+; cost this namespace exists to remove.
+(def ^:private HELD-MAX
+  "How many corpora one VM keeps standing. Two are asked about in practice; the
+   rest is room to move, and an index is a database held open, so there is a
+   ceiling rather than none."
+  4)
+
+(def ^:private held (atom {:order [] :by-key {}}))
+
+(defn held-index []
+  (let [s (deref held) k (last (:order s))]
+    (if (nil? k) nil (get (:by-key s) k))))
+
+(defn held-key []
+  (let [h (held-index)] (if (nil? h) nil (:key h))))
+
+(defn- remember!
+  "Keep this conn under its key, and forget the oldest beyond `HELD-MAX`."
+  [v]
+  (swap! held
+         (fn [s]
+           (let [k (:key v)
+                 by-key (assoc (:by-key s) k v)
+                 order (vec (concat (remove (fn [x] (= x k)) (:order s)) [k]))
+                 drop-n (max 0 (- (count order) HELD-MAX))
+                 keep (vec (drop drop-n order))]
+             {:order keep :by-key (select-keys by-key keep)})))
+  v)
+
+; ── the daemon seam ──────────────────────────────────────────────────────
+;
+; Two calls, and they are the whole coupling between "the tree's index" and
+; "the process that keeps it alive". They are here, named, rather than spread
+; through the file, so the dependency is one thing to read and one thing to
+; change: an index needs an OWNER that outlives a command, and in a warm
+; session that owner is the daemon's index owner (vm.index
+; — the HTTP MCP mount owner before it, which is why `bl mcp` and `bl ask` can
+; now share one conn instead of two).
+;
+; With no daemon in this VM the same code runs on the calling process and still
+; caches to disk; it just cannot hand its conn to the next command, because it
+; does not outlive it.
+
+(defn- daemon-owner
+  "The daemon's index owner for `root` in THIS VM, or nil."
+  [root]
+  (vm.index/owner-pid root))
+
+(defn- daemon-run
+  "Run `f` on `root`'s owner, so whatever it builds is owned by a process that
+   outlives this command."
+  [root f]
+  (vm.index/run root f))
+
+(defn- daemon-report!
+  "Show the work in the daemon's UI: one row the dashboard reads, for `root`'s
+   owner, with no query to the worker — the worker is the one building, so it
+   cannot answer one."
+  [root m]
+  (vm.index/progress! root m))
+
+(defn- reporter
+  "The progress function a build will call: the daemon's own for `root` when
+   there is a daemon (so a background build is VISIBLE rather than minutes of
+   silence), else whatever the caller passed."
+  [owner root caller-progress]
+  (if (nil? owner)
+    caller-progress
+    (fn [m]
+      (daemon-report! root m)
+      (if (some? caller-progress) (caller-progress m) nil))))
+
+(defn- build!
+  "The work: read the corpus key, and on a miss assemble the conn. Runs ON THE
+   OWNER when there is one (see `ensure`), which is what makes the conn's tables
+   outlive the answer.
+
+   A source the walk cannot read is dropped from the corpus and RECORDED, not
+   thrown: the key, the assembly and `:stats :skipped` all describe the readable
+   corpus, so an unreadable fixture costs one file rather than the whole tree.
+   An error from the ASSEMBLY — a store that cannot be written — is not a read
+   failure and still rethrows (see `do-build` in `vm.index`, which records the
+   path and operation on the frame the pane renders)."
+  [sigs pairs root report opts]
+  (let [t0 (System/monotonic_time :millisecond)
+        corpus (readable-corpus pairs)
+        k (key-of (:sources corpus))
+        seeds (codebase/analysis-key sigs "code.index" "" {})
+        h (get-in (deref held) [:by-key k])
+        ms (fn [] (- (System/monotonic_time :millisecond) t0))
+        tell (fn [m] (if (some? report) (report m) nil))]
+    (if (and seeds (= seeds (:seed-identity h)) (some? h) (datom/alive? (:conn h)))
+      (do (tell {:phase :ready :hit true :ms (ms) :stats (:stats h)}) h)
+      (try
+        (let [built (assemble! sigs (:pairs corpus) root report opts)
+              stats (with-read-skips (:stats built) (:skipped corpus))
+              v (assoc built
+                       :key k :seed-identity seeds
+                       :built-at (System/monotonic_time :millisecond)
+                       :stats stats
+                       :sources (:sources corpus))]
+          (remember! v)
+          (tell {:phase :ready :hit false :ms (ms) :stats stats})
+          v)
+        (catch e
+          (tell {:phase :error :message (ex-message e)})
+          (throw e))))))
+
+(defn ensure
+  "The tree's index: `{:conn :key :stats …}`, building it if it is stale.
+
+   A HIT costs nothing but the key — every source hashed, tens of ms for a
+   hundred files — and no assembly at all, because the conn from the last build
+   is still standing. A MISS re-analyzes only the files whose bytes moved (the
+   rest come from their content-addressed caches) and assembles one conn.
+
+   `opts` keys: `:root` (where artifacts live — the tree the sources belong
+   to), `:on-progress` (`(fn [m] …)`, for a caller that wants the work)."
+  ([sigs pairs] (ensure sigs pairs {}))
+  ([sigs pairs opts]
+   (let [root (:root opts (first (map (fn [p] (get p 1)) (to-list pairs))))
+         owner (daemon-owner root)
+         report (reporter owner root (:on-progress opts))
+         job (fn [] (build! sigs pairs root report opts))]
+     (if (or (nil? owner) (= owner (ec.system.process/self)))
+       ; No owner, or we ARE the owner: run here. The second case is the
+       ; daemon's own boot build, which runs on the worker — asking the worker
+       ; to run a function that is already running there is a call to itself,
+       ; and a GenServer cannot answer that.
+       (job)
+       (daemon-run root job)))))
+
+(defn covers?
+  "Does `index` hold exactly this corpus — the same namespaces in the same
+   bands, each with the same content hash? `pairs` are `[ns sha]`, the shape an
+   index's `:sources` already has.
+
+   EXACT, not a superset, and that is the whole subtlety. `impact` and `callers`
+   answer from the whole graph, so an index carrying one more file than the
+   caller asked about would answer with a caller that file contributes — a wrong
+   answer wearing the costume of a more complete one. A narrower question
+   therefore falls back to its own path, and only a question that means THIS
+   TREE reuses the tree's index.
+
+   Compare CONTENT, not paths: the daemon built its index from env.bl's absolute
+   `:paths` while a command may arrive with relative ones, and a file moved with
+   its text intact is the same sources here.
+
+   Compare the SET, not the sequence, and that is a correction rather than a
+   liberty. An index's id bands follow its own source order, but a caller that
+   REUSES the conn never sees a band — it asks by name and by attribute, and the
+   bands exist only so two files cannot collide. Both orders still name the same
+   sources, so both must reuse; requiring the sequence made the MCP mount pay
+   for its own index AND the tree's (its `project-mount` reads the roots in
+   `expand-targets` order while `code.index` sorts), which is the duplication
+   this whole namespace exists to remove. Order still matters to an index's own
+   IDENTITY (`key-of`), where a different order really is a different index."
+  [index pairs]
+  (let [as-rows (fn [ps]
+                  (sort (map (fn [p] (str (get p 0) " " (get p 1))) (to-list ps))))]
+    (= (as-rows (:sources index)) (as-rows pairs))))
+
+(defn sha-of-pair
+  "The content hash of a `[ns path]` pair — the same hash an index keys its
+   `:sources` by, so a caller holding paths can build `[ns sha]` pairs to compare
+   with `covers?`."
+  [pair]
+  (sha256-hex (code.semantic/source-of (get pair 0) (get pair 1))))
+
+(defn- files-of
+  "The FILES a set of paths names — directories expanded through the loader, made
+   absolute against `base` and sorted.
+
+   Nothing is analyzed and nothing is written: this is the CHEAP half of the
+   reuse question, and it exists so a question about one tree cannot build — or
+   leave a cache artifact in — another."
+  [paths base]
+  (vec (sort (to-list (map (fn [f] (Path/expand f base))
+                           (mapcat u/expand-targets (to-list paths)))))))
+
+(defn- files-held
+  "The tree's own source FILES, absolute against the tree."
+  [root]
+  (vec (sort (to-list (map (fn [p] (Path/expand (get p 1) root))
+                           (to-list (tree-sources root)))))))
+
+(defn reuse-for-paths
+  "The tree index at `root`, when it holds exactly the sources `paths` name —
+   otherwise nil.
+
+   `paths` are what a question arrives with: directories (the usual `bl ask …
+   src`), single files, or both. They are expanded to loader sources here, by
+   the loader's own rule, because the index holds FILES and a caller naming a
+   directory means every source under it.
+
+   TWO STEPS, cheapest first, and the order is the point. The FILES are compared
+   before anything is built: a question about a corpus somewhere else — what a
+   probe is, and what an `ask` about another tree is — used to build THIS tree's
+   index first and only then discover it was not wanted. That cost a full
+   analysis and left its artifacts here, caught by
+   `bl_ask_test/what-ask-remembers-lives-with-the-sources`, which counts the
+   shell's cache directory before and after the question. Only when the file
+   sets agree is the index built and the CONTENT hashes compared.
+
+   EXACT, not a superset (see `covers?`)."
+  [root paths]
+  (let [want (files-of paths (BeamLisp/cwd))
+        have (files-held root)]
+    (when (and (seq want) (= want have))
+      (let [idx (ensure-tree root)]
+        (when (some? idx)
+          (let [files (to-list (sort (mapcat u/expand-targets (to-list paths))))
+                ; A file the caller cannot read is dropped from its own side too:
+                ; the index's `:sources` exclude exactly the sources the walk
+                ; could not read (`readable-corpus`), so a comparison that kept an
+                ; unreadable file here would say the index does not cover a
+                ; corpus it does — and re-build it, uncached, every question.
+                want-shas (reduce (fn [acc f]
+                                    (try
+                                      (conj acc [(u/ns-of (BeamLisp.Loader/read_source f))
+                                                 (sha256-hex (BeamLisp.Loader/read_source f))])
+                                      (catch e acc)))
+                                  [] files)]
+            ; The engine's two bands lead every index (see `engine-pairs`) and are
+            ; never part of a caller's question about ITS sources, so they are
+            ; dropped from the comparison rather than counted against every
+            ; caller.
+            (if (covers? (assoc idx :sources (drop 2 (to-list (:sources idx)))) want-shas)
+              idx
+              nil)))))))
+
+(def sigs
+  "The type seeds the indexer reads return annotations against — the same three
+   the MCP code surface mounts with, so a fact indexed here and a fact indexed
+   there are the same fact."
+  (merge typed/core-sigs typed/core-seeds-v2 typed/host-seeds))
+
+(def engine-pairs
+  "The language's own two namespaces, the FIRST bands of every index.
+
+   They have no file of their own — their children resolve the name through the
+   load path — and every index carries them, so the call graph of the language
+   and the call graph of the tree are ONE graph. `code/query` reaching a
+   `typed/…` call from a `printflow/…` caller is that fact, not a join."
+  [["codebase" nil] ["typed" nil]])
+
+(defn index-pairs
+  "What an index over the tree at `root` holds, in band order: the engine first,
+   then the tree's own sources in their sorted order.
+
+   The engine is indexed even with no tree at all, which is what makes a bare
+   `bl` outside any project answer about the language itself rather than index
+   nothing."
+  [root]
+  (concat engine-pairs (or (tree-sources root) [])))
+
+(defn ensure-tree
+  "The index for the TREE at `root` — the entry every door uses.
+
+   Returns nil when the tree has no sources to index (no env.bl, or nothing
+   loadable under its `:paths`), which is a fact a caller must be able to tell
+   from an empty index: there is no such thing as an index of nothing.
+
+   A source the walk cannot READ is a WARNING, not an ERROR: the build's verdict
+   is `:phase :ready` and the file is reported in `:stats :skipped` as
+   `\"path — reason\"`. The index is complete for every source that IS readable,
+   which is the honest outcome of a walk that met an unreadable file, and the
+   alternative — failing the tree — costs the caller every other source to
+   report one. `:error` is reserved for a failure of the BUILD itself (a store
+   that cannot be written), which `vm.index/do-build` records with the path and
+   the operation.
+
+   `opts`: `:on-progress` `(fn [i n path from] …)`, `:roots` to index an
+   explicit set of paths instead of the project's."
+  ([root] (ensure-tree root {}))
+  ([root opts]
+   (let [pairs (or (:pairs opts) (index-pairs root))]
+     (if (nil? pairs)
+       nil
+       (ensure sigs (to-list pairs) (assoc opts :root root))))))

@@ -53,7 +53,7 @@ This avoids writing additional promises and acceptances during replay.
 #+begin_src sh
 ec run examples/datom-live/publication.ec
 ec run examples/datom-live/publication-cost.ec
-ec test test/ec/datom/{publication,ballot,subscription,subscription_mirror,subscription_window,subscription_handoff}_test.ec
+ec test tests/ec/datom/{publication,ballot,subscription,subscription_mirror,subscription_window,subscription_handoff}_test.ec
 #+end_src
 
 The final focused run passed all six files in 23.26 s of reported

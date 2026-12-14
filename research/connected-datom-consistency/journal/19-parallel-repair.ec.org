@@ -36,9 +36,9 @@ work. This prevents two differently shaped entries from collapsing
 into the same pair on destructuring.
 
 The initial REPL experiment joined task replies. Inspection of
-[[file:../../../src/ec/compat.ec][the native Task compatibility implementation]] showed that an abrupt
+[[file:../../../runtime/bootstrap/compat/host.ec][the native Task compatibility implementation]] showed that an abrupt
 worker death can leave the owner without a result. The final code uses
-=ec.runtime.process/spawn= and =monitor=. The live realm returned
+=ec.system.process/spawn= and =monitor=. The live realm returned
 =:normal= for a watched exit and =:noproc= for an already exited worker.
 The caller consumes its own DOWN references, including workers that
 died before monitor installation. A missing row becomes =:worker-lost=
@@ -67,7 +67,7 @@ same event. Only the destination knows which one advanced the log.
 
 #+begin_src sh
 ec run examples/datom-live/parallel-repair.ec
-ec test test/ec/datom/parallel_repair_test.ec
+ec test tests/ec/datom/parallel_repair_test.ec
 #+end_src
 
 The example at ac115fd2f uses four independent local durable sources
@@ -101,7 +101,7 @@ The original serial example converged from [1 2 3] to [6 6 6].
 
 * A shared prefix followed by two independent edits
 
-The additional check in [[file:../../../test/ec/datom/parallel_repair_test.ec][parallel_repair_test.ec]] puts one identical +1
+The additional check in [[file:../../../tests/ec/datom/parallel_repair_test.ec][parallel_repair_test.ec]] puts one identical +1
 at the head of two source logs. One writer adds 2 and the other adds 4,
 both naming the shared root as predecessor. Two workers transfer four
 envelopes into three destination slots. We check the shared root is

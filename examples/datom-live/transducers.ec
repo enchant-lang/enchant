@@ -1,5 +1,5 @@
 (ns example.transducers)
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn measure [label f g]
   (let [sample (f)]
     (assert (= sample (g)))

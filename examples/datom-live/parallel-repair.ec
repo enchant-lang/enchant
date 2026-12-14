@@ -1,5 +1,5 @@
 (ns example.parallel-repair
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.repair :as r]))
 
 ;; Four independently written timesheets. Simulate one slow connection
@@ -8,14 +8,14 @@
 (def root (store/fresh-path ".timesheets"))
 (def names ["north" "south" "east" "west"])
 (def peers (mapv (fn [name] [name 1]) names))
-(defn now [] (ec.lang.time/monotonic-time :millisecond))
+(defn now [] (ec.core.time/monotonic-time :millisecond))
 (defn open [name] (d/connect-with (disk/open (str root name) {:layout :paged-ranges}) r/schema))
 (def sources (mapv open names))
 
 (defn connection [source name]
   (let [serve (r/serve source p name 1)]
     (fn [request]
-      (ec.runtime.process/sleep (if (= name "north") 240 80))
+      (ec.system.process/sleep (if (= name "north") 240 80))
       (serve request))))
 
 (defn trial [label width endpoints authors]
@@ -58,4 +58,4 @@
   (finally
     (doseq [c sources] (d/close! c))
     (doseq [name (into names ["serial" "parallel"]) suffix ["" ".blobs"]]
-      (ec.io.fs/rm-rf (str root name suffix)))))
+      (ec.io.files/rm-rf (str root name suffix)))))

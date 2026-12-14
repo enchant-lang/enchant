@@ -10,7 +10,7 @@ import subprocess
 P = Path(__file__).resolve().parent
 R = P.parent.parent
 E = P / 'evidence/effects'
-D = P / 'ATLAS.bl.org'
+D = P / 'ATLAS.ec.org'
 
 
 def read(path):

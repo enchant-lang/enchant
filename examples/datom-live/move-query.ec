@@ -1,5 +1,5 @@
 (ns example.move-query
-  (:require [datom.dbsp.movable :as m] [datom.dbsp.totals :as t]))
+  (:require [datom.change.dbsp.movable :as m] [datom.change.dbsp.totals :as t]))
 
 ;; Each task on the left meets every available slot on the right.
 (def initial {:join (m/start "appointments" 1) :totals (t/start [1 2])})

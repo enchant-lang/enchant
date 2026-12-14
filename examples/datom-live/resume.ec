@@ -1,5 +1,5 @@
 (ns example.resume
-  (:require [datom :as d] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store.durable :as disk]
             [datom.replica.repair :as r] [datom.replica.attributes :as a]))
 
 ;; Two histories claim the same source identity. Only the first is genuine.
@@ -39,4 +39,4 @@
     (finally
       (d/close! west) (d/close! fork)
       (doseq [name ["-west" "-east" "-fork"] ext ["" ".blobs"]]
-        (ec.io.fs/rm-rf (str root name ext))))))
+        (ec.io.files/rm-rf (str root name ext))))))

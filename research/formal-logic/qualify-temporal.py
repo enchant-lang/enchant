@@ -153,7 +153,7 @@ for model in models:
     require(all(sha(P / model[k]['path']) == model[k]['sha256'] for k in ('source', 'compiled')), 'unchanged pinned model/kernel')
 tool = read(P / 'metatheory/tool-pin.json')
 require(sha(Path(tool['path']) / 'bin/lean') == tool['binary_sha256'], 'actual pinned Lean executable')
-for name in ('TEMPORAL.md', 'temporal-check.bl', 'temporal-laws-export.bl', 'temporal-laws-check.py',
+for name in ('TEMPORAL.ec.org', 'temporal-check.bl', 'temporal-laws-export.bl', 'temporal-laws-check.py',
              'term_refutation.py', 'term_refutation_test.py', 'refutation_kernel.py', 'qualify-temporal.py'):
     qualified[str((P / name).relative_to(R))] = sha(P / name)
 report = {'schema': 'enchant.formal.temporal-qualification.v1', 'checkpoint': 34, 'sdk_pin': pin,

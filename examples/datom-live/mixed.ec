@@ -1,14 +1,14 @@
 (ns example.mixed
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
-            [datom.current :as current] [datom.db :as db]))
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
+            [datom.change.current :as current] [datom.db :as db]))
 
 ;; Each commit changes the shared total and one of 31 jobs. Read both
 ;; immediately, then verify the whole relation after closing and reopening.
 (def schema [{:db/ident :job/score :db/valueType :db.type/long}])
 (def total 10000000)
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn connect [path] (d/connect-with (disk/open path {:layout :paged-ranges}) schema))
-(defn clean [path] (ec.io.fs/rm-rf path))
+(defn clean [path] (ec.io.files/rm-rf path))
 (defn job [i] (+ total 1 (mod (* 7 i) 31)))
 (defn score [snapshot mode id]
   (if (= mode :entity)

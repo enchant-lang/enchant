@@ -1,4 +1,4 @@
-const {chromium, until} = require('../../test/browser/chromium.cjs');
+const {chromium, until} = require('../../tests/browser/chromium.cjs');
 chromium(async ({send, evaluate, errs}) => {
   await send('Page.enable');
   await send('Runtime.enable');

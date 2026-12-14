@@ -49,7 +49,7 @@ coverage and visibility independent from fast local query execution.
 
 * What shipped
 
-Start at [[file:../../../examples/datom-live/README.md][the runnable tour]]. From the checkout root run
+Start at [[file:../../../examples/datom-live/README.ec.org][the runnable tour]]. From the checkout root run
 =ec run examples/datom-live/tour.ec= for the command-line examples. The other two
 are =ec run examples/datom-live/browser.ec= and
 =ec run examples/datom-live/dashboard.ec=.
@@ -63,7 +63,7 @@ a new query.
 ** A. The useful unit of reuse is an authorized observation
 
 The [[file:09-provider-boundaries.ec.org][provider boundary]] already owns credentials and the HTTP call.
-=ec.io.api.operation/read-spec= takes the reviewed request and projection,
+=integrations.operation/read-spec= takes the reviewed request and projection,
 checks every finite request, and uses Veritas for the resource and answer
 domains. =describe= lists operations and account labels for the host.
 It leaves out credentials, scopes, resource values and URLs.
@@ -95,7 +95,7 @@ checks. The diagnostics are host APIs. There is no new settings screen.
 ** B. Keep the ordinary query as the specification
 
 For a query Q and successive snapshots A and B, the signed change must
-equal Q(B) minus Q(A). This is the starting point of [[https://docs.feldera.com/vldb23.pdf][DBSP]]. The [[file:../../../packages/datom/src/datom/live.ec][live query]]
+equal Q(B) minus Q(A). This is the starting point of [[https://docs.feldera.com/vldb23.pdf][DBSP]]. The [[file:../../../packages/datom/src/query/live.ec][live query]]
 keeps supporting bindings so losing one witness need not retract an
 answer. Changed facts bind variables on both sides of a transaction.
 Only affected groups need a new aggregate. The plan samples up to 128

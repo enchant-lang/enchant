@@ -58,12 +58,12 @@ does not establish the safety of running old writers at the boundary.
 
 * Evidence
 
-- =test/ec/datom/id_space_test.ec= drives a two-ID reservation across
+- =tests/ec/datom/id_space_test.ec= drives a two-ID reservation across
   the boundary. Speculation leaves the original counter intact. The
   actual transaction chooses the same IDs, preserves a reference and
   unique lookups and reopens with the next ID. It tests exhaustion,
   overlapping legacy counters, occupied ranges and same-turn conflicts.
-- =test/ec/datom/replica_ids_test.ec= seeds a source and its private
+- =tests/ec/datom/replica_ids_test.ec= seeds a source and its private
   query store just before the jump. A second peer uses ordinary low IDs.
   One-edit pages transfer a calendar join. Each peer edits the same
   assignment offline. Both workers withdraw the disputed row, then add
@@ -94,7 +94,7 @@ maximum completion gap. Foreground p99 was 105.11 ms.
 
 * Rolling and remote checks
 
-The persistent mixed-version fixture in =test/scripts/durable/rolling.py=
+The persistent mixed-version fixture in =tests/scripts/durable/rolling.py=
 now runs =id_transition.ec= three times on one disposable directory.
 The current writer made the jump. The previous 0.61.6 package used
 its own libraries to read that row and write another. The current

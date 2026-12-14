@@ -194,7 +194,7 @@ def materialize(root, candidate, sdk):
                                            products=platform / 'native-products' if name == 'priv/native' else None)
             else:
                 raise ValueError('Refusing to replace an existing fixture projection: ' + name)
-        launcher = root / 'tooling/drop/target/release/drop-launcher'
+        launcher = root / 'tools/drop/target/release/drop-launcher'
         stock = immutable(descriptor['executor']) / 'bin/drop-launcher'
         if os.path.lexists(launcher) and not matching_file(launcher, [stock]):
             raise ValueError('Refusing to replace a modified or foreign stock launcher')

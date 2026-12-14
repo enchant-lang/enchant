@@ -1,9 +1,9 @@
-(ns example.placement (:require [datom.dbsp.totals :as t]))
+(ns example.placement (:require [datom.change.dbsp.totals :as t]))
 ;; Hold the plan constant and alternate execution order. Include validation,
 ;; transfer and readback. Check every answer against an independent fold.
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn median [xs] (nth (vec (sort xs)) (quot (count xs) 2)))
-(def device (ec.compute.gpu/info))
+(def device (compute.gpu/info))
 (def gpu? (:available device))
 (defn sample [n width active]
   (let [rows (mapv (fn [i] [i (mod i active) (- (mod i 13) 6)]) (range n))

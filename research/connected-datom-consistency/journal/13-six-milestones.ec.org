@@ -84,8 +84,8 @@ Example =attributes.ec= edits a shared opportunity offline in two places.
 * 2. Supervised discovery and reconciliation
 
 Use the current [[file:../../../docs/the-process-pattern-language.md][process namespace map]]. Check native support before
-assuming a host bridge. Start with ec.runtime.process and
-ec.runtime.concurrent.actor, proc.super and proc.flow where available.
+assuming a host bridge. Start with ec.system.process and
+ec.system.concurrent.actor, proc.super and proc.flow where available.
 Use configured authenticated membership, retry with jitter, demand,
 bounded queues and periodic repair. Keep network waits out of local
 writer turns. Bind peer capabilities to scoped keys and membership
@@ -136,7 +136,7 @@ replacement catches up.
 
 * 4. Movable incremental queries
 
-Build on datom.live, dbsp.join, dbsp.reach and dbsp.totals. Lower the
+Build on datom.query.live, dbsp.join, dbsp.reach and dbsp.totals. Lower the
 supported query subset to explicit weighted operators with indexed
 state. Include the simultaneous join cross term, support counts,
 negation, grouping and the qualified recursive operator. Keep a fresh
@@ -161,7 +161,7 @@ latency against fresh queries and stationary workers. Example
 
 * 5. Connections, disclosure and external effects
 
-Extend ec.io.api.operation, access and relationship with the current
+Extend integrations.operation, access and relationship with the current
 credential broker and connector. Model sanitized observations,
 freshness, coverage, provenance, invalidations and policy versions as
 separate inputs. Use DBSP to withdraw affected relationships and
@@ -188,7 +188,7 @@ Require no unauthorized disclosure in the tested traces. Example
 
 Bind evidence to the original term, code closure, schema, query plan,
 policy, target, assumptions and verifier revision. Use the existing
-formal.logic request and evidence path where supported. Independently
+logic.proof.logic request and evidence path where supported. Independently
 replay witnesses. Audit PR 73 kernel inputs, proof mutations, effect
 boundaries and native model histories against independent controls.
 Fail closed for incomplete bindings, unsupported operations, exhausted

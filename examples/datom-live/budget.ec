@@ -2,7 +2,7 @@
   "How much of a recent checkpoint must the next budget drain write again?"
   (:require [ec.data.durable :as d] [ec.data.ranges :as ranges]))
 
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn key-of [n] (str "job-" (+ 10000 n)))
 (def budget 540000)
 (def value (apply str (repeat 1024 "v")))
@@ -41,7 +41,7 @@
             (assert (= (if (= i 3) "updated" value) (d/get r (key-of i)))))
           (assert (= next-value (d/get r "next")))
           (finally (d/close r))))
-      (finally (ec.io.fs/rm-rf dir)))))
+      (finally (ec.io.files/rm-rf dir)))))
 
 (dotimes [_ 3] (run!))
 (println "All 513 keys verified after each reopen.")

@@ -1,7 +1,7 @@
 (ns example.lost-reply
   "Two processes connected by a real mutually authenticated TLS relay."
   (:require [datom :as d] [datom.conn :as conn] [datom.store :as store]
-            [datom.store-durable :as disk] [datom.replica.attributes :as a]
+            [datom.store.durable :as disk] [datom.replica.attributes :as a]
             [datom.replica.routing :as r] [datom.replica.exchange :as x]))
 
 (def phase (ec.sys/env "DATOM_QUERY_PHASE"))
@@ -22,7 +22,7 @@
     (assert (= :ok ok))
     (try
       (when restart? (assert (not (store/-synced? (:store c)))))
-      (ec.io.fs/write (path phase) (x/edit-endpoint policy "west" 1))
+      (ec.io.files/write (path phase) (x/edit-endpoint policy "west" 1))
       (if restart?
         (do (submit) (check-hours c 2 10))
         (do
@@ -33,18 +33,18 @@
                 busy (Task/async
                        #(conn/serialized! c
                           (fn []
-                            (ec.io.fs/write (path "busy") "ready")
+                            (ec.io.files/write (path "busy") "ready")
                             (loop [i 0]
                               (when-not @done
                                 (assert (< i 3000))
-                                (ec.runtime.process/sleep 10)
+                                (ec.system.process/sleep 10)
                                 (recur (inc i)))))))]
             (try (submit) (finally (reset! done true) (Task/await busy 35000))))
           (check-hours c 1 3)
           (submit)
           (check-hours c 2 10)
-          (ec.io.fs/write (path "persisted") "ready")
-          (ec.runtime.process/sleep 60000)))
+          (ec.io.files/write (path "persisted") "ready")
+          (ec.system.process/sleep 60000)))
       (finally (ec.io.net/close listener) (d/close! c)))))
 
 (defn send! [stage? first?]
@@ -58,9 +58,9 @@
         (r/stage-next! client (d/db east) (if first? "one" "two")
                        [["job" :hours :add (if first? 3 7)]])
         (assert (= 1 (count (:pending (r/status client))))))
-      (let [start (ec.lang.time/monotonic-time :microsecond)
+      (let [start (ec.core.time/monotonic-time :microsecond)
             result (r/deliver! client)
-            elapsed (- (ec.lang.time/monotonic-time :microsecond) start)
+            elapsed (- (ec.core.time/monotonic-time :microsecond) start)
             state (r/status client)]
         (assert (= (if stage? :pending :confirmed) (:status result)))
         (assert (= (if stage? #{"east"} #{"east" "west"}) (:domains result)))
@@ -78,8 +78,8 @@
     (assert (= :ok ok connected))
     (assert (= :ok (ec.io.net/send receiver (x/line incoming 262144))))
     (x/line receiver 512)
-    (ec.io.fs/write (path "withheld") "ready")
-    (ec.runtime.process/sleep 120000)
+    (ec.io.files/write (path "withheld") "ready")
+    (ec.system.process/sleep 120000)
     (throw (ex-info "Power cut missed" {}))))
 
 (defn guest! [name mode]
@@ -91,7 +91,7 @@
         client (r/client out policy name (fn [] members) 2)
         own-hours (if east? 3 7)
         pending #(count (:pending (r/status client)))
-        ready #(ec.io.fs/write (path %) (x/edit-endpoint policy name 1))]
+        ready #(ec.io.files/write (path %) (x/edit-endpoint policy name 1))]
     (try
       (case mode
         "seed"
@@ -110,7 +110,7 @@
                 (assert (= :pending (:status result)))
                 (assert (= 1 (pending)))
                 (ready "uncertain")
-                (ec.runtime.process/sleep 120000)
+                (ec.system.process/sleep 120000)
                 (throw (ex-info "Power cut missed" {})))
               (do
                 (assert (= :confirmed (:status result)))

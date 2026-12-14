@@ -4,26 +4,83 @@ Enchant runs on a native Rust runtime. Use `.ec` for source or `.ec.org`
 for an Org document with Enchant cells. The reader also accepts legacy
 `.bl` source. The native CLI has no VM fallback.
 
-## Start here
+## Install with Nix
 
-Build the CLI once from this checkout. Run these commands from the repository root.
+<!-- nix-install:start -->
+The source package is available now. Tagged releases with qualified binaries enable `#enchant-bin`.
+<!-- nix-install:end -->
 
 ```sh
-cargo build --release --locked --manifest-path enchant-native/Cargo.toml --bin enchant-native
+nix profile install github:enchant-lang/enchant
+nix run github:enchant-lang/enchant -- --help
+```
+
+Add Enchant as a flake input (NixOS, Home Manager, or project `devShell`):
+
+```nix
+{
+  inputs.enchant.url = "github:enchant-lang/enchant";
+  # Optional overlay: nixpkgs.overlays = [ inputs.enchant.overlays.default ];
+  # Package: inputs.enchant.packages.${system}.enchant
+}
+```
+
+Without flakes (from a local checkout):
+
+```sh
+nix-env -if default.nix -A enchant
+```
+
+## Start here
+
+Run these commands from the repository root for an explicit local build.
+The launcher can also reuse an installed `ec` or bootstrap one with Cargo or Nix.
+Set `ENCHANT_NATIVE_BIN` to pin a particular executable.
+
+```sh
+cargo build --release --locked --manifest-path runtime/Cargo.toml --bin enchant-native
 ./bin/ec --help
 ./bin/ec eval '(+ 40 2)'
 ./bin/ec repl
 ```
 
 Type `:help` in the REPL. Run `./bin/ec task list` for project tasks.
-The project manifest is `env.ec`. The default source roots include the
-platform in `src/ec` and Datom, Auth, UI and ECVM in `packages/<name>/src`.
+The project manifest is `env.ec`. The standard library lives in `packages/ec`. Read the [package guide](docs/architecture/packages.ec.org) for namespace lookup, dependencies and migration.
+
+## Install locally
+
+Run `./bin/ec install --self` in the checkout. By default, the executable goes
+in `~/.local/bin`, the runtime in `~/.local/share/enchant-native`, and the
+manual in `~/.local/share/man/man1`. Override those roots with `XDG_BIN_HOME`
+and `XDG_DATA_HOME`, or use `--prefix DIR` for a self-contained installation.
+
+In the checkout REPL, inspect the destination directories before installing.
+
+```clojure
+(require '[dev.install :as install])
+(install/plan {:prefix "/tmp/enchant-demo"})
+(install/install! {:ec "./bin/ec" :target :self :prefix "/tmp/enchant-demo"})
+```
+
+## Executable scripts
+
+With `ec` on your `PATH`, save this as `hello.ec`.
+
+```clojure
+#!/usr/bin/env ec
+(println "Hello" (first (ec.sys/argv)))
+```
+
+Run `chmod +x hello.ec` once, then `./hello.ec Ada`. You can also use
+`#!/absolute/path/to/ec` or run `ec hello.ec Ada` directly. For a script
+without an extension, use an explicit path like `./hello`. All arguments
+after the script name, including `--help`, go to the script.
 
 ## Compile to Nix
 
 `ec nix compile` translates a single declarative Enchant value into a Nix
 expression. It accepts nested maps, vectors and scalar data. Strings stay
-literal, including shell variables. Use `ec.dev.build.nix/emit` from Enchant code.
+literal, including shell variables. Use `dev.build.nix/emit` from Enchant code.
 
 ```sh
 ./bin/ec nix compile examples/ecvm/project/ecvm.ec > /tmp/orbit.nix
@@ -44,6 +101,12 @@ SSH and builds the guest on Build. It runs independently of Workstation.
 
 ## Build with Nix
 
+The default development shell and Enchant package support x86-64 Linux,
+ARM64 Linux and Apple Silicon. Both Linux hosts also expose the connections
+shell, command executor and artifact platform. Native artifact recipes still
+target x86-64 Linux. Check the output matrix from any host with
+`nix eval --impure --file tests/nix/flake-outputs.nix`.
+
 After bootstrapping the CLI, run these from the repository root.
 
 ```sh
@@ -56,8 +119,8 @@ After bootstrapping the CLI, run these from the repository root.
 The script accepts flake installables and maps the two ECVM guest names to
 attributes in `packages/ecvm/guest`. ECVM host code runs on Enchant.
 Each build prints store paths without creating a result symlink. From Enchant,
-use `(ec.dev.build/package! :enchant)` for the compiler and
-`(ec.dev.build/package! :ecvm)` for both guest assets. Pass
+use `(dev.build/package! :enchant)` for the compiler and
+`(dev.build/package! :ecvm)` for both guest assets. Pass
 `{:offline true}` as a second argument to use cached inputs.
 Nix handles evaluation, building and storage. Building works independently of
 the optional `nix.native` codec for editing Nix source.
@@ -66,28 +129,34 @@ the optional `nix.native` codec for editing Nix source.
 
 | Goal | Namespace family |
 | --- | --- |
-| Work with time or handle conditions | `ec.lang` |
+| Open the [Enchant Edit app](apps/editor/README.ec.org) | `ec run apps/editor/src/editor/main.ec` |
+| Manage connected services | `ec api settings`, `dev.connections/open!` |
+| Inspect notebook cells and preview source changes | `dev.notebook`, `dev.workspace.document` |
+| Edit and synchronize structured documents | `ui.edit.document`, `ui.edit.protocol` |
+| Connect services and query projections | `integrations`, `integrations.sync.connected` |
+| Search relations and check proofs | `logic`, `logic.proof` |
+| Work with time or handle conditions | `ec.core` |
 | Read files, use sockets or cryptography | `ec.io` |
 | Work with bytes, stores or incremental views | `ec.data` |
-| Coordinate actors and clusters | `ec.runtime.concurrent`, `ec.runtime.cluster` |
+| Coordinate actors and clusters | `ec.system.concurrent`, `ec.system.cluster` |
 | Build a portable application | [`ui`](packages/ui/README.md) |
 | Combine components into interactions such as command palettes | `ui.patterns` |
-| Compose buttons, forms and shared components | `ui.controls`, `ui.components`, `ui.forms` |
+| Compose buttons, forms and shared components | `ui.components.controls`, `ui.components`, `ui.patterns.forms` |
 | Run desktop, terminal or web interfaces | `ui.render` |
-| Analyze, edit and migrate source | `ec.dev.source` |
-| Test and verify changes | `ec.dev.check` |
-| Inspect a live project and debug | `ec.dev.live` |
-| Build packages and run tasks | `ec.dev.build` |
-| Integrate CLI, MCP or agent tools | `ec.dev.tools` |
-| Manage processes, memory or compilation | `ec.runtime` |
-| Use accelerators, SIMD or [ONNX inference](native/ports/README.md) | `ec.compute` |
+| Analyze, edit and migrate source | `dev.source` |
+| Test and verify changes | `dev.test`, `dev.verify` |
+| Inspect a live project and debug | `dev.realm`, `dev.repl` |
+| Build packages and run tasks | `dev.build` |
+| Integrate CLI, MCP or agent tools | `dev.cli`, `dev.mcp`, `dev.repair` |
+| Manage processes, memory or compilation | `ec.system`, `compiler` |
+| Use accelerators, SIMD or [ONNX inference](docs/architecture/native-workers.md) | `compute`, `compute.model.onnx` |
 
 Use `ec ask modules` to see package roots. Browse one level with
-`ec ask modules ec.dev`, expand public descendants with
+`ec ask modules dev`, expand public descendants with
 `ec ask modules ui --tree`, or inspect every declaration with
 `ec ask modules --all --json`. A group is a navigation aid. Only entries
 with a source file declare a namespace. Read definitions without loading them
-with `ec ask doc ec.dev.source.smell/fix-source`.
+with `ec ask doc dev.migrate/fix-source`.
 
 ## Choose a Datom API
 
@@ -128,28 +197,34 @@ ec gate --json src
 ```
 
 The first command previews changes. For example, `[ec.fs :as fs]` becomes
-`[ec.io.fs :as fs]` and `[deodorant :as s]` becomes `[ec.dev.source.smell :as s]`.
+`[ec.io.files :as fs]` and `[deodorant :as s]` becomes `[dev.migrate :as s]`.
 Smell preserves local aliases when migrating component and display imports.
 
 | Previous import | Current import |
 | --- | --- |
+| `ec.dev.live.repl`, `ec.dev.check.verify` | `dev.repl`, `dev.verify` |
+| `ec.compute.gpu`, `ec.runtime.compiler.lower` | `compute.gpu`, `compiler.lower` |
 | `ec.datom` | `datom.wal` |
-| `ec.dev.nix`, `ec.code.smell` | `ec.dev.build.nix`, `ec.dev.source.smell` |
+| `ec.dev.nix`, `ec.code.smell` | `dev.build.nix`, `dev.migrate` |
 | `ec.display`, `ec.display.layout` | `ui.render`, `ui.render.engine.layout` |
 | `loom.part`, `ui.part`, `ui.core` | `ui.catalog` |
 | `loom.parts`, `ui.parts` | `ui.components` |
-| `loom.ui`, `loom.kit`, `ui.kit` | `ui.controls` |
+| `loom.ui`, `loom.kit`, `ui.kit` | `ui.components.controls` |
 | `loom.motif.browse`, `ui.motif.entry` | `ui.patterns.navigation.browse`, `ui.patterns.input` |
 | `ec.ui`, `ec.ui.live`, `ec.ui.gui` | `ui.render`, `ui.render.session`, `ui.render.desktop` |
-| `onnx` | `ec.compute.ml.onnx` |
+| `connector`, `connector.http` | `integrations`, `integrations.providers.http` |
+| `apis`, `apis.wire`, `apis.broker` | `integrations`, `gateway.protocol`, `gateway` |
+| `split/defapp` | `ui/defapp` |
+| `proof.certificate`, `formal.temporal` | `logic.proof.certificate`, `logic.proof.temporal` |
+| `model.onnx`, `ec.compute.ml.onnx`, `onnx` | `compute.model.onnx` |
 
 If you maintain a custom browser region driver, update its literal region
 names to `ui/editable` and `ui/quick-add`. Replace explicit package paths in
 your manifest with `packages/ui/src`.
 
 Smell also rewrites qualified runtime calls. For example, `erlang/self`
-becomes `ec.runtime.process/self`, and `erlang/element` becomes
-`ec.lang.collections.tuple/element-at-1` to preserve its index convention. Smell leaves
+becomes `ec.system.process/self`, and `erlang/element` becomes
+`ec.core.collections.tuple/element-at-1` to preserve its index convention. Smell leaves
 ordinary quoted data, strings and comments intact. Calls without a known
 equivalent stay visible for manual porting. Check for those separately.
 
@@ -171,9 +246,5 @@ Use `ec fix src` to preview conditional simplifications. Writing requires
 
 Run `./bin/ec test all --json` for the native suite and `./bin/ec dev boot-core`
 for compiler and runtime checks. Build a distribution with
-`scripts/package-enchant enchant-native/target/release/enchant-native PREFIX`
+`scripts/package-enchant runtime/target/release/enchant-native PREFIX`
 using an empty destination, then run `scripts/qualify-enchant PREFIX`.
-
-The [historical introduction](docs/history/beam-lisp.md) describes the former
-runtime. VM-specific extensions and tests still in the tree require separate
-porting and are outside the native test results.

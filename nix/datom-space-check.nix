@@ -19,9 +19,8 @@ in bounded (pkgs.runCommand "datom-full-disk" {
   cd /build/project
   cp -r ${enchant}/share/enchant-native/. .
   chmod -R u+w .
-  cp ${../env.ec} env.ec
   cp ${../bin/ec} bin/ec
-  cp ${../test/scripts/durable/fixture.ec} fixture.ec
+  cp ${../tests/scripts/durable/fixture.ec} fixture.ec
   chmod +x bin/ec
   ${pkgs.python3}/bin/python3 - <<'PY' | tee /tmp/xchg/disk-proof
   import errno, os, stat, subprocess, tempfile

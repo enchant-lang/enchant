@@ -1,0 +1,78 @@
+(ns js-declaration-header-test
+ (:require [js.build :as build] [lower :as lower]))
+
+(defn- forms [text] (BeamLisp.Reader/read_string text "js-declaration-header.bl"))
+(defn- value [form]
+ (BeamLisp.Compiler/eval_form form (BeamLisp.Compiler/new_env "js.header.value")))
+(defn- fixture [source action]
+ (let [root (Path/join (System/tmp_dir!) (str "js-header-" (ec.system/unique-id (list :positive))))
+       path (Path/join root "unit.bl")]
+  (File/mkdir_p! root) (File/write! path source)
+  (try (BeamLisp.Env/isolated #(action path))
+   (finally (File/rm_rf! root)))))
+
+(deftest declaration-visibility-and-values-follow-the-shared-compiler-header
+ (let [rows (build/definition-values
+             (forms "(defn hidden \"documented\" {:private true} [x] x)
+                     (defn ^:private exposed {:private false} [x] x)
+                     (def ^:private answer \"constant\" 42)"))]
+  (is (= ["hidden" "exposed" "answer"] (mapv :name rows)))
+  (is (= [true false true] (mapv :private? rows)))
+  (is (= [:fn :fn :val] (mapv :kind rows)))
+  (is (= 42 ((value (:form (first rows))) 42)))
+  (is (= 42 (value (:form (last rows)))))))
+
+(deftest js-export-metadata-uses-canonical-private-attribute-maps
+ (fixture "(ns js.header.exports)
+           (defn hidden {:private true} [x] x)
+           (defn visible [x] x)"
+  (fn [path]
+   (let [compiled (build/compile-ns path) metadata (build/native-module-metadata compiled)]
+    (is (= [true false] (mapv :private? (:defs compiled))))
+    (is (= #{"visible"} (set (keys (get metadata "exports")))))
+    (is (= [1] (get-in metadata ["exports" "visible" "arities"])))))))
+
+(deftest namespace-staging-installs-the-compiler-declaration-effects
+ (fixture "(ns ^:js js.header.direct
+             (:require [core :as c :refer [identity]])
+             (:import [java.util Date])
+             (:refer-clojure :exclude [map]))
+           (defn answer [] (identity (c/inc 41)))"
+  (fn [path]
+   (let [prepared (build/prepare-ns path) name (:ns prepared)]
+    (is (= "js.header.direct" name (BeamLisp.Env/current_ns)))
+    (is (= [["core" "c"]] (:requires prepared)))
+    (is (= true (:js-interop? prepared)))
+    (is (= "core" (BeamLisp.Env/alias_target name "c")))
+    (is (= "core" (BeamLisp.Env/refer_source name "identity")))
+    (is (= "java.util.Date" (BeamLisp.Env/import_target name "Date")))
+    (is (= ["map"] (vec (BeamLisp.Env/core_excludes name))))))))
+
+(deftest projection-never-executes-metadata-or-value-initializers
+ (try
+  (Process/delete :js-header-effect)
+  (let [rows (build/definition-values
+              (forms "(defn hidden {:private true :audit (Process/put :js-header-effect :metadata)} [x] x)
+                      (def value (Process/put :js-header-effect :initializer))"))]
+   (is (= true (:private? (first rows))))
+   (is (= nil (Process/get :js-header-effect))))
+  (is (try (build/definition-values (forms "(def value 1 2)")) false (catch _ true)))
+  (finally (Process/delete :js-header-effect))))
+
+(deftest staged-helpers-keep-overloaded-dispatch-after-canonical-header-projection
+ (fixture "(ns js.header.macros)
+           (defn route \"helper\" {:private true}
+             ([x] (route x 1)) ([x y] (list 'erlang/+ x y)))
+           (defmacro bump [x] (route x))
+           (defn answer [] (bump 41))"
+  (fn [path]
+   (let [modules (volatile! [])
+         prepared (build/prepare-ns path {:on-staged-eval #(vswap! modules conj %)})
+         compiled (build/compile-prepared prepared)
+         answer (first (filter #(= "answer" (:name %)) (:defs compiled)))
+         callback (lower/eval-anf :Elixir.JsHeaderMacro (:node answer))]
+    (is (= 2 (count @modules) (count (set @modules))))
+    (is (every? #(ec.core.functions/loaded? %) @modules))
+    (is (= 42 (callback)))
+    (is (= true (:private? (first (:defs compiled)))))
+    (is (= #{"answer"} (set (keys (get (build/native-module-metadata compiled) "exports")))))))))

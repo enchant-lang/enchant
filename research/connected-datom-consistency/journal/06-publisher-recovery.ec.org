@@ -9,7 +9,7 @@ A check for the next number alone lets either of them write position 5.
 That can make an obsolete answer durable even when every follower agrees
 on the order of delivery.
 
-The [[file:../../../packages/datom/src/datom/replica/apply.bl][Datom writer]] now stores an owner, epoch and starting position on the
+The [[file:../../../packages/datom/src/replica/apply.ec][Datom writer]] now stores an owner, epoch and starting position on the
 stream entity. A handoff compares the old token and expected position
 inside that writer's turn. It syncs before returning the new token.
 If the original publisher writes first, the handoff must account for
@@ -24,11 +24,11 @@ writer behind one storage owner or an independently fenced log.
 
 * From a reviewed read to a private follower
 
-The [[file:../../../src/ec/io/api/relationship.ec][planner]] resolves distinct dependencies, then checks observations and
-authority. On a fresh stream, [[file:../../../packages/datom/src/datom/dbsp/replica.ec][publish!]] takes that successful private
+The [[file:../../../packages/integrations/src/sync/planner.ec][planner]] resolves distinct dependencies, then checks observations and
+authority. On a fresh stream, [[file:../../../packages/datom/src/change/dbsp/replica.ec][publish!]] takes that successful private
 tick and an explicit position. It reconstructs the actual predecessor
 at position minus one, even for a retry after a restart. The same
-[[file:../../../packages/datom/src/datom/dbsp/join.ec][change function]] runs in the host and in the Chromium test.
+[[file:../../../packages/datom/src/change/dbsp/join.ec][change function]] runs in the host and in the Chromium test.
 
 The source receipt binds the partition and ledger basis. A changed
 partition or decreasing basis fails. Raw patches cannot continue a
@@ -42,7 +42,7 @@ private metadata. Restrict access and plan space for those receipts.
 A ledger basis orders changes within one ledger. It cannot identify a
 restored fork or prove that a provider grant is still live. Use a fresh
 stream when an authority or ledger changes. The host still controls
-release. See the [[file:../../../docs/connectors/read-harness.md][integration guide]].
+release. See the [[file:../../../docs/connectors/read-harness.ec.org][integration guide]].
 
 * A negative control that changed recovery
 
@@ -50,14 +50,14 @@ In the live REPL I made =datom.store/sync!= raise after the publish
 transaction. The append raised, private recovery returned position 1
 and page export raised. The visible basis included an unsynced transaction.
 After changing recovery to require the same synced basis as export,
-all three operations raised. The [[file:../../../test/ec/datom/publisher_test.ec][regression]] also checks that retrying
+all three operations raised. The [[file:../../../tests/ec/datom/publisher_test.ec][regression]] also checks that retrying
 the handoff or write after restoring sync creates no extra transaction.
 An injected exception models an unavailable receipt. A real media error
 can require isolating the volume and reconciling with another authority.
 
 * Tests on build
 
-- The [[file:../../../test/ec/api/broker_test.ec][loopback broker]] compares published changes for two contacts and a
+- The [[file:../../../tests/ec/api/broker_test.ec][loopback broker]] compares published changes for two contacts and a
   shared calendar with the in-memory projection. It exercises a restart,
   a new publisher, stale basis, failed tick and partition change.
 - One of eight contenders acquired the next epoch. The separate ignored
@@ -70,7 +70,7 @@ can require isolating the volume and reconciling with another authority.
   across four publishers. The run took 69,200 ms at 54,624 KiB peak.
   That includes both stores, repeated recovery, checks and syncs on a
   shared builder. It does not establish interactive service latency.
-- The [[file:../../../test/scripts/durable/relay.py][relay]] captured real Enchant cluster wire frames, deleted the source
+- The [[file:../../../tests/scripts/durable/relay.py][relay]] captured real Enchant cluster wire frames, deleted the source
   store and killed the follower after three commits. New processes
   handled a missing prefix, duplicate pages, a conflicting retry and
   restart at position 16. The final join at 18 had one moved contact

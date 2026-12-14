@@ -73,7 +73,7 @@ Rides in the payload:
 |---|---|---|
 | language beams + priv/*.bl | OTP apps under `lib/` | normal release |
 | datom crates (`datom_fjall` …) | NIF `.so`/`.dll` in `priv/native` | `defnative` loads from app priv; `priv_dir` resolves in a release |
-| Explorer/Polars | NIF in `lib/explorer-*/priv` | loaded only on `datom.frame/q-df`; present here by policy |
+| Explorer/Polars | NIF in `lib/explorer-*/priv` | loaded only on `datom.codec.frame/q-df`; present here by policy |
 | z3 | binaries under `lib/beam_lisp-*/priv/z3/<os>-<arch>/` | `z3_port` spawns via port; PATH pinned to priv |
 
 Measured, this tier on Linux x86_64: **258 MB unpacked, 76.4 MB gzipped**
@@ -194,7 +194,7 @@ drops (cross-target runs green once NIFs are built for the target libc — §5).
 7. GC: two payloads side by side — running the second leaves the first's tree
    intact; a tree nothing holds is swept (`launcher.rs::gc_tests`, §15).
 8. (cross-target, CI-gated) same for darwin-universal + windows packs; z3 smoke
-   `bl eval '(z3/…)'`; explorer smoke `datom.frame/q-df`.
+   `bl eval '(z3/…)'`; explorer smoke `datom.codec.frame/q-df`.
 
 ## 10. Resolved decisions (were open in v1 draft)
 

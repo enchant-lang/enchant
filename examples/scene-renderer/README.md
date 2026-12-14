@@ -22,7 +22,7 @@ nix-shell nix/scene-tools.nix
 scripts/bl-mem
 systemd-run --user --collect --wait --pipe --working-directory="$PWD" \
   --property=MemoryMax=4G --property=MemorySwapMax=0 \
-  ./bin/bl test test/bl/scene/core_test.bl test/bl/scene/camera_test.bl
+  ./bin/bl test tests/bl/scene/core_test.bl tests/bl/scene/camera_test.bl
 ```
 
 This uses the checkout's normal SDK selection and compiler path. Graphics tools
@@ -35,7 +35,7 @@ Build a postcard with the same process cap:
 ```sh
 systemd-run --user --collect --wait --pipe --working-directory="$PWD" \
   --property=MemoryMax=4G --property=MemorySwapMax=0 \
-  ./bin/bl run examples/scene-renderer/postcard.bl -- /tmp/bl-postcard
+  ./bin/bl run examples/scene-renderer/postcard.ec -- /tmp/bl-postcard
 ```
 
 For the local editor, run `examples/scene-renderer/studio.sh /tmp/bl-postcard-studio`
@@ -52,7 +52,7 @@ requests. The graphics tests cover measured text, selected samples, identities
 and temporal boundaries. Browser interaction and full-film quality require
 separate checks; they are not implied by a passing language test batch.
 
-Read `priv/lib/scene/README.md` for the public API and its limits. PNG output
+Read `packages/ui/lib/scene/README.md` for the public API and its limits. PNG output
 identifies the chosen backend/font inputs. H.264 video is silent, lossy and
 subject to encoder differences across tool versions. Path topology, readable
 text size and finite atlas sampling density remain explicit author choices.
@@ -85,6 +85,6 @@ fixed 60 fps clocks and history-independent samples; driver and encoder outputs
 may differ between machines. Film exports check the decoded media clock.
 
 Focused checks, under the same cap, are
-`./bin/bl test test/bl/scene/hello_test.bl test/bl/scene/showcase_test.bl`,
-`python3 test/scripts/scene_hello.py` and
-`python3 test/scripts/scene_showcase.py`.
+`./bin/bl test tests/bl/scene/hello_test.bl tests/bl/scene/showcase_test.bl`,
+`python3 tests/scripts/scene_hello.py` and
+`python3 tests/scripts/scene_showcase.py`.

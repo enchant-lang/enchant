@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
-SCRIPT = ROOT / 'priv/android/install-runtime.sh'
+SCRIPT = ROOT / 'packages/ui/android/install-runtime.sh'
 RECEIPT = '.bl-runtime-files'
 
 

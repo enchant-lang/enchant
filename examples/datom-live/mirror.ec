@@ -1,8 +1,8 @@
 (ns example.mirror
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
-            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [datom.dbsp.transfer :as transfer]))
+            [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
+            [datom.change.dbsp.transfer :as transfer]))
 
 ;; Synthetic task and calendar data. The default demo uses two local
 ;; stores. The VM fixture runs the same operations on separate disks.
@@ -80,7 +80,7 @@
 (defn benchmark! [out mirror saved]
   (let [socket (path "measure.sock")
         token (log/handoff! mirror "dashboard" 0 nil "mirror")
-        now (fn [] (ec.lang.time/monotonic-time :microsecond))
+        now (fn [] (ec.core.time/monotonic-time :microsecond))
         read! (fn [cursor] (transfer/confirmed-change! out feed cursor "mirror" 1 socket))
         singles (fn [] (let [row (read! saved)] [row (read! (:cursor row))]))
         batch (fn [] (transfer/confirmed-changes! out feed saved "mirror" 1 socket 8))
@@ -107,7 +107,7 @@
       (finally (ec.io.net/close listener)))))
 
 (defn local! []
-  (ec.io.fs/mkdir-p root)
+  (ec.io.files/mkdir-p root)
   (try
     (let [out (open "publisher" sub/schema) mirror (open "mirror" sub/schema)
           socket (path "feed.sock") [status listener] (ec.io.net/listen-unix socket :line)
@@ -125,7 +125,7 @@
             (finally (ec.io.net/close listener) (d/close! mirror) (d/close! out)))]
       (println "Publisher closed. Reopening only the mirror.")
       (assert (= ack (recover! "mirror" saved))))
-    (finally (ec.io.fs/rm-rf root))))
+    (finally (ec.io.files/rm-rf root))))
 
 (case role
   nil (local!)
@@ -134,14 +134,14 @@
     (publish! out)
     (let [[status listener] (ec.io.net/listen-unix (path "feed.sock") :line)]
       (assert (= :ok status))
-      (ec.io.fs/write (path "snapshot-id") (transfer/snapshot-stream feed))
-      (ec.io.fs/write (path "ack-id") (transfer/ack-stream feed "mirror" 1))
-      (ec.io.fs/write (path "feed-id") (:id feed))
+      (ec.io.files/write (path "snapshot-id") (transfer/snapshot-stream feed))
+      (ec.io.files/write (path "ack-id") (transfer/ack-stream feed "mirror" 1))
+      (ec.io.files/write (path "feed-id") (:id feed))
       (let [[saved tip] (serve! out listener (path "ack-in.sock"))]
-        (ec.io.fs/write (path "saved-prefix") (:prefix saved))
+        (ec.io.files/write (path "saved-prefix") (:prefix saved))
         (let [[status snapshots] (ec.io.net/listen-unix (path "snap.sock") :line)]
           (assert (= :ok status))
-          (ec.io.fs/write (path "feed-tip") (:prefix tip))
+          (ec.io.files/write (path "feed-tip") (:prefix tip))
           (try (assert (= :sent (transfer/serve-snapshot! out feed snapshots)))
                (finally (ec.io.net/close snapshots)))))
       (loop [] (transfer/serve-subscription! out feed listener) (recur))))
@@ -149,21 +149,21 @@
   (let [mirror (open "mirror" sub/schema)]
     (try
       (let [ack (copy! mirror (path "feed-in.sock"))]
-        (ec.io.fs/write (path "mirror-prefix") (:prefix ack)))
+        (ec.io.files/write (path "mirror-prefix") (:prefix ack)))
       (finally (d/close! mirror))))
   "mirror-rotate"
   (let [mirror (open "mirror" sub/schema) fresh (open "fresh" sub/schema)
         token (log/handoff! fresh "dashboard" 0 nil "new-mirror")
         base (:cursor (sub/next-change! mirror feed nil))]
     (try
-      (assert (= (:prefix base) (ec.io.fs/read (path "saved-prefix"))))
+      (assert (= (:prefix base) (ec.io.files/read (path "saved-prefix"))))
       (assert (= base (transfer/pull-snapshot! fresh token feed base (path "snap-in.sock") 2)))
       (let [tip (transfer/pull-subscription! fresh token feed (path "feed-in.sock") 2)]
-        (assert (= (:prefix tip) (ec.io.fs/read (path "mirror-prefix")))))
+        (assert (= (:prefix tip) (ec.io.files/read (path "mirror-prefix")))))
       (finally (d/close! fresh) (d/close! mirror))))
   "mirror-recover"
-  (let [saved {:position 1 :prefix (ec.io.fs/read (path "saved-prefix"))}
-        tip (ec.io.fs/read (path "mirror-prefix"))]
+  (let [saved {:position 1 :prefix (ec.io.files/read (path "saved-prefix"))}
+        tip (ec.io.files/read (path "mirror-prefix"))]
     (assert (= tip (:prefix (recover! "mirror" saved)) (:prefix (recover! "fresh" saved))))
     (let [fresh (open "fresh" sub/schema)]
       (try

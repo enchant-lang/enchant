@@ -1,6 +1,6 @@
 (ns example.two-offices
   "Each office owns different facts. Both maintain the same private query."
-  (:require [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.repair :as r]
             [examples.datom-live.office :refer [open-site close! now policy tasks calendars counts
                                                local! refresh! prepare-backlog! repair-page! resume! recovered-ids]]))
@@ -71,4 +71,4 @@
     (println "Both durable views survived restart. Duplicate edits counted once."))
   (finally
     (doseq [name ["east" "west"] suffix ["" ".blobs" "-counts" "-counts.blobs"]]
-      (ec.io.fs/rm-rf (str root name suffix)))))
+      (ec.io.files/rm-rf (str root name suffix)))))

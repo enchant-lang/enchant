@@ -155,8 +155,8 @@ checkout:
 ```sh
 ./bl --cold version                       # beam-lisp <version>
 ./bl --cold eval '(+ 1 2)'                # 3
-./bl --cold eval '(datom.store-fjall/available?)'    # true
-./bl --cold eval '(datom.frame/available?)'          # true
+./bl --cold eval '(datom.store.fjall/available?)'    # true
+./bl --cold eval '(datom.codec.frame/available?)'          # true
 ./bl --cold eval '(BeamLisp.LazyMemo/fast_lane_bytes)'  # 65536
 ./bl --cold eval '(let [p (z3/open)] (z3/check p "(assert true)"))'  # sat
 ```

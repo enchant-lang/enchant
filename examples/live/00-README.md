@@ -1,14 +1,13 @@
 # live — hiccup views over a datom conn, by example
 
-A reactive UI layer for beam-lisp: a view is a **pure function `db → hiccup`**,
+A reactive UI layer for Enchant: a view is a **pure function `db → hiccup`**,
 an event is a **fact**, a socket's state is a **session datom conn**, and the
 DOM diff rides on **fact-deltas**. Everything LiveView does, plus the three
 things it structurally cannot — provable-sound incremental diffs, auth as the
 same datalog as the query, and free time-travel.
 
-Design: `!tasks/plans/PLAN-052-*.org`. The layer lives in `priv/lib/live/`
-(`hiccup.bl` · `diff.bl` · `socket.bl`) and rests on the W0 language fix that
-made `^{:key …}` reach runtime collections.
+The representation lives in `packages/ec/lib/live/hiccup.ec`. The UI package
+provides `packages/ui/lib/live/diff.ec` and `packages/ui/lib/live/socket.ec`.
 
 Run any file with:
 
@@ -50,5 +49,5 @@ bl run examples/live/NN-name.bl
 
 Every example runs clean under `mix test` (the `examples/**/*.bl` glob executes
 each; a crash fails the suite). The server-side loop is proven headless by
-`test/bl/live/*_test.bl` (55 tests). The browser half — a real Chromium applying
+`tests/bl/live/*_test.bl` (55 tests). The browser half — a real Chromium applying
 the patches — is the `live.browser` Playwright harness (W5).

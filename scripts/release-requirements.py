@@ -55,7 +55,7 @@ def create(candidate, sdk, runtime, revision, label):
     env = dict(os.environ, READELF=str(runtime / 'bin/readelf'),
                DROP_BIN=str(Path(platform['executor']) / 'bin/drop'))
     measured = subprocess.check_output(
-        ['sh', str(ROOT / 'tooling/drop/glibc-floor.sh'), str(candidate)], env=env, text=True).strip()
+        ['sh', str(ROOT / 'tools/drop/glibc-floor.sh'), str(candidate)], env=env, text=True).strip()
     floor, limiting_file = measured.split('  ', 1)
     if version_tuple(floor) > version_tuple(runtime_metadata['glibcVersion']):
         raise ValueError('Artifact requires a newer libc than its qualification runtime')

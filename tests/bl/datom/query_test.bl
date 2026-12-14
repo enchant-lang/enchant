@@ -1,0 +1,375 @@
+; tests/bl/datom/query_test.bl — the datalog engine.
+; Run: bl test tests/bl/datom/query_test.bl
+;
+; Datalog's semantics, pinned in-language. The assertions state what
+; DATALOG promises rather than what this implementation happens to do, so
+; a change that drifts fails here rather than surprising someone later.
+
+(ns datom.query.test
+  (:require [datom.conn] [datom.db] [datom.query.engine] [compiler.datalog.parse]
+            [datom.query.plan]))
+
+(defn- people
+  "A small graph: three people, two of them Alan's friends."
+  []
+  (let [c (datom.conn/connect
+            [{:db/ident :p/name :db/valueType :db.type/string}
+             {:db/ident :p/age :db/valueType :db.type/long :db/index true}
+             {:db/ident :p/city :db/valueType :db.type/string}
+             {:db/ident :p/friend :db/valueType :db.type/ref
+              :db/cardinality :db.cardinality/many}])]
+    (datom.conn/transact! c [{:db/id -1 :p/name "Ada" :p/age 36 :p/city "London"}
+                             {:db/id -2 :p/name "Grace" :p/age 45 :p/city "New York"}
+                             {:db/id -3 :p/name "Alan" :p/age 41 :p/city "London"
+                              :p/friend [-1 -2]}])
+    c))
+
+(defn- q [query db & inputs] (apply datom.query.engine/q query db (or inputs '())))
+
+;; ── a query is DATA ─────────────────────────────────────────────────
+
+(deftest a-query-is-a-value-that-can-be-built-programmatically
+  ; The point of datalog-as-data: no string concatenation, no injection,
+  ; no query builder. `conj` is the query builder.
+  (let [db (datom.conn/db (people))
+        base '[:find ?n :where [?e :p/name ?n]]
+        narrowed (conj base '[?e :p/city "London"])]
+    (is (= 3 (count (q base db))))
+    (is (= 2 (count (q narrowed db))) "a clause added with conj narrows it")))
+
+(deftest the-map-form-and-the-vector-form-agree
+  (let [db (datom.conn/db (people))]
+    (is (= (q '[:find ?n :where [?e :p/name ?n]] db)
+           (q {:find '[?n] :where '[[?e :p/name ?n]]} db)))))
+
+;; ── results are a SET ───────────────────────────────────────────────
+
+(deftest results-are-a-set-because-datalog-answers-are-facts
+  ; The same answer reached by two derivations is ONE answer. Returning a
+  ; bag would make the result depend on evaluation order.
+  (let [db (datom.conn/db (people))
+        result (q '[:find ?city :where [?e :p/city ?city]] db)]
+    (is (set? result))
+    (is (= 2 (count result)) "London appears twice in the data, once in the result")
+    (is (= (set [["London"] ["New York"]]) result))))
+
+(deftest result-order-is-unspecified-so-callers-sort
+  ; q's result is a SET, so it has no order of its own: the iteration order
+  ; is the set's internal one, which is neither insertion order nor sorted
+  ; and shifts with cardinality (a three-row answer that happens to read
+  ; alphabetically is not a promise — the same shape at forty rows comes
+  ; back in hash order). Callers that need an order sort it, which is what
+  ; frame/q-df, code.semantic/ranked and proc.sched/schedules all do at
+  ; their call site. This test IS the contract the docstring states.
+  (let [db (datom.conn/db (people))
+        result (q '[:find ?n :where [?e :p/name ?n]] db)]
+    (is (set? result) "the result is a set; an order is not part of its value")
+    (is (= (set [["Ada"] ["Alan"] ["Grace"]]) result)
+        "equality is by membership, never by arrival order")
+    (is (= [["Ada"] ["Alan"] ["Grace"]] (vec (sort (to-list result))))
+        "sorting at the call site is how a caller gets a stable order")))
+
+;; ── patterns and unification ────────────────────────────────────────
+
+(deftest a-constant-in-a-pattern-filters
+  (let [db (datom.conn/db (people))]
+    (is (= (set [["Ada"]]) (q '[:find ?n :where [?e :p/name ?n] [?e :p/age 36]] db)))))
+
+(deftest a-repeated-variable-must-agree-in-both-positions
+  ; This is unification, not pattern matching: the second occurrence of
+  ; ?e is a CONSTRAINT, which is exactly what makes the join work.
+  (let [db (datom.conn/db (people))]
+    (is (= 3 (count (q '[:find ?n ?a :where [?e :p/name ?n] [?e :p/age ?a]] db)))
+        "each name pairs only with its OWN age")))
+
+(deftest a-wildcard-binds-nothing-and-matches-anything
+  (let [db (datom.conn/db (people))]
+    (is (= 3 (count (q '[:find ?e :where [?e :p/name _]] db))))))
+
+(deftest two-clauses-sharing-a-variable-join-on-it
+  ; Traversing a reference: Alan -> his friends -> their names.
+  (let [db (datom.conn/db (people))]
+    (is (= (set [["Ada"] ["Grace"]])
+           (q '[:find ?fn
+                :where
+                [?e :p/name "Alan"]
+                [?e :p/friend ?f]
+                [?f :p/name ?fn]]
+              db)))))
+
+(deftest an-unmatched-pattern-yields-no-results
+  (let [db (datom.conn/db (people))]
+    (is (= 0 (count (q '[:find ?n :where [?e :p/name ?n] [?e :p/age 999]] db))))))
+
+;; ── inputs ──────────────────────────────────────────────────────────
+
+(deftest in-parameters-bind-before-evaluation
+  ; Parameters, not interpolation — the value never becomes part of the
+  ; query, which is the structural reason injection is impossible here.
+  (let [db (datom.conn/db (people))]
+    (is (= (set [["Grace"]])
+           (q '[:find ?n :in $ ?min
+                :where [?e :p/name ?n] [?e :p/age ?a] [(>= ?a ?min)]]
+              db 45)))))
+
+(deftest the-wrong-number-of-inputs-is-rejected
+  (let [db (datom.conn/db (people))]
+    (is (= :raised (try (do (q '[:find ?n :in $ ?min :where [?e :p/name ?n]] db) :ran)
+                        (catch e :raised))))))
+
+;; ── predicates and functions ────────────────────────────────────────
+
+(deftest a-predicate-filters-without-binding
+  (let [db (datom.conn/db (people))]
+    (is (= (set [["Grace"] ["Alan"]])
+           (q '[:find ?n :where [?e :p/name ?n] [?e :p/age ?a] [(> ?a 40)]] db)))))
+
+(deftest a-predicate-runs-only-once-its-variables-are-bound
+  ; THE regression. Predicate variables live INSIDE the call form, so a
+  ; top-level scan found none and the planner emitted the predicate
+  ; FIRST. It then compared nil against 40, every row survived, and the
+  ; filter silently did nothing.
+  (let [planned (datom.query.plan/plan
+                  (compiler.datalog.parse/parse
+                    '[:find ?n :where [?e :p/name ?n] [?e :p/age ?a] [(> ?a 40)]]))]
+    (is (compiler.datalog.parse/predicate-clause? (get (:where planned) 2))
+        "the predicate must be ordered AFTER the clauses that bind it")))
+
+(deftest a-function-clause-binds-its-result
+  (let [db (datom.conn/db (people))]
+    (is (= (set [[72]])
+           (q '[:find ?d :where [?e :p/name "Ada"] [?e :p/age ?a] [(* ?a 2) ?d]] db)))))
+
+(deftest a-predicate-clause-evaluates-nested-calls
+  ; THE silent wrong-answer: a list argument passed through as a LITERAL,
+  ; so `[(not (contains? ?excluded ?n))]` handed `not` a truthy list and
+  ; filtered EVERY row. A predicate clause is an EXPRESSION — a nested
+  ; list is a call, evaluated under the same bindings.
+  (let [db (datom.conn/db (people))]
+    (is (= (set [["Ada"] ["Alan"]])
+           (q '[:find ?n :in $ ?excluded
+                :where [?e :p/name ?n] [?e :p/city "London"]
+                       [(not (contains? ?excluded ?n))]]
+              db #{"Grace"})))))
+
+(defn- senior? [a] (>= a 40))
+
+(deftest a-predicate-resolves-in-the-querying-namespace
+  ; Ops resolved against `core` only, so a helper defn'd next to the
+  ; query raised "unknown predicate". Resolution is the caller's own
+  ; symbol resolution — querying ns, refers, aliases, then core.
+  (let [db (datom.conn/db (people))]
+    (is (= (set [["Grace"] ["Alan"]])
+           (q '[:find ?n :where [?e :p/name ?n] [?e :p/age ?a] [(senior? ?a)]] db)))))
+
+;; ── rules ───────────────────────────────────────────────────────────
+
+(deftest or-keeps-a-binding-that-satisfies-any-branch
+  (let [db (datom.conn/db (people))]
+    (is (= (set [["Ada"] ["Grace"]])
+           (q '[:find ?n :where [?e :p/name ?n]
+                [:or [?e :p/age 36] [?e :p/age 45]]]
+              db)))))
+
+(deftest or-does-not-double-a-row-matched-by-two-branches
+  (let [db (datom.conn/db (people))]
+    (is (= 1 (count (q '[:find ?n :where [?e :p/name ?n] [?e :p/age 36]
+                         [:or [?e :p/city "London"] [?e :p/age 36]]]
+                       db))))))
+
+(deftest not-succeeds-when-the-sub-clauses-find-nothing
+  ; Negation as failure: who has NO friends?
+  (let [db (datom.conn/db (people))]
+    (is (= (set [["Ada"] ["Grace"]])
+           (q '[:find ?n :where [?e :p/name ?n] [:not [?e :p/friend ?f]]] db)))))
+
+(deftest not-introduces-its-own-local-variables
+  ; `?f` in `[:not [?e :p/friend ?f]]` is the negation's own variable,
+  ; not an input it requires. Treating it as required made the clause
+  ; unrunnable and the query returned nothing at all.
+  (let [db (datom.conn/db (people))]
+    (is (< 0 (count (q '[:find ?n :where [?e :p/name ?n] [:not [?e :p/friend ?f]]] db))))))
+
+(deftest and-requires-every-sub-clause
+  (let [db (datom.conn/db (people))]
+    (is (= (set [["Alan"]])
+           (q '[:find ?n :where [?e :p/name ?n]
+                [:and [?e :p/city "London"] [?e :p/age 41]]]
+              db)))))
+
+;; ── the planner ─────────────────────────────────────────────────────
+
+(deftest the-planner-picks-the-index-the-bound-positions-allow
+  ; Wrong choices still return CORRECT answers — they just read the whole
+  ; database. That is the failure mode to fear, because it is invisible
+  ; until the data grows.
+  (let [schema (datom.conn/schema (people))]
+    (are [bindings clause expected]
+         (= expected (get (datom.query.plan/index-for schema bindings clause) 0))
+      #{}        '[?e :p/name ?n]   :aevt
+      #{'?e}     '[?e :p/name ?n]   :eavt
+      #{}        '[1 :p/name ?n]    :eavt
+      #{}        '[?e :p/age 36]    :avet
+      #{}        '[?e ?a ?v]        :eavt)))
+
+(deftest the-planner-runs-the-most-selective-clause-first
+  ; Bindings flow left to right, so order decides how much is bound when
+  ; each clause runs. An entity-bound clause is always cheaper than a
+  ; column scan.
+  (let [planned (datom.query.plan/plan
+                  (compiler.datalog.parse/parse
+                    '[:find ?n :where [?e :p/name ?n] [?e :p/age 36]]))]
+    (is (= '[?e :p/age 36] (first (:where planned)))
+        "the clause with a bound value runs before the open one")))
+
+(deftest planning-never-drops-or-duplicates-a-clause
+  ; A reordering bug that LOSES a clause silently widens the result.
+  (let [parsed (compiler.datalog.parse/parse
+                 '[:find ?n :where [?e :p/name ?n] [?e :p/age ?a]
+                   [(> ?a 20)] [:not [?e :p/city "Mars"]]])
+        planned (datom.query.plan/plan parsed)]
+    (is (= (count (:where parsed)) (count (:where planned))))
+    (is (= (set (:where parsed)) (set (:where planned))))))
+
+;; ── validation ──────────────────────────────────────────────────────
+
+(deftest a-find-variable-bound-by-nothing-is-rejected
+  ; It could never be bound, so the query would silently return nils.
+  (let [db (datom.conn/db (people))]
+    (is (= :raised (try (do (q '[:find ?nope :where [?e :p/name ?n]] db) :ran)
+                        (catch e :raised))))))
+
+(deftest a-variable-bound-by-a-function-clause-counts-as-bound
+  ; Validation collected variables from PATTERNS only, so every query
+  ; using a computed value was rejected as unbound.
+  (let [db (datom.conn/db (people))]
+    (is (= 3 (count (q '[:find ?d :where [?e :p/age ?a] [(* ?a 2) ?d]] db))))))
+
+;; ── time travel through queries ─────────────────────────────────────
+
+(deftest a-query-against-an-old-db-value-sees-the-old-world
+  ; The db-as-value payoff: no special syntax, no transaction, no
+  ; isolation level — just an older value.
+  (let [c (people)
+        before (datom.conn/db c)]
+    (datom.conn/transact! c [{:db/id -1 :p/name "Zaha" :p/age 30}])
+    (is (= 3 (count (q '[:find ?n :where [?e :p/name ?n]] before))))
+    (is (= 4 (count (q '[:find ?n :where [?e :p/name ?n]] (datom.conn/db c)))))))
+
+(deftest a-query-does-not-see-retracted-facts
+  (let [c (people)
+        db1 (datom.conn/db c)
+        ada (get (first (q '[:find ?e :where [?e :p/name "Ada"]] db1)) 0)]
+    (datom.conn/transact! c [[:db/retract ada :p/name "Ada"]])
+    (is (= 2 (count (q '[:find ?n :where [?e :p/name ?n]] (datom.conn/db c)))))))
+
+;; ── review-gate regressions (wave 3 swarm) ──────────────────────────────────
+;;
+;; Every case below ANSWERED instead of failing. That is the worst way for a
+;; query engine to be wrong: the caller receives rows and no reason to doubt
+;; them. Two were wrong-answer bugs; the rest were malformed queries that
+;; should never have run.
+
+(deftest an-unbound-attribute-with-a-bound-value-does-not-use-vaet
+  ; VAET is written ONLY for :db.type/ref attributes, so routing an
+  ; arbitrary bound value there scanned an index with no entries for it
+  ; and returned EMPTY — a wrong answer, not a slow one.
+  (let [db (datom.conn/db (people))]
+    (is (= 2 (count (q '[:find ?e :where [?e _ "London"]] db)))
+        "a string value must fall back to a correct scan")))
+
+(deftest planning-preserves-duplicate-clauses
+  ; Clause removal was by VALUE, so a repeated clause was deleted twice
+  ; over — breaking the planner's own no-clause-loss invariant.
+  (let [parsed (compiler.datalog.parse/parse
+                 '[:find ?n :where [?e :p/name "Ada"] [?e :p/name "Ada"]])
+        planned (datom.query.plan/plan parsed)]
+    (is (= 2 (count (:where planned))))))
+
+(deftest a-predicate-over-a-variable-nothing-binds-is-rejected
+  ; `[(> ?typo 40)]` compared nil against 40, returned truthy, and the
+  ; filter did nothing — so the query answered with EVERY row.
+  (let [db (datom.conn/db (people))]
+    (is (= :raised (try (do (q '[:find ?n :where [?e :p/name ?n] [(> ?zz 40)]] db) :ran)
+                        (catch e :raised))))))
+
+(deftest or-branches-must-bind-the-same-variables
+  ; Otherwise a row's shape depends on which branch matched, and
+  ; projection fills the gaps with nil: #{[36 nil] [nil "London"]}, an
+  ; answer to no question the caller asked.
+  (let [db (datom.conn/db (people))]
+    (is (= :raised (try (do (q '[:find ?a ?ct
+                                 :where [?e :p/name _]
+                                 [:or [?e :p/age ?a] [?e :p/city ?ct]]]
+                               db)
+                            :ran)
+                        (catch e :raised))))))
+
+(deftest nested-rule-bodies-are-ordered-like-top-level-clauses
+  ; `[:and [(> ?a 40)] [?e :p/age ?a]]` ran the predicate FIRST against
+  ; an unbound ?a — nil compared against 40, no filtering, every row
+  ; survived.
+  (let [db (datom.conn/db (people))]
+    (is (= (set [["Grace"]])
+           (q '[:find ?n :where [?e :p/name ?n]
+                [:and [(> ?a 44)] [?e :p/age ?a]]]
+              db)))))
+
+(deftest empty-rule-combinators-are-rejected
+  ; Three different silent answers to a clause that means nothing:
+  ; [:and] succeeded always, [:or] matched nothing, [:not] failed always.
+  (let [db (datom.conn/db (people))]
+    (are [clause] (= :raised
+                     (try (do (q (conj '[:find ?n :where [?e :p/name ?n]] clause) db) :ran)
+                          (catch e :raised)))
+      '[:and]
+      '[:or]
+      '[:not])))
+
+(deftest an-over-long-pattern-is-rejected
+  ; A datom has three addressable positions; a fourth term was silently
+  ; IGNORED, so the pattern matched as if it were not written.
+  (let [db (datom.conn/db (people))]
+    (is (= :raised (try (do (q '[:find ?n :where [?e :p/name ?n 999 :extra]] db) :ran)
+                        (catch e :raised))))))
+
+(deftest a-non-variable-find-element-is-rejected
+  ; It was silently DROPPED, so the result tuples had a shape the caller
+  ; never asked for.
+  (let [db (datom.conn/db (people))]
+    (is (= :raised (try (do (q '[:find ?n "literal" :where [?e :p/name ?n]] db) :ran)
+                        (catch e :raised))))))
+
+(deftest an-unsupported-data-source-is-rejected
+  ; `$other` was recognised and then filtered out, so a query naming
+  ; another database silently ran against this one.
+  (let [db (datom.conn/db (people))]
+    (is (= :raised (try (do (q '[:find ?n :in $other :where [?e :p/name ?n]] db) :ran)
+                        (catch e :raised))))))
+
+(deftest a-variable-local-to-a-negation-cannot-be-returned
+  ; `?f` in [:not [?e :p/friend ?f]] is the negation's own local; it is
+  ; never bound in the outer scope, so returning it would yield nils.
+  (let [db (datom.conn/db (people))]
+    (is (= :raised (try (do (q '[:find ?f :where [?e :p/name _] [:not [?e :p/friend ?f]]] db)
+                            :ran)
+                        (catch e :raised))))))
+
+(deftest clause-order-does-not-change-the-answer
+  ; A function clause BINDS its output, so readiness must be judged by
+  ; its INPUTS. Requiring every mentioned variable meant `[(* ?a 2) ?d]`
+  ; was never ready; it fell to the source-order fallback, and the clause
+  ; reading ?d ran FIRST against an unbound ?d, discarding every row. A
+  ; valid query answered #{} \u2014 and answered correctly once the clauses
+  ; were written in a different order, which is exactly the coupling a
+  ; planner exists to remove.
+  (let [db (datom.conn/db (people))
+        predicate-first (q '[:find ?n :where [?e :p/name ?n] [?e :p/age ?a]
+                             [(= ?d 72)] [(* ?a 2) ?d]]
+                           db)
+        function-first (q '[:find ?n :where [?e :p/name ?n] [?e :p/age ?a]
+                            [(* ?a 2) ?d] [(= ?d 72)]]
+                          db)]
+    (is (= predicate-first function-first))
+    (is (= (set [["Ada"]]) predicate-first)
+        "Ada is 36, and 36*2 = 72, in either clause order")))

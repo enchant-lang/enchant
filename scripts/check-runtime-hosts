@@ -44,12 +44,12 @@ def ensure_tools():
 
 
 DEFAULT_TESTS = [
-    "test/bl/perf/spawn_cost_test.bl",
-    "test/bl/lazy_clean_capture_test.bl",
-    "test/bl/perf/owned_start_prune_test.bl",
-    "test/bl/aot_sdk_seed_snapshot_test.bl",
-    "test/bl/proc/native_owned_start_test.bl",
-    "test/bl/aot_sdk_constructor_staging_test.bl",
+    "tests/bl/perf/spawn_cost_test.bl",
+    "tests/bl/lazy_clean_capture_test.bl",
+    "tests/bl/perf/owned_start_prune_test.bl",
+    "tests/bl/aot_sdk_seed_snapshot_test.bl",
+    "tests/bl/proc/native_owned_start_test.bl",
+    "tests/bl/aot_sdk_constructor_staging_test.bl",
 ]
 
 DRIVER = r'''
@@ -314,7 +314,7 @@ def main():
             original = bootstrap_source(leaf)
             if (edited / leaf).read_bytes() == original and (root / "priv/bootstrap/seed" / ("Elixir.BeamLisp.PackageAuthority.beam" if leaf == "package_authority.bl" else "manifest.term")).is_file():
                 (unchanged / leaf).touch()
-        # Freeze test/fixtures too, so retries are reproducible and fixture
+        # Freeze tests/fixtures too, so retries are reproducible and fixture
         # writes cannot modify the checkout through an image symlink.
         if (root / "test").is_symlink():
             (root / "test").unlink()

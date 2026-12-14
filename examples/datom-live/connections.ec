@@ -1,7 +1,7 @@
 (ns example.connections
-  (:require [datom :as d] [datom.live :as live] [ec.io.api :as api] [ec.io.api.access :as access]
-            [ec.io.api.operation :as op] [ec.io.api.relationship :as rel]
-            [connector.connected :as cc]))
+  (:require [datom :as d] [datom.query.live :as live] [gateway.client :as api] [integrations.preview :as access]
+            [integrations.operation :as op] [integrations.sync.planner :as rel]
+            [integrations.sync.connected :as cc]))
 
 ;; Three synthetic providers. Two tasks share one owner and one calendar.
 (defn lookup [service inputs outputs]

@@ -1,7 +1,7 @@
 (ns example.session-chain
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.routing :as r]
-            [datom.replica.repair :as repair] [datom.dbsp.grouped :as g]))
+            [datom.replica.repair :as repair] [datom.change.dbsp.grouped :as g]))
 
 ;; Independent private stores. A worker must see both the assignment
 ;; and the calendar edit before answering the session's query.
@@ -46,4 +46,4 @@
   (finally
     (doseq [c [east west out view]] (d/close! c))
     (doseq [name ["east" "west" "view" "out"] suffix ["" ".blobs"]]
-      (ec.io.fs/rm-rf (str root name suffix)))))
+      (ec.io.files/rm-rf (str root name suffix)))))

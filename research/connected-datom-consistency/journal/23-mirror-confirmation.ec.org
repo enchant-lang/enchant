@@ -64,7 +64,7 @@ confirmation while source writers continue.
 
 * Executable evidence
 
-[[file:../../../test/ec/datom/subscription_handoff_test.ec][The bounded model]] uses =ec.dev.check.verify.model/forall= over
+[[file:../../../tests/ec/datom/subscription_handoff_test.ec][The bounded model]] uses =dev.verify.model/forall= over
 all 12 interleavings of four actions with preparation before rotation.
 It uses real paged stores and delays delivery of the reply until after
 the replacement has published. Each action's expected outcome follows
@@ -73,7 +73,7 @@ acknowledged height, and the equality of every released row with the
 replacement history. The REPL returned =:proven-bounded= and 12 tried.
 It does not enumerate interleavings within a store transaction.
 
-[[file:../../../test/ec/datom/subscription_mirror_test.ec][The socket tests]] additionally exercise the wrong importer, epoch,
+[[file:../../../tests/ec/datom/subscription_mirror_test.ec][The socket tests]] additionally exercise the wrong importer, epoch,
 subscription and digest. A stale importer cannot sample after promotion.
 A returned cursor must match the publisher history, even when the
 reply's stream ID matches.
@@ -159,7 +159,7 @@ this kernel's range. The example uses small signed inputs.
 
 These single trials include startup and store setup. They establish
 correct placement for the fixture and cannot rank the devices.
-The separate =ec run test/ec/datom/targets_test.ec= check passed Chromium
+The separate =ec run tests/ec/datom/targets_test.ec= check passed Chromium
 WASM join, fan-out, grouping and retractions plus four Vulkan mirror
 steps and repartition on Intel (4.87 s, peak 263104 KiB, half CPU,
 640 MiB process tree cap). The browser did not receive private history.

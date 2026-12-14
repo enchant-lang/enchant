@@ -1,11 +1,11 @@
 # Datom
 
-See [the live query tour](../../examples/datom-live/README.md) for maintained queries, browser projections and CPU or GPU execution.
+See [the live query tour](../../examples/datom-live/README.ec.org) for maintained queries, browser projections and CPU or GPU execution.
 
-For private replicated data, start with [the runnable examples](../../examples/datom-live/README.md#follow-a-write-all-the-way-to-an-answer).
+For private replicated data, start with [the runnable examples](../../examples/datom-live/README.ec.org#follow-a-write-all-the-way-to-an-answer).
 Use `datom.replica.attributes` for opt-in merge rules, `datom.replica.repair`
 for bounded catch-up and `datom.replica.routing` for a durable session
-outbox. Use `datom.dbsp.movable` for sealed integer joins and grouped
+outbox. Use `datom.change.dbsp.movable` for sealed integer joins and grouped
 multiplicity. The host owns membership, authentication and delivery.
 Keep grants and provider credentials out of these stores.
 
@@ -17,7 +17,7 @@ Choose one API per database directory.
 | `[datom.wal :as d]` | `d/open` | Existing standalone bitemporal logs backed by `ec.data.store` |
 
 For indexed Datom stores, [check a copy before rollout](../../docs/datom-index-key-format.md#check-a-native-store-before-rollout).
-See [native checkpoint layouts and recovery](../../docs/datom-range-layouts.md) for incremental checkpoints.
+See [native checkpoint layouts and recovery](../../docs/datom-range-layouts.ec.org) for incremental checkpoints.
 
 The [atomic write example](../../examples/datom-live/atomic-write.ec) demonstrates
 the lower-level index writer. Side operations require binary keys outside
@@ -142,8 +142,8 @@ Run `ec run examples/datom-live/subscription.ec`. Two workers can have
 the same page number while having seen different assignments. Keep the
 consumer's cursor on a durable output stream that survives both workers.
 
-1. Build a `datom.dbsp.grouped` query and a
-   `datom.dbsp.subscription/plan` for that query, a dedicated output
+1. Build a `datom.change.dbsp.grouped` query and a
+   `datom.change.dbsp.subscription/plan` for that query, a dedicated output
    stream and the group names to track. The selection admits up to 256
    unique strings with a combined encoded size of at most 64 KiB.
 2. Open the output store with `subscription/schema`. Use
@@ -179,7 +179,7 @@ Run `ec run examples/datom-live/mirror.ec`. The demo uses separate local
 stores. Put the mirror in an independent failure domain to cover host loss.
 
 1. Enroll a dedicated mirror with the same plan and its own local
-   `handoff!` token. Connect `datom.dbsp.transfer/serve-subscription!`
+   `handoff!` token. Connect `datom.change.dbsp.transfer/serve-subscription!`
    and `pull-subscription!` over a private socket or authenticated relay
    bound to the plan ID. Count vectors and history digests are private.
 2. Pull up to 64 outputs at a time. The mirror checks the entire page,
@@ -274,7 +274,7 @@ Time six switches with `ec run examples/datom-live/switch-cost.ec` and
 repeat with `DATOM_QUORUM=1 ec run examples/datom-live/switch-cost.ec`.
 Both timing modes use local disks.
 
-Use `datom.dbsp.generation` as `route`. Choose the directory at
+Use `datom.change.dbsp.generation` as `route`. Choose the directory at
 provisioning. For one host use a dedicated durable connection with
 `route/schema`. For a replicated directory use `datom.replica.ballot`
 as `b` and provision three durable connections with `b/schema`.
@@ -381,7 +381,7 @@ worker after a successful vote and delete its temporary stores.
 Run `ec run examples/datom-live/publication-cost.ec` to compare
 a local append with majority publication on the same six input cuts.
 
-Use `datom.dbsp.publication` as `pub` when losing the previous worker
+Use `datom.change.dbsp.publication` as `pub` when losing the previous worker
 must not block a new publisher. Provision the fixed three-voter
 directory described above. Dedicate a new stream to the subscription
 from its first output. Never mix generation decisions or direct
@@ -433,7 +433,7 @@ the new one has been verified. An empty voter stream has no snapshot.
 Each stream uses at most the window size plus two live metadata keys
 per voter. Protect the whole store including internal metadata. An EAV
 export omits voting state. Never restore or clone a voter identity.
-The WAL and old pages still need [checkpointing and compaction](../../docs/datom-range-layouts.md#operate-the-store).
+The WAL and old pages still need [checkpointing and compaction](../../docs/datom-range-layouts.ec.org#operate-the-store).
 Reserve disk space for two generations and any readers pinning older
 ones. This limit covers voter state per stream. Budget the source
 history, views, output caches and stream count separately.
@@ -486,7 +486,7 @@ using four independent writers, local stores and simulated network waits.
 ```clojure
 ;; r is datom.replica.repair and a is datom.replica.attributes
 (def tick (r/parallel-service target policy discover resolve-peer 16 65536 2))
-(def sample (r/progress nil (tick (ec.lang.time/monotonic-time :millisecond))))
+(def sample (r/progress nil (tick (ec.core.time/monotonic-time :millisecond))))
 (def changes (a/changes! target policy nil 16 65536))
 ```
 
@@ -547,7 +547,7 @@ source. Older commits cannot retroactively bind their missing cursors.
 ## Writable peers
 
 Run `ec run examples/datom-live/handoff.ec` from the checkout root.
-[datom.replica.concurrent](src/datom/replica/concurrent.ec) supports
+[datom.replica.concurrent](src/replica/concurrent.ec) supports
 independent edits to the same private string fact on separate durable
 Datom stores. Install its `schema` on each store. Keep the
 `:concurrent` attributes reserved for the protocol.
@@ -563,7 +563,7 @@ Datom stores. Install its `schema` on each store. Keep the
    stores before acknowledging the request. A missing reply is ambiguous.
 4. Run `pull!` periodically in both directions and after reconnect.
    In one trusted host pass `(peer/fetcher! source key)` to the receiving
-   peer. Across hosts use [datom.replica.exchange](src/datom/replica/exchange.ec)
+   peer. Across hosts use [datom.replica.exchange](src/replica/exchange.ec)
    with a scoped authenticated bridge.
 5. Query `:concurrent/key` and `:concurrent/value` for uncontested values.
    A missing value can mean deletion, conflict or absence. Use `snapshot!`
@@ -593,7 +593,7 @@ database value tags remain intact for callers that inspect them.
 
 The two APIs have different database formats. Keep existing Datom and Fjall
 directories with their original backends. To rehearse the standalone upgrade,
-run `bash test/scripts/datom_wal_upgrade.sh OLD_PREFIX NEW_PREFIX` from the
+run `bash tests/scripts/datom_wal_upgrade.sh OLD_PREFIX NEW_PREFIX` from the
 checkout. It writes a fresh database with the old package, checks historical
 reads with both packages, and appends a transaction with the new one.
 

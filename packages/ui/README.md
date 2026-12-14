@@ -23,16 +23,66 @@ Use `ui.catalog/entries` to list registered components and
 `{:target :web}`, `{:target :gui}` or `{:target :tui}` as the second argument
 to `ui/run!`.
 
+## Portable layouts and appearance
+
+Run [Build history](../../examples/ui/portable_panels.ec) with
+`./bin/ec run examples/ui/portable_panels.ec -- --target gui`, or substitute
+`tui` or `web`. Resize the view, select a stage and try the three color modes.
+
+```clojure
+(look/deflook :page {:flow :stack :pad 4 :container true})
+(look/deflook :details
+  {:flow :stack :gap [4 3]
+   [:at 760] {:flow :grid :cols [{:fr 1.75} {:fr 1 :min 64}] :align :start}})
+```
+
+Declare looks with `[ui.style :as look]` and build the tree with `ui/element`.
+`[:at 760]` measures the nearest `:container`'s content in logical pixels.
+`[:screen 760]` uses the viewport. Native layouts account for display scale
+and terminal cell size. `:gap [4 3]` sets the row gap first, then the column gap.
+
+* `:cols 3` divides the available space equally. Use `:cols {:auto-fit 56}`
+  for as many columns of at least 56 design units as will fit. In a vector, a number fixes
+  a track in design units, so `[52 {:fr 1}]` gives a sidebar 208 pixels when
+  the unit is 4. Fractional tracks share the remaining space after gaps and
+  minima. Extra children start a new row. Native layouts stack when the
+  minima cannot fit. Choose a breakpoint that fits them on the web.
+* Use `:flow :wrap` for toolbars. Set `:flow :none` to remove a part from
+  layout and focus traversal. Native pages scroll by wheel, Page Up and Page
+  Down, and Tab reveals the focused control.
+* `[:variant :quiet]` matches `:data-variant "quiet"`. Combine variants with
+  state rules such as `[:on :focus]` and ancestor rules such as
+  `[:in :picker :open]`. Raw CSS, selector strings and CSS track templates
+  remain browser features.
+
+`:color-mode` defaults to `:system`. GUI and TUI share the desktop preference
+and recheck it every five seconds. Linux uses the desktop portal via `gdbus` or `busctl`
+with a GNOME `gsettings` fallback. macOS uses the global appearance reported
+by `defaults`. If no preference is available, native rendering falls back to
+the design system's mode. Each browser follows its own color scheme, including
+changes while the page is open.
+
+Pass `:color-mode :light` or `:dark` in the app spec or runner options to
+set a default. An explicit `:color-mode` in the app state takes precedence.
+Set it to `:system` to resume following the device. Views receive
+`:ui/color-mode`, which stays `:system` for browser-selected colors.
+
+Use `:theme` to choose a design system independently. Supply a built-in ID
+or a system map derived from `ui.style.systems/loom`. Each mode can extend or
+replace `:surfaces`, `:inks` and `:lines` with OKLCH triples or six-digit hex
+colors. Reference these names in looks with `:surface`, `:ink` and `:line`.
+The example defines a highlight color for each mode.
+
 | To work on | Start in |
 | --- | --- |
-| Color, typography, spacing and contrast | `ui.design.color.tone`, `ui.design.color`, `ui.design.tokens` |
-| Style rules and themes | `ui.design.styles`, `ui.design.systems` |
-| Buttons, fields, cards and badges | `ui.controls` |
+| Color, typography, spacing and contrast | `ui.style.color.tone`, `ui.style.color`, `ui.style.tokens` |
+| Style rules and themes | `ui.style`, `ui.style.systems` |
+| Buttons, fields, cards and badges | `ui.components.controls` |
 | Compound components such as dialogs, tabs and tables | `ui.components` |
 | Define and register a component kind | `ui.catalog` |
-| Build with component facts and visual styles | `ui.behavior.state`, `ui.controls` |
+| Build with component facts and visual styles | `ui.behavior.state`, `ui.components.controls` |
 | Interaction patterns such as browsing or choosing a connection | `ui.patterns`, `ui.patterns.*` |
-| Editing and Live integration | `ui.forms.edit`, `ui.render.session` |
+| Editing and Live integration | `ui.patterns.forms.edit`, `ui.render.session` |
 
 ## Migrating controls
 
@@ -44,13 +94,13 @@ Use `ui.components` for compound views and `ui.patterns` for interactions.
 
 Run `ec migrate` to preview changes. The old kit and controls
 both defined `button`, `badge`, `field`, `divider` and `skeleton`. Kit calls
-become `ui.controls/styled-button`, `styled-badge`, `styled-field`,
-`styled-divider` and `styled-skeleton`. Existing `ui.controls` calls retain
+become `ui.components.controls/styled-button`, `styled-badge`, `styled-field`,
+`styled-divider` and `styled-skeleton`. Existing `ui.components.controls` calls retain
 their behavior. If Smell flags unqualified kit imports, use an explicit
 `:as` alias and qualify those calls before migrating.
 
 See [Studio](../../examples/studio/app.ec) for editable fields and
 [Connections](../../examples/api-settings/settings.ec) for account selection.
-[Layout](../../packages/ui/src/ui/render/engine/layout.ec) consumes the component descriptions.
+[Layout](../../packages/ui/src/render/engine/layout.ec) consumes the component descriptions.
 The older `ui.render.desktop.webview` WebView adapter depends on Wry. The native desktop
 and editor use UI independently of that adapter.

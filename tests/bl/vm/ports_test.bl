@@ -1,0 +1,176 @@
+; ports_test.bl — vm.ports, the named-port registry in pure beam-lisp (FUP-085).
+;
+; Truth is a file, not a table: each claim is one term under the runtime dir, so
+; the collision this catches — BETWEEN daemons — is visible where a per-VM table
+; would be blind. These prove the claim lifecycle AND that the on-disk shape is
+; byte-compatible with the Elixir Daemon.Ports it replaces (a claim bl writes,
+; Elixir reads, and vice versa) — the golden covenant the migration keeps.
+
+(ns vm.ports-test
+  (:require [vm.ports :as ports] [vm.paths :as paths] [vm.core :as realm]))
+
+(def ROOT (BeamLisp/cwd))
+
+(defn- cleanup [] (ports/release "tport" {:root ROOT}) (ports/release "tpin" {:root ROOT}))
+
+(deftest claim-ephemeral-is-idempotent
+  (testing "a session re-claiming its own ephemeral name keeps the same port"
+    (cleanup)
+    (let [r1 (ports/claim "tport" 0 {:root ROOT :hosts ["tport.test"]})
+          r2 (ports/claim "tport" 0 {:root ROOT})]
+      (is (contains? r1 :ok))
+      (is (= r1 r2))
+      (cleanup))))
+
+(deftest a-claim-is-listed-and-routable
+  (testing "list, port-of and holder-of-host all see a live claim"
+    (cleanup)
+    (let [r (ports/claim "tport" 0 {:root ROOT :hosts ["tport.beam-lisp.test"]})
+          port (:ok r)]
+      (is (some (fn [c] (= "tport" (:name c))) (ports/list-claims)))
+      (is (= port (ports/port-of "tport" ROOT)))
+      (is (= "tport" (:name (ports/holder-of-host "tport.beam-lisp.test"))))
+      (cleanup))))
+
+(deftest release-frees-the-name
+  (testing "after release the name resolves to nothing"
+    (cleanup)
+    (ports/claim "tport" 0 {:root ROOT})
+    (ports/release "tport" {:root ROOT})
+    (is (nil? (ports/port-of "tport" ROOT)))))
+
+(deftest hosts-are-lowercased-and-deduped
+  (testing "a claim's hosts are normalized so a Host: header matches verbatim"
+    (cleanup)
+    (ports/claim "tport" 0 {:root ROOT :hosts ["TPort.Test" "tport.test"]})
+    (let [c (ports/holder-of-host "tport.test")]
+      (is (= (to-list ["tport.test"]) (:hosts c))))
+    (cleanup)))
+
+(deftest the-on-disk-claim-is-a-stable-etf-term
+  (testing "a claim is one ETF term with the exact keys the routing edge reads"
+    ;; the shape is the durable contract every reader (vm.gateway, vm.inspect,
+    ;; the ports verb) depends on — keys :name :port :pinned :hosts :tree_id
+    ;; :root :pid :claimed_at, matching what the Elixir Daemon.Ports wrote before
+    ;; it was deleted (byte-compatible, so an in-flight claim survived the cutover).
+    (cleanup)
+    (ports/claim "tport" 0 {:root ROOT :hosts ["tport.golden.test"]})
+    (let [c (ports/holder-of-host "tport.golden.test")]
+      (is (not (nil? c)))
+      (is (= "tport" (get c :name)))
+      (is (= (ports/port-of "tport" ROOT) (get c :port)))
+      (is (= false (get c :pinned)))
+      (is (= (paths/tree-id ROOT) (get c :tree_id)))
+      (is (ec.core.types/integer? (get c :pid)))
+      (is (ec.core.types/integer? (get c :claimed_at))))
+    (cleanup)))
+
+(deftest shared-os-pid-does-not-authorize-another-roots-pinned-claim
+  (let [a (str (System/tmp_dir!) "/port-root-a-" (System/unique_integer (list :positive)))
+        b (str a "-b")
+        name (str "shared-pin-" (System/unique_integer (list :positive)))
+        socket (elem (gen_tcp/listen 0 (list :binary (tuple :active false))) 1)
+        port (elem (elem (inet/sockname socket) 1) 1)]
+    (gen_tcp/close socket)
+    (try
+      (let [first (ports/claim name port {:root a})
+            again (ports/claim name port {:root a})
+            other (ports/claim name port {:root b})]
+        (is (= {:ok port} first))
+        (is (= first again) "same root and pid remain idempotent")
+        (is (contains? other :error) "same pid is not ownership of another root")
+        (is (= :taken (elem (:error other) 0)))
+        (ports/release name {:root b})
+        (is (= a (:root (ports/holder port))) "other root cannot release A's claim"))
+      (finally (ports/release name {:root a}) (ports/release name {:root b})))))
+
+(deftest hostnames-cannot-be-stolen-by-another-name-or-root
+ (let [a (str ROOT "/a") b (str ROOT "/b")]
+  (try
+   (is (:ok (ports/claim "host-a" 0 {:root a :hosts ["exclusive.test"]})))
+   (let [r (ports/claim "host-b" 0 {:root b :hosts ["EXCLUSIVE.TEST"]})]
+    (is (= :host_taken (elem (:error r) 0))))
+   (finally (ports/release "host-a" {:root a}) (ports/release "host-b" {:root b})))))
+
+(deftest service-death-retracts-routes-with-the-os-vm-still-live
+ (let [parent (ec.system.process/self) root (str ROOT "/service-owner")
+       child (spawn (fn []
+        (let [r (ports/claim "owned" 0 {:root root :service true :hosts ["owned.test"]})]
+         (ec.system.process/send parent [:claim r])
+         (receive :stop nil))))]
+  (receive [:claim r]
+   (let [ref (ec.system.process/watch :process child)]
+    (is (:ok r))
+    (is (string? (:generation r)))
+    (is (some? (ports/holder-of-host "owned.test")))
+    (ports/release "owned" {:root root :generation "obsolete"})
+    (is (some? (ports/holder-of-host "owned.test")))
+    (ec.system.process/exit child :kill)
+    (receive [:DOWN seen :process _ _] :when (= ref seen) :ok)
+    ;; EOF reaches the helper asynchronously after owner death.
+    (loop [left 100]
+     (when (and (ports/holder-of-host "owned.test") (> left 0))
+      (Process/sleep 10) (recur (dec left))))
+    (is (nil? (ports/holder-of-host "owned.test")))
+    (let [next (ports/claim "owned" 0 {:root root :service true :hosts ["owned.test"]})]
+     (is (:ok next))
+     (is (not= (:generation r) (:generation next)))
+     (ports/release "owned" {:root root :generation (:generation r)})
+     (is (some? (ports/holder-of-host "owned.test")))
+     (ports/release "owned" {:root root :generation (:generation next)})
+     (is (nil? (ports/holder-of-host "owned.test"))))))))
+
+
+(deftest stopped-tcp-server-can-reclaim-its-pinned-port
+ (let [name "restart-tcp" root (str ROOT "/restart")
+       listener (elem (gen_tcp/listen 0 (list :binary (tuple :active false) (tuple :reuseaddr true))) 1)
+       port (elem (elem (inet/sockname listener) 1) 1)
+       client (elem (gen_tcp/connect (tuple 127 0 0 1) port (list :binary (tuple :active false))) 1)
+       accepted (elem (gen_tcp/accept listener) 1)]
+  (try
+   (is (contains? (ports/claim name port {:root root}) :error) "a live listener still refuses admission")
+   (gen_tcp/send accepted "x")
+   (gen_tcp/close accepted)
+   (gen_tcp/recv client 1 1000)
+   (gen_tcp/recv client 0 1000)
+   (gen_tcp/close client)
+   (gen_tcp/close listener)
+   (let [claim (ports/claim name port {:root root :service true})]
+    (is (= port (:ok claim)) "closed connections in TIME_WAIT do not block a restart")
+    (ports/release name {:root root :generation (:generation claim)}))
+   (finally (gen_tcp/close accepted) (gen_tcp/close client) (gen_tcp/close listener)))))
+
+(deftest a-claim-follows-the-realm-through-request-exit-and-reopen
+ (let [root (str (System/tmp_dir!) "/port-realm-" (ec.system/unique-id (list :positive)))
+       name (Path/basename root) opts {:root root}
+       spec {:id name :key name :root root}
+       parent (ec.system.process/self)]
+  (File/mkdir_p! root)
+  (try
+   (let [vm (realm/spawn-vm spec)
+         child (ec.system.process/start-monitored
+                  (fn [] (ec.system.process/send parent [:claimed (realm/run vm #(ports/claim name 0 opts))])))
+         monitor (elem child 1)
+         first (receive [:claimed claim] claim (after 5000 nil))]
+    (try
+     (receive [:DOWN ref :process _ _] :when (= ref monitor) :ok (after 5000 :timeout))
+     (is (:ok first))
+     (is (= (:ok first) (ports/port-of name root)))
+     (ports/release name opts)
+     (is (= first (realm/run vm #(ports/claim name 0 opts))))
+     (finally (realm/drain vm)))
+    (loop [left 100]
+     (when (and (ports/port-of name root) (> left 0))
+      (Process/sleep 10) (recur (dec left))))
+    (is (nil? (ports/port-of name root)))
+    (let [vm (realm/spawn-vm spec)]
+     (try
+      (let [claim (realm/run vm #(ports/claim name 0 opts))]
+       (is (:ok claim))
+       (is (not= (:generation first) (:generation claim)))
+       (realm/run vm #(ports/release name opts))
+       (is (nil? (ports/port-of name root))))
+      (finally (realm/drain vm)))))
+   (finally (File/rm_rf! root)))))
+
+(run-tests)

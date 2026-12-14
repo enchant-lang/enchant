@@ -17,7 +17,7 @@ A's token is refused and output two moves one appointment to busy.
 
 * Authority and state
 
-[[file:../../../packages/datom/src/datom/dbsp/generation.ec][datom.dbsp.generation]] uses one trusted, durable local directory
+[[file:../../../packages/datom/src/change/dbsp/generation.ec][datom.change.dbsp.generation]] uses one trusted, durable local directory
 for ordered subscription routing. Independent writable sources still
 accept edits. A host can switch several independent feeds without a
 single global ordering among their outputs. Each feed has one chosen
@@ -79,7 +79,7 @@ prove continuity after all local evidence has been lost.
 
 * Executable evidence
 
-[[file:../../../test/ec/datom/generation_test.ec][The regression]] enumerates seven restart cases. Lose the reply to
+[[file:../../../tests/ec/datom/generation_test.ec][The regression]] enumerates seven restart cases. Lose the reply to
 intent, reservation, retirement or final decision in a normal transfer.
 With a late publication, interrupt after reservation or decision.
 With a late import only the decision can follow the failed reservation.
@@ -99,9 +99,9 @@ This is a deterministic interleaving test of the actual implementation.
 It does not cover arbitrary failures within a storage transaction.
 
 #+begin_src enchant
-(require '[datom.dbsp.subscription :as sub] '[datom.replica.repair :as r] '[datom.replica.apply :as log] '[datom.replica.attributes :as a] '[datom.dbsp.grouped :as g] '[datom :as d] '[datom.store :as store] '[datom.store-durable :as disk])
-(require '[datom.dbsp.transfer :as t])
-(require '[datom.dbsp.generation :as route])
+(require '[datom.change.dbsp.subscription :as sub] '[datom.replica.repair :as r] '[datom.replica.apply :as log] '[datom.replica.attributes :as a] '[datom.change.dbsp.grouped :as g] '[datom :as d] '[datom.store :as store] '[datom.store.durable :as disk])
+(require '[datom.change.dbsp.transfer :as t])
+(require '[datom.change.dbsp.generation :as route])
 (def root (store/fresh-path ".switch"))
 (defn open [name schema]
   (d/connect-with (disk/open (str root name) {:layout :paged-ranges}) schema))
@@ -116,7 +116,7 @@ It does not cover arbitrary failures within a storage transaction.
     (try (work src view directory stores)
          (finally (doseq [c [src view directory (get stores "a") (get stores "b")]] (d/close! c))))))
 
-(require '[ec.dev.check.verify.model :as model])
+(require '[dev.verify.model :as model])
 (defn interleave! [pause]
   (run!
     (fn [src view directory stores]
@@ -150,7 +150,7 @@ It does not cover arbitrary failures within a storage transaction.
               (try (interleave! step)
                    (finally
                      (doseq [name ["events" "view" "directory" "a" "b"] ext ["" ".blobs"]]
-                       (ec.io.fs/rm-rf (str root name ext))))))
+                       (ec.io.files/rm-rf (str root name ext))))))
       cases [:before-reserve :after-reserve :before-retire :after-retire]]
   (select-keys (model/forall (model/gen-elements cases) check {}) [:modality :tried :counterexample]))
 #+end_src

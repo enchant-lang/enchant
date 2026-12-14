@@ -1,8 +1,8 @@
 (ns example.publication-cost
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
-            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [datom.dbsp.publication :as pub] [datom.replica.ballot :as ballot]))
+            [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
+            [datom.change.dbsp.publication :as pub] [datom.replica.ballot :as ballot]))
 
 (def root (store/fresh-path ".hosts"))
 (defn open [name schema]
@@ -14,7 +14,7 @@
 
 ;; Identical input cuts. Rotate which publication path runs first.
 ;; Measure only the append and the replay, excluding input maintenance.
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn timed [f] (let [start (now) value (f)] [(- (now) start) value]))
 
 (defn replay-cost! [group peers]
@@ -26,7 +26,7 @@
                               (assoc peer :call
                                 (fn [req]
                                   (swap! calls inc)
-                                  (ec.runtime.process/sleep 10)
+                                  (ec.system.process/sleep 10)
                                   (let [reply ((:call peer) req)]
                                     (if (and mixed? (= "a" (:name peer)))
                                       (dissoc reply :tail) reply)))))
@@ -81,4 +81,4 @@
     (finally
       (doseq [c (into voters [src view local out copy])] (d/close! c))
       (doseq [n (into members ["src" "view" "local" "cache" "copy"]) ext ["" ".blobs"]]
-        (ec.io.fs/rm-rf (str root n ext))))))
+        (ec.io.files/rm-rf (str root n ext))))))

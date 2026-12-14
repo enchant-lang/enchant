@@ -1,8 +1,8 @@
 (ns example.window-replay
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
-            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [ec.runtime.cluster :as wire]))
+            [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
+            [ec.system.cluster :as wire]))
 
 ;; Same 16 outputs. Compare full recovery with a snapshot plus two
 ;; changes. Each trial starts on an independently enrolled fresh store.
@@ -10,11 +10,11 @@
 (defn open [suffix schema]
   (d/connect-with (disk/open (str root suffix) {:layout :paged-ranges}) schema))
 (defn clear! [suffix]
-  (doseq [ext ["" ".blobs"]] (ec.io.fs/rm-rf (str root suffix ext))))
+  (doseq [ext ["" ".blobs"]] (ec.io.files/rm-rf (str root suffix ext))))
 (def policy (a/causal-plan "desk" {:owner :register :status :register}))
 (def query (g/plan policy "availability" :owner :status))
 (def feed (sub/plan query "counts" ["busy" "free"]))
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 
 (defn trial! [publisher base tip]
   (let [fresh (open "new" sub/schema)

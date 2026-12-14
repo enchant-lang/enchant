@@ -7,7 +7,7 @@ named in `mirror-and-reconcile.md` §4 and in
 Read first: `entities-and-projections.md` (§3 the projection and its generated
 owed/stale queries, laws L1–L7) and `mirror-and-reconcile.md` (§4 the loop).
 
-`datom.reconcile/drain!` is the bulk EXECUTOR: one pass over a projection's owed
+`datom.change.reconcile/drain!` is the bulk EXECUTOR: one pass over a projection's owed
 and stale rows, bounded concurrency, honest about what failed. It answers *what
 to do with a row*. It does not answer *when*, *what happens when a row keeps
 failing*, or *where the attempt is kept*. `proc.reconcile` answers those three
@@ -16,7 +16,7 @@ owns retry, backoff, leases, uniqueness and partitioning.
 
 **There is one implementation of publication.** A queued job performs a row
 through the same primitives a drain uses (`owed-row`, `stale-row`, `apply-row!`,
-`retire-row!` in `priv/lib/datom/reconcile.bl`). There is no second retry loop,
+`retire-row!` in `priv/lib/datom/change/reconcile.bl`). There is no second retry loop,
 no second status discovery, and no second store.
 
 ## 1 · The clause
@@ -149,7 +149,7 @@ A clause cannot inject a `terminate` (the injected one would shadow the
 server's own), so watches are stopped by `unwatch-all!` — or automatically when
 a scope disappears from `:scope-fn`.
 
-## 4 · What changed in `datom.reconcile`
+## 4 · What changed in `datom.change.reconcile`
 
 The executor was refactored so the clause could reuse it instead of copying it:
 
@@ -223,5 +223,5 @@ trigger.
   records.
 - The watch is per scope and is refreshed by `pump!`; a watch process for a
   scope that disappears is stopped on the next pass (or by `unwatch-all!`).
-- `datom.store-fjall` exclusive ownership (P4) is orthogonal and not required
+- `datom.store.fjall` exclusive ownership (P4) is orthogonal and not required
   by this clause.

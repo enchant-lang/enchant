@@ -162,7 +162,7 @@ systemd-run --user --unit="$UNIT" --working-directory="$ROOT" \
   --setenv="CONTINUITY_ROOT=$SCRATCH/data" --setenv="CONTINUITY_PORT=$PORT" --setenv="TMPDIR=$SCRATCH" \
   --setenv=BL_DAEMON=off --setenv=BL_AUTOBUILD=off --setenv="BEAM_LISP_AOT_CACHE_DIR=$SCRATCH/aot-cache" \
   --property=MemoryMax=6G --property=MemorySwapMax=0 --property=RuntimeMaxSec="$RUNTIME_SECONDS" --property=TimeoutStopSec=15 \
-  "$RUNTIME" run examples/continuity/main.bl
+  "$RUNTIME" run examples/continuity/main.ec
 INVOCATION=$(systemctl --user show "$UNIT.service" -p InvocationID --value)
 [[ "$INVOCATION" =~ ^[[:xdigit:]]{32}$ ]]
 deadline=$((SECONDS + READY_SECONDS))
@@ -172,7 +172,7 @@ until curl --noproxy '*' --fail --silent --max-time 2 "$URL/health/ready" >/dev/
   fi
   sleep .5
 done
-cd "$ROOT/test/browser"
+cd "$ROOT/tests/browser"
 CONTINUITY_URL="$URL" CONTINUITY_EVIDENCE="$EVIDENCE" \
   ./node_modules/.bin/playwright test --config=continuity.config.js
 systemctl --user show "$UNIT.service" -p MemoryPeak -p CPUUsageNSec > "$EVIDENCE/service-resources.txt"

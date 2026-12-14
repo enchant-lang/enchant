@@ -1,0 +1,165 @@
+; tests/bl/system/linear_test.bl — emission linearity, three tiers.
+;
+; The compiler bug: `self-apply` spliced the compiled inner fn twice, so every
+; fn/loop doubled its body and nested `for`s compounded ×24 per level. These
+; tests are the proof it is gone and the fence that keeps it gone:
+;   tier 1 — the compiler's own source is affine in compiled children (datalog
+;            over its ANF), and the OLD self-apply is caught by the same check;
+;   tier 2 — checked declared arithmetic; a double placement has a counterexample;
+;   tier 3 — the emitted IR of the worst scaffolds has no duplicated subtree,
+;            and the emission ratio stays bounded across nesting depth.
+(ns system.linear-test
+  (:require [system.linear :as lin]
+            [system.ir :as ir]
+            [anf :as a]
+            [compiler :as c]))
+
+(def compiler-src (File/read! "packages/compiler/src/compiler.ec"))
+
+; ── tier 3: the artefact ─────────────────────────────────────────────────
+
+(deftest emitted-ir-has-no-duplicated-subtree
+  (testing "fn, loop, lazy-seq, for — none duplicates its body"
+    (doseq [src ["(fn [x] (erlang/+ x 1))"
+                 "(loop [i 0 acc 0] (if (< i 10) (recur (inc i) (+ acc i)) acc))"
+                 "(lazy-seq (cons 1 nil))"
+                 "(for [x xs] (f x))"
+                 "(for [x xs y ys :when (< x y) :let [z (+ x y)]] [x y z])"]]
+      (let [r (lin/blowup src "lin-t")]
+        (is (empty? (:duplicates r)) (str src " → " (pr-str (:duplicates r))))))))
+
+(deftest emission-ratio-is-bounded-in-nesting-depth
+  (testing "a `for` nested 1..4 deep: emitted/source ratio does not grow with depth"
+    (let [ratios (map (fn [n]
+                        (let [body (reduce (fn [acc i] (str "(for [v" i " xs] " acc ")")) "(f a)" (range n))]
+                          (:ratio (lin/blowup body "lin-t"))))
+                      [1 2 3 4])
+          r1 (first ratios) r4 (last ratios)]
+      ; before the fix: 24× per level. Now the per-level ratio is flat: the
+      ; 4-deep ratio is within 2× of the 1-deep one.
+      (is (<= r4 (* 2 r1)) (str "ratios " (pr-str ratios)))
+      (is (< r4 60) (str "absolute ratio " r4)))))
+
+; A macro that splices its body twice — the `for` defect, minimal. Tier 1
+; cannot see it (the compiler is linear; the MACRO is not); tier 3 must.
+(defmacro twice-bad [x] `(if (rand-nth [true false]) ~x ~x))
+
+(deftest a-duplicating-macro-is-caught-by-the-sentinel
+  (testing "tier 3 names the caller whose emitted IR carries the duplicate"
+    (let [src "(defn victim [xs] (system.linear-test/twice-bad (reduce (fn [a b] (erlang/+ a (erlang/* b 2))) 0 xs)))"
+          ds (lin/check-source src)]
+      (is (= ["victim"] (map :fn ds)))
+      (is (= 2 (:count (first (:duplicates (first ds))))))
+      ; and as an LSP diagnostic, positioned, with a message a human can act on
+      (let [d (first (lin/diagnostics src))]
+        (is (= :non-linear-emission (:kind d)))
+        (is (int? (:line d)))
+        (is (some? (index-of (:msg d) "victim")))))))
+
+; ── tier 1: the compiler's source ────────────────────────────────────────
+
+(deftest compiler-source-is-affine-in-compiled-children
+  (testing "no compile-* fn hands the same compiled child to a constructor twice"
+    (let [v (lin/check-compiler compiler-src)]
+      ; A [] is only meaningful if constructors were SEEN. A recognizer blind
+      ; to the shape `a/…` compiled to counts none and agrees with itself
+      ; about every source (BUG-054) — so assert the census, not just quiet.
+      (is (pos? (lin/constructor-sites compiler-src))
+          "the check read the compiler's constructors at all")
+      (is (empty? v) (pr-str (map (fn [x] [(:fn x) (map :local (:violations x))]) v))))))
+
+(deftest the-old-self-apply-is-caught
+  (testing "the pre-fix scaffold (inner spliced as let body) is an affine violation"
+    (let [old "(ns linear.old-scaffold (:require [anf :as a]))
+               (defn- self-apply [self inner-fn]
+                 (let [outer-fn (a/fnn (list (a/clause (list (a/pvar self)) nil inner-fn)))]
+                   (a/lett self outer-fn inner-fn)))"
+          fixed "(ns linear.fixed-scaffold (:require [anf :as a]))
+                 (defn- self-apply [self inner-fn]
+                   (let [outer-fn (a/fnn (list (a/clause (list (a/pvar self)) nil inner-fn)))]
+                     (a/lett self outer-fn (a/app (a/var self) (list (a/var self))))))"]
+      ; `inner-fn` is a parameter, not a let-bound compiled child, so the
+      ; affine check reads it through the constructor's argument list: a
+      ; parameter used twice inside ONE constructor call is the same defect.
+      (let [vs (lin/param-violations old)]
+        (is (pos? (count vs)) "old self-apply: inner-fn placed twice")
+        (is (= 2 (:placements (first vs)))
+            "inner-fn reaches the emitted tree twice, not some other local"))
+      (is (empty? (lin/param-violations fixed)) "fixed self-apply: once")
+      ; the vacuity fence. Under the shape this test was written to probe,
+      ; `(seq [])` is nil — so the assertion above FAILED, and every
+      ; `(empty? …)` assertion in this file PASSED over a check that had
+      ; counted ZERO constructor sites (the VM had a namespace named `a`, so
+      ; `a/…` compiled to the RT.invoke shape and that shape went unread).
+      ; Count the sites: `seq` alone cannot tell [] from "saw nothing".
+      (is (pos? (lin/constructor-sites old))
+          "the old fixture's constructors were recognized, not silently zero"))))
+
+(deftest the-recognizer-reads-both-constructor-shapes
+  (testing "a canonical invocation of a global a/… — is the SAME constructor call as a direct remote"
+    ; Both bodies are built with the anf constructors, so this reads the
+    ; CHECKER. The source-level fixture above cannot: `a/fnn` compiles to one
+    ; shape or the other according to what namespaces the VM happens to have
+    ; loaded (BUG-054), and the test must not track that mood.
+    (let [params ["self" "inner-fn"]
+          ; the direct-remote shape: `a/lett` read as a call into module a
+          direct (a/remote :a :lett
+                    (list (a/var "self") (a/var "inner-fn") (a/var "inner-fn")))
+          ; the var-resolved shape: the same source with `a` read as a var
+          resolved (fn [ns] (a/invoke (a/global ns "lett")
+                                    (a/cons-cell (a/var "self")
+                                      (a/cons-cell (a/var "inner-fn")
+                                        (a/cons-cell (a/var "inner-fn") a/enil)))))]
+      (is (= [{:local "inner-fn" :placements 2}]
+             (lin/affine-violations params direct))
+          "the old scaffold, direct-remote shape")
+      (is (= [{:local "inner-fn" :placements 2}]
+             (lin/affine-violations params (resolved "a")))
+          "the same scaffold, canonical callable invocation")
+      (is (= [{:local "inner-fn" :placements 2}]
+             (lin/affine-violations params (resolved "anf")))
+          "…and the anf namespace names it too")
+      (is (empty? (lin/affine-violations params (resolved "core")))
+          "a callable invocation of a fn OUTSIDE the anf namespace is never a constructor"))))
+
+(deftest a-blind-recognizer-refuses-to-answer
+  (testing "a source that calls constructors the recognizer cannot see: raise, never a vacuous []"
+    (let [blind "(defn- f [x] (core/lett x))"]
+      (is (thrown? (lin/param-violations blind) "system.linear"))
+      (is (thrown? (lin/check-compiler blind) "system.linear") "check-compiler too"))))
+
+(deftest the-toolchain-emits-linearly
+  (testing "tier 3 over every codegen and driver source: every fn's emitted/source ratio stays under the bound"
+    ; The seed is built from these files. Measured today every one of their
+    ; ~480 fns emits ≤ 1 IR node per source node; the bound asserted is 4 —
+    ; a constructor that started splicing (×2 on every fn/loop, as
+    ; self-apply did) or a macro that doubled its body would cross it on the
+    ; fns paying for it, before the change is blessed into a seed.
+    (doseq [f ["runtime/bootstrap/core.ec" "packages/compiler/lib/sugar.ec" "packages/compiler/lib/anf.ec" "packages/compiler/lib/lower.ec"
+               "packages/compiler/lib/reader.ec" "packages/dev/bootstrap/build.ec" "packages/compiler/src/compiler.ec"]]
+      (let [bad (lin/over-ratio (File/read! f) 4)]
+        (is (empty? bad) (str f ": " (pr-str bad)))))))
+
+; ── tier 2: independently checked declared arithmetic ────────────────────
+
+(deftest checked-evidence-establishes-the-declared-size-lemma
+  (testing "bounded overhead and affine placement establish the declared recurrence"
+    (let [r (lin/prove-bound 12 8 6)]
+      (is (= true (:holds r)) (pr-str (:arities r)))
+      (is (= :declared-size-recurrence (:claim-scope r)))
+      (is (= false (:compiler-proof-authority r))))))
+
+(deftest standard-command-environment-bridges-have-linear-emission
+  (testing "nested System arguments are emitted once despite ABI fallback branches"
+    (let [samples (mapv (fn [depth]
+                    (let [source (reduce (fn [inner _]
+                                    (str "(System/get_env \"BL_LINEAR_ENV\" " inner ")"))
+                                   "nil" (range depth))]
+                      (lin/blowup source "lin-command-env")))
+                   [1 2 4 8])]
+      ;; Repeated unpositioned ABI scaffolds are intentional. Source argument
+      ;; subtrees have positioned provenance and must never be duplicated.
+      (is (every? (fn [r] (every? (fn [d] (= :unpositioned (:span d)))
+                                  (:duplicates r))) samples))
+      (is (< (:ratio (last samples)) (* 2 (:ratio (first samples))))
+          (str "command bridge emission ratios " (mapv :ratio samples))))))

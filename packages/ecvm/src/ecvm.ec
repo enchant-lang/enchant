@@ -7,17 +7,17 @@
 ;; loop, devices, snapshots and timing.
 (ns ecvm
   (:require [clojure.string :as str]
-            [ecvm.kvm :as k]
-            [ecvm.boot :as boot]
-            [ecvm.cpio :as cpio]
-            [ecvm.serial :as uart]
-            [ecvm.virtio :as virtio]
-            [ecvm.devices :as dev]
-            [ecvm.snapshot :as snap]
-            [ecvm.erofs :as erofs]
-            [ecvm.jail :as jail]
-            [ecvm.vsock :as vsock]
-            [ecvm.virtio :as v]))
+            [ecvm.hypervisor.kvm :as k]
+            [ecvm.hypervisor.boot :as boot]
+            [ecvm.guest.cpio :as cpio]
+            [ecvm.device.serial :as uart]
+            [ecvm.device.virtio :as virtio]
+            [ecvm.device.peripherals :as dev]
+            [ecvm.hypervisor.snapshot :as snap]
+            [ecvm.guest.erofs :as erofs]
+            [ecvm.hypervisor.jail :as jail]
+            [ecvm.device.vsock :as vsock]
+            [ecvm.device.virtio :as v]))
 
 (def MiB (* 1024 1024))
 (def TSS-ADDR 0xfffbd000)
@@ -244,7 +244,7 @@
        "ip link set lo up 2>/dev/null\n"
        ;; image-provided environment: proxy for the vsock relay, CA bundle
        "[ -f /store/opt/ecvm/env.sh ] && . /store/opt/ecvm/env.sh\n"
-       "[ -f /store/opt/ecvm/relay.ec ] && command -v ec >/dev/null && (ec run /store/opt/ecvm/relay.ec </dev/null >/dev/null 2>&1 &)\n"
+       "[ -f /store/opt/ecvm/network/relay.ec ] && command -v ec >/dev/null && (ec run /store/opt/ecvm/network/relay.ec </dev/null >/dev/null 2>&1 &)\n"
        "exec 0</dev/hvc0 1>/dev/hvc0 2>&1\n"
        "stty raw -echo\n"
        "printf '\\036READY\\n'\n"
@@ -271,7 +271,7 @@
                  {:path "sys" :mode (cpio/dir 0x1ed)}
                  {:path "dev" :mode (cpio/dir 0x1ed)}
                  {:path "bin/busybox" :mode (cpio/reg 0x1ed) :data (cpio/file-bytes busybox)}
-                 {:path "init" :mode (cpio/reg 0x1ed) :data (if init (ec.io.fs/read init) AGENT-INIT)}]))
+                 {:path "init" :mode (cpio/reg 0x1ed) :data (if init (ec.io.files/read init) AGENT-INIT)}]))
 
 (def RS 30) ; ASCII record separator
 (def RS-STR (ec.data.bytes/to-string (ec.data.bytes/pack [:u8 RS])))
@@ -480,7 +480,7 @@
 
 (defn profile-links [paths]
   (mapcat (fn [p]
-            (let [[ok entries] (ec.io.fs/ls-stat (str p "/bin"))]
+            (let [[ok entries] (ec.io.files/ls-stat (str p "/bin"))]
               (if (= ok :ok)
                 (map (fn [e] [:symlink (str "profile/bin/" (:name e)) (str p "/bin/" (:name e))]) entries)
                 [])))
@@ -520,16 +520,16 @@
 ;;   template :out DIR :paths "..." :ec PATH :ec-deps "..." :kernel K :busybox B [:warm CMD] [:mem MiB]
 (defn cmd-template [opts]
   (let [out (:out opts)
-        _ (ec.io.fs/mkdir-p out)
+        _ (ec.io.files/mkdir-p out)
         split (fn [s] (remove str/blank? (str/split (or s "") #" ")))
         paths (split (:paths opts))
         cacert (first (filter (fn [p] (str/includes? p "cacert")) paths))
-        relay (ec.io.fs/read (str (ec.sys/cwd) "/ecvm/relay.ec"))
+        relay (ec.io.files/read (str (ec.sys/cwd) "/ecvm/network/relay.ec"))
         specs (concat (erofs/closure-specs (concat paths (split (:ec-deps opts))))
                       (when (:ec opts) [[:tree (:ec opts) "opt/ec/bin/ec"]
                                         [:symlink "profile/bin/ec" "/store/opt/ec/bin/ec"]])
                       (when-let [guest (:guest opts)] [[:tree guest "guest"]])
-                      [[:file "opt/ecvm/relay.ec" {:data relay}]
+                      [[:file "opt/ecvm/network/relay.ec" {:data relay}]
                        [:file "opt/ecvm/env.sh" {:data (env-sh cacert)}]]
                       (profile-links paths))
         img (erofs/build! (str out "/store.erofs") specs)

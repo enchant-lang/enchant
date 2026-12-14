@@ -1,11 +1,11 @@
 (ns example.online-maintenance
   "Time a synced transaction launched as compaction starts copying rows."
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [ec.data.ranges :as ranges]))
 
 (def schema [{:db/ident :job/score :db/valueType :db.type/long}])
 (def id 10000000)
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn connect [path] (d/connect-with (disk/open path {:layout :paged-ranges}) schema))
 (defn score [db] (:job/score (d/entity db id)))
 
@@ -55,4 +55,4 @@
         (assert (= 5 (score (d/db reader))))
         (println "Pinned view, recovery and quiet checkpoint verified.")
         (finally (d/close! reader))))
-    (finally (ec.io.fs/rm-rf path) (ec.io.fs/rm-rf (str path ".blobs")))))
+    (finally (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs")))))

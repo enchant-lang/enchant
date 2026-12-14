@@ -23,7 +23,7 @@ while waiting. There is no grace period for expired grants.
 #+begin_src sh
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 DATOM_GATEWAY_UNCONFIRMED=1 ec run examples/datom-live/gateways.ec
-ec test test/ec/datom/disclosure_test.ec
+ec test tests/ec/datom/disclosure_test.ec
 #+end_src
 
 The disclosure test passed, including the two-endpoint decision

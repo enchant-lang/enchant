@@ -1,7 +1,7 @@
 (ns example.grouped
-  (:require [datom :as d] [datom.store-durable :as disk]
-            [datom.replica.attributes :as a] [datom.dbsp.grouped :as g]
-            [datom.dbsp.totals :as totals]))
+  (:require [datom :as d] [datom.store.durable :as disk]
+            [datom.replica.attributes :as a] [datom.change.dbsp.grouped :as g]
+            [datom.change.dbsp.totals :as totals]))
 
 ;; Local mock records. A task points at a person. Their calendar tells
 ;; us whether that person's tasks can be scheduled right now.
@@ -58,4 +58,4 @@
       (finally (d/close! view))))
   (finally
     (d/close! source)
-    (doseq [suffix ["-facts" "-counts"] ext ["" ".blobs"]] (ec.io.fs/rm-rf (str root suffix ext)))))
+    (doseq [suffix ["-facts" "-counts"] ext ["" ".blobs"]] (ec.io.files/rm-rf (str root suffix ext)))))

@@ -1,0 +1,572 @@
+; datom/query/pull.bl — reading a SHAPE out of the graph.
+;
+; ── The question pull answers ─────────────────────────────────────────
+;
+; Datalog answers `which entities satisfy these constraints?` and returns
+; tuples of scalars. But an application usually wants a TREE: this person,
+; their name and age, and each of their friends' names.
+;
+; Expressing that in datalog alone means one query per level and stitching
+; the results together. `pull` does it in one call, with a PATTERN that
+; describes the shape you want:
+;
+;   [:person/name :person/age {:person/friend [:person/name]}]
+;
+;   => {:person/name "Alan"
+;       :person/age 41
+;       :person/friend [{:person/name "Ada"} {:person/name "Grace"}]}
+;
+; The pattern is data, like everything else here, so a program can build
+; one, store one, or derive one from a UI's field list.
+;
+; ── Why this is a separate layer from query ───────────────────────────
+;
+; Datalog is about CONSTRAINT — finding entities. Pull is about
+; PROJECTION — reading a known entity's shape. Datomic keeps them
+; separate for the same reason: mixing them would make the query language
+; answer two different questions with one syntax.
+;
+; They compose: `q` finds the entity ids, `pull` shapes them.
+
+(ns datom.query.pull
+  (:require [datom.db] [datom.index] [datom.schema] [datom.store] [datom.schema.marks :as marks]))
+
+;; ── pattern elements ────────────────────────────────────────────────
+;;
+;; An element is one of:
+;;   :attr          take this attribute
+;;   *              take everything (the wildcard)
+;;   {:attr [...]}  follow this reference and pull that pattern from it
+;;   :attr/_reverse follow references POINTING AT this entity
+
+(defn wildcard?
+  "Whether `element` is `*` \u2014 every attribute of the entity."
+  [element]
+  (and (symbol? element) (= "*" (name element))))
+
+(defn reverse-attr?
+  "Whether `attr` is a reverse reference: `:person/_friend`.
+
+   The underscore prefix on the NAME (not the namespace) marks it, the
+   same spelling Datomic uses. `:person/_friend` asks `which entities
+   have me as their :person/friend?` \u2014 navigation against the direction
+   the data was written, which VAET exists to make cheap."
+  [attr]
+  (and (keyword? attr)
+       (let [n (name attr)]
+         (and (> (count n) 1) (= "_" (subs n 0 1))))))
+
+(defn forward-attr
+  "The forward attribute a reverse reference navigates: `:person/_friend`
+   becomes `:person/friend`.
+
+   An UNQUALIFIED attribute reverses too: `:_friend` becomes `:friend`.
+   Namespaces are a convention here, not a requirement, so the reverse
+   spelling has to work without one. Unconditionally inserting a `/`
+   built `:nil/friend` from `:_friend` — a keyword no datom carries, so
+   the pull returned an empty result rather than an error. Silently
+   wrong, and only for schemas that skipped namespacing."
+  [attr]
+  (let [ns (namespace attr)
+        base (subs (name attr) 1)]
+    (if (nil? ns) (keyword base) (keyword (str ns "/" base)))))
+
+;; ── reading one attribute ───────────────────────────────────────────
+
+;; An entity's datoms are ONE prefix of EAVT. A pull used to read that
+;; prefix to learn the entity existed, discard it, and then read once more
+;; per attribute in the pattern — a 16-attribute pull was 17 store
+;; requests, and a screen pulling 236 rows paid 4 000 of them. Here the
+;; prefix is read once into a FACET — the entity's current datoms grouped
+;; by attribute — and every forward element of the pattern is served from
+;; it. Only a reverse reference (VAET) and a nested pull (another entity's
+;; prefix) touch the store again. cost_test pins this: ONE range per
+;; entity, whatever the pattern's width.
+
+(defn- facet-of
+  "Group one entity's datoms by attribute, values in key order: `{attr [v …]}`,
+   or nil when there are none."
+  [ds]
+  (if (empty? ds)
+    nil
+    (reduce (fn [m d]
+              (let [a (datom.index/-a d)]
+                (assoc m a (conj (or (get m a) []) (datom.index/-v d)))))
+            {}
+            ds)))
+
+(defn- pattern-attrs
+  "Exact set of attributes a pull `pattern` can read, or `:all` if wildcarded
+   or unbounded (fail closed)."
+  [pattern]
+  (if-not (vector? pattern)
+    :all
+    (reduce
+      (fn [acc el]
+        (if (= acc :all)
+          :all
+          (cond
+            (wildcard? el) :all
+            (keyword? el)
+              (cond
+                (= el :db/id) acc
+                (reverse-attr? el) (conj acc (forward-attr el))
+                :else (conj acc el))
+            (option-form? el)
+              (let [a (option-attr el)]
+                (if (keyword? a)
+                  (conj acc (if (reverse-attr? a) (forward-attr a) a))
+                  :all))
+            (map? el)
+              (reduce
+                (fn [acc2 entry]
+                  (if (= acc2 :all)
+                    :all
+                    (let [k (key entry)
+                          sub (val entry)]
+                      (if-not (keyword? k)
+                        :all
+                        (let [a (if (reverse-attr? k) (forward-attr k) k)
+                              acc3 (conj acc2 a)]
+                          (cond
+                            (recursive-spec? sub) acc3
+                            (vector? sub)
+                              (let [sub-a (pattern-attrs sub)]
+                                (if (= sub-a :all) :all (into acc3 sub-a)))
+                            :else :all))))))
+                acc
+                (seq el))
+            :else :all)))
+      #{}
+      pattern)))
+
+(defn- track-pull-entity!
+  "Record `pattern`'s footprint plus an entity-existence anchor for one
+   resolved non-nil entity `e` whose facet is `fct`. If `fct` is nil (the
+   entity has no datoms), any attribute asserted on `e` could turn nil into
+   `{:db/id e}`, so fail closed to `:all`."
+  [db pat-attrs e fct]
+  (when (and (marks/tracking?) (some? e))
+    (let [sid (datom.store/identity-of (datom.db/store-of db))]
+      (cond
+        (= pat-attrs :all) (marks/record-all! sid)
+        (nil? fct) (marks/record-all! sid)
+        :else
+          (do
+            (doseq [a pat-attrs] (marks/record-attr! sid a))
+            (when-not (some (fn [k] (contains? pat-attrs k)) (keys fct))
+              (when-let [anchor (first (keys fct))]
+                (marks/record-attr! sid anchor))))))))
+
+(defn- facet
+  "`e`'s current datoms as a facet. ONE store read (raw `:eavt` wildcard
+   tracking is suppressed because `pull` records its exact pattern footprint)."
+  [db e]
+  (marks/without-raw-scan (fn [] (facet-of (datom.db/entity-datoms db e)))))
+
+(defn- values-of
+  "Every current value of `attr` in facet `fct`, or [] when absent."
+  [fct attr]
+  (or (get fct attr) []))
+
+(defn- referring-entities
+  "Entities whose `attr` points at `e` \u2014 the reverse navigation.
+
+   Uses VAET, which is written for every `:db.type/ref` attribute. That
+   is the entire reason VAET exists: without it this question means
+   scanning every datom of that attribute and filtering by value."
+  [db attr e]
+  (mapv datom.index/-e (datom.db/datoms db :vaet e attr)))
+
+(defn- single?
+  "Whether `attr` holds one value rather than many."
+  [db attr]
+  (not (datom.schema/many? (datom.db/schema-of db) attr)))
+
+(defn- collapse
+  "A cardinality-one attribute's single value, or a many attribute's
+   vector.
+
+   The shape follows the SCHEMA, not the data: an attribute declared
+   `many` yields a vector even when it currently holds one value, so a
+   consumer never has to test which it got."
+  [db attr values]
+  (if (single? db attr)
+    (first values)
+    values))
+
+;; ── pattern option forms ───────────────────────────────────
+;;
+;; A pattern element may be a LIST carrying an option:
+;;
+;;   (default :p/name "unknown")   a value when the attribute is absent
+;;   (limit :p/friend 10)           at most N values of a many attribute
+;;   (:p/name :as :name)            rename the key in the result
+;;
+;; Each answers a question the bare attribute cannot. `default` is the
+;; difference between `absent` and `absent, and here is what to assume`.
+;; `limit` is what makes pulling a popular entity safe — without it, one
+;; entity with a million inbound refs is one unbounded read. `:as` lets a
+;; pull shape its output for a consumer that has its own vocabulary.
+
+(defn option-form?
+  "Whether `element` is an option list rather than a plain attribute."
+  [element]
+  (and (list? element) (> (count element) 1)))
+
+(defn- option-attr
+  "The attribute an option form applies to."
+  [element]
+  (let [head (first element)]
+    (if (keyword? head) head (second element))))
+
+(defn- option-kind
+  [element]
+  (let [head (first element)]
+    (cond
+      (keyword? head) :as
+      (= head (quote default)) :default
+      (= head (quote limit)) :limit
+      :else nil)))
+
+(defn- option-arg
+  [element]
+  (let [xs (into [] element)]
+    (get xs (- (count xs) 1))))
+
+;; ── the pull itself ─────────────────────────────────────────────────
+
+(defn recursive-spec?
+  "Whether a nested value is a RECURSION spec rather than a pattern.
+
+     {:p/friend 3}     descend at most 3 levels
+     {:p/friend ...}   descend until nothing new is reachable
+
+   Datomic spells the unbounded form `...`, which reads as `and so on`."
+  [spec]
+  (or (int? spec) (= spec (quote ...))))
+
+(defn- recur-deeper
+  "The spec one level down, or nil when the descent stops here."
+  [spec]
+  (cond
+    (= spec (quote ...)) spec
+    (and (int? spec) (> spec 1)) (- spec 1)
+    :else nil))
+
+(defn- pull-recursive
+  "One level of a recursive pull, tracking `seen` to terminate cycles.
+
+   A revisited entity comes back as a bare `{:db/id N}` rather than
+   recurring \u2014 Datomic's behaviour, and the only sane one: the entity is
+   already in the result above this point, so repeating it would either
+   loop forever or duplicate a subtree without end.
+
+   `seen` is the path from the ROOT, not a global set: two siblings may
+   legitimately reference the same entity and each should expand it.
+   Only an ancestor makes it a cycle."
+  [db attr spec e seen pattern reverse?]
+  (if (contains? seen e)
+    {:db/id e}
+    (let [fct (facet db e)
+          _ (when (marks/tracking?)
+              (track-pull-entity! db (pattern-attrs pattern) e fct))]
+      (if (nil? fct)
+        nil
+        ; The recursive level uses the SAME pattern as the level above,
+        ; which is what `{:attr ...}` means: `this shape, and so on
+        ; downward`. Taking every attribute instead leaked fields the
+        ; pattern never asked for \u2014 a data-exposure bug, not a cosmetic
+        ; one, since a pull pattern is exactly how a caller states which
+        ; fields they are entitled to see.
+        ; `attr` stays as WRITTEN (reverse spelling included): it is the
+        ; key results are stored under, and `forward-attr` is applied
+        ; only where a reference is actually followed. Converting it
+        ; here as well double-converted, so the second level looked up
+        ; an attribute nobody had.
+        (let [siblings (filterv (fn [el] (not (and (map? el) (contains? el attr))))
+                                pattern)
+              base (reduce (fn [acc el] (pull-element db fct acc e el siblings))
+                           {:db/id e}
+                           siblings)
+              deeper (recur-deeper spec)
+              ; A REVERSE recursive spec must follow references the same
+              ; way at every level, not only the first. Descending by
+              ; forward values instead stopped after one hop, so
+              ; `{:e/_boss ...}` reported direct reports and silently
+              ; omitted everyone below them.
+              targets (if reverse?
+                        (referring-entities db (forward-attr attr) e)
+                        (values-of fct attr))]
+          (if (or (nil? deeper) (empty? targets))
+            base
+            (let [children (filterv some?
+                                    (mapv (fn [t] (pull-recursive db attr deeper t
+                                                                  (conj seen e) pattern reverse?))
+                                          targets))]
+              (if (empty? children)
+                base
+                (assoc base attr (if reverse? children (collapse db attr children)))))))))))
+
+(defn- pull-element
+  "Add one pattern element's contribution to the result map.
+
+   `fct` is the entity's FACET — its datoms, already read once, grouped by
+   attribute — so no forward element here touches the store. `pattern` is
+   the WHOLE pattern this element came from, which a recursive spec needs:
+   `{:attr ...}` means `this shape, and so on downward`, so the level below
+   is pulled with the same pattern."
+  [db fct acc e element pattern]
+  (cond
+    ; `*` \u2014 every attribute the entity has, unexpanded: references come
+    ; back as ids rather than nested maps, because `*` says nothing about
+    ; how deep to go and guessing could walk the whole graph (or loop).
+    (wildcard? element)
+      (reduce (fn [m entry]
+                (let [a (key entry)]
+                  (assoc m a (collapse db a (val entry)))))
+              acc
+              (seq fct))
+
+    ; an option form: (default a v) / (limit a n) / (a :as k)
+    (option-form? element)
+      (let [attr (option-attr element)
+            kind (option-kind element)
+            arg (option-arg element)]
+        (cond
+          (= kind :default)
+            (let [vs (values-of fct attr)]
+              (assoc acc attr (if (empty? vs) arg (collapse db attr vs))))
+
+          (= kind :limit)
+            (let [vs (if (reverse-attr? attr)
+                       (referring-entities db (forward-attr attr) e)
+                       (values-of fct attr))]
+              (if (empty? vs)
+                acc
+                (assoc acc attr (into [] (take arg vs)))))
+
+          (= kind :as)
+            (let [vs (if (reverse-attr? attr)
+                       (referring-entities db (forward-attr attr) e)
+                       (values-of fct attr))]
+              (if (empty? vs)
+                acc
+                (assoc acc arg (if (reverse-attr? attr) vs (collapse db attr vs)))))
+
+          :else (throw (ex-info "unrecognised pull option" {:element element}))))
+
+    ; a plain attribute, forward or reverse
+    (keyword? element)
+      (if (reverse-attr? element)
+        (let [refs (referring-entities db (forward-attr element) e)]
+          (if (empty? refs) acc (assoc acc element refs)))
+        (let [vs (values-of fct element)]
+          (if (empty? vs) acc (assoc acc element (collapse db element vs)))))
+
+    ; a nested map: follow the reference and pull recursively
+    (map? element)
+      (reduce (fn [m entry]
+                (let [attr (key entry)
+                      sub-pattern (val entry)]
+                  (cond
+                    ; A nested pattern navigates a REFERENCE. Following a
+                    ; non-ref attribute treated its value as an entity id,
+                    ; found nothing, and produced `{:p/name nil}` \u2014 a
+                    ; plausible map instead of the pattern error this API
+                    ; promises. A scalar has no sub-structure to pull.
+                    (and (not (reverse-attr? attr))
+                         (not (datom.schema/ref? (:schema db) attr)))
+                      (throw (ex-info (str "nested pull requires a :db.type/ref attribute: " attr)
+                                      {:attr attr :pattern sub-pattern}))
+
+                    ; RECURSION: `{:attr N}` descends N levels, `{:attr ...}`
+                    ; until nothing new is reachable. Both track the path
+                    ; from the root so a cycle terminates \u2014 and cycles are
+                    ; ordinary rather than exotic: mutual friendship is one.
+                    (recursive-spec? sub-pattern)
+                      (let [targets (if (reverse-attr? attr)
+                                      (referring-entities db (forward-attr attr) e)
+                                      (values-of fct attr))
+                            results (filterv some?
+                                             (mapv (fn [t]
+                                                     (pull-recursive db attr sub-pattern t #{e}
+                                                                     pattern
+                                                                     (reverse-attr? attr)))
+                                                   targets))]
+                        (if (empty? results)
+                          m
+                          (assoc m attr (if (reverse-attr? attr)
+                                          results
+                                          (collapse db attr results)))))
+
+                    (reverse-attr? attr)
+                      (let [refs (referring-entities db (forward-attr attr) e)]
+                        (if (empty? refs)
+                          m
+                          (assoc m attr (filterv some? (pull-many db sub-pattern refs)))))
+
+                    :else
+                      (let [targets (values-of fct attr)]
+                        (if (empty? targets)
+                          m
+                          ; the referenced entities are ONE multi-prefix
+                          ; read, not one read each
+                          (assoc m attr
+                                 (collapse db attr
+                                           (filterv some? (pull-many db sub-pattern targets)))))))))
+              acc
+              (seq element))
+
+    :else (throw (ex-info "unrecognised pull pattern element" {:element element}))))
+
+(defn pull
+  "Read `pattern` from entity `e` as a map.
+
+   Returns nil when the entity has no datoms — distinct from `{}`, which
+   would claim the entity exists but matched nothing in the pattern.
+
+   REFUSES on a history view, for the same reason `datom.db/entity`
+   does: a history db holds every value an attribute ever had, so a
+   cardinality-one attribute would collapse to whichever value the scan
+   reached first, and a retraction would be read as though it were a
+   value. The result is a plausible-looking map describing a state the
+   entity was never in — the worst kind of wrong answer, because
+   nothing about it looks wrong. Ask `datom.time/changes` for history,
+   or pull from `(datom.time/as-of db t)` for a real point in time."
+  [db pattern e]
+  (if (= (:filter-mode db) :history)
+    (throw (ex-info "pull is not meaningful on a history view (use datom.time/changes, or pull from an as-of view)"
+                    {:entity e}))
+    ; Accept a lookup ref wherever an id is accepted. `resolve-entity`
+    ; stated that rule from the start but nothing called it, so
+    ; `[:p/email "ada@x.com"]` went into the EAVT prefix as a VECTOR,
+    ; matched no datoms, and returned nil \u2014 indistinguishable from
+    ; `no such entity`, for an entity that plainly exists.
+    (let [e (resolve-entity db e)
+          fct (if (nil? e) nil (facet db e))]
+      (when (marks/tracking?)
+        (if (some? e)
+          (track-pull-entity! db (pattern-attrs pattern) e fct)
+          ;; lookup-ref returned nil -> resolve-entity already recorded the unique attr;
+          ;; still record the pattern attrs in case caller inspects footprint.
+          (let [pa (pattern-attrs pattern)
+                sid (datom.store/identity-of (datom.db/store-of db))]
+            (if (= pa :all)
+              (marks/record-all! sid)
+              (doseq [a pa] (marks/record-attr! sid a))))))
+      (pull-facet db pattern e fct))))
+
+(defn- pull-facet
+  "The pull of `pattern` over an entity whose facet is already in hand;
+   nil for an entity with no datoms."
+  [db pattern e fct]
+  (if (nil? fct)
+    nil
+    (reduce (fn [acc element] (pull-element db fct acc e element pattern)) {:db/id e} pattern)))
+
+;; ── the plain-attribute fast path ──
+;;
+;; A pattern that is only FORWARD attribute keywords (no `*`, no reverse, no
+;; option or nested form) means "these attributes, when present". For such a
+;; pattern the answer is the facet restricted to the pattern's set, so the pull
+;; visits the attributes the entity HAS (≈ 25 per entity in a heterogeneous
+;; store) instead of every pattern element (≈ 190 when one union pattern
+;; hydrates every kind) — and classifies the pattern once per call, not once
+;; per element per entity. Same result map, keys and cardinality collapse.
+
+(defn- plain-pattern
+  "The set of a pattern made only of forward attribute keywords, else nil."
+  [pattern]
+  (when (and (vector? pattern)
+             (every? (fn [el] (and (keyword? el) (not (reverse-attr? el)))) pattern))
+    (set pattern)))
+
+(defn- pull-facet-plain
+  [db wanted e fct]
+  (if (nil? fct)
+    nil
+    (reduce (fn [acc entry]
+              (let [a (key entry)]
+                (if (contains? wanted a)
+                  (assoc acc a (collapse db a (val entry)))
+                  acc)))
+            {:db/id e}
+            fct)))
+
+(defn pull-many
+  "Pull the same pattern from several entities, in order — nil in the slot
+   of an entity with no datoms, exactly as `pull` would answer.
+
+   ONE store read for the whole list: the entities' prefixes go to the store
+   together (`datoms-many`) and come back grouped, so a page of 236 rows is
+   one request rather than 236 × (attributes + 1). This is the read a list
+   screen should make, and the one `datalog/pull-in-loop` (bl lint) points
+   at when it sees `(mapv (fn [e] (pull …)) ids)`."
+  [db pattern entities]
+  (if (= (:filter-mode db) :history)
+    (throw (ex-info "pull is not meaningful on a history view (use datom.time/changes, or pull from an as-of view)"
+                    {:entities entities}))
+    (let [ids (mapv (fn [e] (resolve-entity db e)) entities)
+          wanted (filterv some? (into [] (distinct ids)))
+          ds (if (empty? wanted)
+               []
+               (marks/without-raw-scan
+                 (fn [] (datom.db/datoms-many db :eavt (mapv (fn [e] [e]) wanted)))))
+          ; group the one read by entity, keeping each entity's key order
+          by-e (reduce (fn [m d]
+                         (let [e (datom.index/-e d)]
+                           (assoc m e (conj (or (get m e) []) d))))
+                       {}
+                       ds)
+          facets (reduce (fn [m e] (assoc m e (facet-of (get by-e e)))) {} wanted)]
+      (when (marks/tracking?)
+        (let [pa (pattern-attrs pattern)
+              sid (datom.store/identity-of (datom.db/store-of db))]
+          (if (= pa :all)
+            (marks/record-all! sid)
+            (do
+              (doseq [a pa] (marks/record-attr! sid a))
+              (doseq [e wanted]
+                (let [fct (get facets e)]
+                  (cond
+                    (nil? fct) (marks/record-all! sid)
+                    (not (some (fn [k] (contains? pa k)) (keys fct)))
+                      (when-let [anchor (first (keys fct))]
+                        (marks/record-attr! sid anchor)))))))))
+      ;; classify the pattern ONCE for the whole batch
+      (if-let [plain (plain-pattern pattern)]
+        (mapv (fn [e] (if (nil? e) nil (pull-facet-plain db plain e (get facets e))))
+              ids)
+        (mapv (fn [e] (if (nil? e) nil (pull-facet db pattern e (get facets e))))
+              ids)))))
+
+;; ── lookup refs ─────────────────────────────────────────────────────
+
+(defn lookup-ref
+  "Resolve `[:attr value]` to an entity id, or nil.
+
+   A lookup ref names an entity by a UNIQUE attribute value rather than
+   by id: `[:person/email \"ada@example.com\"]` is how you refer to a
+   person without knowing their id \u2014 in a transaction, in a query, or
+   here.
+
+   Requires a `:db/unique` attribute, and says so rather than returning
+   an arbitrary match: `find the entity with this value` is only a
+   well-formed question when at most one entity can have it."
+  [db ref]
+  (let [attr (get ref 0)
+        v (get ref 1)]
+    (if-not (datom.schema/unique? (datom.db/schema-of db) attr)
+      (throw (ex-info "a lookup ref needs a :db/unique attribute"
+                      {:attr attr :ref ref}))
+      (let [hits (datom.db/datoms db :avet attr v)]
+        (datom.index/sole-owner attr (mapv datom.index/-e hits))))))
+
+(defn resolve-entity
+  "An entity id from either an id or a lookup ref.
+
+   Lets every entity-taking function accept both spellings without each
+   one restating the rule."
+  [db e]
+  (if (vector? e) (lookup-ref db e) e))

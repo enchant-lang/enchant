@@ -4,7 +4,7 @@
 * One file, two programs, zero glue
 
 A split app is one =.bl= file: plain =defn=s and one declaration,
-=(split/defapp name {…})=. Out of it come *two programs*: one runs in the
+=(ui/defapp name {…})=. Out of it come *two programs*: one runs in the
 browser and one runs on the server. They talk over HTTP. The app author writes
 no route, no JSON encoder, no fetch call, no message handler, no socket code
 and no second copy of any rule. This document shows exactly how that works,
@@ -36,16 +36,16 @@ is ordinary functions.
 (defn app-source [stem] (File/read! (str "research/js-actors/apps/" stem ".bl")))
 
 (defn declaration-text
-  "The `(split/defapp …)` form of an app file, as written."
+  "The `(ui/defapp …)` form of an app file, as written."
   [stem]
   (let [src (app-source stem)
-        at (binary/match src "(split/defapp")]
+        at (binary/match src "(ui/defapp")]
     (erlang/binary_part src (erlang/element 1 at) (- (erlang/byte_size src) (erlang/element 1 at)))))
 
 (println (String/trim_trailing (declaration-text "groceries")))
 #+end_src
 #+RESULTS: declaration
-: (split/defapp groceries
+: (ui/defapp groceries
 :   {:wire {:item [:record {:id [:int 0 9999] :name [:text 1 32] :qty [:int 1 99]
 :                           :aisle :aisle :got :bool}]
 :           :aisle [:one-of :produce :bakery :dairy :pantry :other]
@@ -238,7 +238,7 @@ small /dispatch/ layer.
 The dispatch layer is what makes a generic shell call an app function, and it
 takes a different form on each side.
 
-*On BEAM it is not source at all.* =split/defapp= is a macro that keeps the
+*On BEAM it is not source at all.* =ui/defapp= is a macro that keeps the
 declaration twice: quoted, for the contract, and evaluated, so each role
 symbol becomes the function it names. The authority reaches a role by
 looking it up in that app value:

@@ -109,7 +109,7 @@ fit at least one edit. The response still carries the digest at the
 selected boundary. All digests have equal width and appending an edit
 increases the wire size.
 
-=ec test test/ec/datom/repair_pages_test.ec= compares the resulting
+=ec test tests/ec/datom/repair_pages_test.ec= compares the resulting
 bytes to directly encoded variable-size pages for all 64 boundaries.
 One byte less must select the previous prefix or refuse the first
 edit. The read trace must contain no duplicate positions. The test

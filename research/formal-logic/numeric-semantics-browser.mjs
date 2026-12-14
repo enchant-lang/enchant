@@ -95,7 +95,7 @@ try {
   await shot(size.name + '-numbers-cell-night');
   await theme('light');
  }
- for (const path of ['NUMERIC-IMPLEMENTATION.md', 'SEMANTICS.md', 'FLOOR-MODULUS-MODEL.md', 'metatheory/FloorModulus.lean', 'sdk-src/decimal.bl', 'sdk-src/system/smt.bl', 'evidence/numeric-semantics/qualification.json', 'evidence/numeric-semantics/baseline/observation-summary.json', 'evidence/numeric-semantics/candidate/observation-summary.json', 'evidence/floor-modulus-model/qualification.json']) {
+ for (const path of ['NUMERIC-IMPLEMENTATION.ec.org', 'SEMANTICS.ec.org', 'FLOOR-MODULUS-MODEL.ec.org', 'metatheory/FloorModulus.lean', 'sdk-src/decimal.bl', 'sdk-src/system/smt.bl', 'evidence/numeric-semantics/qualification.json', 'evidence/numeric-semantics/baseline/observation-summary.json', 'evidence/numeric-semantics/candidate/observation-summary.json', 'evidence/floor-modulus-model/qualification.json']) {
   const response = await fetch(base + '/' + path), body = Buffer.from(await response.arrayBuffer());
   check('Exact declared source: ' + path, response.status === 200 && createHash('sha256').update(body).digest('hex') === createHash('sha256').update(await readFile(join(project, path))).digest('hex'));
  }

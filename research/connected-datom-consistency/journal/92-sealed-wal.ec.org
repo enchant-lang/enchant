@@ -19,13 +19,13 @@ visible to the current process and disappear after a restart.
 ec run examples/datom-live/sealed-wal.ec
 DATOM_TIMINGS=1 ec run examples/datom-live/sealed-wal.ec
 ec run examples/datom-live/lost-reply.ec
-ec test test/ec/data/sealed_wal_test.ec
+ec test tests/ec/data/sealed_wal_test.ec
 nix build -j0 -L --no-link --print-out-paths .#datom-peers
 #+end_src
 
 * Publication order
 
-[[file:../../../src/ec/data/durable.ec][ec.data.durable]] reserves the first 4096 bytes of ec.wal. At offset
+[[file:../../../packages/ec/src/data/durable.ec][ec.data.durable]] reserves the first 4096 bytes of ec.wal. At offset
 zero it writes ECW2, a little-endian 64-bit physical end and a CRC-32
 over those twelve bytes. The first ordinary ECWL record begins at
 4096. The budget and WAL byte statistics count only records. A synced
@@ -59,7 +59,7 @@ corruption and does not authenticate a store or detect a stale image.
 * Compatibility
 
 The original WAL mode remains the default. For a new store enable
-=:wal-mode :sealed= in the options passed to datom.store-durable/open.
+=:wal-mode :sealed= in the options passed to datom.store.durable/open.
 A fresh store creates an empty range root before enabling the new
 format. To upgrade an existing database, quiesce users, retain a
 verified backup, checkpoint it with the range or paged range layout,
@@ -79,7 +79,7 @@ batch reader now returns nil for a miss when there are zero blocks.
 
 * Checks
 
-The [[file:../../../test/ec/data/sealed_wal_test.ec][bounded suffix test]] enumerates twelve combinations of layout
+The [[file:../../../tests/ec/data/sealed_wal_test.ec][bounded suffix test]] enumerates twelve combinations of layout
 selection and unpublished tail. It covers intact, zero-filled, short
 and damaged final records. Additional checks corrupt the header,
 frame payload and length, shrink the protected file, interrupt

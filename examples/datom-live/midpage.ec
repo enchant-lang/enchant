@@ -1,8 +1,8 @@
 (ns example.midpage
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.repair :as r]
-            [datom.replica.apply :as log] [datom.dbsp.grouped :as g]
-            [datom.dbsp.subscription :as sub]))
+            [datom.replica.apply :as log] [datom.change.dbsp.grouped :as g]
+            [datom.change.dbsp.subscription :as sub]))
 
 ;; Private synthetic task and calendar facts. The output log survives
 ;; both workers. Each worker owns its own source and grouped index.
@@ -54,4 +54,4 @@
   (finally
     (doseq [c [east west a-view b-view output]] (d/close! c))
     (doseq [name ["east" "west" "a-view" "b-view" "output"] ext ["" ".blobs"]]
-      (ec.io.fs/rm-rf (str root name ext)))))
+      (ec.io.files/rm-rf (str root name ext)))))

@@ -48,7 +48,7 @@ try{
   const refs=await evaluate("['story-graph-selected','story-graph-native','story-graph-intercepted','story-graph-durable'].map(id=>document.querySelector('#cell-'+id+' .result').innerText.match(/:sha256\\s+\"([0-9a-f]{64})\"/)?.[1])");
   check(size.name+': four executed examples retain the original complete question',refs.length===4&&refs.every(Boolean)&&new Set(refs).size===1);
  }
- for(const path of ['GRAPH-SELECTION-MODEL.md','metatheory/GraphSelection.lean','metatheory/GraphSelectionExamples.lean','evidence/graph-selection-model/qualification.json']){
+ for(const path of ['GRAPH-SELECTION-MODEL.ec.org','metatheory/GraphSelection.lean','metatheory/GraphSelectionExamples.lean','evidence/graph-selection-model/qualification.json']){
   const response=await fetch(base+'/'+path),body=Buffer.from(await response.arrayBuffer());
   const expected=await readFile(join(project,path));
   check('Declared current source bytes: '+path,response.status===200&&createHash('sha256').update(body).digest('hex')===createHash('sha256').update(expected).digest('hex'));

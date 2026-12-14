@@ -1,4 +1,4 @@
-(ns example.paths (:require [datom :as d] [datom.live :as live] [datom.dbsp.reach :as reach]))
+(ns example.paths (:require [datom :as d] [datom.query.live :as live] [datom.change.dbsp.reach :as reach]))
 (def c (d/connect [{:db/ident :needs :db/valueType :db.type/ref :db/cardinality :db.cardinality/many}]))
 (def rules '[[(depends ?a ?b) [?a :needs ?b]]
              [(depends ?a ?b) [?a :needs ?x] (depends ?x ?b)]])

@@ -24,15 +24,15 @@ class ExecutionLaneTests(unittest.TestCase):
         original = [name for group in inventory.partitions(ROOT, 4) for name in group]
         bounded = [name for group in inventory.partitions(ROOT, 4, lane='bounded') for name in group]
         host = inventory.partitions(ROOT, 1, lane='host-nix')[0]
-        self.assertEqual({'test/bl/native_test.bl', 'test/bl/native_runtime_custody_test.bl',
-                          'test/bl/build_session_test.bl', 'test/bl/contextual_build_test.bl',
-                          'test/bl/android/managed_build_test.bl',
-                          'test/bl/retained_sdk_pin_test.bl'}, set(host))
+        self.assertEqual({'tests/bl/native_test.bl', 'tests/bl/native_runtime_custody_test.bl',
+                          'tests/bl/build_session_test.bl', 'tests/bl/contextual_build_test.bl',
+                          'tests/bl/android/managed_build_test.bl',
+                          'tests/bl/retained_sdk_pin_test.bl'}, set(host))
         self.assertEqual(set(original), set(bounded + host))
         self.assertEqual(len(original), len(bounded + host))
         self.assertFalse(set(host) & set(bounded))
-        self.assertIn('test/scripts/artifact-provider-driver.bl', inventory.host_nix_files(ROOT))
-        self.assertNotIn('test/scripts/artifact-provider-driver.bl', original)
+        self.assertIn('tests/scripts/artifact-provider-driver.bl', inventory.host_nix_files(ROOT))
+        self.assertNotIn('tests/scripts/artifact-provider-driver.bl', original)
 
     def test_explicit_real_nix_request_refuses_before_a_vm_or_nix_job(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -45,7 +45,7 @@ class ExecutionLaneTests(unittest.TestCase):
             executable.chmod(0o755)
             out = root / 'receipt'
             result = subprocess.run([str(ROOT / 'scripts/ci-check'), '--out', str(out),
-                                     'test/bl/native_test.bl'],
+                                     'tests/bl/native_test.bl'],
                                     env=dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH']),
                                     text=True, capture_output=True)
             self.assertEqual(2, result.returncode)
@@ -63,10 +63,10 @@ class ExecutionLaneTests(unittest.TestCase):
             executable.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\nexit 99\n')
             executable.chmod(0o755)
             cases = [
-                ['test/scripts/artifact-provider-driver.bl'],
-                ['test/bl/no_such_test.bl'],
-                ['test/bl/native_test.bl', 'test/bl/native_test.bl'],
-                [str(ROOT / 'test/bl/native_test.bl')],
+                ['tests/scripts/artifact-provider-driver.bl'],
+                ['tests/bl/no_such_test.bl'],
+                ['tests/bl/native_test.bl', 'tests/bl/native_test.bl'],
+                [str(ROOT / 'tests/bl/native_test.bl')],
                 ['../outside_test.bl'],
             ]
             for index, files in enumerate(cases):
@@ -128,7 +128,7 @@ class ExecutionLaneTests(unittest.TestCase):
             root = Path(temporary) / 'project'
             root.mkdir()
             for name in ['env.bl', 'examples/real.bl', 'README.bl.org',
-                         'tooling/build-backends/ci.bl', 'tooling/build-backends/ci.nix', 'ignored.secret']:
+                         'tools/build-backends/ci.bl', 'tools/build-backends/ci.nix', 'ignored.secret']:
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(name)
@@ -138,7 +138,7 @@ class ExecutionLaneTests(unittest.TestCase):
             source.capture(root, snapshot)
             self.assertEqual('examples/real.bl', (snapshot / 'examples/real.bl').read_text())
             self.assertEqual('README.bl.org', (snapshot / 'README.bl.org').read_text())
-            self.assertEqual('tooling/build-backends/ci.bl', (snapshot / 'tooling/build-backends/ci.bl').read_text())
+            self.assertEqual('tools/build-backends/ci.bl', (snapshot / 'tools/build-backends/ci.bl').read_text())
             self.assertFalse((snapshot / 'ignored.secret').exists())
 
 

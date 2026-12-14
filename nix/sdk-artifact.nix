@@ -19,7 +19,7 @@ let
     inherit pkgs;
     rustPkgs = pkgs;
     inherit (beam) erlang elixir;
-    includeDesktop = builtins.pathExists (engine + "/native/wry_webview/Cargo.toml");
+    includeDesktop = builtins.pathExists (engine + "/packages/ui/native/wry_webview/Cargo.toml");
   };
 in
 assert storeObject source;

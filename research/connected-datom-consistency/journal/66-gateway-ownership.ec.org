@@ -6,9 +6,9 @@
 [[file:65-rolling-dispatch.ec.org][Worker replacement]] kept the disclosure gateway alive. Here East and
 West have separate task replicas, query stores, provider ledgers and
 voters. A third voter witnesses ownership changes. Each office consults
-its own voter and the witness through [[file:../../../packages/datom/src/datom/replica/ballot.ec][the existing ballot protocol]].
+its own voter and the witness through [[file:../../../packages/datom/src/replica/ballot.ec][the existing ballot protocol]].
 
-[[file:../../../src/ec/io/api/gateway.ec][ec.io.api.gateway]] adds a condition to the local grant checks. A trusted
+[[file:../../../packages/integrations/src/sync/ownership.ec][integrations.sync.ownership]] adds a condition to the local grant checks. A trusted
 coordinator dedicates a stream to one principal, reviewed policy and
 task scope. A decision records the owner, policy identity, scope,
 revision and up to 32 required edit IDs. It carries prior requirements

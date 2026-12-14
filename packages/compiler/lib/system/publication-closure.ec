@@ -1,0 +1,168 @@
+;; Bounded evidence over ACTUAL published IR. This is dependency evidence only;
+;; it does not certify effects, termination, argument domains or read closure.
+(ns system.publication-closure
+ (:require [system.publication :as publication] [system.ir :as ir]
+           [data.bounded-cache :as cache]))
+(def MAX-DEFINITIONS 256)
+(def MAX-NODES 32768)
+(def MAX-BYTES 2097152)
+(def OPS #{:lit :var :global :enil :arith :remote :apply :let :if :do :case
+           :fn :try :recv :tuple :map :cons})
+(defn- refuse [reason] (throw (ex-info "unclosed emitted dependency" {:reason reason})))
+(defn- bounded [state]
+ (when (or (> (:bytes state) MAX-BYTES)
+           (> (count (:definitions state)) MAX-DEFINITIONS)
+           (> (:nodes state) MAX-NODES)) (refuse :evidence-limit))
+ state)
+(defn- put-evidence [state table key value]
+ (if (contains? (get state table) key)
+  (if (= value (get-in state [table key])) state (refuse :unstable-evidence))
+  (let [charge (cache/footprint [key value])]
+   (when (nil? charge) (refuse :opaque-evidence))
+   ;; Charge each distinct retained entry once, with metadata/pending overhead.
+   ;; Never rewalk the whole certificate for every IR node.
+   (bounded (-> state (assoc-in [table key] value)
+                     (update :bytes + charge 512))))))
+(defn- finite-snapshot [snapshot]
+ (when snapshot
+  ;; Acquisition checks namespace generations, but retained authority names
+  ;; actual definitions/bindings. Unrelated generation changes are not inputs.
+  (let [receipt (:shim snapshot)
+        bodies (mapv (fn [entry] (elem entry 4)) (:entries snapshot))]
+   (assoc (dissoc snapshot :generation)
+                   :shim (assoc (select-keys receipt [:version :module])
+                                :bodies (select-keys (:bodies receipt) bodies))))))
+(defn- definition-valid? [saved]
+ (= saved (finite-snapshot (publication/snapshot (:namespace saved) (:name saved)))))
+(defn- add-definition [state ns name]
+ (let [key [ns name]]
+  (if (contains? (:definitions state) key) state
+   (let [snapshot (finite-snapshot (publication/snapshot ns name))]
+    (when (nil? snapshot) (refuse :unpublished-function))
+    (bounded (update (put-evidence state :definitions key snapshot) :pending conj key))))))
+(defn- value-of [node]
+ (let [result (if (= :exact (:lookup node))
+                (BeamLisp.Env/fetch_exact (:ns node) (:name node))
+                (BeamLisp.Env/fetch (:ns node) (:name node)))]
+  (when (or (not (tuple? result)) (not= :ok (elem result 0))) (refuse :missing-global))
+  (elem result 1)))
+(defn- function-home [node value]
+ ;; Exact/own provider and the two ordinary fallback namespaces are admitted.
+ ;; Other aliases/re-exports decline unless a snapshot proves that actual home.
+ (first (keep (fn [ns]
+                (let [s (publication/snapshot ns (:name node))]
+                 (when (and s (= (tuple :ok value) (BeamLisp.Env/fetch_exact ns (:name node))))
+                  [ns (:name node)])))
+              (if (= :exact (:lookup node)) [(:ns node)] [(:ns node) "core" "sugar"]))))
+(defn- global-edge [state node]
+ (let [value (value-of node)
+       edge [(:ns node) (:name node) (:lookup node)]]
+  (if (ec.core.types/fn? value)
+   (let [home (function-home node value)]
+    (when (nil? home) (refuse :unknown-function-provider))
+    (add-definition (put-evidence state :bindings edge {:function home}) (first home) (second home)))
+   (do
+    ;; key-data alone accepts references as identities; footprint refuses their
+    ;; resource ownership. Both are necessary before retaining a global value.
+    (when (nil? (cache/footprint value)) (refuse :opaque-global-value))
+    (let [identity (cache/key-data value 0)]
+     (when (nil? identity) (refuse :opaque-global-value))
+     (put-evidence state :bindings edge {:value identity}))))))
+(defn- remote-edge [state mod fun]
+ (when (or (not (ec.core.types/atom? mod)) (not (ec.core.types/atom? fun))) (refuse :dynamic-remote))
+ (let [home (first (filter (fn [ns] (= mod (BeamLisp.Emit/module_for ns)))
+                          [(:walking-ns state) "core" "sugar"]))
+       bl? (or (ec.core.functions/exported? mod :__bl_ns_defs__ 0)
+               (String/starts_with? (ec.data.codec/atom-to-string mod :utf8) "Elixir.BeamLisp.Ns."))
+       identity (if home [:definition home]
+                  (if (= :erlang mod)
+                  [:otp (ec.system/info :otp_release) (ec.system/info :version)]
+                  [:beam (ec.core.functions/apply mod :module_info (list :md5))]))
+       state (put-evidence state :remotes [mod fun] identity)]
+  ;; Local calls lower to remote shim calls, not global nodes. Include their
+  ;; actual helper clauses; a shim MD5 alone cannot close those body edges.
+  (when (and bl? (nil? home)) (refuse :unknown-remote-provider))
+  (if home (add-definition state home (ec.data.codec/atom-to-string fun :utf8)) state)))
+(defn- walk [state node]
+ (when (or (not (ir/node? node)) (not (contains? OPS (:op node)))) (refuse :unknown-ir))
+ (let [state (update state :nodes inc)
+       state (cond
+               (= :global (:op node)) (global-edge state node)
+               (= :remote (:op node)) (remote-edge state (:mod node) (:fun node))
+               (= :arith (:op node)) (remote-edge state :Elixir.BeamLisp.Num (:fun node))
+               :else state)]
+  ;; A caller-supplied function or computed apply target is not a closed call.
+  (when (and (= :apply (:op node))
+             (not (contains? #{:global :fn} (:op (:fn node))))) (refuse :dynamic-apply))
+  (reduce walk (bounded state) (ir/child-nodes node))))
+(defn- walk-definition [state key]
+ (reduce (fn [state entry]
+           (let [clause (elem entry 3)
+                 state (if (:guard clause) (walk state (:guard clause)) state)]
+            (walk state (:body clause))))
+         (assoc state :walking-ns (first key)) (:entries (get (:definitions state) key))))
+(defn- certificate-once
+ "Collect bounded actual body/binding/remote evidence. Unknown providers,
+  dynamic calls, resource values and unknown IR decline. All guards and clauses
+  participate. The global epoch fences acquisition, not later unrelated reloads.
+  A positive result is NOT authority for caching, cancellation or native code."
+ [ns name]
+ (try
+  (let [epoch (BeamLisp.Env/publication_epoch)
+        environment (cache/key-data (BeamLisp.Env/chain) 0)
+        initial (add-definition {:definitions {} :bindings {} :remotes {}
+                                 :pending [] :nodes 0 :bytes 4096} ns name)
+        closed (loop [state initial index 0]
+                 (if (= index (count (:pending state))) state
+                  (recur (walk-definition state (nth (:pending state) index)) (inc index))))]
+   (when (and (= epoch (BeamLisp.Env/publication_epoch))
+              environment
+              (every? definition-valid? (vals (:definitions closed))))
+    (let [proof (assoc (dissoc closed :pending :bytes :walking-ns) :version 2 :root [ns name]
+                      :environment environment)
+          retained (cache/footprint proof)]
+     (when (and retained (<= retained MAX-BYTES)) proof))))
+  (catch _ nil)))
+(defn- binding-valid? [[ns name lookup] evidence]
+ (let [node {:ns ns :name name :lookup lookup} value (value-of node)]
+  (if-let [[provider member] (:function evidence)]
+    (= (tuple :ok value) (BeamLisp.Env/fetch_exact provider member))
+    (and (cache/footprint value) (= (:value evidence) (cache/key-data value 0))))))
+(defn- remote-valid? [[mod fun] identity]
+ (case (first identity)
+   :definition (let [ns (second identity)]
+                 (and (= mod (BeamLisp.Emit/module_for ns))
+                      (some? (publication/snapshot ns (ec.data.codec/atom-to-string fun :utf8)))))
+   :otp (= identity [:otp (ec.system/info :otp_release) (ec.system/info :version)])
+   :beam (= identity [:beam (ec.core.functions/apply mod :module_info (list :md5))])
+   false))
+(defn valid?
+ "Revalidate retained actual dependencies without walking their IR again.
+  Positive/negative lookup changes, body changes, environment changes and
+  publication races decline. This still certifies dependencies, not purity."
+ [saved]
+ (try
+  (let [epoch (BeamLisp.Env/publication_epoch)]
+   (and (= 2 (:version saved))
+        (= (:environment saved) (cache/key-data (BeamLisp.Env/chain) 0))
+        (every? definition-valid? (vals (:definitions saved)))
+        (every? (fn [[edge value]] (binding-valid? edge value)) (:bindings saved))
+        (every? (fn [[edge value]] (remote-valid? edge value)) (:remotes saved))
+        (= epoch (BeamLisp.Env/publication_epoch))))
+  (catch _ false)))
+(defn certificate-uncached
+ "Acquire fresh bounded actual dependencies; retry unstable first-use once."
+ [ns name]
+ (or (certificate-once ns name) (certificate-once ns name)))
+(defn certificate
+ "Bounded dependency-aware evidence reuse. Unsupported bodies still decline;
+  no retained result can authorize caching effects or abandoning accepted work."
+ [ns name]
+ (try (cache/ready! :system.publication.certificates) (catch _ nil))
+ (let [key [(cache/key-data (BeamLisp.Env/chain) 0) ns name]
+       hit (try (cache/lookup :system.publication.certificates key 0) (catch _ nil))]
+  (if (and (:hit? hit) (valid? (:value hit))) (:value hit)
+   (let [proof (certificate-uncached ns name)]
+    (when (and proof (valid? proof))
+     (try (cache/put! :system.publication.certificates key 0 proof) (catch _ nil)))
+    proof))))

@@ -1,0 +1,14 @@
+; harness-serve.bl — `bl harness`: arm the harness in this project's warm VM.
+;
+; This is a task, not a library namespace to AOT-compile: the final form starts
+; an HTTP server and parks the cold VM. Keeping it outside runtime/support prevents a
+; self-build from evaluating that form while compiling its library payload.
+;
+; Run through the warm VM, the endpoint keeps serving after this returns (it is
+; a member of the project VM). Run cold (`--cold`), it serves until
+; interrupted.
+
+(ns harness.serve
+  (:require [gen.harness.mcp :as hm]))
+
+(hm/run)

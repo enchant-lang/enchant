@@ -1,9 +1,9 @@
 (ns example.readers
   (:require [examples.datom-live.desk :as desk]
-            [ec.io.api :as api] [ec.io.api.access :as access]
-            [ec.io.api.disclosure :as public] [ec.io.api.gateway :as gate]
-            [ec.io.api.relationship :as rel] [datom :as d] [datom.store :as store]
-            [datom.store-durable :as disk] [datom.dbsp.grouped :as g]
+            [gateway.client :as api] [integrations.preview :as access]
+            [integrations.sync.disclosure :as public] [integrations.sync.ownership :as gate]
+            [integrations.sync.planner :as rel] [datom :as d] [datom.store :as store]
+            [datom.store.durable :as disk] [datom.change.dbsp.grouped :as g]
             [datom.replica.attributes :as a] [datom.replica.ballot :as vote]
             [datom.replica.repair :as repair]))
 
@@ -44,7 +44,7 @@
 ;; Compare the same warm host and four fresh delivery checks either
 ;; way. Exclude transport and keep the order of delivery fixed.
 (defn measure! [box]
-  (let [now #(ec.lang.time/monotonic-time :microsecond)
+  (let [now #(ec.core.time/monotonic-time :microsecond)
         release (fn [ticket]
                   (assert (= [[2 1] [1 2]] (:edits ((:deliver! box) ticket nil)))))
         trial (fn [shared?]
@@ -112,4 +112,4 @@
       (doseq [c (concat voters tasks facts views ledgers)] (d/close! c))
       (doseq [name (concat names offices ["east-facts" "west-facts" "east-view" "west-view"])
               suffix ["" ".blobs"]]
-        (ec.io.fs/rm-rf (str root name suffix))))))
+        (ec.io.files/rm-rf (str root name suffix))))))

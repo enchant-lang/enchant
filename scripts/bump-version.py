@@ -2,7 +2,7 @@
 """Monotonically bump enchant-native's version on main.
 
 Versioning policy:
-  - MAJOR is maintained manually in enchant-native/Cargo.toml.
+  - MAJOR is maintained manually in runtime/Cargo.toml.
   - MINOR increments by 1 (and resets PATCH to 0) for each merged PR on main.
   - PATCH increments by 1 for each direct commit pushed to main without a PR.
 
@@ -25,6 +25,10 @@ from pathlib import Path
 from typing import Callable
 
 BUMP_COMMIT_PREFIX = "chore(version): "
+IGNORED_BOT_COMMIT_PREFIXES = (
+    BUMP_COMMIT_PREFIX,
+    "chore(nix): ",
+)
 PACKAGE_NAME = "enchant-native"
 ZERO_SHA_RE = re.compile(r"^0+$")
 VERSION_LINE_RE = re.compile(r'^(version\s*=\s*")(\d+)\.(\d+)\.(\d+)(".*)$')
@@ -202,7 +206,7 @@ def compute_next_version(
     direct_bumps = 0
 
     for sha, subject in commits:
-        if subject.strip().startswith(BUMP_COMMIT_PREFIX):
+        if subject.strip().startswith(IGNORED_BOT_COMMIT_PREFIXES):
             continue
         prs = pr_lookup(sha, subject)
         if prs:
@@ -295,8 +299,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     repo_root = args.repo_root.resolve()
-    cargo_toml = repo_root / "enchant-native" / "Cargo.toml"
-    cargo_lock = repo_root / "enchant-native" / "Cargo.lock"
+    cargo_toml = repo_root / "runtime" / "Cargo.toml"
+    cargo_lock = repo_root / "runtime" / "Cargo.lock"
     man_page = repo_root / "docs" / "man" / "man1" / "ec.1"
 
     toml_text = cargo_toml.read_text(encoding="utf-8")

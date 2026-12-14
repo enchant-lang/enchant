@@ -1,5 +1,5 @@
 // Run the same Enchant kernel in Chromium. The toy frame is synthetic.
-const {chromium, until} = require('../../test/browser/chromium.cjs');
+const {chromium, until} = require('../../tests/browser/chromium.cjs');
 const {readFileSync} = require('node:fs');
 const [url, frame] = process.argv.slice(2);
 const [token, rows] = JSON.parse(frame);
@@ -12,8 +12,8 @@ chromium(async ({send, evaluate, errs}) => {
   await send('Runtime.enable');
   await send('Page.navigate', {url});
   await until(() => evaluate('!!window.__EC_WASM__ && document.documentElement.dataset.live === "1"'), 'WASM mount');
-  const source = readFileSync('packages/datom/src/datom/dbsp/join.ec', 'utf8')
-    .replace(/^\(ns datom\.dbsp\.join\)/, '');
+  const source = readFileSync('packages/datom/src/change/dbsp/join.ec', 'utf8')
+    .replace(/^\(ns datom\.change\.dbsp\.join\)/, '');
   const program = '(do ' + source + '\n(move-counts ' + JSON.stringify([token, rows]) + '))';
   const reply = await evaluate('window.__EC_WASM__.evalEc(' + JSON.stringify(program) + ')');
   if (errs.length) throw Error(errs.join(', '));

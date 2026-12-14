@@ -29,9 +29,9 @@ def main():
     if os.path.lexists(output):
         parser.error(f"output must be absent: {output}")
     output.mkdir(parents=True)
-    fixtures = root / f"test/fixtures/contextual-{args.scenario}"
+    fixtures = root / f"tests/fixtures/contextual-{args.scenario}"
     spec = json.loads((fixtures / "manifest.json").read_text())
-    drivers = root / "test/scripts"
+    drivers = root / "tests/scripts"
     watched = sorted({root / "env.bl", Path(__file__).resolve(), root / "scripts/demo-artifact-production",
                       *fixtures.glob("*.bl"), fixtures / "manifest.json", *drivers.glob("contextual-language-*.bl"),
                       *[p for p in (root / "priv").rglob("*.bl")],

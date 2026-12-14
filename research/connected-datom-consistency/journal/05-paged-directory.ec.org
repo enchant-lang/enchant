@@ -10,7 +10,7 @@ required a new descriptor for every page at each checkpoint.
 
 * Implementation and experiments
 
-[[file:../../../src/ec/data/range_directory.ec][ECR2]] gives the page pack an immutable directory with up to 128 entries
+[[file:../../../packages/ec/src/data/range_directory.ec][ECR2]] gives the page pack an immutable directory with up to 128 entries
 per node. Each leaf stores 48-byte page descriptors. Each internal entry
 includes an exclusive page count within its parent, a link with checksum
 and live byte count, and the first data page descriptor for key lookup.
@@ -23,8 +23,8 @@ The first prototype used ordinal searches for keys. Its 128 probes on
 1 GiB took 200 ms. Adding fences reduced that run to 64 ms. They cost
 extra bytes at checkpoint. The pack sync precedes publication of the
 84-byte root. Recovery can replay WAL assignments across a crash between
-publication and truncation. See [[file:../../../src/ec/data/ranges.ec][staging]], [[file:../../../src/ec/data/durable.ec][publication]] and the
-[[file:../../../docs/datom-range-layouts.md][upgrade and recovery guide]].
+publication and truncation. See [[file:../../../packages/ec/src/data/ranges.ec][staging]], [[file:../../../packages/ec/src/data/durable.ec][publication]] and the
+[[file:../../../docs/datom-range-layouts.ec.org][upgrade and recovery guide]].
 
 * Results on build
 
@@ -46,7 +46,7 @@ Point probes took longer. Peak ECR2 RSS was 38,580 KiB excluding kernel
 page cache. This workload measures the ordered store. Application data
 expands across indexes, histories and blobs.
 
-[[file:../../../test/scripts/durable/large_directory.py][The independent fixture]] wrote 16,777,216 small rows (469,762,048 bytes)
+[[file:../../../tests/scripts/durable/large_directory.py][The independent fixture]] wrote 16,777,216 small rows (469,762,048 bytes)
 and 815,874,688 bytes of directory pages. A sparse gap places the directory
 beyond 1 TiB. The packaged run opened in 40 ms and sampled 256 keys in
 166 ms. One middle edit wrote 27,373 bytes in 58 ms. Two boundary edits
@@ -68,7 +68,7 @@ relationship changes, four GPU readbacks and a veto with unchanged output.
 
 The extra checks ran separately on build against the same packaged runtime
 and now ship in the gate. All 32 EIO and ENOSPC injections across the two
-range layouts reported failure and retained committed rows. The [[file:../../../test/scripts/durable/restore.py][offline drill]]
+range layouts reported failure and retained committed rows. The [[file:../../../tests/scripts/durable/restore.py][offline drill]]
 removed the source and checked for each missing or truncated file before
 opening a restore. Both attachments, a signed update in the WAL and index
 keys survived restore and a compacted reopen. This synthetic inventory

@@ -124,7 +124,7 @@ PR 73 finite paired-secret checks passed for the returned frame with a
 fixed clock. A seeded debug field leaked and was detected. Time and traffic
 remain out of scope. The ignored CRM replay separately passed 24 histories,
 its failing control and a four-way restart join. Keep external writes on
-ec.io.api.effect and reconcile uncertain outcomes independently.
+integrations.sync.effect and reconcile uncertain outcomes independently.
 
 * 6. Release evidence
 
@@ -164,7 +164,7 @@ and durable stores. TLS and WAN delay require separate measurements.
 
 For the mixed runtime test, set ROLLING_PREVIOUS to a checkout with the
 previous packaged libraries and ROLLING_PREVIOUS_BIN to its native binary.
-Run test/scripts/durable/rolling.py in the new checkout. Start all three
+Run tests/scripts/durable/rolling.py in the new checkout. Start all three
 workers on 0.61.6, replace one at a time with 0.61.10, then reverse
 the replacements. Same fault fixture and environment file for both.
 Each worker loses a reply after syncing. Check stale-read refusal,
@@ -347,7 +347,7 @@ These are trusted replica peers. A pinned peer can still lie. Keep API
 callers outside this boundary and apply disclosure before replication
 into a less privileged scope.
 
-Run =python3 test/scripts/durable/attribute_peer.py= with openssl in PATH.
+Run =python3 tests/scripts/durable/attribute_peer.py= with openssl in PATH.
 On work, A wrote 1 and 2, B wrote 4. A wrong pin stopped repair and B
 remained at 4. With the correct pin B reached 5, then died by SIGKILL
 inside the page before saving the cursor. Replaying brought B to 7.
@@ -360,7 +360,7 @@ recovery during a real network partition still require qualification.
 
 * Bidirectional repair during process replacement
 
-Extended =test/scripts/durable/attribute_peer.py= to keep both writers
+Extended =tests/scripts/durable/attribute_peer.py= to keep both writers
 serving requests while they also pull. Both saw a shared team membership.
 With the links down, one writer removed it and the other independently
 inserted it again. They set different owners. Each confirmed a failed
@@ -415,7 +415,7 @@ the product of the two changes. The method is a specialization of the
 DBSP join rule in the monograph. No task list, worker heap snapshot or
 scan of another owner's tasks is needed to move a group.
 
-=datom.dbsp.grouped/advance!= consumes =attributes/changes!= from one
+=datom.change.dbsp.grouped/advance!= consumes =attributes/changes!= from one
 local order. A destination uses =replica.apply= to commit touched keys,
 group totals, the source prefix, position and signed output together.
 A second replica with another delivery order needs a separate cursor.
@@ -497,7 +497,7 @@ retroactively, or make an expired authorization valid again.
 * Sharing the grouped count rule across targets
 
 The durable grouped view and Chromium now use the same
-=datom.dbsp.join/group-step= definition. It only sees the link
+=datom.change.dbsp.join/group-step= definition. It only sees the link
 multiplicity, the current right-side value and signed changes for one
 join key. The host keeps history, policy and membership decisions.
 The browser exercised adding a link while moving two earlier links,

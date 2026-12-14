@@ -13,7 +13,7 @@ of times. The following probe isolates checkpoint time after the commit.
 
 #+begin_src enchant
 (require '[ec.data.durable :as d])
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn probe [layout]
   (let [dir (str (ec.sys/tmp-dir) "/sparse-" (ec.sys/pid) "-" (ec.sys/unique-id))
         h (d/open dir {:layout layout}) k (fn [n] (str "k" (+ 1000 n)))
@@ -26,7 +26,7 @@ of times. The following probe isolates checkpoint time after the commit.
                           (let [start (now) result (d/checkpoint! h)] [(- (now) start) (:written result)])) (range 9))
             fd (:fd (:snap @(:state h)))]
         [(mapv first times) (mapv second times) (ec.data.bytes/crc32 (ec.io.fd/pread fd 0 (ec.io.fd/size fd)) 0) (:entries (d/verify-ranges! h))])
-      (finally (d/close h) (ec.io.fs/rm-rf dir)))))
+      (finally (d/close h) (ec.io.files/rm-rf dir)))))
 (probe :paged-ranges)
 (probe :ranges)
 #+end_src

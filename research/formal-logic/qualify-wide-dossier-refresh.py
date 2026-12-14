@@ -10,7 +10,7 @@ def read(path): return json.loads(path.read_text())
 def sha(path): return hashlib.sha256(path.read_bytes()).hexdigest()
 pin = read(P / 'sdk-pin.json')
 assert sha(Path(pin['sdk']) / 'artifact.json') == pin['descriptor_sha256']
-document = P / 'ATLAS.bl.org'
+document = P / 'ATLAS.ec.org'
 for phase in ('check', 'browser'):
     q = read(E / (phase + '-qualification.json'))
     assert q['status'] == 'passed' and q['stage'] == phase

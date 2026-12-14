@@ -33,7 +33,7 @@ class ProducedCompilerTests(unittest.TestCase):
         inventory = MODULE.actual_inventory(seed)
         inputs = {name: '3' * 64 for name in (
             'env.bl', 'scripts/check-source-floor', 'scripts/qualify-artifact-generation',
-            'scripts/demo-artifact-production', 'test/scripts/artifact-generation.bl')}
+            'scripts/demo-artifact-production', 'tests/scripts/artifact-generation.bl')}
         inputs.update({'priv/bootstrap/seed/' + name: sha for name, sha in inventory.items()})
         self.write('inputs.json', inputs)
         generations = []

@@ -1,6 +1,6 @@
 (ns example.atomic-write
-  (:require [datom.store :as store] [datom.store-durable :as disk]
-            [datom.index :as index] [datom.key-format :as format] [datom.schema :as schema]))
+  (:require [datom.store :as store] [datom.store.durable :as disk]
+            [datom.index :as index] [datom.codec.key :as format] [datom.schema :as schema]))
 
 ;; Low-level storage example in a disposable private directory. Use
 ;; datom/transact! for application writes with schema and identity checks.
@@ -36,4 +36,4 @@
       (println "Reopened and verified both index entries, projection, format and counter.")
       (finally (disk/close! s))))
   (finally
-    (doseq [suffix ["" ".blobs"]] (ec.io.fs/rm-rf (str path suffix)))))
+    (doseq [suffix ["" ".blobs"]] (ec.io.files/rm-rf (str path suffix)))))

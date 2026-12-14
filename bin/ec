@@ -5,17 +5,68 @@ set -euo pipefail
 
 SELF="$(readlink -f "${BASH_SOURCE[0]}" 2>/dev/null || printf '%s' "${BASH_SOURCE[0]}")"
 ROOT="$(cd "$(dirname "$SELF")/.." && pwd)"
-BIN="${ENCHANT_NATIVE_BIN:-$ROOT/enchant-native/target/release/enchant-native}"
+TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/runtime/target}"
+LOCAL_BIN="$TARGET_DIR/release/enchant-native"
 
-if [ ! -x "$BIN" ]; then
-  echo "ec: native binary not built yet at $BIN" >&2
-  echo "ec: build once with: cargo build --release --bin enchant-native --manifest-path $ROOT/enchant-native/Cargo.toml" >&2
-  exit 1
+build_native() {
+  local manifest="$ROOT/runtime/Cargo.toml"
+  if [ ! -f "$manifest" ]; then
+    echo "ec: native binary not built yet at $LOCAL_BIN (manifest missing at $manifest)" >&2
+    exit 1
+  fi
+  if command -v cargo >/dev/null 2>&1; then
+    cargo build --release --locked --bin enchant-native --manifest-path "$manifest" 1>&2
+  elif command -v nix >/dev/null 2>&1 && [ -f "$ROOT/flake.nix" ]; then
+    nix develop "$ROOT" --command cargo build --release --locked --bin enchant-native --manifest-path "$manifest" 1>&2
+  else
+    echo "ec: native binary not built yet at $LOCAL_BIN" >&2
+    echo "ec: install cargo (or enter nix develop) and build once with:" >&2
+    echo "ec:   cargo build --release --locked --bin enchant-native --manifest-path $manifest" >&2
+    exit 1
+  fi
+  if [ ! -x "$LOCAL_BIN" ]; then
+    echo "ec: build completed but native binary not found at $LOCAL_BIN" >&2
+    exit 1
+  fi
+}
+
+if [ -n "${ENCHANT_NATIVE_BIN:-}" ]; then
+  BIN="$ENCHANT_NATIVE_BIN"
+  if [ ! -x "$BIN" ]; then
+    echo "ec: ENCHANT_NATIVE_BIN is not executable: $BIN" >&2
+    exit 1
+  fi
+else
+  XDG_BIN_DIR="${ENCHANT_INSTALL_DIR:-${XDG_BIN_HOME:-${HOME:+$HOME/.local/bin}}}"
+  INSTALLED_BIN=""
+  if [ -n "$XDG_BIN_DIR" ] && [ -x "$XDG_BIN_DIR/ec" ]; then
+    INSTALLED_REAL="$(readlink -f "$XDG_BIN_DIR/ec" 2>/dev/null || printf '%s' "$XDG_BIN_DIR/ec")"
+    if [ "$INSTALLED_REAL" != "$SELF" ]; then
+      INSTALLED_BIN="$XDG_BIN_DIR/ec"
+    fi
+  fi
+
+  if [ -x "$LOCAL_BIN" ] && [ -n "$INSTALLED_BIN" ]; then
+    if [ "$LOCAL_BIN" -nt "$INSTALLED_BIN" ]; then
+      BIN="$LOCAL_BIN"
+    else
+      BIN="$INSTALLED_BIN"
+    fi
+  elif [ -n "$INSTALLED_BIN" ]; then
+    BIN="$INSTALLED_BIN"
+  elif [ -x "$LOCAL_BIN" ]; then
+    BIN="$LOCAL_BIN"
+  else
+    echo "ec: native binary not built yet; building enchant-native..." >&2
+    build_native
+    export ENCHANT_SKIP_SELF_BUILD=1
+    BIN="$LOCAL_BIN"
+  fi
 fi
 
 export ENCHANT_CLI_NAME="${ENCHANT_CLI_NAME:-ec}"
 # A system-wide environment may point to an unrelated installation.
 # Explicit --core still takes precedence.
-export ENCHANT_CORE_BL="$ROOT/priv/boot/core.bl"
+export ENCHANT_CORE="$ROOT/runtime/bootstrap/core.ec"
 
 exec "$BIN" "$@"

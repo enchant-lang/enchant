@@ -1,4 +1,4 @@
-const {chromium, until} = require('../../test/browser/chromium.cjs');
+const {chromium, until} = require('../../tests/browser/chromium.cjs');
 const {readFileSync} = require('node:fs');
 const assert = require('node:assert/strict');
 const worker = readFileSync('packages/datom/src/browser/projection-worker.js', 'utf8');

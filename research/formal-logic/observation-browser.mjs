@@ -96,7 +96,7 @@ try{
   check(size.name+': display example grants no assertion or compiler authority',observation.includes(':assertion-replay :not-run')&&observation.includes(':managed-query-calls 0')&&observation.includes(':compiler-proof-authority false'));
   await center('#cell-story-graph-observations');await shot(size.name+'-graph-observation-cell');
  }
- for(const path of ['TERM-FOREST-EVALUATION.md','src/formal/term-forest-evaluate.bl','evidence/term-forest-evaluation/qualification.json','GRAPH-OBSERVATIONS.md','src/formal/graph-observations.bl','src/formal/graph-reader.bl','src/formal/graph-observation-examples.bl','evidence/observation-semantics/qualification.json','INTEGER-PREFLIGHT.md','evidence/term-forest-evaluation/sharing.json']){
+ for(const path of ['TERM-FOREST-EVALUATION.ec.org','src/formal/term-forest-evaluate.bl','evidence/term-forest-evaluation/qualification.json','GRAPH-OBSERVATIONS.ec.org','src/formal/graph-observations.bl','src/formal/graph-reader.bl','src/formal/graph-observation-examples.bl','evidence/observation-semantics/qualification.json','INTEGER-PREFLIGHT.ec.org','evidence/term-forest-evaluation/sharing.json']){
   const r=await fetch(base+'/'+path),body=Buffer.from(await r.arrayBuffer());
   check('Declared source bytes: '+path,r.status===200&&createHash('sha256').update(body).digest('hex')===createHash('sha256').update(await readFile(join(project,path))).digest('hex'));
  }

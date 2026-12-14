@@ -29,7 +29,7 @@ focused_only = sys.argv[1:] == ['--focused-only']
 assert not sys.argv[1:] or focused_only
 if focused_only:
     previous = read(E / 'full-browser-source-pin.json')
-    assert previous['document_sha256'] == sha(P / 'ATLAS.bl.org')
+    assert previous['document_sha256'] == sha(P / 'ATLAS.ec.org')
     mutable = {'research/formal-logic/question-forest-browser.mjs',
                'research/formal-logic/run-question-forest-browser.py',
                'research/formal-logic/qualify-question-forest-dossier.py'}
@@ -48,13 +48,13 @@ for name, digest in baseline['host_sources']['source_sha256'].items():
 previous = read(P / 'evidence/term-forest-evaluation/dossier-qualification.json')
 assert previous['status'] == 'passed' and previous['sdk_pin'] == pin
 for name, digest in previous['source_pin']['source_sha256'].items():
-    if name != 'research/formal-logic/ATLAS.bl.org':
+    if name != 'research/formal-logic/ATLAS.ec.org':
         assert sha(R / name) == digest, 'retained 83-cell dependency changed: ' + name
 kit = read(P / 'evidence/graph-consumers/kit-state.json')
 for name, digest in kit['rendering_source_sha256'].items():
     assert sha(Path(kit['root']) / name) == digest, 'kit source changed: ' + name
 commit = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip()
-names = ['ATLAS.bl.org', 'QUESTION-FOREST.md', 'QUESTION-FOREST-PLAN.md', 'TERM-FOREST-RESOURCE-PLAN.md',
+names = ['ATLAS.ec.org', 'QUESTION-FOREST.ec.org', 'QUESTION-FOREST-PLAN.ec.org', 'TERM-FOREST-RESOURCE-PLAN.ec.org',
          'src/formal/question-forest.bl', 'src/formal/term-forest.bl', 'question-forest-browser.mjs',
          'run-question-forest-browser.py', 'qualify-question-forest-dossier.py', 'story-audit.mjs', 'browser-driver.mjs']
 sources = {}
@@ -64,7 +64,7 @@ for name in names:
     assert subprocess.check_output(['git', 'show', commit + ':' + relative], cwd=R) == path.read_bytes()
     sources[relative] = sha(path)
 write(E / 'dossier-source-pin.json', {'code_commit': commit, 'source_sha256': sources,
-                                    'document_sha256': sha(P / 'ATLAS.bl.org'), 'sdk_pin': pin,
+                                    'document_sha256': sha(P / 'ATLAS.ec.org'), 'sdk_pin': pin,
                                     'kit_state_sha256': sha(P / 'evidence/graph-consumers/kit-state.json')})
 if not focused_only:
     write(E / 'full-browser-source-pin.json', read(E / 'dossier-source-pin.json'))
@@ -80,10 +80,10 @@ with urllib.request.urlopen('http://127.0.0.1:24089/', timeout=60) as response:
     body = response.read()
     status = response.status
 assert status == 200 and b'keep-the-question-attached-to-its-shared-terms' in body and b'FL-QUESTION-FOREST' in body
-assert sha(P / 'ATLAS.bl.org') == read(E / 'dossier-source-pin.json')['document_sha256']
+assert sha(P / 'ATLAS.ec.org') == read(E / 'dossier-source-pin.json')['document_sha256']
 write(E / 'dossier-host.json', {'recorded_utc': datetime.now(timezone.utc).isoformat(), 'state': state,
       'live_process_sdk_boot': boots[0], 'same_service_as_preceding_full_audit': True,
-      'document_sha256': sha(P / 'ATLAS.bl.org'), 'http': {'status': status, 'bytes': len(body),
+      'document_sha256': sha(P / 'ATLAS.ec.org'), 'http': {'status': status, 'bytes': len(body),
       'sha256': hashlib.sha256(body).hexdigest(), 'new_preview_present': True}})
 stages = [('focused', 'question-forest-browser.mjs', 'focused-browser', 300)]
 if not focused_only:

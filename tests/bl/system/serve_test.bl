@@ -1,0 +1,50 @@
+; tests/bl/system/serve_test.bl — the port a serve program reads.
+;
+; `bl serve` runs a file and then parks. The one thing the file needs from the
+; command is the port the operator asked for, and `bl.serve/port` is that
+; answer: the default the program wrote, or the `--port` value when there is
+; one.
+;
+; Run: bl test tests/bl/system/serve_test.bl
+(ns system.serve-test
+  (:require [bl.cli :as cli]
+            [bl.env :as env]
+            [bl.serve :as v]))
+
+(deftest port-answers-the-programs-own-default
+  (reset! v/port-override nil)
+  (is (= 4043 (v/port 4043)) "no flag, so the literal the program wrote stands"))
+
+(deftest port-answers-the-flag
+  (reset! v/port-override 8080)
+  (is (= 8080 (v/port 4043)) "a program that reads the helper honours --port")
+  (reset! v/port-override nil)
+  (is (= 4043 (v/port 4043)) "and falls back when no port is asked for"))
+
+(deftest run-without-a-file-is-a-usage-error
+  (is (= 2 (v/run (list) (cli/parse-argv (list "serve"))))
+      "no FILE reports usage and parks nothing"))
+
+(deftest the-dev-flag-and-project-opt-out-are-explicit
+  (is (= true (:dev (cli/parse-argv (list "serve" "app.bl" "--dev")))))
+  (is (nil? (:dev (cli/parse-argv (list "serve" "app.bl" "--" "--dev")))))
+  (is (= true (:devtools (env/normalize {} "/project" "/project/env.bl"))))
+  (is (= false (:devtools (env/normalize {:devtools false} "/project" "/project/env.bl"))))
+  (let [invalid (env/normalize {:devtools "yes"} "/project" "/project/env.bl")]
+    (is (= false (:devtools invalid)))
+    (is (some #(= ":devtools must be a boolean" %) (:errors invalid)))))
+
+(deftest ordinary-serves-use-development-until-the-project-or-package-says-otherwise
+  (let [project (env/normalize {:loading {:environment-env "APP_MODE" :production-values ["live"]}}
+                               "/project" "/project/env.bl")]
+    (is (= :on (v/devtools-mode project nil false nil)))
+    (is (= :on (v/devtools-mode project true false "development")))
+    (is (= :off (v/devtools-mode project nil false "live")))
+    (is (= :off (v/devtools-mode project nil true nil)))
+    (is (= :off (v/devtools-mode project false false nil)))
+    (is (= :off (v/devtools-mode (assoc project :devtools false) true false nil)))
+    (is (thrown? (v/devtools-mode project true true nil)))
+    (let [st (cli/parse-argv (list "serve" "--no-dev" "app.bl" "--port" "4057"))]
+      (is (= false (:dev st)))
+      (is (= ["app.bl"] (vec (:args st))))
+      (is (= 4057 (:port st))))))

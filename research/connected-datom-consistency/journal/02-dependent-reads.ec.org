@@ -9,7 +9,7 @@ Calendar, reuse it for both people, explain the result tomorrow and withdraw
 it when a permission changes? The contact service knows labels. Calendar
 knows times. Only the trusted catalog maps a label to an exact request.
 
-See the [[file:../../../docs/connectors/read-harness.md][host example]] for the public entry points. The experiment below
+See the [[file:../../../docs/connectors/read-harness.ec.org][host example]] for the public entry points. The experiment below
 is independent of the broker and uses synthetic inputs.
 
 * A controlled fan-out experiment
@@ -21,7 +21,7 @@ records. An edit of one joined pair costs two records. This probe excludes
 authorization, input discovery, storage, serialization and provider time.
 
 #+begin_src enchant
-(ns journal.dependent-reads (:require [datom.dbsp :as j]))
+(ns journal.dependent-reads (:require [datom.change.dbsp :as j]))
 
 (defn fan-out [n slots]
   (let [left (mapv (fn [i] {:id i :slot (mod i slots)}) (range n))
@@ -58,7 +58,7 @@ query and differentiate its answers. Use that as the specification for a
 cheaper incremental operator. For an inner join the difference includes
 both one-sided changes and their cross term.
 
-Commit =230b94a8a= extends [[file:../../../packages/datom/src/datom/dbsp.bl][datom.dbsp]]. Each left entity has one ID.
+Commit =230b94a8a= extends [[file:../../../packages/datom/src/change/dbsp.ec][datom.change.dbsp]]. Each left entity has one ID.
 Each right join key identifies at most one row. A batch gives final row
 replacements or nil for deletion. First update the reverse index, then
 collect every changed left ID and every current dependent of a changed
@@ -69,7 +69,7 @@ record for the new one when they differ. A transient intermediate pair
 never enters the stream. A right key move needs both the old key deletion
 and the new key insertion.
 
-The [[file:../../../test/ec/datom/join_test.ec][differential test]] runs 512 deterministic ticks. It checks the entire
+The [[file:../../../tests/ec/datom/join_test.ec][differential test]] runs 512 deterministic ticks. It checks the entire
 materialization and the multiset of signed records against an independent
 full join after each tick. I measured 976 left visits and 1,668 signed
 outputs. This covers a keyed inner join. General bags, recursion, outer
@@ -77,8 +77,8 @@ joins and a compiler for arbitrary Datalog remain open.
 
 * Track A · A reviewed dependent lookup
 
-Commit =e2d3ee0f0= adds [[file:../../../src/ec/io/api/availability.ec][availability]] and [[file:../../../src/ec/io/api/relationship.ec][relationship]] above the
-existing [[file:../../../src/ec/io/api/access.ec][consent ledger]] and [[file:../../../priv/lib/connector/connected.ec][broker-backed connector]]. Google documents
+Commit =e2d3ee0f0= adds [[file:../../../packages/integrations/src/domains/availability.ec][availability]] and [[file:../../../packages/integrations/src/sync/planner.ec][relationship]] above the
+existing [[file:../../../packages/integrations/src/preview.ec][consent ledger]] and [[file:../../../packages/integrations/src/sync/connected.ec][broker-backed connector]]. Google documents
 the response bounds, per-calendar errors and interval semantics in
 [[https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query][Freebusy query]]. The adapter checks the requested calendar and both
 bounds. It accepts explicit time zones with up to millisecond precision.
@@ -103,7 +103,7 @@ and need review.
 
 * Experiments and failure cases
 
-The [[file:../../../test/ec/api/broker_test.ec][broker experiment]] uses two separately authorized routes with one
+The [[file:../../../tests/ec/api/broker_test.ec][broker experiment]] uses two separately authorized routes with one
 loopback HTTP fixture and a real local broker. The first attempted join
 reads two contacts but refuses one-use Calendar consent. After approval,
 both contacts share one Calendar request. A warm tick visits zero join
@@ -119,15 +119,15 @@ The connector now writes an incomplete observation before a refresh. A
 failed refresh forces a new lookup. Repeated identical answers and barriers
 inside one millisecond could otherwise reuse a prior observation ID, so
 each connector event contributes fresh bytes to its identity digest.
-The [[file:../../../test/ec/api/availability_test.ec][adapter test]] alternates those writes at fixed time.
+The [[file:../../../tests/ec/api/availability_test.ec][adapter test]] alternates those writes at fixed time.
 
 Run from the checkout root with the native release binary.
 
 #+begin_example
 ./bin/ec run research/connected-datom-consistency/journal/02-dependent-reads.ec.org
-./bin/ec run test/ec/datom/join_test.ec
-./bin/ec run test/ec/api/broker_test.ec
-./bin/ec test test/ec/api/*.ec test/ec/datom/*.ec test/ec/data/durable*.ec
+./bin/ec run tests/ec/datom/join_test.ec
+./bin/ec run tests/ec/api/broker_test.ec
+./bin/ec test tests/ec/api/*.ec tests/ec/datom/*.ec tests/ec/data/durable*.ec
 #+end_example
 
 The broker reported 109 checks passed. The focused native suite reported

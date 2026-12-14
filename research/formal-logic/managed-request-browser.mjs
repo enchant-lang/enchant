@@ -70,7 +70,7 @@ try {
   await shot(size.name + '-request-cell-night');
   await call({op: 'click', selector: '#theme'});
  }
- for (const path of ['REQUEST-INTERFACE.md', 'MANAGED-GRAPH.md', 'src/formal/question-forest.bl', 'sdk-src/formal/request.bl', 'sdk-src/formal/request-runtime.bl', 'sdk-src/formal/request-point.bl', 'sdk-src/formal/request-answer.bl', 'sdk-src/formal/graph-question.bl', 'sdk-src/formal/coordinates.bl', 'sdk-src/formal/request-record.bl', 'evidence/managed-graph/qualification.json', 'evidence/managed-integration/qualification.json']) {
+ for (const path of ['REQUEST-INTERFACE.ec.org', 'MANAGED-GRAPH.ec.org', 'src/formal/question-forest.bl', 'sdk-src/formal/request.bl', 'sdk-src/formal/request-runtime.bl', 'sdk-src/formal/request-point.bl', 'sdk-src/formal/request-answer.bl', 'sdk-src/formal/graph-question.bl', 'sdk-src/formal/coordinates.bl', 'sdk-src/formal/request-record.bl', 'evidence/managed-graph/qualification.json', 'evidence/managed-integration/qualification.json']) {
   const response = await fetch(base + '/' + path), body = Buffer.from(await response.arrayBuffer());
   check('Exact declared source: ' + path, response.status === 200 && createHash('sha256').update(body).digest('hex') === createHash('sha256').update(await readFile(join(project, path))).digest('hex'));
  }

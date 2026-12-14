@@ -10,15 +10,15 @@ let
   src = pkgs.lib.fileset.toSource {
     inherit root;
     fileset = pkgs.lib.fileset.unions [
-      (root + "/enchant-native/Cargo.toml")
-      (root + "/enchant-native/Cargo.lock")
-      (root + "/enchant-native/build.rs")
+      (root + "/runtime/Cargo.toml")
+      (root + "/runtime/Cargo.lock")
+      (root + "/runtime/build.rs")
       (root + "/enchant-native/src")
-      (root + "/native/datom_datalog/Cargo.toml")
-      (root + "/native/datom_datalog/src")
-      (root + "/native/datom_vector/Cargo.toml")
-      (root + "/native/datom_vector/src")
-      (root + "/src/ec/compat.ec")
+      (root + "/packages/datom/native/datom_datalog/Cargo.toml")
+      (root + "/packages/datom/native/datom_datalog/src")
+      (root + "/packages/datom/native/datom_vector/Cargo.toml")
+      (root + "/packages/datom/native/datom_vector/src")
+      (root + "/packages/ec/src/compat.ec")
     ];
   };
   ndkBin = "${sdk}/libexec/android-sdk/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin";
@@ -36,11 +36,11 @@ let
       export HOME=$TMPDIR/home
       mkdir -p "$HOME"
       export CARGO_TARGET_${pkgs.lib.toUpper (builtins.replaceStrings ["-"] ["_"] target)}_LINKER=${ndkBin}/${clang}
-      RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384" cargo build --manifest-path enchant-native/Cargo.toml --release --offline --lib --target ${target} -j "$NIX_BUILD_CORES"
+      RUSTFLAGS="-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384" cargo build --manifest-path runtime/Cargo.toml --release --offline --lib --target ${target} -j "$NIX_BUILD_CORES"
     '';
     installPhase = ''
       mkdir -p "$out/${abi}"
-      install -m644 enchant-native/target/${target}/release/libenchant_android.so "$out/${abi}/libenchant_android.so"
+      install -m644 runtime/target/${target}/release/libenchant_android.so "$out/${abi}/libenchant_android.so"
       ${ndkBin}/llvm-strip --strip-unneeded "$out/${abi}/libenchant_android.so"
       ${ndkBin}/llvm-readelf -h -d "$out/${abi}/libenchant_android.so" > "$out/${abi}/elf.txt"
       sha256sum "$out/${abi}/libenchant_android.so" > "$out/${abi}/sha256.txt"

@@ -23,7 +23,7 @@ Everything below is in the tree, and the examples at the end run.
 
 datom already keeps a durable, totally-ordered log of facts and lets any
 process hold a consistent value of it for free. The one thing it lacked was
-the ability to say *"it changed."* `priv/lib/datom/broadcast.bl` adds that:
+the ability to say *"it changed."* `priv/lib/datom/change/broadcast.bl` adds that:
 after a commit, the writer broadcasts a report, and any process can subscribe.
 
 The rule, from that file's own header:
@@ -243,10 +243,10 @@ A basis is not a notification. It is a coordinate in the history of a value.
 
 ## See also
 
-- `priv/lib/datom/broadcast.bl` — the report, delta by default, basis by knob
+- `priv/lib/datom/change/broadcast.bl` — the report, delta by default, basis by knob
 - `priv/lib/datom/conn.bl` — the single writer, and why the basis is a
   high-water mark
-- `priv/lib/datom/watch.bl` — T1 patterns and T2a guarded live queries
+- `priv/lib/datom/change/watch.bl` — T1 patterns and T2a guarded live queries
 - `priv/lib/live/socket.bl` — `deflive`, `mount`, `on-commit`, `handle-event`
 - `priv/lib/live/app.bl` — the app as a value: routes, worlds, intents, serve
 - `priv/lib/live/diff.bl` — the keyed structural diff

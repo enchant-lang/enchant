@@ -6,7 +6,7 @@ Source cannot bind sockets or select arbitrary host endpoints. No production
 service is automatically enrolled by importing it.
 
 #+begin_src clojure
-(require '[rpc.unix :as rpc] '[auth.interface :as interface])
+(require '[rpc.unix :as rpc] '[auth.boundary.interface :as interface])
 
 ;; Nix enrolls the private directory, account mapping and allowed socket group.
 ;; provider is an existing checked namespace, with host-owned Datom ports.
@@ -27,7 +27,7 @@ or nil. The host sets the application. Payload identity and roles carry no
 authority. The existing checked namespace dispatcher rechecks application,
 resource, current membership/roles, attenuation and exact code on each call.
 The RPC envelope is not itself an authorization decision; consumers must also
-interpret the checked namespace reply using =auth.transport/result!=.
+interpret the checked namespace reply using =auth.boundary.transport/result!=.
 
 Connections use one bounded packet-4 frame in each direction. Native values
 pass the closed first-order codec; compression, opaque handles, new atoms and

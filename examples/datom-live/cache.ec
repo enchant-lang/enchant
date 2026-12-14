@@ -1,4 +1,4 @@
-(ns example.cache (:require [datom :as d] [datom.live :as live]))
+(ns example.cache (:require [datom :as d] [datom.query.live :as live]))
 (def c (d/connect [{:db/ident :amount :db/valueType :db.type/long}
                    {:db/ident :note :db/valueType :db.type/string}]))
 (def q '[:find ?e ?amount :where [?e :amount ?amount] [(> ?amount 10)]])

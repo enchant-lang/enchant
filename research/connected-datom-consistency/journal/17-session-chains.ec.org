@@ -96,7 +96,7 @@ Pending entries still cost a vector rewrite and are capped at 4096.
 * Measuring the actual path
 
 Even with one ID, generic entity materialization visited old versions
-of frequently rewritten fields. =datom.current/lookup-fields= resolves
+of frequently rewritten fields. =datom.change.current/lookup-fields= resolves
 a unique reference once and reads selected single-valued fields using
 the projection only when its epoch and marker cover the snapshot.
 Missing coverage and dependency tracking take the exact EAVT path.

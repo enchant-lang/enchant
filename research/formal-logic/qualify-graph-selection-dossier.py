@@ -20,7 +20,7 @@ def sha(path):
 
 
 snapshot = read(E / 'dossier-source-pin.json')
-document = P / 'ATLAS.bl.org'
+document = P / 'ATLAS.ec.org'
 assert sha(document) == snapshot['document_sha256']
 for name, digest in snapshot['source_sha256'].items():
     assert sha(R / name) == digest, name

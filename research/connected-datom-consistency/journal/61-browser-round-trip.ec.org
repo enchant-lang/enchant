@@ -28,7 +28,7 @@ execution and rejects CPU fallback. The existing CPU cross-check applies.
 
 * A disclosure decision precedes migration
 
-[[file:../../../packages/datom/src/datom/dbsp/movable.ec][browser-request]] is only for an already authorized numeric join. The
+[[file:../../../packages/datom/src/change/dbsp/movable.ec][browser-request]] is only for an already authorized numeric join. The
 browser learns every group, both bags, their multiplicities, unmatched
 rows and the pending signed changes. Approval to see totals alone is
 insufficient. Keep private provider joins on the host and use
@@ -46,7 +46,7 @@ native continuation if it exceeds the next export budget.
 
 * Verification
 
-[[file:../../../packages/datom/src/datom/dbsp/join.ec][move-counts]] integrates each side independently and computes grouped
+[[file:../../../packages/datom/src/change/dbsp/join.ec][move-counts]] integrates each side independently and computes grouped
 multiplicity without expanding the join. Chromium runs this Enchant
 function through WASM. An initial probe found that zero? was unavailable
 there. Explicit numeric equality worked on both targets. The demo
@@ -62,7 +62,7 @@ individual joined-pair changes. A missing response leaves the original
 view available for native retry. This trades verification work for
 placement flexibility. No speed advantage is assumed.
 
-[[file:../../../test/ec/datom/browser_move_test.ec][The bounded model]] checked 36 initial and final combinations against
+[[file:../../../tests/ec/datom/browser_move_test.ec][The bounded model]] checked 36 initial and final combinations against
 the native signed product implementation. Negative tests include a
 substituted slot with identical count, duplicate rows, missing groups,
 invalid weights, a different generation and another native update

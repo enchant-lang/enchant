@@ -21,10 +21,10 @@ establish a dynamic byte bound. Cache hits recompile the obligation and
 recheck the certificate or replay the model. No speedup is claimed.
 
 Run =ec run examples/verification/guard.ec=. This deliberately narrow
-instance of the [[file:../enchant-next/frontiers/04-six-stage-solver-ladder-and-qtt.bl.org][solver ladder]] computes an interval minimum, checks
+instance of the [[file:../enchant-next/frontiers/04-six-stage-solver-ladder-and-qtt.ec.org][solver ladder]] computes an interval minimum, checks
 declared use grades, takes one exact predecessor step for integer
-translation, asks SMT, replays the extremal point with formal.term and
-formal.evaluate and checks a regenerated problem with the kernel and
+translation, asks SMT, replays the extremal point with logic.proof.term and
+logic.proof.evaluate and checks a regenerated problem with the kernel and
 formal.obligation-policy. The guard recommendation never changes the
 claim. This fragment needs neither a general IC3 search nor unbounded
 concolic execution. Grades are declared evidence only. The API grants

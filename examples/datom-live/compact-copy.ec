@@ -1,5 +1,5 @@
 (ns example.compact-copy
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.audit :as audit]))
 
 ;; Compare a counter's local history with its replicated history.
@@ -15,7 +15,7 @@
      :checkpoint-bytes (:bytes (disk/compact-ranges! (:store c)))}))
 
 (def rounds (if (= "1" (ec.sys/env "DATOM_ROTATIONS")) 4 1))
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn rotate! [round offline]
   (let [original (open round) replacement (open (inc round))
         start (* 16 round) end (+ 16 start)]
@@ -52,4 +52,4 @@
       (finally (d/close! replacement))))
   (finally
     (doseq [i (range (inc rounds)) ext ["" ".blobs"]]
-      (ec.io.fs/rm-rf (str path i ext)))))
+      (ec.io.files/rm-rf (str path i ext)))))

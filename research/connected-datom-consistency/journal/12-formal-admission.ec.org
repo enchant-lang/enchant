@@ -24,7 +24,7 @@ current reader is allowed. Evaluate every combination. Change the rule
 to accept either edit and check whether it still implies the requirement.
 
 #+begin_src enchant
-(require '[formal.term :as t] '[formal.evaluate :as ev])
+(require '[logic.proof.term :as t] '[logic.proof.evaluate :as ev])
 (def a (t/variable "seen-a" t/Bool))
 (def b (t/variable "seen-b" t/Bool))
 (def grant (t/variable "allowed" t/Bool))
@@ -41,13 +41,13 @@ This is exhaustive for three Booleans only. The link between a bit
 and an actual persisted edit remains a separate obligation.
 
 I also tried the portable question path below on this checkout. Graph
-preparation failed with "formal.data-graph: value is not portable public
+preparation failed with "logic.proof.data-graph: value is not portable public
 data" before any answer was checked. Diagnose against the project's
 qualified SDK in milestone 1. Until then keep portable replay unavailable
 on this runtime. Direct term evaluation above succeeded.
 
 #+begin_src enchant
-(require '[formal.term :as t] '[formal.query :as q] '[formal.question-graph :as qg] '[formal.logic :as logic])
+(require '[logic.proof.term :as t] '[logic.proof.query :as q] '[logic.proof.question-graph :as qg] '[logic.proof.logic :as logic])
 (def x (t/variable "applied" t/Int))
 (def floor (t/variable "floor" t/Int))
 (defn point [n] (let [s (qg/prepare (q/prove (t/ge x floor) {:assumptions [(t/ge x (t/int 0)) (t/ge floor (t/int 0))]})) r (logic/prepare-request s)] (logic/recheck-request r (logic/answer-request r {"applied" n "floor" 2}))))
@@ -73,7 +73,7 @@ a different value in every possible order. Compare the indexed view,
 integration of signed changes and a fresh Datom query at every step.
 
 #+begin_src enchant
-(require '[ec.dev.check.verify.model :as m] '[datom :as d] '[datom.live :as live])
+(require '[dev.verify.model :as m] '[datom :as d] '[datom.query.live :as live])
 (def orders (m/gen-elements [[1 2 3] [1 3 2] [2 1 3] [2 3 1] [3 1 2] [3 2 1]]))
 (def q '[:find ?v :where [?e :tag ?v]])
 (defn law [order broken]
@@ -101,7 +101,7 @@ the native finite checker without claiming completeness for Datalog.
 ** Admission blockers and controls
 
 #+begin_src enchant
-(require '[ec.dev.check.verify.model :as m] '[ec.dev.check.verify.datom-pack :as pack])
+(require '[dev.verify.model :as m] '[dev.verify.datom-pack :as pack])
 (def stable {:state-vars ['pos] :init-formula '(= pos 0) :inv-formula '(>= pos 0) :transitions [{:name :tick :guard '(>= pos 0) :step '(= pos_next (+ pos 1))}]})
 (defn result [spec] (select-keys (m/prove-model-invariants spec) [:modality :reason :stage :transition]))
 (result stable)
@@ -125,7 +125,7 @@ the native finite checker without claiming completeness for Datalog.
 | Forced sampling domain over 256, zero trials | witnessed with tried 0 | No coverage for a release |
 | Remove target of incoming reference in miniature DB | incoming reference retained | Check semantics against real Datom before reuse |
 
-The model wrapper at [[https://github.com/enchant-lang/enchant/blob/bb15159751de983fdbfe3d66a8448ecbe4c0a5ac/src/ec/dev/check/verify/model.ec#L343-L431][prove-model-invariants]] defaults safety via logical OR.
+The model wrapper at [[https://github.com/enchant-lang/enchant/blob/bb15159751de983fdbfe3d66a8448ecbe4c0a5ac/packages/dev/src/verify/model.ec#L343-L431][prove-model-invariants]] defaults safety via logical OR.
 Literal false becomes the invariant. Check field presence instead.
 Substitution only renames listed variables. Require declared state,
 parameters and transition inputs, distinct fresh primed names and an
@@ -145,7 +145,7 @@ Use only synthetic secrets and redact witnesses before export.
 
 The native generator avoids the seeded BEAM dependency reported in
 [[file:../../../docs/veritas-for-agents.md][the existing Veritas notes]]. This is a portability gain. No runtime
-speedup was measured. The PR's [[https://github.com/enchant-lang/enchant/blob/bb15159751de983fdbfe3d66a8448ecbe4c0a5ac/src/ec/dev/check/verify/workspace.ec#L191-L214][apply-delta]] reparses changed files then
+speedup was measured. The PR's [[https://github.com/enchant-lang/enchant/blob/bb15159751de983fdbfe3d66a8448ecbe4c0a5ac/packages/dev/src/verify/workspace.ec#L191-L214][apply-delta]] reparses changed files then
 calls rebuild-graph on the complete index when anything changes. Keep
 the existing incremental findings and compare affected-closure updates
 with a full rebuild, including deleted edges, changed imports and cycles.

@@ -25,13 +25,13 @@ uses the original host name. Promotion still needs two failed
 rounds and the existing quorum. No changes to DBSP, proof expiry
 or disclosure. No transducer would help the socket wait.
 
-The [[file:../../../test/scripts/durable/relay_limits.py][deterministic tests]] passed with an IPv6 refusal after 750 ms
+The [[file:../../../tests/scripts/durable/relay_limits.py][deterministic tests]] passed with an IPv6 refusal after 750 ms
 leaving 250 ms for IPv4, exhaustion before fallback and name lookup
 returning too late. A synchronous resolver can still block past the
 deadline. The deadline begins after accept, excluding queue time.
 
 #+begin_src sh
-python3 test/scripts/durable/relay_limits.py
+python3 tests/scripts/durable/relay_limits.py
 nix build -j0 -L --no-link --print-out-paths .#datom-peers
 #+end_src
 

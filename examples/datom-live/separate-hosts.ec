@@ -1,8 +1,8 @@
 (ns example.separate-hosts
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
-            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [datom.dbsp.generation :as route] [datom.replica.ballot :as ballot] [ec.runtime.cluster :as wire]))
+            [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
+            [datom.change.dbsp.generation :as route] [datom.replica.ballot :as ballot] [ec.system.cluster :as wire]))
 
 ;; Each stage opens only one host's data. Only a private page and
 ;; directory votes cross hosts. The fixture transports the page.
@@ -21,7 +21,7 @@
         [status listener] (ec.io.net/listen-unix (str root "voter.sock") :line)]
     (assert (= :ok status))
     (ballot/enroll! c group "witness")
-    (ec.io.fs/write (str root "id") (ballot/endpoint group "witness" "counts"))
+    (ec.io.files/write (str root "id") (ballot/endpoint group "witness" "counts"))
     (loop [] (ballot/serve! c group "witness" "counts" listener) (recur))))
 
 (defn on-host! [name stage]
@@ -50,13 +50,13 @@
                 start (route/start! dir feed name out token)]
             (sub/advance! out token feed src view [] nil)
             (route/offer! dir feed start out "new")
-            (ec.io.fs/write page (wire/encode-wire (sub/page! out feed 0 1)))
+            (ec.io.files/write page (wire/encode-wire (sub/page! out feed 0 1)))
             (println "Old host offered the first output and closed its store."))
 
           "reserve"
           (let [token (log/handoff! out "counts" 0 nil "import")
                 offer (route/status! dir feed)]
-            (sub/accept-page! out token feed (wire/decode-wire (ec.io.fs/read page)))
+            (sub/accept-page! out token feed (wire/decode-wire (ec.io.files/read page)))
             (edit! "two" [["Ada" :status :put "busy"]])
             (let [pending (route/reserve! dir feed offer name out token src view [] nil)
                   rows (route/reserved-changes! dir feed pending out nil 4)]
@@ -95,5 +95,5 @@
     (on-host! "new" "finish")
     (finally
       (doseq [name ["old-" "new-"] suffix ["vote" "events" "view" "out"] ext ["" ".blobs"]]
-        (ec.io.fs/rm-rf (str root name suffix ext)))
-      (doseq [suffix ["page" "witness" "witness.blobs"]] (ec.io.fs/rm-rf (str root suffix))))))
+        (ec.io.files/rm-rf (str root name suffix ext)))
+      (doseq [suffix ["page" "witness" "witness.blobs"]] (ec.io.files/rm-rf (str root suffix))))))

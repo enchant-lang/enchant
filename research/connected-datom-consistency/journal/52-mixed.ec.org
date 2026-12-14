@@ -26,7 +26,7 @@ each sorted latency vector. The optional three trials begin with a
 four-commit warmup for each mode and alternate the mode order.
 
 Use the [[file:34-wal-replay.ec.org][same SDK adapter]] as the ingestion comparison. Translate the storage
-namespace to =datom.store-fjall=, use one-argument open, replace the
+namespace to =datom.store.fjall=, use one-argument open, replace the
 clock and cleanup functions with =erlang/monotonic_time= and =File/rm_rf!=
 and substitute the two environment settings as string literals. No
 workload changes. SDK 4kvn4qam with a single ordinary scheduler and one

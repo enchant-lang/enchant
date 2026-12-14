@@ -47,17 +47,17 @@ snapshot must be checked today.
 
 | Responsibility | Existing implementation | What to preserve |
 |----------------+-------------------------+------------------|
-| Management UI | [[file:../../../src/enchant/connections.ec][enchant.connections]] and [[file:../../../src/enchant/broker/settings.ec][enchant.broker.settings]] | Use the same device and Station account rows, review, revoke and disconnect actions as =ec api settings=. |
-| Program identity | [[file:../../../src/ec/io/api/identity.ec][ec.io.api.identity]], [[file:../../../packages/auth/src/auth/unix.bl][auth.unix]] and [[file:../../../src/enchant/broker.ec][enchant.broker]] | Resolve the caller at the trusted boundary. A request body cannot select its principal. |
-| Authorization | [[file:../../../packages/auth/src/auth.bl][auth]], [[file:../../../src/ec/io/api/policy.ec][ec.io.api.policy]] and broker grants | Preserve signed program grants and explicit route policy. Review host sessions and [[file:../../../packages/auth/src/auth/rls.bl][auth.rls]] before exposing shared data. |
-| Credential custody | [[file:../../../priv/lib/credential.bl][credential]], [[file:../../../priv/lib/credential/store.bl][credential.store]], [[file:../../../priv/lib/credential/flow.bl][credential.flow]], [[file:../../../src/enchant/broker/station.ec][enchant.broker.station]] | Keep application registration, user grant and program authorization distinct. Only trusted code opens the sealed store or selects a vault slot. |
-| Provider access | [[file:../../../priv/lib/connector.bl][connector]], [[file:../../../src/ec/io/api/calendar.ec][ec.io.api.calendar]], [[file:../../../src/ec/io/api/catalog.ec][ec.io.api.catalog]] and [[file:../../../src/ec/io/api.ec][ec.io.api]] | Use the broker transport and current route. The credential owner handles renewal. |
-| App consent | [[file:../../../src/ec/io/api/access.ec][ec.io.api.access]] and [[file:../../../priv/lib/veritas.bl][Veritas]] | A trusted catalog defines the resource and result domains. The current bounded picker admits up to 64 enumerated values. |
-| Projected reads | [[file:../../../priv/lib/connector/connected.ec][connector.connected]] and [[file:../../../priv/lib/connector/observation.bl][connector.observation]] | Validate completeness, save only allowed fields, attach expiry and preserve the basis for pure replay. |
-| Change feeds | [[file:../../../priv/lib/connector/keep.bl][connector.keep]], [[file:../../../priv/lib/connector/acl.bl][connector.acl]] and [[file:../../../priv/lib/connector/google/gdrive.bl][connector.google.gdrive]] | Treat a cursor as a continuation. Track coverage and permission changes before concluding absence. |
+| Management UI | [[file:../../../packages/dev/src/connections/components.ec][dev.connections.components]] and [[file:../../../packages/dev/src/connections/view.ec][dev.connections.view]] | Use the same device and Station account rows, review, revoke and disconnect actions as =ec api settings=. |
+| Program identity | [[file:../../../packages/gateway/src/identity.ec][gateway.identity]], [[file:../../../packages/auth/src/boundary/unix.ec][auth.boundary.unix]] and [[file:../../../packages/gateway/src/gateway.ec][gateway]] | Resolve the caller at the trusted boundary. A request body cannot select its principal. |
+| Authorization | [[file:../../../packages/auth/src/auth.ec][auth]], [[file:../../../packages/gateway/src/policy.ec][gateway.policy]] and broker grants | Preserve signed program grants and explicit route policy. Review host sessions and [[file:../../../packages/auth/src/policy/rls.ec][auth.policy.rls]] before exposing shared data. |
+| Credential custody | [[file:../../../packages/auth/lib/credential.ec][credential]], [[file:../../../packages/auth/lib/credential/store.ec][credential.store]], [[file:../../../packages/auth/lib/credential/flow.ec][credential.flow]], [[file:../../../packages/gateway/src/station.ec][gateway.station]] | Keep application registration, user grant and program authorization distinct. Only trusted code opens the sealed store or selects a vault slot. |
+| Provider access | [[file:../../../packages/integrations/src/integrations.ec][integrations]], [[file:../../../packages/gateway/src/enrollment/google_calendar.ec][gateway.enrollment.google-calendar]], [[file:../../../packages/gateway/src/catalog.ec][gateway.catalog]] and [[file:../../../packages/gateway/src/client.ec][gateway.client]] | Use the broker transport and current route. The credential owner handles renewal. |
+| App consent | [[file:../../../packages/integrations/src/preview.ec][integrations.preview]] and [[file:../../../packages/logic/lib/veritas.ec][Veritas]] | A trusted catalog defines the resource and result domains. The current bounded picker admits up to 64 enumerated values. |
+| Projected reads | [[file:../../../packages/integrations/src/sync/connected.ec][integrations.sync.connected]] and [[file:../../../packages/integrations/src/sync/observation.ec][integrations.sync.observation]] | Validate completeness, save only allowed fields, attach expiry and preserve the basis for pure replay. |
+| Change feeds | [[file:../../../packages/integrations/src/sync/keep.ec][integrations.sync.keep]], [[file:../../../packages/auth/src/access/acl.ec][auth.access.acl]] and [[file:../../../packages/integrations/src/providers/google/drive.ec][integrations.providers.google.drive]] | Treat a cursor as a continuation. Track coverage and permission changes before concluding absence. |
 
-The existing broker obtains OAuth material through =connector/access!=.
-[[file:../../../priv/lib/credential/session.bl][credential.session]] also contains versioned coordination. Before adopting
+The existing broker obtains OAuth material through =integrations/access!=.
+[[file:../../../packages/auth/lib/credential/session.ec][credential.session]] also contains versioned coordination. Before adopting
 it for concurrent renewal, test its locking and stale-version behaviour on
 the native target. Keep one owner of refresh and one store of credentials.
 A transport pool can reconnect without changing the business identity.
@@ -66,7 +66,7 @@ consent.
 
 ** The order of implementation
 
-1. *Account to operation.* Start at the [[file:../../../docs/connectors/read-harness.md][read harness]]. The trusted host opens
+1. *Account to operation.* Start at the [[file:../../../docs/connectors/read-harness.ec.org][read harness]]. The trusted host opens
    the ledger on a supplied store and calls =access/bind-account!= with its
    session, reviewed specification and resource. It derives the broker
    partition from the operation's actual path. A caller supplies only an
@@ -87,12 +87,12 @@ consent.
    session lock until tests show a late fetch cannot undo invalidation.
    Reuse =proc.queue= and =proc.reconcile= where the target supplies their
    required capabilities. Test retries against the provider's rate limits.
-4. *Drive and mail.* Exercise [[file:../../../priv/lib/connector/google/fake_drive.bl][fake Drive]] first. Interrupt a feed after its
+4. *Drive and mail.* Exercise [[file:../../../packages/integrations/src/providers/google/fake_drive.ec][fake Drive]] first. Interrupt a feed after its
    last cursor write and before a newly visible subtree finishes. Resume
    owed work or keep coverage incomplete. Add an independently scoped
    Drive account. Calendar authorization cannot read files. Then reuse
-   [[file:../../../priv/lib/connector/google/gmail.bl][the Gmail adapter]] for a second change pattern. Cross-check pagination
-   with [[file:../../../priv/lib/connector/microsoft/fake_graph.bl][fake Graph]] before generalizing.
+   [[file:../../../packages/integrations/src/providers/google/gmail.ec][the Gmail adapter]] for a second change pattern. Cross-check pagination
+   with [[file:../../../packages/integrations/src/providers/microsoft/fake_graph.ec][fake Graph]] before generalizing.
 5. *External effects.* Keep writes outside the read cache. Persist intent,
    use provider idempotency where available and reconcile uncertain results.
    A lost reply after a successful send must never trigger a blind duplicate.
@@ -118,13 +118,13 @@ batch measure different things.
 The first workload exposed a durable counter update per new entity. Commit
 =968433016= reserves exactly the distinct fresh IDs in one update. For a
 128-entity import the two historical runs dropped from 138 to 11 and from
-140 to 13 data-sync calls. Keep the [[file:../../../test/ec/datom/batched_ids_test.ec][allocation law]] as a regression. The
+140 to 13 data-sync calls. Keep the [[file:../../../tests/ec/datom/batched_ids_test.ec][allocation law]] as a regression. The
 current checkout has two Enchant store implementations. Identify them by
 namespace when comparing results.
 
 The next question comes straight from Track A. How much does an authorized
 read cost after the same resource has been refreshed thousands of times?
-=connector.observation/latest= selects matching IDs, materializes entities
+=integrations.sync.observation/latest= selects matching IDs, materializes entities
 and sorts them. =access/current= reads and sorts the scoped decision history.
 Measure each cost separately. Evaluate a transactionally maintained latest
 reference against the full historical query. Require the same answer for an
@@ -140,8 +140,8 @@ only the warm observation lookup. Each median uses seven samples per size.
 
 #+begin_src enchant
 (ns journal.datom-and-connections
-  (:require [ec.io.api.access :as access] [connector.observation :as obs]
-            [datom :as d] [datom.store-ec :as disk] [datom.store-durable :as durable]))
+  (:require [integrations.preview :as access] [integrations.sync.observation :as obs]
+            [datom :as d] [datom.store.ec :as disk] [datom.store.durable :as durable]))
 
 (defn probe [label open! checkpoint!]
   (let [path (str (ec.sys/tmp-dir) "/datom-history-" (ec.sys/pid) "-" (ec.sys/unique-id))
@@ -149,7 +149,7 @@ only the warm observation lookup. Each median uses seven samples per size.
         key [:availability "primary"]
         put (fn [db t] (obs/put! db ctx key {:at t :expires-at (+ 10000 t)
                                             :complete? true :payload t}))
-        ticks (fn [] (ec.lang.time/monotonic-time :microsecond))
+        ticks (fn [] (ec.core.time/monotonic-time :microsecond))
         measure (fn [db n]
                   (let [read-one (fn [] (:observation/payload (obs/latest db ctx key 999)))
                         _ (assert (= n (read-one)))
@@ -173,8 +173,8 @@ only the warm observation lookup. Each median uses seven samples per size.
           (assert (= 16 (:observation/payload (obs/latest (d/db c) ctx key 999))))
           (finally (d/close! c))))
       (finally
-        (ec.io.fs/rm-rf path)
-        (ec.io.fs/rm-rf (str path ".blobs"))))))
+        (ec.io.files/rm-rf path)
+        (ec.io.files/rm-rf (str path ".blobs"))))))
 (probe :store-ec disk/open disk/checkpoint!)
 (probe :store-durable durable/open durable/checkpoint!)
 #+end_src
@@ -186,8 +186,8 @@ predict production latency.
 
 | Datom adapter | One version | Sixteen versions |
 |---------------+-------------+------------------|
-| datom.store-ec | 1178 | 1639 |
-| datom.store-durable | 697 | 1650 |
+| datom.store.ec | 1178 | 1639 |
+| datom.store.durable | 697 | 1650 |
 
 ** How the database grows
 
@@ -246,15 +246,15 @@ a real local socket and a synthetic upstream. The second includes Settings,
 access, storage and Datom contracts. The last runs the executable cell above.
 
 #+begin_src sh
-./bin/ec run test/ec/api/broker_test.ec
-./bin/ec test test/ec/api/*.ec test/ec/datom/*.ec test/ec/data/durable*.ec
+./bin/ec run tests/ec/api/broker_test.ec
+./bin/ec test tests/ec/api/*.ec tests/ec/datom/*.ec tests/ec/data/durable*.ec
 ./bin/ec run research/connected-datom-consistency/journal/01-datom-and-connections.ec.org
 #+end_src
 
-On 13 December the [[file:../../../test/ec/api/broker_test.ec][broker harness]] passed 94 checks. Both stores preserved
+On 13 December the [[file:../../../tests/ec/api/broker_test.ec][broker harness]] passed 94 checks. Both stores preserved
 approved cache hits, revocation and spent decisions through orderly close,
 checkpoint and reopen. A second location required separate consent. The
-[[file:../../../test/ec/api/settings_test.ec][Settings fixture]] used a mock OAuth exchange and the broker's signed grant
+[[file:../../../tests/ec/api/settings_test.ec][Settings fixture]] used a mock OAuth exchange and the broker's signed grant
 path to check Calendar scope, revoke, reissue and disconnect. The focused
 suite passed 12 files. These are local checks. A live upstream, a real
 Station vault and crash recovery of in-flight consent each need independent
@@ -268,6 +268,6 @@ after spending a one-use approval but before receiving a reply. Accept the
 change only if recovery keeps that approval spent and every returned answer
 still agrees with the reference at the recorded basis.
 
-For algorithm details see [[file:../README.md][the consistency study]]. For current process APIs see
+For algorithm details see [[file:../README.ec.org][the consistency study]]. For current process APIs see
 [[file:../../../docs/the-process-pattern-language.md][the namespace map]]. Neither a new process language nor a production CRM is a
 prerequisite for these experiments.

@@ -10,7 +10,7 @@ only when scheduling work leaves all three cases open.
 
 * One pending result per stream
 
-[[file:../../../src/ec/io/api/disclosure.ec][queued-selection and queued-counts]] keep private rows on the host.
+[[file:../../../packages/integrations/src/sync/disclosure.ec][queued-selection and queued-counts]] keep private rows on the host.
 Stage returns a local reference. A later stage supersedes it. Delivery
 consumes it once under the stream lock. Superseded and duplicate tickets
 produce no frame and consume no position. This is suitable for replaceable

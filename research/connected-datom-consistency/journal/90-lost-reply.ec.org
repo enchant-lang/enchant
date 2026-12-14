@@ -21,7 +21,7 @@ The physical machine is a shared failure domain.
 * What passes between the peers
 
 The existing datom-relay has a separate opt-in =--edits= mode. See
-[[file:../../../docs/connectors/projection-relay.md][the relay guide]] for deployment boundaries. Never grant a projection
+[[file:../../../docs/connectors/projection-relay.ec.org][the relay guide]] for deployment boundaries. Never grant a projection
 reader this additional authority implicitly. Endpoints bind the protocol
 version, policy digest, destination name and epoch. The host pins a
 trusted writer identity. The relay forwards one request at a time
@@ -74,7 +74,7 @@ Both offices finished with exactly two edits totaling ten hours.
 The important observation is that the second attempt finished while
 the writer was held. The shorter elapsed time alone cannot prove this.
 
-The new [[file:../../../test/ec/datom/edit_delivery_test.ec][edit frame test]] ran separately on work after the builder
+The new [[file:../../../tests/ec/datom/edit_delivery_test.ec][edit frame test]] ran separately on work after the builder
 snapshot. It passed in 257.2 ms with 49.6 MB peak and lint reported
 zero findings. Its bounded model checks five round trips including
 a 96 KiB value. Negative cases vary the destination, epoch, policy,

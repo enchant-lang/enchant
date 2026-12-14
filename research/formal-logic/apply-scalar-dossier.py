@@ -9,14 +9,14 @@ pin=read(P/'sdk-pin.json');plan=read(P/'proposals/scalar-dossier-plan.json')
 assert read(C/'qualification.json')['status']=='passed' and read(C/'qualification.json')['sdk_pin']==pin
 assert read(C/'promotion.json')['selected']==pin==plan['candidate_sdk_pin']
 assert plan['status']=='proposal-awaiting-complete-sdk-qualification-and-selection'
-doc=P/'ATLAS.bl.org';assert sha(doc)==plan['baseline_document_sha256']
+doc=P/'ATLAS.ec.org';assert sha(doc)==plan['baseline_document_sha256']
 commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=R,text=True).strip()
 inputs=[Path(__file__),doc,P/'proposals/scalar-dossier-plan.json',*[P/'proposals'/n for n in plan['source_proposals']]]
 digests={}
 for p in inputs:
  n=str(p.relative_to(R));assert subprocess.check_output(['git','show',commit+':'+n],cwd=R)==p.read_bytes();digests[n]=sha(p)
 before=doc.read_text();assert len(re.findall(r'^#\+begin_src beam-lisp\b',before,re.M))==91
-section=(P/'proposals/scalar-dossier-section.org').read_text();assert '#+RESULTS' not in section
+section=(P/'proposals/scalar-dossier-section.ec.org').read_text();assert '#+RESULTS' not in section
 pattern=r'^\*\* Small proofs and careful text interfaces\n.*?(?=^\*\* Keep every assumption with the question\n)'
 assert len(re.findall(pattern,before,re.M|re.S))==1
 after=re.sub(pattern,lambda _:section.rstrip()+'\n\n',before,count=1,flags=re.M|re.S)

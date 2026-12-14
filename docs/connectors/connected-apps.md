@@ -1,6 +1,6 @@
 # Connected apps in Enchant
 
-[Build and test a cached API read with Datom](read-harness.md)
+[Build and test a cached API read with Datom](read-harness.ec.org)
 
 **Working desktop and Station integration** · [Manage keys and Google sign-in](connections.md). The designs below cover the broader permission prototype.
 
@@ -38,14 +38,14 @@ The user approves an operation with a stated disclosure. For example, an issue c
 | Layer | Responsibility | Reuse |
 | --- | --- | --- |
 | Host | Trusted user, workspace, installed app identity, tenant, private capability handles, storage facilities, cancellation | VM authority and session infrastructure, OS peer identity, native host capabilities |
-| Catalog | Immutable reviewed operation revisions, supported execution profiles and forms | [Veritas generators](../../priv/lib/veritas.bl), Ora's Station catalog compiler pattern |
-| Decision | Resolve the named account, intersect permissions, return a reason and next action | [auth](../../priv/lib/auth.bl), signed rights, pure rules |
-| Credential owner | Connect, verify account identity, renew once, lease, pause, rotate, disconnect | [credential.session](../../priv/lib/credential/session.bl), [sealed store](../../priv/lib/credential/store.bl), Station vault |
-| Executor | Fixed destinations, validation, DLP, cost reservation, delivery, result projection | [connector.transport](../../priv/lib/connector/transport.bl), Ora gateway recovery and metering |
-| Evidence | Scoped decisions, requests, attempts, usage, bounded observations and change feeds | [Datom](../../priv/lib/datom.bl), [connector.observation](../../priv/lib/connector/observation.bl), existing accounting journal |
+| Catalog | Immutable reviewed operation revisions, supported execution profiles and forms | [Veritas generators](../../packages/logic/lib/veritas.ec), Ora's Station catalog compiler pattern |
+| Decision | Resolve the named account, intersect permissions, return a reason and next action | [auth](../../packages/auth/src/auth.ec), signed rights, pure rules |
+| Credential owner | Connect, verify account identity, renew once, lease, pause, rotate, disconnect | [credential.session](../../packages/auth/lib/credential/session.ec), [sealed store](../../packages/auth/lib/credential/store.ec), Station vault |
+| Executor | Fixed destinations, validation, DLP, cost reservation, delivery, result projection | [ec.io.http](../../packages/ec/src/io/http.ec), Ora gateway recovery and metering |
+| Evidence | Scoped decisions, requests, attempts, usage, bounded observations and change feeds | [Datom](../../packages/datom/src/datom.ec), [integrations.sync.observation](../../packages/integrations/src/sync/observation.ec), existing accounting journal |
 | Settings | Trusted review, account picker, missing service requests, activity, remediation | The same view data for a desktop shell, terminal and Station component |
 
-Keep provider semantics in Enchant packages. Native hosts supply general authority, byte streams, peer identity, secure storage and time. A private broker capability is installed by the host and scoped to its realm. App code cannot choose the privileged endpoint or mint a caller statement. The VM host may intercept an [effect](../../priv/lib/effect.bl) for tests. Every production handler rechecks authority independently.
+Keep provider semantics in Enchant packages. Native hosts supply general authority, byte streams, peer identity, secure storage and time. A private broker capability is installed by the host and scoped to its realm. App code cannot choose the privileged endpoint or mint a caller statement. The VM host may intercept an [effect](../../packages/compiler/lib/effect.ec) for tests. Every production handler rechecks authority independently.
 
 ### What gets unified
 

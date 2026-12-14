@@ -1,8 +1,8 @@
 (ns example.partitioned-query
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.repair :as repair]
-            [datom.replica.apply :as log] [datom.dbsp.grouped :as g]
-            [datom.dbsp.subscription :as sub]))
+            [datom.replica.apply :as log] [datom.change.dbsp.grouped :as g]
+            [datom.change.dbsp.subscription :as sub]))
 
 ;; Each office owns its own writable facts and private query. Only the
 ;; dashboard feed has one active publisher. No external API is contacted.
@@ -101,4 +101,4 @@
     (finally
       (doseq [c [east west x out]] (d/close! c))
       (doseq [name ["east" "west" "x" "y" "feed"] ext ["" ".blobs"]]
-        (ec.io.fs/rm-rf (str root name ext))))))
+        (ec.io.files/rm-rf (str root name ext))))))

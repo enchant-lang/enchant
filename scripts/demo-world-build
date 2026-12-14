@@ -27,8 +27,8 @@ def main():
         parser.error('output must be absent')
     output.mkdir(parents=True)
     sha = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
-    driver = root / 'test/scripts/world-build-driver.bl'
-    fixtures = root / 'test/fixtures/contextual-validation'
+    driver = root / 'tests/scripts/world-build-driver.bl'
+    fixtures = root / 'tests/fixtures/contextual-validation'
     watched = {Path(__file__).resolve(), driver, root / 'env.bl', root / 'scripts/demo-artifact-production',
                *fixtures.glob('*.bl'), *(root / 'priv').rglob('*.bl'),
                *(root / 'priv').rglob('*.bl.md')}

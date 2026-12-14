@@ -45,7 +45,7 @@ if sum(map(len, sources.values())) > 1024 * 1024:
     raise ValueError('Focused source fixture exceeds 1 MiB')
 # Source fixtures may delegate unchanged cache infrastructure to a qualified
 # SDK, whose native ownership cannot be recreated by a private namespace.
-cache_name = 'priv/lib/data/bounded-cache.bl'
+cache_name = 'packages/ec/lib/data/bounded-cache.ec'
 if not args.canonical and cache_name in sources:
     candidate = sources[cache_name]
     installed = (sdk / 'image' / cache_name).read_bytes()

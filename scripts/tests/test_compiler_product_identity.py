@@ -15,15 +15,15 @@ class CompilerProductIdentityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='compiler-identity-') as temporary:
             base = Path(temporary)
             source = base / 'source'
-            names = ['priv/boot', 'priv/host', 'priv/self', 'priv/bootstrap/seed', 'priv/build',
-                     'priv/std/multi.bl', 'priv/std/bl/env.bl.md', 'priv/std/bl/util.bl.md',
-                     'priv/std/bl/loading-policy.bl', 'priv/std/bl/native-declarations.bl',
-                     'priv/std/proc/owner-registry.bl', 'priv/std/vm/native.bl', 'env.bl', 'bl.lock',
+            names = ['runtime/bootstrap', 'priv/host', 'packages/compiler/seed', 'priv/bootstrap/seed', 'packages/dev/bootstrap',
+                     'packages/ec/lib/multi.ec', 'packages/compiler/lib/bl/env.ec.org', 'packages/compiler/lib/bl/util.ec.org',
+                     'packages/compiler/lib/bl/loading-policy.ec', 'packages/compiler/lib/bl/native-declarations.ec',
+                     'packages/ec/lib/proc/owner-registry.ec', 'packages/compiler/lib/vm/native.ec', 'env.bl', 'bl.lock',
                      'bin/bl-producer', 'bin/bl-stage-hosts', 'scripts/qualify-artifact-generation',
                      'scripts/check-source-floor', 'scripts/assemble-compiler-generations.py',
                      'scripts/check-produced-compiler.py', 'scripts/compiler-unit-baseline.py',
                      'scripts/demo-artifact-production', 'scripts/check-execution-history',
-                     'test/scripts/artifact-generation.bl']
+                     'tests/scripts/artifact-generation.bl']
             for name in names:
                 target = source / name
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -60,7 +60,7 @@ class CompilerProductIdentityTests(unittest.TestCase):
             previous.mkdir()
             (previous / 'producer.json').write_text(json.dumps(metadata))
             self.assertEqual({'reused': str(previous)}, evaluate(previous))
-            library = source / 'priv/lib/application.bl'
+            library = source / 'runtime/support/application.bl'
             library.parent.mkdir(parents=True)
             library.write_text('(ns application) (def value 42)\n')
             self.assertEqual(original, evaluate())

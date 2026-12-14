@@ -9,14 +9,14 @@ assert len(g['views'])==2
 for v in g['views']:
  bad=[t['text'] for n in v['nodes'] for t in n['texts'] if not t['inside']]
  assert bad==['Scope and assumptions stay visible'] and not [x for x in v['edges'] if x['overlaps']]
-doc=P/'ATLAS.bl.org';before=doc.read_text();old=sha(doc)
+doc=P/'ATLAS.ec.org';before=doc.read_text();old=sha(doc)
 assert old==json.loads((E/'dossier-check-exit.json').read_text())['document_sha256']
 a='node answer | Explicit conclusion | Scope and assumptions stay visible | 2,1 | door'
 b='node answer | Explicit conclusion | Scope stays visible | 2,1 | door'
 assert before.count(a)==1;after=before.replace(a,b)
 for pattern in [r'^#\+begin_src beam-lisp\b[^\n]*\n.*?^#\+end_src[^\n]*',r'^#\+RESULTS:[^\n]*\n(?::[^\n]*(?:\n|$))*',r'^#\+name:[^\n]*\n(?:\|[^\n]*(?:\n|$))*']:
  assert re.findall(pattern,before,re.M|re.S)==re.findall(pattern,after,re.M|re.S)
-proposal=P/'proposals/scalar-dossier-section.org';body=proposal.read_text();assert body.count(a)==1
+proposal=P/'proposals/scalar-dossier-section.ec.org';body=proposal.read_text();assert body.count(a)==1
 commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=R,text=True).strip();name=str(Path(__file__).relative_to(R))
 assert subprocess.check_output(['git','show',commit+':'+name],cwd=R)==Path(__file__).read_bytes()
 doc.write_text(after);proposal.write_text(body.replace(a,b))

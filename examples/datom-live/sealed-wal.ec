@@ -4,7 +4,7 @@
 
 (def opts {:layout :paged-ranges :wal-mode :sealed})
 (defn fresh [] (str (ec.sys/tmp-dir) "/seal-" (ec.sys/pid) "-" (ec.sys/unique-id)))
-(defn clock [] (ec.lang.time/monotonic-time :microsecond))
+(defn clock [] (ec.core.time/monotonic-time :microsecond))
 
 (defn publish! [h]
   (d/put! h "hours" "3" false)
@@ -41,14 +41,14 @@
     (let [r (d/open dir)]
       (try
         (assert (= 64 (count (d/range r nil nil))))
-        (finally (d/close r) (ec.io.fs/rm-rf dir))))))
+        (finally (d/close r) (ec.io.files/rm-rf dir))))))
 
 (case (ec.sys/env "DATOM_SEAL_PHASE")
   "power-cut"
   (let [dir (ec.sys/env "DATOM_SEAL_DIR") h (d/open dir opts)]
     (publish! h)
-    (ec.io.fs/write (str dir "/ready") "yes")
-    (ec.runtime.process/sleep 120000)
+    (ec.io.files/write (str dir "/ready") "yes")
+    (ec.system.process/sleep 120000)
     (throw (ex-info "Expected guest power loss" {})))
   "recover" (recover! (ec.sys/env "DATOM_SEAL_DIR"))
   (let [dir (fresh)]
@@ -59,7 +59,7 @@
         ;; public close path syncs and publishes every remaining write.
         (ec.io.fd/close (:wal @(:state h))))
       (recover! dir)
-      (finally (ec.io.fs/rm-rf dir)))
+      (finally (ec.io.files/rm-rf dir)))
     (when (= "1" (ec.sys/env "DATOM_TIMINGS"))
       (doseq [group [1 8] sealed? [false true true false false true]]
         (sample! sealed? group)))))

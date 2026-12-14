@@ -1,7 +1,7 @@
 (ns example.retention
-  (:require [datom :as d] [datom.db :as db] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.db :as db] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.audit :as audit]
-            [datom.replica.repair :as repair] [datom.dbsp.grouped :as g]))
+            [datom.replica.repair :as repair] [datom.change.dbsp.grouped :as g]))
 
 ;; Each task links to a person. Changing one person's availability moves
 ;; every linked task between groups, including tasks from offline devices.
@@ -61,4 +61,4 @@
     (finally
       (doseq [c [src dst plain replay slow fast late]] (d/close! c))
       (doseq [s ["source" "new" "plain" "replay" "slow" "fast" "late"] ext ["" ".blobs"]]
-        (ec.io.fs/rm-rf (str root s ext))))))
+        (ec.io.files/rm-rf (str root s ext))))))

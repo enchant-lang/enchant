@@ -1,9 +1,9 @@
 (ns examples.datom-live.desk
   (:require [datom :as d]
             [datom.replica.attributes :as a] [datom.replica.repair :as repair]
-            [datom.dbsp.grouped :as g] [ec.io.api :as api] [connector.connected :as cc]
-            [ec.io.api.operation :as op] [ec.io.api.access :as access]
-            [ec.io.api.relationship :as rel] [ec.io.api.disclosure :as public]))
+            [datom.change.dbsp.grouped :as g] [gateway.client :as api] [integrations.sync.connected :as cc]
+            [integrations.operation :as op] [integrations.preview :as access]
+            [integrations.sync.planner :as rel] [integrations.sync.disclosure :as public]))
 
 ;; Our dispatchers can assign work offline. Only the private dashboard host
 ;; joins these assignments to People and Calendar. Neither API is real here.

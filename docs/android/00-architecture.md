@@ -93,7 +93,7 @@ everything its page sends up, travels as ASCII with `\uXXXX` escapes.
 | `priv/android/erl/bl_android_nif.erl` | its Erlang stubs (answer `not_on_android` on the desk) |
 | `priv/android/manifest.xml`, `res/` | the permissions, services and strings merged into the app |
 | `priv/std/bl/android.bl.md` | the `bl android` verbs |
-| `packages/ui/src/ui/internal/host.bl` | the page half of a loom app, shared with `ui.render.desktop.webview` |
+| `packages/ui/src/internal/host.bl` | the page half of a loom app, shared with `ui.render.desktop.webview` |
 
 Next: [01-getting-started](01-getting-started.md) builds an app;
 [02-namespaces](02-namespaces.md) is the reference.

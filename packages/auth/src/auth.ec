@@ -1,0 +1,474 @@
+; auth.bl — the facade: the whole package, one require.
+;
+; ── What this is ──────────────────────────────────────────────────────
+;
+; `datom.bl` set the precedent: a facade namespace that re-exports the
+; implementation namespaces, so a downstream app writes `(:require [auth])`
+; and has the entire surface. This file is that facade for `auth`.
+;
+; Below it, the package is layered:
+;   biscuit/{crypto,codec,token,datalog}  — the wire-compatible Biscuit
+;   engine/{origin,expr}                  — origin-scoped datalog over datom
+;   authorizer                            — the one decision function
+;   strategy, revocation, rls             — the surrounding ergonomics
+;   password, register, login             — the credential lifecycle:
+;                                           hash, create, verify, session
+;
+; The functions here are thin: they name the surface and, where a raw
+; lower-level call would be awkward, wrap it into the shape the design's
+; getting-started (docs §9) promises. Nothing here re-implements logic;
+; it composes the proven layers.
+;
+; ── The mental model an app author needs ─────────────────────────────
+;
+;   a KEYPAIR mints and verifies.       (auth/keypair) → {:public :private}
+;   a TOKEN is a value you hold.         (auth/issue root facts) → token
+;   you ATTENUATE it — only ever narrowing.
+;   you AUTHORIZE a request against it — a pure function → {:verdict …}.
+;   you GUARD a query — RLS clause injection for this principal.
+;
+; Everything is a value: print it, store it, diff it, generate it.
+
+(ns auth
+  (:require [auth.biscuit.crypto :as crypto]
+            [auth.biscuit.codec :as codec]
+            [auth.biscuit.datalog :as datalog]
+            [auth.policy.authorizer :as authorizer]
+            [auth.session.strategy :as strategy]
+            [auth.policy.revocation :as revocation]
+            [auth.policy.rls :as rls]
+            [auth.boundary.sandbox :as sandbox]
+            [auth.audit :as audit]
+            [auth.factor.password :as password]
+            [auth.session.login :as login]
+            [auth.session.register :as registration]))
+
+;; ── keys ────────────────────────────────────────────────────────────
+
+(defn keypair
+  "A fresh Ed25519 keypair `{:public :private}`. The private key mints and
+   attenuates; the public key verifies."
+  []
+  (crypto/keypair))
+
+(defn public
+  "The public key of a keypair (or derived from a private seed)."
+  [kp-or-priv]
+  (if (map? kp-or-priv)
+    (:public kp-or-priv)
+    (crypto/public-of kp-or-priv)))
+
+;; ── issuing & attenuating ───────────────────────────────────────────
+
+(defn issue
+  "Mint an authority token carrying `facts`, signed by `root`.
+
+   `root` is a keypair (or a private seed); `facts` is a vector of fact
+   tuples like `[[\"user\" \"alice\"] [\"right\" \"doc-42\" \"read\"]]`. The
+   returned token is a VALUE — verifiable by anyone holding the root public
+   key, and attenuable by whoever holds it. This is the entry point of a
+   capability's life."
+  [root facts]
+  (let [priv (if (map? root) (:private root) root)
+        block (datalog/encode-block facts)]
+    (crypto/authority priv block)))
+
+(defn attenuate
+  "Append a block to `token`, narrowing it. `spec` is either a vector of
+   fact tuples or a map `{:facts :checks}` — checks are how a TTL or a
+   ban rides the token itself (`check if time($t), $t < T`), evaluated
+   at authorize time against the verifier's context.
+
+   By the append-only chain and datalog block-scoping, this can only ever
+   RESTRICT what the token authorizes — there is no block content that
+   grants a right the token did not already carry. The bearer needs no
+   secret but the token's own proof key; the issuer is never contacted."
+  [token spec]
+  (crypto/append token
+    (if (map? spec)
+      (datalog/encode-block* spec)
+      (datalog/encode-block spec))))
+
+(defn check
+  "A check value from query clauses: `queries` is a vector of
+   `{:body [predicate-tuple…] :exprs [rpn-op-vector…]}` (exprs optional).
+   Data, not a macro — print it, store it, diff it."
+  [queries]
+  {:kind 0 :queries queries})
+
+(defn expr-lt
+  "The RPN op vector for `$var < term` — the TTL comparison."
+  [var-name term]
+  [{:op :value :term {:var var-name}}
+   {:op :value :term term}
+   {:op :binary :kind :lt}])
+
+(defn ttl-check
+  "The standard expiry check: `check if time($t), $t < cutoff` — the
+   token dies at `cutoff` (a `{:date unix}` term). Attenuate with it;
+   the verifier's ambient `time` fact does the rest."
+  [var-name cutoff]
+  (check [{:body [["time" {:var var-name}]]
+           :exprs [(expr-lt var-name cutoff)]}]))
+
+(defn seal
+  "Seal `token` so it can never be attenuated again.
+
+   Replaces the token's last secret (which attenuation needs) with a
+   signature proving the holder possessed it, then discards it. A sealed
+   token still verifies but is frozen — the shape an API key takes."
+  [token]
+  (let [proof (:proof token)]
+    (if (contains? proof :secret)
+      (crypto/seal token (:secret proof))
+      (throw (ex-info "token is already sealed" {})))))
+
+;; ── serialization ───────────────────────────────────────────────────
+
+(defn encode
+  "Serialize `token` to Biscuit wire bytes (protobuf). Wire-compatible —
+   a real `.bc` any Biscuit implementation can verify."
+  [token]
+  (codec/encode token))
+
+(defn decode
+  "Parse Biscuit wire bytes into a token value. The token is UNVERIFIED
+   until `authorize` (or `crypto/verify`) checks it."
+  [bytes]
+  (codec/decode bytes))
+
+(defn encode-base64
+  "Serialize `token` to a URL-safe base64 string — the text form for
+   carrying a token in a header or cookie."
+  [token]
+  (Base/url_encode64 (codec/encode token)))
+
+(defn decode-base64
+  "Parse a URL-safe base64 token string into a token value."
+  [s]
+  (codec/decode (Base/url_decode64! s)))
+
+;; ── verifying & authorizing ─────────────────────────────────────────
+
+(defn verify
+  "Whether `token` is cryptographically authentic under `root-pub` — chain
+   + proof. Says nothing about authorization; a valid token can still deny
+   every request."
+  [root-pub token]
+  (crypto/verify root-pub token))
+
+(defn authorize
+  "The one decision function: authorize `token` against `authorizer`,
+   verifying under `root-pub`.
+
+   `authorizer` is `{:facts :rules :checks :policies :revocation}` — the
+   request context (resource, operation, time), the allow/deny policies,
+   and an optional revocation oracle. Returns `{:verdict :allow|:deny :why
+   …}`. Pure: same inputs, same decision, always."
+  [root-pub token authorizer-ctx]
+  (authorizer/authorize root-pub token authorizer-ctx))
+
+(defn prepare
+  "Verify `token` under `root-pub` and return a reusable prepared token
+   (pre-decoded and predicate-indexed), or nil on forgery. Cached
+   transparently across `authorize` calls; pair with `authorize-prepared`
+   for explicit reuse in tight loops."
+  [root-pub token]
+  (authorizer/prepare root-pub token))
+
+(defn authorize-prepared
+  "Authorize a `prepared` token (from `prepare`) against `authorizer-ctx`.
+   Revocation, authorizer facts (including time/TTL checks), rules, checks,
+   and policies always run fresh."
+  [prepared authorizer-ctx]
+  (authorizer/authorize-prepared prepared authorizer-ctx))
+
+;; ── policy construction ─────────────────────────────────────────────
+
+(defn allow
+  "An allow policy whose query is `body` (a vector of predicates, possibly
+   empty for `allow if true`). Data, not a macro."
+  [body]
+  {:kind :allow :query {:head {:name "q" :terms []}
+                        :body body :exprs [] :symbols []}})
+
+(defn deny
+  "A deny policy whose query is `body`. Placed before an allow, it takes
+   precedence — the deny-overrides ordering."
+  [body]
+  {:kind :deny :query {:head {:name "q" :terms []}
+                       :body body :exprs [] :symbols []}})
+
+(defn context
+  "Assemble an authorizer context. `opts` may carry `:facts :rules :checks
+   :policies :revocation`; omitted keys default empty (nil revocation ⇒
+   pure offline)."
+  [opts]
+  {:facts (or (:facts opts) [])
+   :rules (or (:rules opts) [])
+   :checks (or (:checks opts) [])
+   :policies (or (:policies opts) [])
+   :revocation (:revocation opts)})
+
+;; ── RLS ─────────────────────────────────────────────────────────────
+
+(defn guard
+  "Rewrite `query` for a principal, injecting `filters` (clause vectors)
+   into its `:where`. The app writes one query; this returns the guarded
+   query to run with `datom/q` against any db value. Enumeration-safe:
+   forbidden rows are absent, never errors."
+  [query filters]
+  (rls/guarded query filters))
+
+(defn owner-filter
+  "A row filter keeping only rows where `row-var`'s `owner-attr` = the
+   principal. The common ownership scope."
+  [row-var owner-attr principal]
+  (rls/owner-filter row-var owner-attr principal))
+
+;; The scoping builders (`rls/scope`, `rls/scope-all`, `rls/fresh`,
+;; `rls/memo-allowed`) are re-exported here.
+
+(defn scope
+  "Constrain one query variable by a relation/set. See auth.policy.rls/scope.
+   Returns {:query :inputs}."
+  [query spec]
+  (rls/scope query spec))
+
+(defn scope-all
+  "Scope every row var reading a scoped attribute, or {:refused :unscopable
+   :why …}. See auth.policy.rls/scope-all."
+  [query policy]
+  (rls/scope-all query policy))
+
+(defn query-context
+  "Declare row policy once for a query handle. Ordinary datom/q/from calls
+   automatically discover and constrain protected variables. policy is data
+   or (fn [database] policy), evaluated for each call so revocation is observed.
+   Raw pull/entity operations require their own access-aware path."
+  [database policy]
+  (datom/query-context database
+    (fn [query] (rls/scope-all query (if (fn? policy) (policy database) policy)))))
+
+(defn epistemic-view
+  "Build a row-level-guarded epistemic query view for an autonomous agent or
+   fictional actor `principal`. `policy-fn` takes `(database principal)` and
+   returns an `auth.policy.rls` policy map (or static policy map). Queries run against
+   the returned view can structurally observe only facts within `principal`'s
+   knowledge boundary."
+  [database principal policy-fn]
+  (query-context database
+    (fn [db] (if (fn? policy-fn) (policy-fn db principal) policy-fn))))
+
+(defn fresh
+  "Fresh variable names absent from `query`. See auth.policy.rls/fresh."
+  [query bases]
+  (rls/fresh query bases))
+
+(defn memo-allowed
+  "Memoise allowed sets by exact database view; optional policy context/expiry."
+  ([f] (rls/memo-allowed f))
+  ([f opts] (rls/memo-allowed f opts)))
+
+;; ── strategies ──────────────────────────────────────────────────────
+
+(defn strategies
+  "An empty strategy registry — extend with `register-strategy`."
+  []
+  (strategy/registry))
+
+(defn register-strategy
+  "Register identity strategy `name` (a keyword) with resolver `f`
+   (`params → facts | nil`)."
+  [reg name f]
+  (strategy/register reg name f))
+
+(defn run-strategy
+  "Run strategy `name` against `params`, yielding authority facts or nil."
+  [reg name params]
+  (strategy/run reg name params))
+
+(defn password-strategy [identity-key password-key verify-fn]
+  (strategy/password-strategy identity-key password-key verify-fn))
+(defn claims-strategy [claims-key claims->facts]
+  (strategy/claims-strategy claims-key claims->facts))
+(defn api-key-strategy [key-key lookup-fn]
+  (strategy/api-key-strategy key-key lookup-fn))
+
+;; ── revocation ──────────────────────────────────────────────────────
+
+(defn revocation-set
+  "An in-memory revocation oracle over `revoked-ids` (raw signature
+   bytes)."
+  [revoked-ids]
+  (revocation/set-oracle revoked-ids))
+
+(defn revocation-oracle
+  "A revocation oracle backed by a lookup fn `(id) → bool` — the hook for
+   a datom-backed, temporally-queryable revocation store."
+  [lookup]
+  (revocation/fn-oracle lookup))
+
+(defn revocation-ids
+  "Every block's revocation id (its signature bytes). Revoke a token by
+   adding any of these to an oracle."
+  [token]
+  (codec/revocation-ids token))
+
+;; ── sandbox capabilities ────────────────────────────────────────────
+
+(defn caps-for
+  "Authorize `token` against `ctx`; on :allow return {:ok modules} — the
+   authority block's granted `right($module, $op)` modules, ready for
+   `env/fork`'s `:caps`. On :deny return {:error verdict}: do not fork;
+   the verdict's :reason is the audit trail. Pure."
+  [root-pub token ctx]
+  (sandbox/caps-for root-pub token ctx))
+
+(defn sandbox-fork
+  "Authorize `token`, and on :allow fork `parent` with exactly the granted
+   caps — 'enter this entity's sandbox' in one call. Returns {:ok env-id}
+   | {:error verdict}."
+  [root-pub token ctx parent]
+  (sandbox/sandbox-fork root-pub token ctx parent))
+
+;; ── audit: verdicts as data ─────────────────────────────────────────
+
+(defn token-id
+  "A stable audit identity for `token` (hex of the authority signature)."
+  [token]
+  (audit/token-id token))
+
+(defn record!
+  "Transact the audit record of `verdict` into `conn` — allow or deny."
+  [conn token verdict ctx]
+  (audit/record! conn token verdict ctx))
+
+(def audit-schema
+  "The :audit/* attribute definitions — the schema `record!` writes."
+  audit/audit-schema)
+
+(defn audit-conn
+  "A fresh datom conn with the audit schema installed — the store `record!`
+   writes into. One call, no schema copied into the caller."
+  []
+  (audit/audit-conn))
+
+(defn sandbox-fork-audited
+  "sandbox-fork with the decision recorded into `conn` — allow AND deny.
+   Authorizes exactly once, records, then forks. Returns
+   {:ok env :report tx-report} | {:error verdict :report tx-report}."
+  [root-pub token ctx parent conn]
+  (let [verdict (authorizer/authorize root-pub token ctx)
+        report (audit/record! conn token verdict ctx)]
+    (if (= (:verdict verdict) :allow)
+      (let [r (sandbox/sandbox-fork* token verdict parent)]
+        (assoc r :report report))
+      {:error verdict :report report})))
+
+;; ── the RLS tie-in ──────────────────────────────────────────────────
+
+(defn verified-facts
+  "The authority block's fact tuples, only after the signature verifies
+   under `root-pub`. nil on forgery — no query is ever scoped by fiction."
+  [root-pub token]
+  (audit/verified-facts root-pub token))
+
+(defn principal
+  "The principal a verified token speaks for (its first (user $p) fact)."
+  [root-pub token]
+  (audit/principal root-pub token))
+
+(defn owner-scope
+  "RLS tie-in: verify `token` and return the guard filters scoping
+   `row-var` to rows owned by its principal — one token narrows both the
+   env's calls and the query's rows. {:ok filters} | {:error …}."
+  [root-pub token row-var owner-attr]
+  (audit/owner-scope root-pub token row-var owner-attr))
+
+;; ── login: the three shapes + the session seam ──────────────────────
+;;
+;; A capability is minted with `issue` from facts. LOGIN is how those facts
+;; are established in the first place — a password checked, a device key
+;; challenged, a magic link redeemed — and SESSION is how a minted token is
+;; read back off a request, verified. Each is a value/function over the
+;; proven crypto + Biscuit layers; storage stays the app's (datom).
+
+;; passwords: a verifier string in, a boolean out — never the password at rest.
+(defn hash-password
+  "A self-describing PBKDF2-HMAC-SHA256 verifier string for `plain` — store
+   this, never the password. Carries its own salt + iteration count."
+  [plain]
+  (password/hash-password plain))
+
+(defn verify-password
+  "Whether `plain` matches the stored verifier `stored`, in constant time.
+   A malformed verifier returns false rather than throwing."
+  [plain stored]
+  (password/verify-password plain stored))
+
+(defn password-verifier
+  "A `(identity, password) → bool` fn for `password-strategy`, backed by
+   `lookup-fn` (`identity → stored-verifier | nil`). The app owns the store."
+  [lookup-fn]
+  (password/verifier lookup-fn))
+
+;; registration: the mirror of login. A stored verifier comes from somewhere;
+;; this is that somewhere, with the policy as data.
+(defn register
+  "Create a credential from `opts` — `{:identity :password}` — returning
+   `{:ok {:identity :verifier :facts}}` (store the verifier, mint from the
+   facts) or `{:error reason}`. The mirror of `session-of`: that verifies a
+   presented secret, this creates the stored one. `policy` may be nil (the
+   default) or a map overriding it."
+  ([opts] (registration/register opts))
+  ([opts policy] (registration/register opts policy)))
+
+(def password-policy
+  "The default password policy `register` applies — a map."
+  registration/default-policy)
+
+(defn check-password-policy
+  "Why `password` is unacceptable for `identity` under `policy`, or nil."
+  ([identity password] (registration/check identity password))
+  ([policy identity password] (registration/check policy identity password)))
+
+;; device key: passwordless challenge-response (WebCrypto keys).
+(defn challenge
+  "A fresh random login challenge (CSPRNG). The server issues it, the client
+   signs it with a device private key, the server checks with verify-challenge."
+  []
+  (login/challenge))
+
+(defn verify-challenge
+  "Whether `signature` is a valid Ed25519 signature of `nonce` by the private
+   half of `public-key` — proof the client holds the device key. nil-safe."
+  [public-key nonce signature]
+  (login/verify-challenge public-key nonce signature))
+
+;; magic link: a single-use token, hashed at rest.
+(defn magic-token
+  "A fresh URL-safe magic-link token string (CSPRNG). Put it in the emailed
+   link; store only its `token-hash`."
+  []
+  (login/magic-token))
+
+(defn token-hash
+  "The SHA-256 hex of a magic/invite token — the value to STORE, so a leaked
+   datastore does not leak live links."
+  [raw]
+  (login/token-hash raw))
+
+(defn magic-match?
+  "Whether a `presented` raw token hashes to a `stored` hash, constant-time."
+  [presented stored]
+  (login/magic-match? presented stored))
+
+;; session: a verified principal from a wire (cookie/header) token string.
+(defn session-of
+  "Resolve a verified session from a wire token. `opts` = {:token-str <base64>
+   :root-pub <key>} → {:principal :firm :role :token} when the token decodes
+   AND verifies; nil for a missing/forged/tampered token. Decode → VERIFY →
+   read facts, in that order — no request is scoped by an unverified claim."
+  [opts]
+  (login/session-of opts))

@@ -5,7 +5,7 @@
 
 * Executive Summary
 
-Once Enchant unified five core primitives in a single minimal runtime — algebraic =ΔDB= + relational DBSP (=datom.dbsp=), Shape-Direct SIMD Columnar storage (=columnar_ec.rs=), zero-RC =TAG_IMMORTAL= & =TAG_ARENA= memory, single-source =defview= compilation, and a Copy-and-Patch x86_64/ARM64 JIT + 3 ms ANF-TriHybrid analyzer — five structural frontiers opened up that conventional stacks (Rust + Postgres + React) cannot assemble without heavy distributed-systems glue.
+Once Enchant unified five core primitives in a single minimal runtime — algebraic =ΔDB= + relational DBSP (=datom.change.dbsp=), Shape-Direct SIMD Columnar storage (=columnar_ec.rs=), zero-RC =TAG_IMMORTAL= & =TAG_ARENA= memory, single-source =defview= compilation, and a Copy-and-Patch x86_64/ARM64 JIT + 3 ms ANF-TriHybrid analyzer — five structural frontiers opened up that conventional stacks (Rust + Postgres + React) cannot assemble without heavy distributed-systems glue.
 
 We prototyped all five end-to-end, eliminated real architectural uncertainties, and measured live benchmarks on real workloads:
 

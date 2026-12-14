@@ -1,6 +1,6 @@
 //! Exact shared-pipeline fold server for `j1_probe --serve-fold`.
 //!
-//! Wire contract, verifier envelope, and limits: `research/j1_probe/PROTOCOL.md`.
+//! Wire contract, verifier envelope, and limits: `research/j1_probe/PROTOCOL.ec.org`.
 //!
 //! The frozen shared pipeline is `y = (3*b + 7) mod 256; keep y < 128;
 //! acc += y (wrapping u64)`, over one immutable byte buffer, starting from a

@@ -13,7 +13,7 @@ let
     previousSdk = if previous == null then null else builtins.storePath previous;
     inherit pkgs;
     rustPkgs = pkgs;
-    includeDesktop = builtins.pathExists (/. + root + "/native/wry_webview/Cargo.toml");
+    includeDesktop = builtins.pathExists (/. + root + "/packages/ui/native/wry_webview/Cargo.toml");
     inherit (beam) erlang elixir;
   };
 in assert builtins.elem product [ "sdk" "compiler" "dependencies" "bl-drop" ];

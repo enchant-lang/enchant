@@ -1,6 +1,6 @@
 (ns example.handoff
-  (:require [datom :as d] [datom.live :as live]
-            [datom.replica.concurrent :as peer] [datom.store-durable :as disk]))
+  (:require [datom :as d] [datom.query.live :as live]
+            [datom.replica.concurrent :as peer] [datom.store.durable :as disk]))
 
 ;; Both processes can accept edits. Each owns a different durable store.
 (def path (str (ec.sys/tmp-dir) "/handoff-" (ec.sys/pid) "-" (ec.sys/unique-id)))
@@ -41,4 +41,4 @@
     (finally
       (d/close! a) (d/close! b)
       (doseq [suffix ["-blue" "-green" "-blue.blobs" "-green.blobs"]]
-        (ec.io.fs/rm-rf (str path suffix))))))
+        (ec.io.files/rm-rf (str path suffix))))))

@@ -1,13 +1,13 @@
 (ns example.group-commit
   "Eight independent edit callers, one durable history, one incremental join."
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
-            [datom.replica.attributes :as a] [datom.dbsp.grouped :as g]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
+            [datom.replica.attributes :as a] [datom.change.dbsp.grouped :as g]
             [ec.data.durable :as durable] [clojure.string :as str]))
 
 (def policy (a/plan "desk" {:owner :register :calendar :register}))
 (def query (g/plan policy "availability" :owner :calendar))
 (def opts {:layout :paged-ranges :wal-mode :sealed})
-(defn clock [] (ec.lang.time/monotonic-time :microsecond))
+(defn clock [] (ec.core.time/monotonic-time :microsecond))
 (defn edit [i]
   (a/envelope policy (str i)
     [(case i
@@ -42,8 +42,8 @@
             (when (= "cut" (ec.sys/env "DATOM_GROUP_PHASE"))
               ;; Export the actual receipt order to the controller. Never close
               ;; or request another sync between acknowledgment and power loss.
-              (ec.io.fs/write (str path "/receipts") (str/join "," ids))
-              (ec.runtime.process/sleep 120000)
+              (ec.io.files/write (str path "/receipts") (str/join "," ids))
+              (ec.system.process/sleep 120000)
               (throw (ex-info "Power cut missed" {})))
             ids)))
       (finally (d/close! c)))))
@@ -73,4 +73,4 @@
       (let [path (store/fresh-path ".commit")]
         (try (verify! path (run! path width edits))
           (finally (doseq [suffix ["" ".blobs" ".view" ".view.blobs"]]
-                     (ec.io.fs/rm-rf (str path suffix)))))))))
+                     (ec.io.files/rm-rf (str path suffix)))))))))

@@ -44,7 +44,7 @@ rm -f "$TMPDIR/src-copy/.lock" "$TMPDIR/src-copy/lock"
 
 cat <<'BL' > "$TMPDIR/export.bl"
 (ns ec.migrate-export
-  (:require [datom.store-fjall :as sf]))
+  (:require [datom.store.fjall :as sf]))
 
 (let [src-dir (System/get_env "MIGRATE_SRC")
       out-kv  (System/get_env "MIGRATE_KV")

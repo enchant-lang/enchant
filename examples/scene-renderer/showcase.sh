@@ -12,7 +12,7 @@ scripts/bl-mem
 systemd-run --user --collect --wait --pipe --working-directory="$PWD" \
  --setenv=PATH="$PATH" --setenv=SCENE_RSVG="$SCENE_RSVG" \
  --property=MemoryMax=3G --property=MemorySwapMax=256M --property=RuntimeMaxSec=10min \
- ./bin/bl --cold -p examples/scene-renderer run examples/scene-renderer/showcase.bl -- "$showcase_out" "$showcase_mode"
+ ./bin/bl --cold -p examples/scene-renderer run examples/scene-renderer/showcase.ec -- "$showcase_out" "$showcase_mode"
 showcase_dir=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["directory"])' "$showcase_out/manifest.json")
 showcase_flags=()
 if [ "$showcase_mode" = film ]; then showcase_flags+=(--film); fi

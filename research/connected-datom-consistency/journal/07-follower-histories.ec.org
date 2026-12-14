@@ -10,7 +10,7 @@ and last patches agree. A replay of the first decision still gives
 different results. A comparison of position numbers or current rows
 would let either store resume at seventeen.
 
-The [[file:../../../test/ec/datom/publisher_test.ec][fork regression]] builds precisely this case with different text at the
+The [[file:../../../tests/ec/datom/publisher_test.ec][fork regression]] builds precisely this case with different text at the
 first position. It compares the equal join states, attempts to deliver
 the next page and checks that the divergent follower stays at sixteen.
 A second case changes just the last patch in a page. No earlier patch
@@ -18,7 +18,7 @@ from that page can be installed before the content check succeeds.
 
 * What the receiver can establish
 
-[[file:../../../packages/datom/src/datom/dbsp/replica.ec][The projection log]] stores a SHA-256 digest with each new receipt. The
+[[file:../../../packages/datom/src/change/dbsp/replica.ec][The projection log]] stores a SHA-256 digest with each new receipt. The
 initial input is the vector of the domain string =datom.join.prefix.v1=
 and stream ID. Each subsequent digest covers the preceding lowercase
 hex digest, logical position, ordered left edits and ordered right edits.
@@ -59,7 +59,7 @@ protocol. A general term-codec migration would affect other readers.
 
 The [[file:../../../nix/datom-peers.nix][NixOS test]] starts a source and a follower on separate guest disks. Each
 creates certificates and private keys locally. The driver exchanges public
-certificates. The [[file:../../../test/scripts/durable/peer.py][fixture transport]] pins both peers, requires TLS 1.3,
+certificates. The [[file:../../../tests/scripts/durable/peer.py][fixture transport]] pins both peers, requires TLS 1.3,
 limits frames to 1 MiB and serves one fixed synthetic stream. It writes
 a complete frame before replacing a page file. The transport is test
 infrastructure. Deployments must supply authenticated delivery and
@@ -68,7 +68,7 @@ authorize the stream before the Enchant cluster decoder sees any bytes.
 The source uses the real DBSP publisher to produce 18 changes. We
 reject another server identity with the same host name, another client,
 a request outside the stream and a truncated response. Then we deliver
-a later page first. The follower refuses the gap. The [[file:../../../test/scripts/durable/relay.ec][relay fixture]]
+a later page first. The follower refuses the gap. The [[file:../../../tests/scripts/durable/relay.ec][relay fixture]]
 pauses inside the acceptance loop after the third synced patch. The
 driver crashes the follower, boots its disk again, clears staged pages,
 and retrieves replacements from the source. It replays the first page

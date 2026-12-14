@@ -41,7 +41,7 @@ a persistent work queue. Permission changes still need independent polling.
 
 The legacy suites first failed before exercising the providers on native.
 The tests now explicitly load clojure.test and clojure.set and inspect the
-registered results. Veritas uses [[file:../../../src/ec/dev/check/simulation.ec][the native simulation generator]] with
+registered results. Veritas uses [[file:../../../packages/ec/src/system/concurrent/simulation.ec][the native simulation generator]] with
 rejection sampling. Old Erlang seeds do not reproduce the new sequence.
 Keep concrete counterexample histories. The real connector paths through
 the Drive and Graph fixtures passed 150 and 100 sampled histories respectively.
@@ -50,7 +50,7 @@ the Drive and Graph fixtures passed 150 and 100 sampled histories respectively.
 
 Commit =d89ab7fed= maintains a unique scope or query reference in the same
 Datom transaction as each new decision or winning observation. The former
-query remains the fallback for legacy data. The [[file:../../../test/ec/api/history_test.ec][history regression]]
+query remains the fallback for legacy data. The [[file:../../../tests/ec/api/history_test.ec][history regression]]
 exercises both stores, old snapshots, late writes, equal timestamps,
 duplicate delivery, revocation and restart. Use one version of the writer
 for the ledger. A downgraded writer would bypass the references. The first
@@ -78,7 +78,7 @@ qualify live consent, credential rotation at Google or Station vault caching.
 * Checkpoint economics
 
 Commit =469945aa9= adds an ECR1 directory and page pack to ec.data.durable.
-Use =(datom.store-durable/open path {:layout :ranges})= on a separate
+Use =(datom.store.durable/open path {:layout :ranges})= on a separate
 copy. The first checkpoint converts a legacy snapshot. Older readers
 reject the new magic. The existing format remains the default.
 
@@ -122,11 +122,11 @@ costs at physical scale before enabling the layout by default.
 
 #+begin_example
 ./bin/ec run research/connected-datom-consistency/veto.ec
-./bin/ec test test/bl/connector/{keep,graph}_test.bl test/ec/api/*.ec test/ec/datom/*.ec test/ec/data/*.ec test/ec/runtime/{distributed_cluster,gpu_daemon_and_sharded_cluster}_test.ec
-python3 test/scripts/durable/consent.py
-python3 test/scripts/durable/crash.py
-python3 test/scripts/durable/sparse.py
-MIB=1024 /usr/bin/env time -f '%M KiB peak' ./bin/ec run test/scripts/durable/scale.ec
+./bin/ec test tests/bl/connector/{keep,graph}_test.bl tests/ec/api/*.ec tests/ec/datom/*.ec tests/ec/data/*.ec tests/ec/runtime/{distributed_cluster,gpu_daemon_and_sharded_cluster}_test.ec
+python3 tests/scripts/durable/consent.py
+python3 tests/scripts/durable/crash.py
+python3 tests/scripts/durable/sparse.py
+MIB=1024 /usr/bin/env time -f '%M KiB peak' ./bin/ec run tests/scripts/durable/scale.ec
 #+end_example
 
 * Which work can a second machine safely repeat?
@@ -145,7 +145,7 @@ Calendar, Drive and Gmail grant lifetimes. Consulted the official
 [[https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list][Drive listing reference]] for incomplete search and page continuation.
 The Workspace projection requests message identity and label IDs. Exactly
 one reviewed label can select a Calendar slot. Files yield a file, folder
-or trashed classification. The [[file:../../../docs/connectors/read-harness.md][host guide]] shows the binding and release boundary.
+or trashed classification. The [[file:../../../docs/connectors/read-harness.ec.org][host guide]] shows the binding and release boundary.
 
 A label is an input to the next request. Even selecting a downstream
 resource can disclose information. Commit =556a9b5f2= checks left-side
@@ -224,7 +224,7 @@ restart cases. Those simulations do not establish quorum safety.
 
 * Repeating the release checks
 
-Run =MIB=1024 bash test/scripts/durable/qualify.sh= from the checkout root.
+Run =MIB=1024 bash tests/scripts/durable/qualify.sh= from the checkout root.
 The native release build includes changes to the embedded compatibility
 module and the Rust table host. The script prints both source revision and
 binary version. Rebuild after either changes. A release requires a verified

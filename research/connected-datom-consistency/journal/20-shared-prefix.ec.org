@@ -85,7 +85,7 @@ physical storage latency or measure a network.
 
 #+begin_src sh
 ec run examples/datom-live/shared-prefix.ec
-ec test test/ec/datom/repair_duplicates_test.ec test/ec/datom/repair_align_test.ec
+ec test tests/ec/datom/repair_duplicates_test.ec tests/ec/datom/repair_align_test.ec
 #+end_src
 
 The example at b1781ace4 explicitly chains the 16 additions and uses

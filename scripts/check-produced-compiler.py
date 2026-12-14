@@ -119,7 +119,7 @@ def verify_proof(compiler, image_floor):
                 and isinstance(sha, str) and SHA.fullmatch(sha),
                 'Invalid compiler input inventory')
     require({'env.bl', 'scripts/check-source-floor', 'scripts/qualify-artifact-generation',
-             'scripts/demo-artifact-production', 'test/scripts/artifact-generation.bl'} <= inputs.keys(),
+             'scripts/demo-artifact-production', 'tests/scripts/artifact-generation.bl'} <= inputs.keys(),
             'Compiler input inventory lacks producer/source gates')
     require({name.removeprefix('priv/bootstrap/seed/'): sha for name, sha in inputs.items()
              if name.startswith('priv/bootstrap/seed/')} == initial,

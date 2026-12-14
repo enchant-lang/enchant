@@ -61,7 +61,7 @@ identity or let an earlier writer ignore the new limit.
 
 * Checks and limits
 
-[[file:../../../test/ec/datom/subscription_window_test.ec][The bounded test]] tries all five suffixes of a four-output feed and
+[[file:../../../tests/ec/datom/subscription_window_test.ec][The bounded test]] tries all five suffixes of a four-output feed and
 all five reader positions for each. It compares pages, snapshots and
 confirmed changes with uninterrupted replay. It covers stale readers,
 a malformed frame, relabeled position, mismatched digest, lost seed

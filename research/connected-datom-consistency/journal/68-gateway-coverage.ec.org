@@ -5,7 +5,7 @@
 
 [[file:66-gateway-ownership.ec.org][The first gateway]] carried up to 32 required edit IDs across owners.
 Each read checked them individually. It could not represent everything
-a long-lived owner had observed. [[file:../../../src/ec/io/api/gateway.ec][assign-through!]] now records the
+a long-lived owner had observed. [[file:../../../packages/integrations/src/sync/ownership.ec][assign-through!]] now records the
 owner's repair epoch and its durable head (position and chained digest).
 The directory already stores the policy, owner and reviewed scope.
 
@@ -58,12 +58,12 @@ each proposal, not total disk usage. No throughput claim follows.
 * Reproduction and failure cases
 
 #+begin_src sh
-ec test test/ec/api/gateway_test.ec
+ec test tests/ec/api/gateway_test.ec
 ec run examples/datom-live/gateways.ec
 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
 #+end_src
 
-[[file:../../../test/ec/api/gateway_test.ec][The durable exercise]] advances from one to 35 edits under one token,
+[[file:../../../tests/ec/api/gateway_test.ec][The durable exercise]] advances from one to 35 edits under one token,
 repairs into a different order, then returns to East after the union
 reaches 36 edits. An older epoch delivered all 35 edits. The current
 epoch had delivered 32. A height-only test would admit the incomplete

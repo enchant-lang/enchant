@@ -55,7 +55,7 @@
 ; inner `RT.invoke` with `:unknown-or-mismatched-native-arity` because `filter`
 ; reaches the node as an unresolved `:global`; the outer `first` is left
 ; untouched. So the central pass neither fuses nor refuses the element-consumer
-; as a unit. The smallest extension is named in consumer.md: a `:strict-first-
+; as a unit. The smallest extension is named in consumer.ec.org: a `:strict-first-
 ; filter` rule beside `:strict-map-fold`, a `closed-pred?` sibling of
 ; `int-callback`, a `materialized-coll?` fact, `first`/`filter` added to the
 ; provider-refusal list, and a public fact accessor so a consumer need not

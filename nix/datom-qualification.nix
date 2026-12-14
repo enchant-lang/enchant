@@ -5,15 +5,15 @@ let
   tests = pkgs.lib.fileset.toSource {
     root = ../.;
     fileset = pkgs.lib.fileset.unions [
-      ../env.ec ../bin/ec ../test/scripts/durable ../scripts/datom-relay ../examples/datom-live
-      ../test/ec/compiler/pure_verify_admission_test.ec
-      ../test/ec/compiler/pure_verify_contracts_and_models_test.ec
-      ../test/ec/compiler/pure_verify_kernel_and_smt_test.ec
-      ../test/ec/compiler/pure_verify_validator_validation_test.ec
-      ../test/ec/compiler/pure_verify_workspace_and_datom_test.ec
-      ../test/ec/api ../test/ec/data ../test/ec/datom ../test/ec/compat/harness_test.ec
-      ../test/bl/datom ../test/bl/credential_test.bl ../test/bl/credential
-      ../test/bl/connector ../test/bl/proc/owned_table_test.bl ../test/fixtures/datom
+      ../bin/ec ../tests/scripts/durable ../scripts/datom-relay ../examples/datom-live
+      ../tests/ec/compiler/pure_verify_admission_test.ec
+      ../tests/ec/compiler/pure_verify_contracts_and_models_test.ec
+      ../tests/ec/compiler/pure_verify_kernel_and_smt_test.ec
+      ../tests/ec/compiler/pure_verify_validator_validation_test.ec
+      ../tests/ec/compiler/pure_verify_workspace_and_datom_test.ec
+      ../tests/ec/api ../tests/ec/data ../tests/ec/datom ../tests/ec/compat/harness_test.ec
+      ../tests/bl/datom ../tests/bl/credential_test.bl ../tests/bl/credential
+      ../tests/bl/connector ../tests/bl/proc/owned_table_test.bl ../tests/fixtures/datom
       ../research/connected-datom-consistency/replay.py
     ];
   };
@@ -33,7 +33,7 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   ./bin/ec run examples/datom-live/lost-reply.ec | tee "$out/report"
   ./bin/ec run examples/datom-live/sealed-wal.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/group-commit.ec | tee -a "$out/report"
-  SPARSE=${if sparse then "1" else "0"} MIB=1024 bash test/scripts/durable/engine.sh | tee -a "$out/report"
+  SPARSE=${if sparse then "1" else "0"} MIB=1024 bash tests/scripts/durable/engine.sh | tee -a "$out/report"
   ./bin/ec run examples/datom-live/disk-loss.ec | tee -a "$out/report"
   for control in 1 0 0 1 1 0; do
     DATOM_GATEWAY_CONTROL="$control" ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
@@ -54,5 +54,5 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   DATOM_ROUNDS=64 ./bin/ec run examples/datom-live/sustained.ec | tee -a "$out/report"
   DATOM_QUEUED_RETRY=1 DATOM_TIMINGS=1 DATOM_ROUNDS=64 ./bin/ec run examples/datom-live/sustained.ec | tee -a "$out/report"
   DATOM_TIMINGS=1 DATOM_ROUNDS=64 ./bin/ec run examples/datom-live/sustained.ec | tee -a "$out/report"
-  ${pkgs.lib.optionalString sparse "python3 test/scripts/durable/large_directory.py | tee -a \"$out/report\""}
+  ${pkgs.lib.optionalString sparse "python3 tests/scripts/durable/large_directory.py | tee -a \"$out/report\""}
 ''

@@ -12,4 +12,4 @@ elif [[ " $* " != *" --cached "* ]]; then
     mode=(--silent)
   fi
 fi
-exec "$root/bin/ec" run -p "$root/priv/lib" render.ec -- "${mode[@]}"
+exec "$root/bin/ec" run -p "$root/runtime/support" render.ec -- "${mode[@]}"

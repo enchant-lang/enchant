@@ -1,5 +1,5 @@
 (ns example.browser-move
-  (:require [datom.dbsp.movable :as m] [datom.dbsp.totals :as t]
+  (:require [datom.change.dbsp.movable :as m] [datom.change.dbsp.totals :as t]
             [live.app :as app] [bl.json :as json]))
 
 ;; All values are invented and safe for the browser, including unmatched slots.

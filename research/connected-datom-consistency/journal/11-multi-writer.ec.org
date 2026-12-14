@@ -115,7 +115,7 @@ universal zero-downtime guarantee.
 
 * Experiments on build
 
-The [[file:../../../test/ec/datom/concurrent_test.ec][delivery tests]] exercised the six permutations of three concurrent edits
+The [[file:../../../tests/ec/datom/concurrent_test.ec][delivery tests]] exercised the six permutations of three concurrent edits
 from a shared base, duplicate packets, an incomplete resolution, a final
 deletion and replay after deletion. A decision based on two branches
 preserved a third branch. A forged payload, another key and a missing
@@ -127,7 +127,7 @@ rehearsal killed three runtimes. Both independent stores retained an
 update racing a deletion. The replacement recovered the decision and
 kept writing with the other process gone.
 
-The [[file:../../../test/scripts/durable/rolling.py][rolling test]] exercised three stores in separate processes on one
+The [[file:../../../tests/scripts/durable/rolling.py][rolling test]] exercised three stores in separate processes on one
 builder. The driver kept the parent, nonce and value of each request.
 It killed a process after sync and before reply, obtained two matching
 durable receipts from the survivors, continued with three more edits,

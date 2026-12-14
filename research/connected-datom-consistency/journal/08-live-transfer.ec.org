@@ -10,7 +10,7 @@ database from a second process would contend for its writer lock.
 Giving a remote caller general access to the process would grant far
 more than reading one projection requires.
 
-The [[file:../../../packages/datom/src/datom/dbsp/transfer.ec][Enchant transfer module]] uses the source connection already held by
+The [[file:../../../packages/datom/src/change/dbsp/transfer.ec][Enchant transfer module]] uses the source connection already held by
 the host. The follower reads its own synced position and requests a
 single page. The request has three fields, a stream ID, an offset and
 a count. The host takes a synced basis, then retrieves immutable receipts
@@ -42,7 +42,7 @@ framed length. It can shrink a page to fit framing overhead. One large
 receipt still has to be read to determine its size. The bound applies
 to transmission and page assembly, not total process memory.
 
-The [[file:../../../test/ec/datom/transfer_test.ec][local transfer check]] requested 64 changes with four 256 KiB values.
+The [[file:../../../tests/ec/datom/transfer_test.ec][local transfer check]] requested 64 changes with four 256 KiB values.
 It received two changes, then two more and then an empty page. A single
 1 MiB value could not fit. The source returned =:oversize-patch= and
 the follower stayed at position four. This is a permanent delivery
@@ -50,10 +50,10 @@ failure until the producer reduces its projection and rebuilds a stream.
 The network peer receives a closed exchange. Inspect the source's
 local error when diagnosing repeated failures.
 
-[[file:../../../test/scripts/durable/relay_limits.py][Protocol tests]] cover the largest signed position, negative and malformed
+[[file:../../../tests/scripts/durable/relay_limits.py][Protocol tests]] cover the largest signed position, negative and malformed
 offsets, a wrong stream, count bounds, timeout, fragmentation, malformed
 input and missing line termination. No partial response may be forwarded.
-The [[file:../../../docs/connectors/projection-relay.md][operator guide]] describes the processes, socket ownership, error handling
+The [[file:../../../docs/connectors/projection-relay.ec.org][operator guide]] describes the processes, socket ownership, error handling
 and rotation. Use a protected network. The current relay is serial per
 stream and a slow connection can delay the next request.
 

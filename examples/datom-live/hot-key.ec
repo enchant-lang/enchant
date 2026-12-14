@@ -1,12 +1,12 @@
 (ns example.hot-key
   (:require [datom :as d] [datom.replica.concurrent :as peer]
-            [datom.store-durable :as disk]))
+            [datom.store.durable :as disk]))
 
 ;; One task changes many times. A client carries the hash of its last edit
 ;; and asks for an answer at least that recent, even after a deletion.
 (def path (str (ec.sys/tmp-dir) "/hot-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (def task "task-42")
-(defn us [] (ec.lang.time/monotonic-time :microsecond))
+(defn us [] (ec.core.time/monotonic-time :microsecond))
 
 (let [c (d/connect-with (disk/open path {:layout :paged-ranges}) peer/schema)]
   (try
@@ -31,5 +31,5 @@
         (when (< i 192) (recur (inc i) answer))))
     (finally
       (d/close! c)
-      (ec.io.fs/rm-rf path)
-      (ec.io.fs/rm-rf (str path ".blobs")))))
+      (ec.io.files/rm-rf path)
+      (ec.io.files/rm-rf (str path ".blobs")))))

@@ -3,7 +3,7 @@
   (:require [build :as native] [app-resource :as ar] [bl.env :as env]))
 (let [root (System/cwd)
       project (env/literal (Path/join root "env.bl"))
-      built (native/build-native root println)]
+      built (runtime/extensions/build-native root println)]
   (when (seq (:errors built))
     (throw (ex-info "Release native build failed" {:errors (:errors built)})))
   (when-not (:ok project)

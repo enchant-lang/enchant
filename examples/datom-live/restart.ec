@@ -1,4 +1,4 @@
-(ns example.restart (:require [datom :as d] [datom.live :as live] [datom.store-durable :as disk]))
+(ns example.restart (:require [datom :as d] [datom.query.live :as live] [datom.store.durable :as disk]))
 (def path (str (ec.sys/tmp-dir) "/datom-demo-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (def schema (conj live/schema {:db/ident :status :db/valueType :db.type/keyword :db/index true}))
 (defn open [] (d/connect-with (disk/open path {:layout :paged-ranges}) schema))
@@ -21,4 +21,4 @@
         (assert (= #{[11]} (:removed view)))
         (println "Restored" (:rows view) "Withdrawn" (:removed view)))
       (finally (d/close! c))))
-  (finally (ec.io.fs/rm-rf path) (ec.io.fs/rm-rf (str path ".blobs"))))
+  (finally (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs"))))

@@ -1,0 +1,627 @@
+#+title: The same compiler on Chez, and what a user waits for
+#+subtitle: A substrate swap reaches warm-BEAM parity on the matched job; the user's wait is mostly outside the compiler.
+#+date: 2026-11-20
+#+status: Chez image qualified on every Gambit gate · warm floor traced to lock polling · fix pending
+
+* Why this experiment
+
+The handoff left the native compiler 4.8–8.9× slower than warm BEAM. Its diagnosis pointed at the value model the host gives BL, not at a lack of machine code. That left open how much of the gap belongs to Gambit itself: generated C compiled at =-O0=, a large C toolchain in the loop, and a hand-built turn budget. The cheapest way to separate the two was to run the *same* qualified compiler Scheme on Chez Scheme 10.4.1 and change nothing else. [[file:05-native-compiler-handoff.ec.org][Handoff]] · [[file:04-native-concurrent-core.ec.org::Why the native compiler is slower][Earlier diagnosis]]
+
+* What changed between the two runs
+
+=research/substrate-ab/translate.ss= reads =cutover-core-build-v3/prelude.scm= (6.1 MB, 11,101 forms) and writes Chez forms. It rewrites four =#!optional= / =#!rest= lambda lists, five =##= global-variable primitives, the one embedded PCRE2 C block and its six =c-lambda= procedures. It also renames five Gambit procedures whose Chez namesakes take different arguments: =error=, =with-output-to-string=, =getenv=, =call-with-output-file= and =eval=. =chez-shim.ss= supplies Gambit tables, =with-exception-catcher=, error objects and a few string and vector moves. The macro bundle evaluated at run time passes through the same rewrite. No BL source, emitter or compiler algorithm changed. [[file:../../substrate-ab/translate.ss][Translator]] · [[file:../../substrate-ab/chez-shim.ss][Shim]]
+
+* The matched job on three engines
+
+The job is the journal's reader translation: 86,200 bytes, 104 definitions, read, compile and emit inside an already running process. Each arm ran 8 warm rounds in two counterbalanced blocks on Work. The BEAM arm is the pinned SDK running =beam-attrib.bl= with the image's pinned emitter sources, as in =boot/pipeline.py=. All six runs emitted the same 247,738 characters (SHA-256 =9b92b9f2…=). [[file:../../substrate-ab/compare.py][Driver]] · [[file:../evidence/substrate-ab.json][Evidence]]
+
+#+begin_rosetta
+Median ms per translation on Work | Read | Compile | Emit | Total
+Gambit stage two (qualified image) | 52.3 | 534.6 | 245.2 | 833.8
+Chez, optimize-level 2 (safe) | 10.4 | 112.4 | 43.4 | 169.2
+Warm BEAM, pinned SDK | 8.4 | 114.4 | 34.3 | 158.3
+#+end_rosetta
+
+On the build station (older i7-4770, shared with a running QEMU test) the same arms gave 1,052 ms for Gambit, 242 ms for Chez at level 2 and 215 ms at level 3 (unsafe). Even the Chez *interpreter* produced identical bytes. The swap alone made the compiler 4.9× faster and brought it within 7% of warm BEAM. Compilation is at parity; reading and emission are still 24–27% slower than BEAM.
+
+* What it costs to produce and start the image
+
+#+begin_rosetta
+Same 6.1 MB of compiler Scheme | Gambit (qualified recipe) | Chez 10.4.1
+Scheme to native code, build station | 54.5 CPU s gsc + 96.9 CPU s clang -O0, 65 units | 9.2 s, one process
+Scheme to native code, Work | not rerun | 5.4 s
+External toolchain | gsc, clang, link step | none
+Launch to first full translation, Work | 2.0 s | 0.86 s
+#+end_rosetta
+
+Chez needs about one sixteenth of Gambit's build CPU and no C compiler. That matters more than the runtime figure. Native code for an edited definition can be produced inside the running process, so the native target and live reload no longer wait on clang. The earlier journal found that raising Gambit's C optimization made the host unit slower or impossible to build. Chez's optimization is a compiler parameter.
+
+* What a user waits for today
+
+=research/substrate-ab/user-path.sh= times the installed =bl= (build =f5ee4ce9=) on a two-namespace project with an imported macro.
+
+#+begin_rosetta
+Request | Observed
+=bl --cold run hello.bl= | 21.0 s
+First =bl run= (starts the persistent VM) | 6.6 s
+Warm =hello.bl= / =(+ 1 2)= | 56–175 ms
+=bl --version= | 53–130 ms
+Unchanged two-namespace app | 110–219 ms
+After a body edit / a macro-provider edit | 170–269 ms / 167–169 ms
+#+end_rosetta
+
+The client is one socket request with negligible CPU. A request that compiles nothing still spends 50–170 ms inside the server VM, and that spread is wide because Work is in swap. For a small project the compiler is not what the user waits for. The fixed request path and VM startup are. A 200× gain on unchanged requests has to remove that floor. Caching compiler output alone cannot reach it.
+
+* What this changes in the plan
+
+- Use Chez as the native substrate. The decision is now backed by measurements instead of preference. Keep the Gambit image as the qualified control until the Chez image passes the same gates.
+- Qualify the Chez image next: the 461-check actor corpus at the three budgets, the source corpus, and a self-emission fixpoint where the Chez-hosted compiler builds itself. Map the turn budget onto Chez engines only after the existing scheduler passes unchanged.
+- Measure the warm request floor inside the VM before building a new cache. If the floor is transport, realm admission or loading rather than compilation, removing it serves every engine and every user immediately.
+- The typed private IR, compact nodes and fused macro-result walk remain the route past parity. They now start from 169 ms on this job, not 834.
+
+#+begin_src enchant :id substrate-ab
+(let [e (Jason/decode! (File/read! "research/checked-tiles/evidence/substrate-ab.json"))
+      c (get e "work_compare") m (get c "medians_ms")
+      total (fn [arm] (get-in m [arm "total"]))]
+  (assert (get c "same_emitted_bytes"))
+  (assert (= 6 (count (get c "runs"))))
+  (assert (every? (fn [r] (= 8 (count (get r "timings_ms")))) (get c "runs")))
+  (assert (< (total "chez") (/ (total "gambit") 4)))
+  (assert (< (total "chez") (* 1.1 (total "beam"))))
+  {:gambit-ms (erlang/round (total "gambit")) :chez-ms (erlang/round (total "chez")) :beam-ms (erlang/round (total "beam"))
+   :same-bytes (get c "same_emitted_bytes")})
+#+end_src
+#+RESULTS: substrate-ab
+: {:gambit-ms 834, :chez-ms 169, :beam-ms 158, :same-bytes true}
+
+* The Chez image passes the Gambit qualification
+
+=research/substrate-ab/chez-fixpoint.py= builds a Chez image from each stage's Scheme and checks it against the recorded Gambit receipt. Stage one on Chez runs the source corpus with the recorded output under both macro bundles. It self-emits stage two Scheme byte-identical to the Gambit stage one's (=a38d6de4…=). The Chez stage two then emits stage three byte-identical to itself. The original actor overlay passes all 461 checks with the JavaScript oracle's labels and traces at the default, 17-step and 41-step budgets, on stage one and stage two. The driver reuses =observe= from =fixpoint-full.py=, so the acceptance rules are the original code. [[file:../evidence/substrate-chez-fixpoint.json][Chez qualification receipt]]
+
+Two host assumptions surfaced. Gambit's =map= applies its procedure left to right, and the compiler's fresh-name counters depended on that order. The first self-emission therefore differed from Gambit's in 5,264 generated local spellings until the translation used an ordered =map=. The actor body also carries Gambit's =#!void= literal 10,185 times inside quoted metadata. The translator substitutes Chez's void object once per literal.
+
+#+begin_rosetta
+Seconds on Work | Gambit receipt | Chez
+Stage one builds stage two | 33.4 | 11.9
+Stage two builds stage three | 33.5 | 15.0
+Source corpus | 0.78 | 0.88
+Prepared source corpus | 0.33 | 0.57
+Actor corpus, budget 17 | 3.74 | 1.59
+Actor corpus, budget 41 | 1.98 | 1.04
+#+end_rosetta
+
+The prepared corpus is slower on Chez because =eval= compiles every one-shot form, where Gambit interprets it. Chez's =interpret= is the obvious control for evaluated bundles.
+
+* Where a warm request waits
+
+A 1 ms stack sampler in the realm VM found a running process in 58 of 520 ticks across 15 warm =bl run= requests. The VM is idle for most of a request. Timed call/return tracing then attributed the wall time. Over 10 requests the user command itself took 251 ms, and =compile:forms= plus =code:load_binary= took 33 ms. Contended node-local lock acquisitions waited in =wait_for_local_lock_retry= 1,910 times, for 4.3 s across processes. The contended key is =bl_native_publication_lock= for the already-loaded SDK modules =BeamLisp.Execution=, =Refs=, =Vm.Session=, =Vm.Net= and =Vm.Io=. About 84 acquisitions per request hold it, through =run_code_callback_entry!=, =retain_code_components!=, =register_code_callback!=, =close_execution_registration!= and =release_eval_module!=. Each retry sleeps on a fresh 1 ms timer whether or not the holder has already released. The full-table ETS scans that =tprof= first ranked highest cost 0.1–0.7 ms each untraced, about 5–7 ms per request. The probes are in [[file:../../substrate-ab/floor/][substrate-ab/floor]].
+
+Two smaller findings. The checkout client recomputes runtime identity with =find= and =sha256sum= on every command, about 0.4 s of CPU. The installed client does not. And the warm VM reports “exit 1 and no output” for errors that a cold run prints in full, including a plain =badarg= or an unbound var.
+
+The next change is a release notification for =with_local_lock= waiters. It keeps the exact-ticket dead-owner recovery and the timer as a backstop, and uses a process alias so a late notification cannot leak into a caller's mailbox. The custody operations per request are the larger structural cost behind it.
+
+* The first host change measured on Chez
+
+=research/substrate-ab/chez-profile.ss= samples the Chez image on its timer interrupt and walks the continuation's frames. On the reader job, compilation holds 53% of inclusive samples, emission 32% and reading 9%. The macro-result path holds about 10%, small-map search 7.5% and text joining 6.5%. One leaf, =native-num=, took 6% of self samples. Every BL arithmetic or comparison operation reaches it, and it checked decimal and float promotion before comparing two small integers. A fixnum fast path for =lt=, =gt=, =le=, =ge=, =num_eq=, =add=, =sub= and =mul= now precedes the general code in =host/host-values.scm=.
+
+In counterbalanced pairs on a loaded Work, the median translation went from 205.9 to 169.4 ms (−18%), and every run emitted =9b92b9f2…=. =derive-image.py= applies the exact host edit to the qualified image's Scheme. The derived image then passed every Chez gate again: stage two equals stage three (=839a07ce…=), and all 461 actor checks pass at three budgets on two stages. [[file:../evidence/substrate-chez-fixpoint-native-num.json][Candidate qualification]]
+
+Small-map search and text joining are already tuned at the host level. What remains is spread across generic invocation, key comparison and the macro-result walk. That spread is the case for the private typed IR.
+
+* The lock wakeup measured
+Commit =60aede9b3= wakes a local-lock waiter when the holder releases the lock or exits, instead of letting it poll on a 1 ms timer. On the checkout SDK rebuilt with that change, the same tracer covered ten warm =now.bl= requests: 467 release-waits held 194 ms in total, and no =wait_for_local_lock_retry= sleep ran. Before the change, the ten requests made 1,910 retry sleeps holding 4,286 ms. [[file:../../substrate-ab/floor/wall-after-lock-wakeup.txt][Trace]]
+
+The checkout request now takes 400–470 ms of wall time, and the client uses 0.34 s of user CPU of it. The Rust client SHA-256s the 976 runtime source files (67 MB under =priv= and =native=) on every command, because =engine_inputs.rs= keeps no evidence between commands. The VM's share of a checkout request is therefore about 20–50 ms. The installed =bl= does not hash anything and was measured earlier at 100–170 ms on the old SDK. The lock change reaches it at the next release. The lease and custody tests pass on the changed SDK: =code_lease=, =code_lease_observation=, =eval_module_release=, =exact_member_lease= and =class_custody_entries=, 112 checks in all.
+
+* A warm command's errors reach its client
+A failing command in a warm VM printed only "the warm VM ended this command with exit 1 and no output". The CLI reports failures with =IO.puts(:stderr, …)=, as a cold run does, but =:standard_error= is one registered process per VM, and in a warm VM it writes to the VM's log. The request proxy (=vm.io=) carried only stdout. The session now puts a router in front of =:standard_error=. A write from a process whose group leader is a live request proxy becomes that request's =:stderr= frames, in order with its stdout. Every other write goes to the original device. No call site changed: the CLI, library code and =io:format(standard_error, …)= are all covered, and so are processes the command spawns. A cold VM has no router. =vm.session-test= covers an undefined var, a badarg, an explicit stderr write, stdout/stderr ordering, a spawned writer, and a write from outside any request. All 37 of its checks pass. Through the checkout client, =badarg=, undefined-var and =ex-info= failures now print the same text a cold run prints.
+
+* The checkout client stops rehashing the engine
+The Rust client now keeps a content digest per physical path, together with the complete stat stamp it was read under (device, inode, size, mode, mtime and ctime in nanoseconds), in =~/.cache/beam-lisp/checkout-digests-v1.bin=. It reuses a digest only for an identical stamp. A digest is recorded only if the file's newest timestamp was at least 2 s older than the start of its read. A write in the same clock tick is therefore read again, and ctime cannot be set from user space. =BL_CHECKOUT_DIGEST_CACHE=0= turns reuse off. The engine capture on this checkout goes from 0.15 s to 0.01 s with the same fingerprint, and a warm checkout =bl run= from about 410 ms to 60 ms. Edits made 0.1 s apart, a same-length edit, and an edit with its mtime set back to 2020 are each seen on the next command. A new Rust test covers reuse, the racy window and a same-length edit with its mtime restored. Run serially, 113 Rust tests pass. The one failure, =failed_metadata_prevents_real_native_publication_even_with_a_guessed_library=, needs =BL_ARTIFACT_PLATFORM= and also fails at HEAD.
+
+The SDK build for these checks failed at first because the build station's disk was full: 1.8 GB free of 476 GB. =nix-store --gc --max-freed 60G= removed 2,766 dead store paths. No GC roots or project files were touched.
+
+* The warm request floor, measured end to end
+A warm =./bin/bl run= of =(println 1)= in a checkout measured 47-68 ms, median
+50.7 ms, over 20 runs at load average 14.5 on 16 cores. Through an installed
+drop it measured 108.9 ms median at the same load (a release launcher, no
+engine capture; its VM predates batch 15, so it is a comparability note, not the
+same measurement). Every number below comes from the checkout path.
+
+The split needed three instruments: timing marks in a scratch copy of the
+client; =strace= on =connect=/=sendto=/=recvfrom= for the client-visible round
+trip; and probes compiled into the warm VM (=u9_wall.erl= call/return
+timestamps, =u9_procs.erl= spawn/exit tracing, and a 1 ms =u9_sampler.erl=
+runner, adapted from =ab_sampler.erl=). The checkout client and realm are
+reproduced without building an SDK by a scratch root whose =current-sdk= points
+at an existing SDK and whose preparation lock is held, so the client reuses it
+(=BL_SDK_REUSE_CURRENT=1=). Evidence: =research/checked-tiles/evidence/warm-floor-u9.json=
+and =.../evidence/u9-warm-floor/=; probes in =research/substrate-ab/floor/u9/=.
+
+| Part | Median | Recomputed each request? |
+|---|---|---|
+| client shell → launcher exec | 3.0 ms (4.96 measured, less three =date= forks) | fixed |
+| launcher start + digest cache read | ~3 ms | fixed |
+| engine capture: 976 files verified by stat stamp | 22.8 ms | yes, content fixed |
+| project generation: =env.bl=, realm manifest, recorded sources | ~11.1 ms | yes, content fixed |
+| connect + hello/ready handshake | 1.2 ms (0.11 + 1.07) | yes |
+| request → first stdout (the VM handler) | 11.4 ms | yes |
+| result and cleanup: first → second stdout | 3.1 ms | yes |
+| exit frame + client exit | 0.8 ms | yes |
+| =/bin/true= for comparison | 0.98 ms | — |
+
+The engine capture is the single largest client cost: 22.8 ms with the digest
+cache and 243 ms without it. Project generation is the remainder of the 34 ms
+the client spends before it connects. The request frame is 10,711 bytes,
+because it carries the client's whole environment (91 variables).
+
+Inside the VM the handler is 13.6 ms inclusive (=request-handler/2=, 20
+requests, load 6.9-11.6 with call tracing on). Overlapping inclusive rows show
+where it goes:
+
+| VM part | Per request |
+|---|---|
+| =run-command/5=, spawn child + wait | 12.1 ms |
+| =handle-in-vm/3= | 11.1 ms |
+| =Bl.Cli/cmd-run= → =BeamLisp/run_file= → =Compiler/eval_string= | 5.1 → 4.3 → 4.2 ms |
+| =Vm.Realm/open/2= (idempotent, but reads =env.bl= and takes the lifecycle lock) | 2.4 ms |
+| 5 =Refs/spawn_owned= starts (10 traced rows; /3 delegates to /4), ~0.65 ms each | 3.4 ms |
+| =Vm.Io/start-with-send= + heartbeat spawn | 1.3 ms |
+| =Execution/register!= ×5.25, =release_eval_module!=, lock waits | ~3 ms |
+| =Vm.Wire/decode= | 0.12 ms |
+| =client-environment= (91 tombstones) + 58 =SeqCursor.new/1= | 0.5 + 0.8 ms |
+
+The request path spawns about ten processes per request: five owned starts (each wrapping an inner worker) plus compile workers. The 1 ms sampler found
+a running process in 94 of 364 ticks over 20 requests (26%); its top self frame
+is =SeqCursor:new/1= (20 samples), from lazy =concat=/=map= in the request path.
+A changed user file costs about 1.5-2 ms more in the VM (handler 15.8 vs 13.6
+ms); in the client total it is inside the noise.
+
+Three removals, largest first:
+
+1. *Cache the tree's generation outside the request process.* The engine and
+   project generations are content-fixed and recomputed on every command: 34
+   ms, two thirds of the floor. A per-tree resident (inotify, or the realm's own
+   directory records plus the digest cache) answers them from one token:
+   50.7 → about 17 ms.
+2. *One request, one process.* Run the command in the connection process with a
+   realm handle opened once per generation, write to the socket directly, start
+   the heartbeat only past a threshold, return on the same connection, and skip
+   custody registration for an unchanged module set (U4's target): the 9 spawns,
+   =realm/open=, the proxy and heartbeat, and the registration cost are 11 ms of
+   the 13.6. VM handler ≈ 2-3 ms.
+3. *Compact, keep-alive request.* A persistent connection removes connect+hello
+   (1.2 ms). Sending argv, cwd and an environment generation instead of 91
+   variables removes a 10 KB frame, its validation and the 58 lazy cursors. A
+   user file cached by source hash turns =run_file= + =eval_string= (4.3 ms)
+   into a call; changed files still pay their 2 ms compile.
+
+With all three, 1.5-2 ms is reachable: ~1 ms of process exec for a small
+launcher, 0.1-0.3 ms for one AF_UNIX round trip, and ~0.5-1 ms of BEAM work with
+no spawn and no realm lookup. Going below 1 ms needs the client not to be a new
+process per command (a resident client) and a smaller launcher than the shell
+script plus =dirname=/=readlink=; the irreducible part is one scheduling hop,
+one socket round trip and the print.
+
+* The warm floor, 34 ms removed
+The two content-fixed client costs — the engine inventory (22.8 ms, 976 files
+verified by stat stamp) and the project generation (~11 ms) — were recomputed on
+every command. A per-tree resident now answers them. It is started by the first
+client that misses it (`drop-launcher --generation-service ROOT`, detached) and
+is optional: `BL_CHECKOUT_GENERATION_SERVICE=0` disables it, and every failure is
+a fallback to the same local computation.
+
+The resident is the authority for "did the tree change", backed by the kernel.
+It watches the engine tree, the project tree and the extra roots with inotify;
+an `L` file's parent and every `D` directory the realm's manifest recorded are
+watched too, so a new candidate or an edited loaded file is an event. Every
+answer drains the queue immediately before replying; any event invalidates the
+affected scope, and the scope is recomputed — never guessed. Watches are
+installed before a computation, so an event during it turns the answer into a
+fallback. `IN_Q_OVERFLOW`, a failed watch, a replaced root (dev+ino change) and
+a non-local filesystem (the `statfs` magic is checked) all yield `fallback`.
+The tokens are produced by the same `checkout_generations()` the client uses, so
+a cached and a local answer are byte-identical (unit test). The realm stays the
+authority for retirement: it holds the token it was opened against and retires
+when the client's differs.
+
+Measured with the branch's launcher on the `/tmp/u9root` harness, load average
+6.6 on 16 cores, 20 runs: baseline (service off) median 43.1 ms; warm service
+median 16.9 ms — 26.2 ms removed. The phase marks show the mechanism: a service
+query is 340 µs, the local computation it replaces is 26.2 ms. An edit to a file
+the realm recorded retires it (stored generation and env ref change; the next
+run prints the new value); an edit to an unrelated file keeps every token; a
+new file appearing in a recorded search directory changes the project token.
+`cargo test` passes everything it passes on main (the two `builder_tests`
+native-publication failures need store custody this sandbox lacks). The gate:
+the ten realm/seed/JS files 10/10 forward, reversed and forward again,
+`loader_sources_test` 43 and `loader_sources_realm_test` 4, `seed_runtime_abi`
+11/11 warm twice, `warm_request_env` 3, and the helper-edit scenario.
+Evidence: =research/checked-tiles/evidence/warm-floor-u10.json=.
+
+The first cut of the resident failed in a real checkout, and the reasons are
+worth keeping. It watched the WHOLE checkout root recursively, so a real tree
+(research/, .git, generated trees) put the first answer seconds past every
+client timeout; a manifest `D` line was watched through its PARENT, so a
+recorded search root under /tmp made /tmp watched and unrelated temp traffic —
+including the resident's own debug log, which it had put in /tmp — invalidated
+the project pin on every answer; and there was no single-instance lock, so two
+clients could each start a resident. The fixed plan watches the engine policy's
+roots recursively, the checkout root and project root non-recursively, the
+declared/extra roots and `overrides/` recursively, and manifest entries (a `D`
+directory itself, an `L` file's parent), capped at 20,000 watches. Recorded
+inputs that no longer exist are not watched through a shared ancestor; they are
+stat'd once per answer, so their reappearance invalidates without /tmp noise.
+One resident per root is held by an `flock` on `<socket>.lock`, and the winner
+unlinks a stale socket instead of serving it. On a scratch copy of main
+(engine and project trees only, load 6.9): warm `run` 55.7 ms with the service
+off, 18.7 ms with it on (−37 ms); a warm direct probe to the socket answers in
+0.27 ms; two simultaneous starts leave exactly one resident; the ten files pass
+in three orders on that copy, seed_runtime_abi passes warm twice, and the
+helper-edit scenario is green.
+
+What remains for 1 ms is the VM side: the handler is still 13.6 ms, of which
+about 10 ms is per-request process spawning, the re-opened realm and custody for
+unchanged modules, and the rest is re-evaluating the user file. The next two
+removals are the VM's one-request-one-process path and a compact keep-alive
+request.
+
+* Text and tuple leaves on Chez
+The profiler now also charges anonymous frames to the nearest named frame and records leaf ← caller pairs. 56% of leaf samples had been anonymous closures. With that attribution, the hot leaves are host primitives:
+| Leaf ← caller | Samples (of ~8,100) |
+|---|---|
+| =put-string= ← =native-join= | 482 |
+| =list-length= ← Chez =reverse= | 204 |
+| small-map search under =map-ref= / =has?= / =assoc= | ~490 |
+| =list->vector= and =list-length= under =list_to_tuple= | ~230 |
+
+The changes:
+- =native-join= sizes its result once and copies each piece into place.
+- UTF-8, UTF-16 and code-point conversion build their lists from the string's end instead of =string->list= plus =reverse=. For any scalar they do not accept, they fall back to the original walk and its errors.
+- iolist bytes are consed onto their tail instead of appended.
+- =list_to_tuple= validates, counts and fills in two walks.
+- Equality answers fixnum and symbol pairs before classifying either side.
+- On Chez, the shim's =map= builds forwards and =reverse= is a single pass.
+
+Paired runs on the reader job, 48 per arm and interleaved on a Work with load average 10, all emit =9b92b9f2…=:
+| | Median ms | Min ms | Read | Compile | Emit |
+|---|---|---|---|---|---|
+| Before | 155.6 | 150.0 | 10.5 | 103.6 | 41.2 |
+| After | 149.3 | 144.1 | 9.7 | 102.0 | 36.8 |
+[[file:../../substrate-ab/text-kernel-pair.txt][Pair log]]
+
+The image derived from those edits (=derive-image.py … HEAD~1=) passes every Chez gate. Both source corpora pass on both stages. Stage two equals stage three (=7b6c6ed7…=). The actor checks pass at three budgets: 461 checks each. Self-emission takes 6.7 s; the Gambit receipt records 33.4 s. [[file:../evidence/substrate-chez-fixpoint-text.json][Candidate qualification]]
+
+* Where compilation now goes, and what the IR has to change
+Compilation is now 102 of the reader job's 149 ms, and no host leaf above 3% remains. The time is in the compiler's own data path. A macro expansion is walked four times:
+1. =datum= turns each argument form into data.
+2. =check_first_order!= walks the result. For every node it allocates a budget tuple, and for every atom it builds a binary just to take its size.
+3. =data->form= turns the result back into reader nodes.
+4. =renumber= rebuilds it again for gensym canonicalization, threading a persistent map.
+
+Generic BL maps with keyword keys hold every node, so each field read is an ordered small-map search with keyword comparison.
+
+The private IR therefore has to change the compiler source (=priv/boot/compiler.bl=, =priv/host/compiler_data.bl=), not the host:
+- fixed-layout records for reader nodes and ANF, with field access by position;
+- one fused validate/convert/canonicalize pass for macro results, charging the same budget in the same order;
+- keyword fields resolved at compile time.
+
+The BEAM compiler compiles the same source, so its output has to stay byte-identical. The native image then has to be rebuilt from BL through the BEAM-seeded stage 1 and requalified (stage 2 = stage 3, corpus, actors). That is the next piece of work. Host-level tuning has reached its limit.
+
+* Compiler-source candidates without BEAM
+Each of the 34 units in the qualified native bundle carries its BL source, and every one of them is byte-identical to its file in this checkout. =native.bootstrap/prepare= compiles a unit from that text. So a compiler change can be built and qualified on Chez alone:
+- =bundle-src.py= extracts or replaces unit sources.
+- =compiler-candidate.py= injects the checkout's sources, has the qualified Chez stage 1 compile the new bundle (S2), and runs =chez-fixpoint.py= on S2 as both stage 1 and expected stage 2. The checks are: both corpora; S2 compiles the new bundle into S2 again, meaning the changed compiler emits what the qualified one did; stage two equals stage three; and the actor corpus at all budgets.
+- It adds one gate: S2 compiles the original bundle into the qualified image's =stage2.scm=, byte for byte.
+A candidate takes about three minutes. =derive-image.py= now diffs every top-level form (it had silently skipped =native-add-leaf!= registrations), replaces exact source spans and anchors insertions.
+
+The first compiler-source change makes =renumber= return whether a subtree changed. It hands an unchanged node back only where a rebuild would give an equal node: 3-element =:meta= wrappers, 2-element composites and 2-tuple map pairs. =gensym-base= rejects any name without the =__auto= suffix before measuring it. That candidate passes 13 of 13 gates. On BEAM, the gensym and macro tests pass (=compiler.gensym-binary-test= 18,949 checks, positioned macroexpand, contextual datum macros, core aliases, macro literals, AOT reproducibility). =test.seed-macro-abi= refuses the checkout's stale =build/= directory (dated 2026-10-25), and =js.macro-build-test= fails copying a read-only Nix store file; neither involves gensym renaming.
+
+* Host lookups and text
+A count over one reader-job round made the costs concrete:
+- Lookup-only small-map searches made 217,507 symbol-key misses against 201,010 hits. An identity miss on an interned symbol is now definitive unless the key is =:true=, =:false= or =:nil=, or the map holds an uninterned symbol or a UTF-16 keyword (=native-field-slot='s rule).
+- Every var, alias, refer and link resolution searched one AVL map keyed by tuples. Rows whose keys are strings, interned symbols or tuples of those now also sit in an =equal?= hash table. Writing any other key switches the index off.
+- =str= (=h-str-cat=) turned every piece into UTF-16 units and decoded them back; =iolist_to_binary= went through UTF-8 bytes. Both now concatenate when every piece is a scalar string.
+- =bl-key= remembers each literal name string's atom by identity.
+
+| Change | Min ms, before → after | Compile min ms |
+|---|---|---|
+| Small-map find | 144.3 → 140.7 | 99.0 → 97.0 |
+| Env hash index | 139.6 → 132.8 | 96.7 → 90.3 |
+| =str=, iolist, =bl-key= | 132.8 → 125.9 | 90.7 → 85.6 |
+
+Each row is a paired run, 32 per arm, emitting =9b92b9f2…=. Each host image passes the full Chez fixpoint, and the renumber compiler candidate passes on top of it. The reader job now takes about 126–134 ms on Chez; warm BEAM's measured figure is 158 ms. [[file:../evidence/substrate-chez-fixpoint-env-index.json][Env-index image]] · [[file:../evidence/substrate-compiler-candidate-env-index.json][Its compiler candidate]]
+
+* What the lookup census says about the IR
+One round makes 316,280 small-map lookups over 1,093 key shapes:
+- The compile env =(:file :js-interop :line :locals :ns :recur :tail :target)= takes 56,443 (18%).
+- Source-position maps in seven shapes take about 70,000 (22%).
+- =let= / =fn= ANF nodes take 25,000.
+- The emitter's resolver options maps take about 25,000.
+A host field layout would save only the identity scan over at most eight keys. The cost is in the layers each lookup passes through and in how often the compiler reads the same field. The next step is compiler source: read env fields once per node, carry positions as one tuple instead of nested maps, and resolve emitter options once per unit. Each step now runs through =compiler-candidate.py=.
+
+* The native compiler builds and qualifies itself with BL alone
+=research/native-seed/chez/qualify.bl= replaces every Python and shell driver of the native route: qualification, compiler-source candidates, host derivation, paired timing and profiling. Chez Scheme and gcc come from the repository's locked nixpkgs (=nix build --inputs-from=), recorded per =flake.lock=; no tool comes from =PATH=.
+
+Parity with the retired drivers:
+- =derive= writes identical image files.
+- =candidate= produces the identical S2 and passes 13 of 13 gates.
+- =qualify= passes every gate with the same stage 2 = stage 3 hash.
+
+Builds and runs are content-addressed. A stage and its actor overlay share one build, the translated prelude compiles as 12 parallel chunks, and independent gates run together. Every receipt row says whether it was reused.
+
+| Qualifying the current image | Inside the run | Wall |
+|---|---|---|
+| Cold, empty cache | 20.8 s | 24 s |
+| Nothing changed | 0.4 s | 3.5 s |
+| Candidate, nothing changed | 0.8 s | 5.6 s |
+
+The Python driver took about 3 minutes cold; on Gambit, each self-emission alone took 200 s. Of a cold run, about 13 s is the two self-emissions, the compiler compiling itself.
+
+Retired with the Gambit route: every =.py= under =research/native-seed= and =research/substrate-ab=, the shell scripts that ran them, and the BL drivers that only invoked them, including the Gambit object transport of the incremental AOT prototype. =research/native-seed/run= checks its SDK pin with coreutils.
+
+* Escapes, map filters and the current reader job
+The profiler now charges each host leaf to the first compiled BL frame above it, and it can focus on one function. That showed the emitter's =text= testing every code of every string literal and remote key through a closure, about 5% of samples. A text is plain exactly when it holds none of the one-byte escapes, so =binary:match= with that pattern list decides it; the native leaf now takes pattern lists. Its first version tested codes with =memv= against 34 patterns (3.4%); a 128-entry table, cached by the list's identity, replaced it. =maps/without= filters a flat map in one pass when every key is an identity-exact keyword.
+
+| Step | Median ms | Emit ms |
+|---|---|---|
+| Before (renumber candidate on the str/iolist image) | 133.5 | 33.1 |
+| Escape scan, one-pass =maps/without= | 124.1 | 30.4 |
+| Cached escape table | 121.2 | 28.2 |
+
+Each step was qualified with =qualify.bl=, and the bytes are identical throughout. Warm BEAM's figure is 158 ms.
+
+What remains, with its cost:
+- Compiling =(erlang/list_to_tuple (list …))= and =(tuple …)= to direct tuple construction, and reading env fields once per node, both change generated code. They need a candidate mode that iterates to a new fixpoint and checks the corpora and actors instead of byte identity, followed by an SDK rebuild and its tests. Measured potential: 2–5% each.
+- The bundle's link metadata (modules, leaves, resolution ledger) is still the pinned BEAM SDK's export. A change that adds a namespace or a host leaf needs a new export.
+- The checkout SDK preparation takes about 6 minutes for a runtime edit and about 22 for a compiler edit, because a compiler edit rotates the compiler key and recompiles all 659 units. Making that fast needs early cutoff on output equivalence. That is a foundry design change I have not made.
+
+* The native compiler exports its own bundle
+=native.bootstrap --refresh-bundle= recomputes a bundle's metadata natively: namespace headers (the grammar of =BeamLisp.AOT/namespace_header=, over the =CompilerData= functions the image already carries), resolution seeds and public names, member link rows, module rows, unit requires, and =:leaves= taken from the running image's leaf registry. Closure facts no unit source determines travel unchanged: core link rows, boot-tier stub rows, boot namespaces and options.
+
+- *Parity.* Refreshing the v3 bundle from its own sources reproduces the BEAM export's =bundle.scm= and =eval-bundle.scm= byte for byte, in 2 s.
+- *Candidates.* =qualify.bl candidate= now takes its metadata from the refresh, so a candidate's link rows match its sources.
+- *Additions.* =--additions= appends namespaces, with the export's module naming and pinned host modules. A probe namespace added this way qualifies 13/13.
+- *Leaves.* A host leaf added by a host edit reaches =:leaves= through the registry. The refresh calls =host/registered-leaves= dynamically, because an older =:leaves= could not link a direct call to it.
+
+The retired =partition-closure.py= step and the pinned BEAM SDK are no longer needed to regenerate a bundle.
+
+A store collection had removed the PCRE2 library that the host C =dlopen=s by store path, and every stage then failed with PCRE2 status −10000. =qualify.bl= now realises and roots that path, and =bl.tools= builds declared packages with an out-link, so each is a GC root. =prepare-checkout-sdk= prunes retired preparations after each publish, under its lock. It keeps the current fingerprint, jobs whose foundry ledger is queued or running, directories holding the current SDK's or previous preparation's roots, and the four newest others. Its first real run went from 197 directories to 14.
+
+* Code-changing compiler work and SDK sharding
+=candidate --codegen= qualifies a change that alters generated code. S2 compiles the new bundle into S3 and S3 into S4; S4 = S3 is the fixpoint, and the fixpoint compiler passes the corpus, fixpoint and actor gates. The first such change compiles =(tuple …)= and =(erlang/list_to_tuple (list …))= to an ANF tuple when the names resolve to core and the BIF. S3 differs from S2, S3 = S4, and all 13 gates pass. Paired on the reader job, the compile minimum went from 84.8 to 82.3 ms.
+
+The SDK's library producer compiled every unit serially on one owner. The reported "jobs 4" covered only verified restoration, and that serial compile is the 575 s of a compiler-edit SDK. With =sdkShards= = k, k producer VMs first compile disjoint source subsets into their own unit stores. Each VM has its own shadow ebin and claims. The stores merge with the previous one. The ordinary producer then runs with the merged store as its previous store, so every unit is a verified reuse under the rule cross-build reuse already relies on. =sdkShardVerify= instead compiles serially as well and fails unless every unit's files equal the shards' bytes. The tuple change rotates the compiler key, so its SDK build is that verification.
+
+* Where sharding stopped
+The direct tuple construction is on =main= and passes its BEAM tests. Turning sharding on for its SDK build found two custody problems, both fixed:
+- =claim/command!= computed the follower context in the calling process. The producer now computes it once and passes it as =:follower=.
+- Shard ebin copies were not named =ebin=. Each shard now gets its own directory with an =ebin= and a link to =priv=.
+
+The shard children still refuse in =unit-store/produce!=: the physical path of =Tiers/priv_root= does not equal the stage root. Sharding is back off (=sdkShards ? 1=) so that preparations succeed. The next attempt should print both paths from a shard child before changing anything.
+
+* Why shard children refused their root
+OTP answers =code:priv_dir(beam_lisp)= only through a code-path ebin whose parent directory is named =beam_lisp= or =beam_lisp-VSN=. The library root is =beam_lisp-0.1.0= for exactly that reason, but each shard's ebin sat under =shard-shard-i/=, so the child resolved the parent VM's own =beam_lisp= and the producer refused the staged root. Two Erlang VMs with differently named directories reproduce it in a second. Each shard is now a sibling application root with the library root's own name (its own =ebin= beside a =priv= link), and the child compares =Tiers/priv_root= with the staged root right after boot, naming both paths when they differ. The general lesson: the SDK root is inferred from a naming convention in one place and passed explicitly in another, so the check belongs at the start of the child, where both are known.
+
+Verification mode now has the shards compile every unit from scratch while the producer restores the previously qualified store: four shards compiled 662 units and no unit differs from the qualified bytes. End to end with a rotated compiler key (a comment in =priv/boot=), four shards compiled 166/166/165/165 units, the single producer restored all 662 from the merged store, and the library producer took 297 s against about 575 s serial; the whole SDK, compiler generation included, took 16 minutes. The build VM has 4 CPUs and 6 GB, so each unit is slower in parallel; =cpuCount= (at most 8) is the next lever. Sharding is skipped when the previous store already belongs to this compiler and runtime, so a runtime edit keeps its single producer.
+
+* What a runtime-edit SDK spends
+The last checkout preparation took 2 min 44 s: 7 s source capture, 13 s coordinator, about 50 s of build VM, and an 83 s build that compiled no unit. Two consecutive images differ in seven files: the launchers, =artifact.json=, =boot.exs=, the packed drop and =datom_fjall.so=, the one input that changed. The rest of the 2 GB was produced, packed (19 s) and copied (19 s) again.
+
+The library does not depend on the optional natives: unit reuse keys on =lazy_memo='s build identity only, and an image whose =datom_fjall.so= is swapped for another build passes the fjall tests and maps the swapped library, also when it is a symlink into the store, because native authority is the physical path both sides resolve to. Nothing reads the packed drop in a checkout SDK; the launcher runs the payload directly and the portable product packs its own. So the image should be two layers: the producer's library image, whose identity excludes the optional natives, and a small join that copies it and links =priv/native= to the native set, with packing left to the portable product.
+
+* What the compile profile says now
+Grouped by structure, the reader job spends about 28% in the emitter, 24% around macros, 12.5% in the reader and 4.5% renumbering gensyms. The emitter concatenated each child's text into its parent; it now builds iodata and flattens once at its entry points (emit 29.2 → 26.6 ms, byte-identical).
+
+A memo of macro answers per call head per form hits 57% of 3,546 =macro?= calls and qualifies byte-identically, but gives nothing on this host: its containers cost what the lookup costs. A native atom write walked the whole new value with a list of visited containers, quadratic in its size, to refuse a self-holding atom; that walk now visits each container once through an identity table: 1,000 writes onto a growing map went from 2.2 s to within noise (warm runs, same image otherwise). Keys are strings, so a memo pays a string hash much like the lookup it saves. Every expansion also walks its result three times: the first-order bound check (about 9% of the run alone), =data->form= and gensym canonicalization. One fused walk is the largest structural item left.
+
+* The macro path, measured where it spends
+An expansion's own macro body is cheap; the walks around it are not. The first-order bound check is a refusal boundary with named reasons, so fusing it into =data->form= would change which error a broken macro meets. Each walk was made cheap instead, and one lookup removed:
+- =compile-node= resolved a macro head with =macro?= and again in =macroexpand-1-env=; it now resolves once (=call-macro-fn=, the same staged-kind decision) and expands with the function found.
+- =datum= dispatches on the tag with =case= and filters author metadata only for the vectors and symbols that keep it; =author-meta= answers a location-only map without rebuilding it, which also helps every positioned node =compile-node= lowers.
+- The bound check reads and compares its integer budgets with primitives; it called the generic =elem=, =neg?= and =dec= per node.
+- =&env= is reused while consecutive expansions see equal locals.
+- =renumber= and =data->form= compare tags with =erlang/=:==.
+- =core-qualified= and the =java.= tests are prefix tests. =index-of= split the string to find a prefix, and =core-qualified= stripped 13 characters wherever =clojure.core/= occurred.
+Byte-identical, 13/13 gates; 16 BEAM test files (19,532 checks) pass on an SDK built from the change. Over 128 interleaved reader-job runs the median went from 124.3 to 117.2 ms and compile from 87.0 to 80.2 ms.
+
+A per-form memo of macro answers (branch kept until now) hit 57% of calls and gained nothing: on the native host its containers cost what the lookup costs. The single lookup per call takes the part of that idea that pays.
+
+* Keyword calls on the native host
+=(:k m)= emitted a procedure test, an argument list and =bl-invoke=. =native-keyword-call1/2= do what =bl-invoke= does for a keyword under the original resolver and defer to it under any other. A first version read the map through =bl-get=, whose optional and rest arguments cost what the helper saved, and lost; reading with =native-raw-get= (a symbol keyword is its own canonical key) gives a median of 133.2 → 130.1 ms over 256 runs, mostly in emit. Codegen candidate: fixpoint at the second generation, 13/13.
+
+* The SDK in two layers
+The producer yields the library only (payload, unit store, =library.json=) and packs no drop. =nix/sdk-join.nix= copies the payload, installs the current native set, packs and checks the portable drop against its trailer (application packaging reads its launcher from =BL_BIN=), and writes the launchers. The library identity is the assembly identity without the optional natives: it names =lazy_memo= and the producer tree without the optional crate sources, whose only payload consumer, the Android native contract, reads =lazy_memo= alone. A previous SDK whose library identity matches lends its library.
+
+Measured end to end on the build station: a compiler-key rotation built the whole SDK in 13 minutes (shards 167–197 s each, balanced by source bytes; 236–306 s with every k-th file); then a Rust edit in =native/datom_fjall= built in 82 s, the cargo build included, reusing the same library store path. The two images differ only in that =.so=, the launchers and metadata, and the fjall tests pass on the result. The build station has four CPUs, so the VM keeps four.
+
+* Images that outlive their ancestors
+Candidate and derived images linked each unchanged file to the previous image's path, so a chain of scratch images held every later image up; removing old scratch broke the current one. Links now name the resolved file, and the image matching =main= lives in =research/native-seed/out/chez-main= (21 MB of its own files beside the root image).
+
+* Where a cold start goes
+
+Card U5, measurement only; no runtime code changed. The installed =bl= (the 2026-10 build =f5ee4ce9=, erts-17.0.1) was run as =bl --cold run y.bl= from a scratch directory, where =y.bl= prints =erlang/statistics :wall_clock= and =erlang/system_time= in its first form and then =(println 1)=. The checkout =bin/bl= was not run, because main moves and it would have started preparing an SDK. Raw data and the method are in =research/checked-tiles/evidence/cold-start-phases.json=.
+
+Total wall time of nine cold runs, with =uptime= load, was 3.77–4.25 s in seven of them (median 3.86 s, load 3.2–4.8). The two slow runs, 11.7 s and 14.5 s (load 3.2 and 5.3), were the first command of their batch after other work had used the machine. The 7.6 s that was reported earlier falls between the two regimes. Client to VM start is 25 ms, the first user form is reached 3.72–4.12 s after VM start, and the VM is gone 25 ms after it.
+
+Phase split, from three repeats of a =strace -f --seccomp-bpf -e trace=openat,execve= run (the filter keeps tracing cost small: 4.27 s traced against 3.77–4.12 s untraced), with the =init_debug= run for the boot mark. Machine load was about 10 for these three (=uptime=: 10.4, 9.6, 9.6), so they are slower than the table of totals above; the lower-load reference run is in the JSON.
+
+#+begin_rosetta
+Phase (ends at a file-open landmark, not a function) | Median of 3 | Reference, load 3.9
+1. client chain to =beam.smp= exec | 50 ms | 42 ms
+2. erts boot to =init_debug= =started= (kernel, stdlib, elixir) | 168 ms | 129 ms
+3. eval compile of =start_app!= and ~40 dependency apps | 233 ms | 130 ms
+4. =:beam_lisp= app start (Env, Loader, language init, owner registry) | 2,102 ms | 1,306 ms
+5. post-start: =vm.native= load and =build-all! | 2,184 ms | 1,498 ms
+6. loading the namespaces =bl.cli= needs (Release to Substrate) | 794 ms | 667 ms
+7. =bl.cli= to the user file | 595 ms | 531 ms
+8. user form, =println=, exit (exit ≈25 ms in the timed runs) | 19 ms | 10 ms
+Total | 6,077 ms (r1 23.2 s, r2 5.3 s, r3 6.1 s) | 4,271 ms
+#+end_rosetta
+
+What this says:
+
+- Phases 1–3, the client, erts and the dependency applications (ssh, ssl, inets, bandit, req and the rest), are 0.3–0.45 s together, under 8%. Starting those apps lazily, or putting the erts boot into a release boot script, can win at most that.
+- Phases 4 and 5 are 65–70% of every run. The 40 dependency apps are loaded and started before phase 4 begins; phase 4 is =BeamLisp.init/0= and its seed-tier loading, with the Erlang compiler (=compile=, =beam_ssa*=, =beam_asm=) being loaded at about +1.2 s into the VM, so something compiles during start.
+- Across 4–7 the VM reads the whole SDK =priv= tree again and again: about 2,800 =.bl= files plus the native =.so=, =precompiled.term= (opened 8 times), =codegen.sources= and =libz3=. Each run has 12–17 bursts of more than 20 files, 2–4 of which read 1,100–2,800 files in 216–358 ms. All bursts together are 1.5–1.7 s per run, about 35% of the run. From the source (=aot.bl= =sdk_runtime_inventory_uncached!=, =env.bl= =retain_sdk_runtime!= and =prepare_sdk_class!=) these are the SDK inventory and source-digest walks. That link is read from code, not traced.
+
+Not measured: time per function inside phases 4 and 5. That needs an SDK edit or a profiler inside the VM. =perf= is not installed, and Elixir's Logger removes the OTP default handler when it starts, so two attempts at =application_controller= progress reports after =elixir= returned nothing.
+
+** Proposal for the largest phase
+
+Phases 4 and 5 with the repeated priv sweeps are the target; nothing smaller is worth doing first.
+
+1. Walk the SDK inventory once per VM. For an image under =/nix/store= or a drop directory, whose bytes are immutable by identity, take the digest and receipts from the sealed manifest and skip re-reading source files; keep the full walk for mutable checkouts. Expected effect: the 1.5–1.7 s of sweeps shrinks to one 80–100 ms read (the first sweep, which reads 666 files), so a cold run drops from about 4.3 s to about 2.9 s at load 4, and from 6.1 s to about 4.5 s at load 10. This is an estimate from the sweep durations measured above, not a result.
+2. Then measure phases 4–5 inside the VM (=eprof=/=fprof= started by a =-s= module through =ERL_AFLAGS=, or =+JPperf true= with =perf=) before choosing between seeding the language from a stored term and pre-compiling what is compiled at start. Do not decide that from this table.
+3. A pre-started VM per SDK would hide the whole 4 s from the first request, but the persistent VM already does that for the second request, and it costs 150–400 MB resident per SDK. A boot script, a release or lazy dependency starts cannot pay for themselves: phases 1–3 total 0.3–0.45 s.
+
+* U6: the SDK inventory, verified once
+
+The U6 card carried out the U5 proposal. Counting calls first changed its size. A cold =bl run= retains the SDK runtime three times on the current store SDK (four on the older drop), and each retention walks the sealed inventory: =retain_sdk_runtime!=, =runtime_sdk_entries!= and =sdk_runtime_inventory_uncached!= each ran 3 times. =precompiled.term= is opened once per restored unit (2–3 times), not once per walk. The U5 claim that repeated reads were 1.5–1.7 s was too large: a repeated walk of an unchanged image costs about 100 ms warm, and of that, hashing files is about 3.5% and disassembling the two kernel modules (=Rt=, =Body.Rt=) about 17% by eprof. The first walk is the expensive one, because it decodes each artifact.
+
+What changed, in =env.bl=, =aot.bl= and =package_authority.bl=:
+
+- =Env/sdk_file_digest!= hashes an SDK image file once per VM. For a path under =/nix/store/= (content-addressed, read-only) the first complete hash stands for the VM. For any other image it stands only while the file's size, mtime, ctime, inode and device are unchanged and were already 3 s old when hashed, so a rewrite in the same clock second is never trusted. The caller still compares the digest with the sealed row, as it compared its own hash before. No caller supplies a digest.
+- =Env/sdk_image_metadata_at!= returns an artifact's decoded metadata without re-reading it when its file digest equals the sealed row's and it was already decoded in this VM. =image_sdk_entry!=, =sdk_source_current?=, =sdk_declaration_evidence!= and the source check in the inventory cache use these.
+- =kernel_factory_origins!= memoizes the disassembly of the two kernel adapter modules by module, MD5, digest of the bytes and the MD5 of the decoding modules. The object code is still read and MD5-checked on every walk.
+- =sdk_kernel_primitive_routes!= builds the preloaded-module set once instead of once per row.
+
+Loaded code is still compared by MD5 with the sealed row on every retention, so executable authority is as before. The sealed manifest is the same authority the walk had: a file counts only when sha256 of its actual bytes (or loadable Source text) was computed in this VM and matched the row.
+
+Measured in the checker on the store SDK image, three repeats per side at load 4–8: a warm =sdk_runtime_inventory!= takes a median of 118 ms before and 98 ms after (−17%); under eprof the same walk is 188 ms before and 118 ms after. On a real cold start the same sampler that produced the U5 split gave, over three runs of the unchanged store SDK (3.5–3.65 s), =crypto:hash_update= 8.8% of running samples, file reads 5.9%, stats 4.6%, directory listings 4.0%, =code_server:call= 10.2% and =gen:do_call= 11.2%. Most hashing is attributed to =image_sdk_entry!= and =sdk_image_metadata!=, so repeated walks 2 and 3 should save roughly a third to a half of the hashing and reads: an estimate of 0.2–0.3 s of 3.5 s, not a measurement. The cold-start result after the change needs an SDK build of this branch; =scripts/coldstart-probe/run= is the measurement.
+
+Left as it was, with its share of running samples: =Emit.collect_execution_entries= 9.6% (ANF execution entries per namespace), =seed_artifact_metadata!= 6.7% (first-time decode of 95 seeds), =Loader.find_file= 5.2%, =compile_sdk_source!= 3.5%. These, not the repeated walks, are where the remaining cold start goes. Evidence: =research/checked-tiles/evidence/cold-start-u6.json=.
+
+* U7: the hot spots U6's sampler found
+
+Stack samples of two cold runs of the unchanged store SDK (2,242 running samples) gave these inclusive shares: =collect_execution_entries= 7.4%, =seed_artifact_metadata!= 5.2%, =compile_sdk_source!= 3.1%, =find_file= 2.3%. Each was run down.
+
+- =Emit.collect_execution_entries= ran for every published definition (1,438 in a cold start) and walks its ANF to build a receipt that only publication inspection reads. =emitted_definition= now stores =(:deferred true :namespace :name)= and =emitted_definition_data=, the row's single decoder, derives the receipt through the same function from the same entries and body hashes. =system.publication= already recomputed the receipt and used it only when the row's entries equalled the live ones, so the derivation is as authoritative as before. A full republication of 157 definitions (bl.cli, build, vm.native, bl.util) takes 69–71 ms before and 15–16 ms after, three repeats each, checker on the store SDK image. A cold start publishes 1,438 definitions, so the saving is about 0.25–0.5 s of 3.5 s; that is an estimate until a built SDK is measured. 37 test files (2,137 assertions) pass with the same three environmental errors as the unchanged tree.
+- =compile_sdk_source!= compiles nothing on an unchanged SDK. It stages and admits library Sources. The only =compile:forms= work is seven native host stubs, 14 =compile_descriptor= calls and about 0.5% of samples; their bytes embed the physical =.so= path, so the producer cannot seal them. The 782 ms "native bootstrap" seen in the checker is an artifact of edited hosts changing the compiler key (primed declarations miss); on the real SDK it is 1.2%.
+- Batch loading does not pay. A =-s= module that batch-loaded the 369 modules of a recorded cold run with =code:ensure_modules_loaded= took 116–183 ms and left the cold run unchanged (3,283 / 3,547 / 3,360 ms against 3,313 / 3,479 / 3,340 ms). Loading is about 4% of a cold start; most of the 21% =code_server:call= and =gen:do_call= own time is a process parked in =receive= that =process_info= reports as running. The sampler's own-time column should not be read for waiting frames.
+- =find_file= (2.3%) could only be memoized with a stat of every earlier search directory, so about 1% at best. The sealed seed-metadata table (5.2%) needs a producer change and an immutable-root reader, and cannot be measured in the checker; it is recorded as deferred in the roster.
+
+Evidence: =research/checked-tiles/evidence/cold-start-u7.json=. The cold-namespace-load test in the checker varied 376–866 ms with machine load 4–13 and could not resolve a change this size; the isolated republication test did.
+
+* U8: the producer seals the seed proofs
+
+Decoding a seed is pure work over sealed bytes: read them, sha256, BEAM MD5, chunks for imports and role, ctor and lambda origins, and for shims a disassembly of the forwarding routes. A cold start did that for the seeds it loads (5.2% of running samples in U7's sampler). The bytes cannot change under an immutable image, so the producer now derives the same rows once in =do-prime= and writes =priv/seed-metadata.term= (105 rows, 716 KB, deterministic).
+
+The reader checks three things and then uses the row: the table and seed directory are both under =/nix/store= (a checkout or writable drop decodes as before); the table names this compiler key and the MD5 of the AOT module that derived the rows; and each row's digest equals the manifest's digest for that seed, which is the same string the decode compares with the file's sha256, plus the proof's own =:sha256=. Every row's proof is its own term, so reading the table (8.3 ms) does not decode proofs for seeds a VM never loads. What the reader stops doing is re-demonstrating that the proof is a function of the bytes; in a sealed image that demonstration is the publisher's, and the executable checks are unmoved: =seed_artifact_proof= still compares the proof's MD5 with the live module, and forwarder rows still pass =Env/sdk_forwarder_current?= against published native routes.
+
+Measured in the checker on the store image (load 10-22): deriving all 105 proofs 231-311 ms; reading the table 8-9 ms; taking all 105 rows 53-73 ms. That is about 2.4 ms to derive a seed against about 0.5 ms to take its row, so a cold start that loads ~95 saves roughly 175 ms of 3.4 s. The end-to-end figure needs a built SDK: run =scripts/coldstart-probe/run= before and after, and the =seed_metadata_table_test= (447 assertions: every sealed row equals the in-VM decode term for term) with the seed/publication/env tests on the built image.
+
+Evidence: =research/checked-tiles/evidence/cold-start-u8.json=.
+
+** Built-SDK check: the floor is compiled, the table is read
+
+The first built-SDK gate reported =seed_metadata_table= undefined and a keyword-call error. The undefined half is explained by the floor: a compiler generation's =seed/produce-artifacts= compiles every =priv/host/*.bl= from current source into the produced floor, and =nix/bl-drop= installs that seed, so a new AOT function reaches a built SDK without regenerating the committed =priv/bootstrap/seed= (which still carries the old AOT). The two SDKs built from batch-12 sources, =6vsqnc…= and =wf7s1q…=, have =seed_metadata_table=, =prime_seed_metadata!= and the reader in =image/ebin=, and a 139-row =priv/seed-metadata.term= whose =:decoder= equals the image AOT MD5. On =6vsqnc…= the seed tests pass: =seed_metadata_table_test= 588 (including a new case that asserts a built image reads the sealed table, decoder and Core row), =perf/seed_metadata_cost_test= 2, =seed_publication_test= 227. No manual regeneration is needed; doing it would rotate the compiler key for every cache. The keyword-call error was not reproduced in any configuration tried (new SDK, old SDK with the checker's host overlay, the batch-12 integration tree with the batch-12 SDK, the whole seed suite in one VM); the stack was requested.
+
+Paired cold runs at load 23–27, alternating, four pairs: the previous SDK (zzblkn) 3,902 / 4,242 / 3,280 / 3,203 ms, median 3,541; the U8 SDK (6vsqnc) 2,770 / 2,561 / 2,648 / 2,583 ms, median 2,616, about 26%. That pair spans U6, U7, U8 and batch 11/12, so U8's own share is the seed rows only (about 0.2 s from 2.4 ms to 0.5 ms per seed).
+
+* K1: sealed boot state, and what a seal cannot reach
+
+Card K1 asked for the post-start runtime state as one sealed artifact. Measured first: the current store SDK (=2nvkh1…=) runs a cold =bl run= of =(println 1)= in 2,691–3,079 ms (median 2,777, load 36–43). Cut at =start_app!='s own stage boundaries (=scripts/sealed-boot/phases.exs=): erts and Elixir 260 ms, dependency apps 75, the =:beam_lisp= app start 1,870, =vm.native= =build-all!= 90, loading =bl.cli= 300, the run 55, halt 35. The app start is the target, as U5 said.
+
+A deep-stack sampler (running processes plus those blocked on the file or code server, depth 80) showed what the start re-derives on an immutable image:
+
+- the sealed seed table (U8) was read and sha256-hashed, 0.9 MB, on every seed miss: about 100 times, 7% of samples;
+- =packaged_compiler?= walked all of =priv/**= for each source suffix from five call sites (the live compiler and build keys, =Env/live_toolchain_keys= with its own stat stamp of ~250 files), about 6%;
+- =bootstrap_sdk_native_hosts!= globbed and stat-ed every tier source, and re-parsed with the reader the ten sources that only mention =defnative= (the compiler, the loader, =aot.bl=), because a stored nil answer read back as a miss;
+- the floor proof =sdk_preinit_floor_ready?= ran twice: the proof loads the modules it checks, so the inputs it memoized under (nil md5s) never matched again;
+- every image unit the SDK closure touched was read, hashed and decoded (=beam_lib= chunks, forwarder disassembly).
+
+Each of these is a function of bytes under one content-addressed root. The branch derives them once per VM for a =/nix/store= root, or seals them at SDK build time in =do-prime=: =priv/image-metadata.term= (U8 generalized to the 2,567 =sdk-code.term= rows: 6.5 MB, deterministic, 4.9 s to prime; a row is used only when its =:sha256= and the sha256 of the caller's whole row match, and only from an immutable root), =native-declarations/<key>/declaring.term=, and negative native declarations under a separate =.none= name. A writable checkout or drop keeps today's path; loaded code is still MD5-checked at every use and retention.
+
+The first version stored negatives in the old file name. A scratch-image control running the unchanged SDK code then crashed at start on =(elem :none 1)=, because it shares the per-user AOT cache under the same compiler key. Six such entries had been written to =~/.cache/beam_lisp/aot/native-declarations/e86a…/= (the current SDK's key). They were deleted, and negatives now use their own name, which an older reader never opens.
+
+Verified without an SDK build: =scripts/sealed-boot/build-image= copies the store image, overlays the edited host beams that =scripts/check-runtime-hosts= compiled, runs the sealing functions in a second VM and adds the result to =/nix/store=. The overlaid beams are restamped with the shipped source digest, so the compiler key stays the same; that is an experiment device, not an SDK. =scripts/sealed-boot/measure= then alternates paired cold starts through the SDK's own =boot.exs= path. The sealing VM decoded all 2,567 rows live and found them equal to the table. Five rounds at load ~8:
+
+#+begin_rosetta
+Image | cold =bl run= median (spread) | =:beam_lisp= app start median
+unchanged SDK | 2,962 ms (2,718–3,062) | 1,944 ms
+scratch copy, unchanged code (control) | 2,860 ms (2,581–3,035) | 1,872 ms
+edited hosts, no image table (first round) | 2,352 ms (2,234–2,452) | 1,470 ms
+edited hosts + image table (first round) | 2,280 ms (2,091–2,347) | 1,373 ms
+all of the branch | 2,163 ms (2,079–2,366) | 1,326 ms
+#+end_rosetta
+
+That is −27% against the SDK and −24% against the control. It does not reach the card's 1.2 s. After the change the same sampler puts the remaining app start in three places. Namespace loading (=compile_sdk_source!='s retention, preload and callable checks, then the namespace initializers that publish ~1,400 definitions) is about a third of the samples. The owner registry's =prepare_sdk_class!= walks and leases the whole SDK runtime closure, loading the modules it proves; that is about 15%. The native host stubs are compiled at every start (=compile:*=, 3%), because their bytes embed the image's physical =.so= path. Those are executions, not derivations: what they leave behind holds loaded code, pids, leases and ETS custody rows, so it cannot be written to a file and read back the way a decode can. Getting to 1.2 s needs either a lazy owner registry and SDK lease (the first actor pays, a =bl run= does not), or a restorable Env snapshot that carries no process identity. Both are design changes, and neither is a seal.
+
+Evidence: =research/checked-tiles/evidence/cold-start-k1.json=.
+
+* K1b: the lease the first actor pays for
+
+After K1 the batch-22 SDK cold-runs =(println 1)= in 2,159 ms median. A call timeline (return traces on the host functions) put 798 of the app start's 1,452 traced ms in one place: the owner registry's =start-child!=, whose =prepare_sdk_class!= bootstraps the native host stubs and leases the whole SDK runtime closure. Every later namespace load then re-extends that lease. Starting the application by hand without that child cut 2.37 → 1.52 s in a first paired run.
+
+The branch takes neither at start. The collector starts with the first managed actor (=Env/ensure_sdk_owner_registry!=). The lease comes from the callers that already asked for it on demand (=ensure_sdk_runtime!= in generation preparation, the test ward, builds and execution; =prepare_sdk_class!=). =sdk_runtime_retained_modules?= also establishes a never-taken lease for a native adapter, but only outside Source and in a fresh process. Before the lease, loads take the path =BeamLisp.init= always took. That path already refuses to republish an SDK module with other bytes (=unretained_sdk_forwarders!=), and the first lease re-checks every loaded MD5.
+
+Moving the lease exposed three costs, each measured and fixed:
+- The first lease found many roots loaded and walked their closure one code-server load at a time. A cold managed-app probe took 14.3 s against 7.8 s eager. The walk now reads metadata first and loads members in one batch. The first loader batch after the lease also plans the requires of namespaces loaded before it, so the 12 lease extensions become one: 7.2 s.
+- Pre-lease image loads recovered their compiler rows through the per-user AOT cache, about 20 ms a namespace. They now publish the sealed image's rows, with the same checks a post-lease batch makes.
+- The package authority fingerprinted compiler modules the eager lease had happened to load, so a fresh consumer declined (=realm_package_test=). It now loads them first.
+
+On a =/nix/store= root, =sdk-code.term= (3.5 MB, read about 35 times), the image-table path and the preinit directory stamps are read once per VM.
+
+Six alternating pairs at load 18–22 give 2,159 → 1,170 ms, with the app start at 552 ms. The rest is erts, Elixir and =boot.exs= at 290 ms (=elixir -e :ok= alone is 190), =BeamLisp.init= at 550 (rt, core, reader, compiler, multi and sugar loads and initializers), and about 300 for =vm.native=, =bl.cli= and the run. The next lever is the init namespaces themselves.
+
+Evidence: =research/checked-tiles/evidence/cold-start-k1b.json=.
+
+
+* N0: the native front end against the BEAM's, per unit (2026-11-24)
+
+The plan made the native compiler wait on one question: is the Chez front end faster than the BEAM's on the work =bl= actually does? The earlier numbers could not say. N2b staged 666 units in 745 s, and the BEAM's dump prepared 662 in 549 s, but the two ran on different harnesses and different SDKs, and N2b *evaluated* =aot.bl= at run time.
+
+N0 measures source to Core per unit, on the same 668 units of one SDK (=8as75r…=), one process on each side.
+
+- *Native.* The front end is compiled into the image, not evaluated. =front-end/n0/compose.py= turns =lower-core=, =lower=, =native-front.hook=, =host.record= and =host.aot= into units; =host.aot= is =aot.bl= hooked, plus =stage.bl= and a timed driver. =qualify.bl candidate --additions --codegen= then appends them to the bundle, refreshes =core=, =compiler= and =host.compiler= to the SDK's sources, and qualifies the result 13/13 at a codegen fixpoint.
+- *BEAM.* =open_workspace= → =prepare_unit= → =close_workspace!=, then =lower/module->core= over the plans' descriptors. =prepare_unit= compiles a unit's generated modules to beams inside itself; that compile is timed again on the same descriptors and removed, so both sides stop at Core.
+
+Compiling the front end in took four things the evaluated copy never needed:
+- The linker wants a target for every remote. 126 keys that no host file provides are now named refusals (=host/native-refusals.scm=, listed by =n0/remotes.bl=). Each fails at its call, as the evaluated call did.
+- =host.aot='s require closure has to name =lower=, the hook and =host.record=.
+- The image's core has no =vector=.
+- main's =core= now calls =BeamLisp.Env/namespaces=, which nothing in staging reaches.
+
+The image has no real clock either (=erlang/monotonic_time= is the virtual seed clock), so =host/n0-now-us= reads Chez's monotonic clock.
+
+Each BEAM run also checks the native output. Descriptors are =:== the BEAM's, and Core terms are =:== =module->core= of the BEAM's descriptor, for 664 of 668 units. The 4 that differ are N2b's named reasons. So both sides did the same work.
+
+There were four native runs and three BEAM runs. Runs 2–4 and 1–3 went in pairs, at the same time and so under the same load (1-minute load 4.5–10). A unit's time is its median over runs.
+
+#+begin_rosetta
+Measure | native | BEAM
+front to Core, 667 units | 349.8 s (348.6–361.4 per run) | 256.4 s (255.7–263.3)
+median unit | 316.8 ms | 184.5 ms
+20 smallest units (≤ 806 bytes), median | 104 ms | 53 ms
+least-squares line | 144 ms + 28.7 ms/KB | 142 ms + 18.3 ms/KB
+lowering alone (=module->core=, the same BL) | 18.4 s | 14.5 s
+datom.conn (280 KB), the largest unit | 7.28 s | 4.25 s
+#+end_rosetta
+
+BEAM time over native time is 0.73 on the totals and 0.54 at the median unit (p10 0.40, p90 1.00). Native is faster on 66 of 667 units, and at least 2× faster on 20. The size quartiles all sit at native 1.7–2.1× slower. Of the ten largest units, only =tooling.pulse= is faster natively (1.2 s against 2.4 s).
+
+Lowering runs the same BL code on both sides and is still 1.27× slower natively. That points at the native runtime, not at the staging harness.
+
+Compiling the front end into the image made the native side 1.8× faster than N2b's evaluated harness: 413–428 s with writes and GC, against 745 s. It is still slower than the BEAM.
+
+The native path also still leans on the BEAM, and none of this is in the native number:
+- *Custody*: closure hashes, stamps and sha256s, 13.4 s in total (5.2 ms median per unit).
+- *Constructor kernel*: 5.5 s, once per SDK, in a cold VM.
+- *The MD5 round trip* for the 75 units whose plans generate modules. Only a BEAM compile can answer a generated module's MD5, so those units are staged twice: 55.0 s on the first pass, 54.8 s on the second, plus 2.2 s on the BEAM.
+
+*Warm compile.* This is one unit staged and lowered again in the already-running compiler, five times after the corpus pass, with the first repeat dropped.
+
+- For the four-line =reload.preinit-counter=, native takes 91 ms, the BEAM's =prepare_unit= 53 ms, and the BEAM's project path (=Compiler/eval_string=: read, compile, load, run) 36 ms.
+- For 6–8 KB units, native and =prepare_unit= are level on =auth.audit= and =bl.realm= (195/201 ms, 291/317 ms). On =credential.pending= and =diagnostics.otp=, native takes 1.7–2× as long.
+
+The "~2 ms per project edit" figure is a file with no namespace work in it. A namespace of four lines already costs 34–39 ms on the BEAM's own path. The native staging floor is 84–104 ms per unit, so a native compile service would raise what an edit pays, not lower it.
+
+*Recommendation: no-go.*
+- The bar was native ≥ 2× faster per unit on real units, and native is 1.86× slower at the median unit.
+- To pass, it would need about 3.7× more. No native optimisation measured so far (C1, C2) has moved the reader job by more than a few per cent.
+- N3, N4c, N5 and C3 stay parked. The edit costs that matter are the BEAM's own: the fixed SDK pipeline (N4), and the per-namespace floor of =prepare_unit= and =eval_string=.
+
+The native image remains worth keeping as a qualification target, but not as the default front end.
+
+Evidence: =research/checked-tiles/evidence/n0-native-vs-beam.json=. The tooling is in =research/native-seed/front-end/n0/=.

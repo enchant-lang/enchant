@@ -16,7 +16,7 @@ entire attribute prefix. Even a retracted field has a physical group.
 A covered empty vector omits that field. An exhausted index with no live
 fields proves a miss. A missing projection cannot prove absence.
 
-[[file:../../../packages/datom/src/datom/current-read.ec][The shared reader]] checks the attribute mark, epoch and two bases.
+[[file:../../../packages/datom/src/change/current_read.ec][The shared reader]] checks the attribute mark, epoch and two bases.
 It discards partial results on any gap, a pair newer than the attribute
 marker or a marker newer than the snapshot. Seek only on current views
 without since or valid-time filters. Preserve ordered many-valued results
@@ -54,7 +54,7 @@ ranged from 1024 to 1920 µs under changing host load. The final series
 used 50460 KiB peak RSS. These small runs isolate CPU and memory costs.
 They provide no new disk comparison with Fjall or tail guarantee.
 
-[[file:../../../test/ec/datom/current_entity_test.ec][Regression coverage]] requires four one-row probes for three attributes,
+[[file:../../../tests/ec/datom/current_entity_test.ec][Regression coverage]] requires four one-row probes for three attributes,
 rejects a full EAVT scan for that read, and compares with batch hydration.
 It exercises a missing pair, a commit after the marker read, a fully
 retracted entity, false, tracked lookup refs, time filters and ordered

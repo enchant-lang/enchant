@@ -1,11 +1,11 @@
 (ns examples.datom-live.writer-time
   "Temporary probes for the native two-office exercise. Keep only elapsed times."
   (:require [datom :as d] [datom.conn :as conn] [datom.store :as store]
-            [datom.tx :as tx] [datom.current :as current] [datom.index :as index]
+            [datom.tx :as tx] [datom.change.current :as current] [datom.index :as index]
             [datom.replica.attributes :as a] [ec.data.durable :as durable]
             [ec.data.ranges :as ranges]))
 
-(defn us [] (ec.lang.time/monotonic-time :microsecond))
+(defn us [] (ec.core.time/monotonic-time :microsecond))
 
 ;; Only the foreground accept! call carries a sample. A repair on the
 ;; same connection must not charge its own transaction to this request.
@@ -48,7 +48,7 @@
                  (assoc row :total total :queued (some? dispatch) :resolve (or resolve 0) :realize (or realize 0)
                             :projections (or projections 0) :indexes (or indexes 0)))
           receipt)
-        (finally (ec.runtime.process/clear-local :office/attempt))))))
+        (finally (ec.system.process/clear-local :office/attempt))))))
 
 (defn run! [work]
   (let [samples (atom {:first [] :retry []})

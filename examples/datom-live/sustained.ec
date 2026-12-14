@@ -1,8 +1,8 @@
 (ns example.sustained
   "Keep editing during repair. Check each local answer before asking for convergence."
-  (:require [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom.store :as store] [datom.store.durable :as disk]
             [examples.datom-live.writer-time :as timing]
-            [datom.dbsp.grouped :as g] [examples.datom-live.office :as o]))
+            [datom.change.dbsp.grouped :as g] [examples.datom-live.office :as o]))
 
 (def root (store/fresh-path ".sustained"))
 (def rounds (if (= "64" (ec.sys/env "DATOM_ROUNDS")) 64 4))
@@ -110,4 +110,4 @@
              :total-ms elapsed :edits-per-second (quot (* 1000 (count times)) (max 1 elapsed))))
   (finally
     (doseq [name ["east" "west"] suffix ["" ".blobs" "-counts" "-counts.blobs"]]
-      (ec.io.fs/rm-rf (str root name suffix)))))
+      (ec.io.files/rm-rf (str root name suffix)))))

@@ -1,6 +1,6 @@
 // Exercise real host frames in a temporary Chromium origin. Serve only
 // the static worker, display helper and test page. No ledger goes to HTTP.
-const {chromium, until} = require('../../test/browser/chromium.cjs');
+const {chromium, until} = require('../../tests/browser/chromium.cjs');
 const {readFileSync} = require('node:fs');
 const {createServer} = require('node:http');
 const assert = require('node:assert/strict');

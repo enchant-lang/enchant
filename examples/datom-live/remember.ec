@@ -1,5 +1,5 @@
 (ns example.remember
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.routing :as route] [datom.replica.attributes :as a]
             [datom.replica.repair :as repair] [datom.replica.audit :as audit]))
 
@@ -62,4 +62,4 @@
             (println "The replacement serves all 4 hours with both old replicas offline."))))))
   (finally
     (doseq [name ["east" "west" "out" "new"] suffix ["" ".blobs"]]
-      (ec.io.fs/rm-rf (str root name suffix)))))
+      (ec.io.files/rm-rf (str root name suffix)))))

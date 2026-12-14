@@ -187,7 +187,7 @@ must protect.
 - No typed packed views. A view interface is a design recipe; the shipped
   fragment reads bytes at an index.
 - No claim that Datalog is columnar. Aggregates fold over the result set
-  today. The `datom.vector` `DVec` is a *different* native fragment — float
+  today. The `datom.index.vector` `DVec` is a *different* native fragment — float
   math over packed `f32` — while the shared fragment compiler is
   integer-and-byte only.
 - No universal threshold, and no promise that a fast path is a correct one.

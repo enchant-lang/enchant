@@ -1,8 +1,8 @@
 (ns example.dispatch
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
-            [datom.replica.exchange :as exchange] [ec.runtime.cluster :as wire]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
+            [datom.replica.exchange :as exchange] [ec.system.cluster :as wire]
             [datom.replica.attributes :as a] [datom.replica.repair :as repair]
-            [datom.dbsp.grouped :as g] [ec.io.api :as api] [ec.io.api.access :as access]
+            [datom.change.dbsp.grouped :as g] [gateway.client :as api] [integrations.preview :as access]
             [examples.datom-live.desk :refer [assignments private-plan query assign! pull! sample
                                              update-facts! labels local! calendar answers calls reply
                                              decide! channel dashboard approve!]]))
@@ -56,10 +56,10 @@
         (finally
           (doseq [c [ledger east west facts view]] (d/close! c))
           (doseq [s ["east" "west" "facts" "view"] ext ["" ".blobs"]]
-            (ec.io.fs/rm-rf (str root s ext))))))))
+            (ec.io.files/rm-rf (str root s ext))))))))
 
 ;; Optional crash rehearsal. West never opens the private ledger.
-(defn signal! [key] (ec.io.fs/write (str root key) "ready"))
+(defn signal! [key] (ec.io.files/write (str root key) "ready"))
 (defn writer! []
   (let [west (open "west" repair/schema)
         [status listener] (ec.io.net/listen-unix (str root "source.sock") :line)]
@@ -72,8 +72,8 @@
         (doseq [[key person] [["saved" "Lin"] ["revoked" "Ada"]]]
           (assert (= :sent (exchange/serve-page! serve listener)))
           (loop []
-            (when-not (ec.io.fs/exists? (str root "down-" key))
-              (ec.runtime.process/sleep 25)
+            (when-not (ec.io.files/exists? (str root "down-" key))
+              (ec.system.process/sleep 25)
               (recur)))
           (assign! west key "mail" person)
           (assert (= person (get-in (sample west) [:links "mail"])))
@@ -84,7 +84,7 @@
 
 (defn interrupt! []
   (signal! phase)
-  (ec.runtime.process/sleep 180000)
+  (ec.system.process/sleep 180000)
   (throw (ex-info "Expected supervisor interruption" {})))
 
 (defn restart! [ledger east facts view]
@@ -152,29 +152,29 @@
 
 ;; In rolling mode one gateway holds the authority and public sequence.
 ;; Private immutable files carry ordinary repair pages and worker answers.
-(defn ready? [key] (ec.io.fs/exists? (str root key)))
+(defn ready? [key] (ec.io.files/exists? (str root key)))
 (defn page! [facts name start]
   (let [serve (repair/serve facts private-plan "gateway" 1)
         prefix (a/prefix-at (a/snapshot! facts private-plan) private-plan start)]
-    (ec.io.fs/write (str root name)
+    (ec.io.files/write (str root name)
       (serve [(repair/endpoint private-plan "gateway" 1) start prefix 8 32768]))
     (signal! (str name "-ready"))))
 
 (defn compute! []
   (let [facts (open (str phase "-facts") repair/schema) view (open (str phase "-view") g/schema)
         publish (fn [page slot]
-                  (let [fetch (fn [_] (ec.io.fs/read (str root page)))]
+                  (let [fetch (fn [_] (ec.io.files/read (str root page)))]
                     (assert (zero? (:pending (repair/round! facts private-plan
                                                (fn [_ _] fetch) "gateway" 1 8 32768))))
                     (let [answer (local! facts view (a/head (a/snapshot! facts private-plan) private-plan))]
-                      (ec.io.fs/write (str root slot) (wire/encode-wire answer))
+                      (ec.io.files/write (str root slot) (wire/encode-wire answer))
                       (signal! (str slot "-ready")))))]
     (try
       (if (= phase "first")
-        (do (publish "initial" "old") (ec.runtime.process/sleep 180000))
+        (do (publish "initial" "old") (ec.system.process/sleep 180000))
         (do (publish "initial" "lagging")
             (loop []
-              (when-not (ready? "tail-ready") (ec.runtime.process/sleep 20) (recur)))
+              (when-not (ready? "tail-ready") (ec.system.process/sleep 20) (recur)))
             (publish "tail" "caught-up")))
       (finally (d/close! view) (d/close! facts)))))
 
@@ -186,7 +186,7 @@
                       (do (reset! route :worker) @candidate)
                       (do (reset! route :local) (local! facts view cut)))))
         [host queue send!] (channel ledger east compute)
-        pos (atom 0) clock (fn [] (ec.lang.time/monotonic-time :millisecond))
+        pos (atom 0) clock (fn [] (ec.core.time/monotonic-time :millisecond))
         last-at (atom (clock)) gap (atom 0)
         check! (fn [expected busy free]
                  (let [frame (send! (queue) nil) now (clock)]
@@ -198,8 +198,8 @@
         until! (fn [marker expected busy free]
                  (loop []
                    (check! expected busy free)
-                   (when-not (ready? marker) (ec.runtime.process/sleep 20) (recur))))
-        use! (fn [slot] (reset! candidate (wire/decode-wire (ec.io.fs/read (str root slot)))))]
+                   (when-not (ready? marker) (ec.system.process/sleep 20) (recur))))
+        use! (fn [slot] (reset! candidate (wire/decode-wire (ec.io.files/read (str root slot)))))]
     (approve! ledger host)
     (assign! east "call" "call" "Ada")
     (assign! east "visit" "visit" "Lin")

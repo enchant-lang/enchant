@@ -11,7 +11,7 @@ each landing exactly on a seam this needs:
 | seam | what it is | why it is the right shape here |
 |---|---|---|
 | **`veritas`** (`priv/lib/veritas.bl`) | one verb over typed generators; a contract run backwards *is* a deterministic server; the fault space is `∃¬`; a property is behaviour | a provider's schema **is** a generator; its errors **are** a fault space; its pagination **is** a property |
-| **datom relations** (`priv/lib/datom/query/relation.bl`) | `(provider db mode bound args) → tuples`; the adornment picks generate / probe / reverse; `[?a :~x ?b]` joins stored facts | a remote API is exactly this — and the **adornment is the call optimizer** |
+| **datom relations** (`priv/lib/compiler/datalog/relation.bl`) | `(provider db mode bound args) → tuples`; the adornment picks generate / probe / reverse; `[?a :~x ?b]` joins stored facts | a remote API is exactly this — and the **adornment is the call optimizer** |
 | **`proc`** (`priv/std/proc/*`) | pull-based `flow`, a declared `pipeline`, a durable `queue` with retry/backoff/jitter/uniqueness/lease/partition, `reg`, `super`, `table`, `fence` | the transport wants to be a **living, metered, backpressured, observable subsystem**, not a function call |
 | **`auth` + `datom`** (`priv/lib/auth.bl`) | a credential is a capability; offline TTL vs online revocation is a *stance*; a decision is reproducible `as-of` a basis | a credential's whole life becomes a **temporal fact**, and RLS governs who may read it |
 
@@ -234,7 +234,7 @@ Three more mappings, each exact:
 
 | Google | datom | why it is exact |
 |---|---|---|
-| `recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=…"]` | `datom.recur` | the field is literally *"RRULE, EXRULE, RDATE and EXDATE lines … as specified in RFC5545"*, and `datom.recur` is an RFC5545 parser/expander |
+| `recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO,WE;UNTIL=…"]` | `datom.time.recur` | the field is literally *"RRULE, EXRULE, RDATE and EXDATE lines … as specified in RFC5545"*, and `datom.time.recur` is an RFC5545 parser/expander |
 | `recurringEventId` | `:sched/recurring-of` `:db.type/ref` | an instance is an entity pointing at its master |
 | `start`/`end` going forward | **the transaction's valid-time window** | an event's truth-interval *is* `:db.valid/from`/`:db.valid/to` |
 
@@ -253,12 +253,12 @@ And freebusy stops being an endpoint. `:~sched/freebusy` is `datom.time`'s
 `set-complement` the working window, `set-measure` the answer. `overlaps?`,
 `meets?`, `overlap-verdict`, `consistent?` are the scheduling predicates, already
 written. **A recurring standup mirrored once answers "was I busy on 2027-03-04"
-with zero API calls**, because `datom.recur` expands the rule and the algebra does
+with zero API calls**, because `datom.time.recur` expands the rule and the algebra does
 the rest — where a Google client needs a `list` with `timeMin` and a round trip.
 
-### Drive lands on `datom.file`, and closer than expected
+### Drive lands on `datom.store.file`, and closer than expected
 
-`datom.file`'s docstring states the constraint that shapes it: *"a file is a FACT;
+`datom.store.file`'s docstring states the constraint that shapes it: *"a file is a FACT;
 its bytes are not."* A file datom holds a ~50-byte content-addressed descriptor
 `{sha size media-type}`; the bytes live in the connection's blob store. Content
 addressing buys four things, and every one is a Drive requirement:
@@ -279,7 +279,7 @@ alone, without downloading a byte**:
 ;; T1 — has bytes
 {:db/ident :conn/content :db/valueType :db.type/file}   ; {sha size media-type}
 
-;; T2 — the file domain. datom.file's docstring already names the first of these:
+;; T2 — the file domain. datom.store.file's docstring already names the first of these:
 ;;      "look files up by a sibling :file/sha string attribute if you need to",
 ;;      because a file descriptor is a MAP with no meaningful order and is therefore
 ;;      never AVET-indexed. The string sibling is what makes it findable.
@@ -553,7 +553,7 @@ Three properties are requirements, not style:
   different answer depending on the plan. It is a *source* clause, never a join.
 - **idempotent.** The engine may call it once per binding row; the `:unique` window
   (§3's `have!`) makes the second call cost nothing.
-- **authorized here, not in the query.** `auth.rls` injects `:where` clauses, and
+- **authorized here, not in the query.** `auth.policy.rls` injects `:where` clauses, and
   injected clauses narrow *rows* — they cannot stop an *action*. So the check lives
   in `ensure`, against the **env's principal** (`auth/sandbox-fork`'s doctrine:
   *"one token narrows both the env's calls and the query's rows"*).
@@ -936,7 +936,7 @@ priv/lib/connector/
 priv/lib/msg.bl                   ; :msg/*, the :~msg/* relations, threads
 priv/lib/sched.bl                 ; :sched/*; interval algebra, free/busy, RRULE glue
 priv/lib/person.bl                ; :person/*; identities shared by every domain
-priv/lib/datom/file.bl            ; :file/* — the module already owns the DFile half
+priv/lib/datom/store/file.bl            ; :file/* — the module already owns the DFile half
 
 ;; ── T3 · the SERVICES. Specs and a few quirks. ─────────────────────────────
 priv/lib/connector/google/
@@ -969,7 +969,7 @@ z3 · system.smt · datom · veritas · data.cache
         │
    connector.bl (facade) · schema.bl                   (T1 · the universal)
 
-   msg.bl · sched.bl · person.bl · datom.file          (T2, beside connector —
+   msg.bl · sched.bl · person.bl · datom.store.file          (T2, beside connector —
                                                         NOT under it; §1)
 ```
 

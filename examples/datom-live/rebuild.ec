@@ -1,5 +1,5 @@
 (ns example.rebuild
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.audit :as audit]))
 
 (def root (store/fresh-path ".rebuild"))
@@ -54,4 +54,4 @@
             (finally (d/close! dst))))))
     (finally
       (d/close! src)
-      (doseq [s ["-live" "-new"] ext ["" ".blobs"]] (ec.io.fs/rm-rf (str root s ext))))))
+      (doseq [s ["-live" "-new"] ext ["" ".blobs"]] (ec.io.files/rm-rf (str root s ext))))))

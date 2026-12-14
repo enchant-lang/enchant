@@ -1,0 +1,716 @@
+; tests/bl/datom/cost_test.bl — what a query COSTS the store.
+; Run: bl test tests/bl/datom/cost_test.bl
+;
+; ── Why counts, and not timings ──────────────────────────────────────
+;
+; A benchmark measures the machine as much as the code. While this suite
+; was being written the host sat at load average 16 with 48 GB of swap in
+; use, and two identical bulk-transaction runs differed by 2.2x — the
+; same code, minutes apart. Any threshold written against wall-clock time
+; would have been noise dressed up as a contract.
+;
+; Store OPERATIONS are exact. They do not vary with load, they do not
+; need a warm-up, and they are the thing that actually decides what
+; happens when the store stops being local: every `-range` is a network
+; round trip against a distributed backend, so `N+1 ranges` and
+; `2 ranges` are the difference between a query that fits in one packet
+; and one that spends half a second in latency.
+;
+; So these tests assert COUNTS. They caught the join defect (N+1 ranges,
+; measured 41 at N=40) that no timing test noticed, and they are what a
+; future backend swap must keep true.
+;
+; ── And what they do NOT catch ────────────────────────────────────────
+;
+; A store operation count says nothing about the work done BETWEEN the
+; operations. `a-two-clause-join-is-a-CONSTANT-number-of-ranges` passed
+; the entire time that join took five seconds over 500 entities: the
+; scans were constant and correct, and the in-memory match after them
+; was quadratic — 250,000 unification attempts, 499,500 of which failed.
+;
+; Both measures are needed, and they answer different questions:
+;
+;   counts   what happens when the store is on a network
+;   timings  what happens when it is not
+;
+; The timings belong in examples/datom/05-cost.ec, where they are
+; presented as orientation rather than as thresholds, because on a
+; loaded machine they vary by more than 2x. Neither file is sufficient
+; alone.
+
+(ns datom.cost.test
+  (:require [datom.conn] [datom.db] [datom.index] [datom.query.pull] [datom.query.profile]
+            [datom.query.engine] [datom.store] [datom.store.ets] [datom.time]))
+
+;; ── the counting store ──────────────────────────────────────────────
+
+(def COUNTER (atom {}))
+
+(def ROWS
+  "How many datoms the store has handed back.
+
+   Ranges count REQUESTS; this counts what came back. Range-bound
+   pushdown does not change the number of requests \u2014 a bounded scan and
+   a full one are both one range \u2014 so it is invisible without this."
+  (atom 0))
+
+(defn- bump
+  [k]
+  (swap! COUNTER (fn [m] (assoc m k (+ 1 (or (get m k) 0))))))
+
+(defrecord CountingStore [inner]
+  datom.store/Store
+  ; A decorator over the real store: it counts, then delegates. This is
+  ; only possible because L1 is a protocol — the layers above cannot
+  ; tell they are being measured, which is exactly the property that
+  ; lets a different substrate arrive later.
+  (-get [s k] (bump :get) (datom.store/-get (:inner s) k))
+  (-range [s lo hi]
+    (bump :range)
+    (let [result (datom.store/-range (:inner s) lo hi)]
+      (swap! ROWS (fn [n] (+ n (count result))))
+      result))
+  (-put [s k v] (bump :put) (datom.store/-put (:inner s) k v))
+  (-delete [s k] (bump :delete) (datom.store/-delete (:inner s) k))
+  (-update [s k f] (bump :update) (datom.store/-update (:inner s) k f))
+  (-commit [s ops] (bump :commit) (datom.store/-commit (:inner s) ops)))
+
+;; A multi-prefix read is ONE request — that is its whole point — so it
+;; counts as one `:range`, and the rows it returns are counted like any
+;; other scan's. Without this the decorator hides the capability and the
+;; engine takes the column path, which is exactly what the semi-join tests
+;; would then fail to see.
+(extend-protocol datom.store/MultiScan
+  CountingStore
+  (-scan-prefixes [s bounds]
+    (bump :range)
+    (bump :multiscan)
+    (let [result (datom.store/scan-prefixes (:inner s) bounds)]
+      (swap! ROWS (fn [n] (+ n (count result))))
+      result)))
+
+;; The semi-join gate's PROBE, counted like every other store operation — it is
+;; one native key walk — and named separately, because a test has to be able to
+;; say "one probe, then one column scan". It reads NO rows (keys only, no datom
+;; decoded), so ROWS stays the column it decided about.
+(extend-protocol datom.store/Count
+  CountingStore
+  (-count-range [s lo hi limit]
+    (bump :range)
+    (bump :count)
+    (datom.store/count-range (:inner s) lo hi limit)))
+
+(defn- ranges [] (or (get (deref COUNTER) :range) 0))
+
+;; A decorator that forwards the reads but declares NO bounded counter — the
+;; shape of a substrate that would have to walk a whole column to count it (and
+;; of a wrapper that forgot to forward `datom.store/Count`). The gate must then
+;; keep the constant it always had: never a guess about the column.
+(defrecord UncountableStore [inner]
+  datom.store/Store
+  (-get [s k] (datom.store/-get (:inner s) k))
+  (-range [s lo hi] (datom.store/-range (:inner s) lo hi))
+  (-put [s k v] (datom.store/-put (:inner s) k v))
+  (-delete [s k] (datom.store/-delete (:inner s) k))
+  (-update [s k f] (datom.store/-update (:inner s) k f))
+  (-commit [s ops] (datom.store/-commit (:inner s) ops)))
+
+(extend-protocol datom.store/MultiScan
+  UncountableStore
+  (-scan-prefixes [s bounds] (datom.store/scan-prefixes (:inner s) bounds)))
+
+(defn- multiscans [] (or (get (deref COUNTER) :multiscan) 0))
+
+(defn- probes [] (or (get (deref COUNTER) :count) 0))
+
+(defn- nums
+  [n]
+  (loop [i 0 acc []] (if (>= i n) acc (recur (+ i 1) (conj acc i)))))
+
+(defn- fixture
+  "`n` people, each with a name, an age and a city."
+  [n]
+  (let [c (datom.conn/connect-with
+            (->CountingStore (datom.store.ets/open))
+            [{:db/ident :p/n :db/valueType :db.type/string}
+             {:db/ident :p/a :db/valueType :db.type/long}
+             {:db/ident :p/city :db/valueType :db.type/string}
+             {:db/ident :p/f :db/valueType :db.type/ref}])]
+    (datom.conn/transact!
+      c
+      (mapv (fn [i] {:db/id (- 0 (+ i 1))
+                     :p/n (str "n" i)
+                     :p/a i
+                     :p/city (if (even? i) "London" "NY")})
+            (nums n)))
+    c))
+
+(defn- cost-of
+  "Store operations `f` performs, with the fixture's own writes excluded."
+  [n f]
+  (let [c (fixture n)
+        db (datom.conn/db c)]
+    (reset! COUNTER {})
+    (f db c)
+    (ranges)))
+
+;; ── reads are O(1) in store operations ──────────────────────────────
+
+(deftest a-point-read-is-one-range-at-any-size
+  ; `entity` is a prefix scan over one entity's datoms, so the database
+  ; can grow without the read costing more.
+  (is (= 1 (cost-of 10 (fn [db c] (datom.db/entity db 1)))))
+  (is (= 1 (cost-of 40 (fn [db c] (datom.db/entity db 1))))))
+
+(deftest a-column-scan-is-one-range-at-any-size
+  ; One AEVT range covers an entire attribute — the scan returns more
+  ; rows as the database grows, but it is still ONE request.
+  (is (= 1 (cost-of 10 (fn [db c] (datom.query.engine/q '[:find ?v :where [?e :p/a ?v]] db)))))
+  (is (= 1 (cost-of 40 (fn [db c] (datom.query.engine/q '[:find ?v :where [?e :p/a ?v]] db))))))
+
+(deftest a-two-clause-join-is-a-CONSTANT-number-of-ranges
+  ; THE regression test of this file.
+  ;
+  ; The join used to evaluate each clause once PER BINDING ROW, so a
+  ; two-clause join over N entities issued N+1 ranges: 11 at N=10 and 41
+  ; at N=40, measured. Against ETS that is invisible — a range is a local
+  ; call. Against a networked store it is N+1 round trips.
+  ;
+  ; Each pattern is now scanned ONCE for the whole binding set and joined
+  ; in memory, so the count stops depending on N. If this test starts
+  ; growing with the fixture size, the nested-loop shape is back.
+  (let [small (cost-of 10 (fn [db c]
+                            (datom.query.engine/q
+                              '[:find ?n ?a :where [?e :p/n ?n] [?e :p/a ?a]] db)))
+        large (cost-of 40 (fn [db c]
+                            (datom.query.engine/q
+                              '[:find ?n ?a :where [?e :p/n ?n] [?e :p/a ?a]] db)))]
+    (is (= small large)
+        (str "join cost must not grow with the database: "
+             small " ranges at N=10 vs " large " at N=40"))
+    (is (<= large 4) (str "one range per clause, not per row (got " large ")"))))
+
+(deftest a-three-clause-join-stays-constant-too
+  (let [small (cost-of 10 (fn [db c]
+                            (datom.query.engine/q
+                              '[:find ?n :where [?e :p/n ?n] [?e :p/a ?a] [?e :p/city "London"]] db)))
+        large (cost-of 40 (fn [db c]
+                            (datom.query.engine/q
+                              '[:find ?n :where [?e :p/n ?n] [?e :p/a ?a] [?e :p/city "London"]] db)))]
+    (is (= small large))))
+
+(deftest pull-costs-ONE-range-per-entity-whatever-the-pattern-width
+  ; A pull read the entity ONCE to see it existed, threw that away, and
+  ; then read once more PER ATTRIBUTE. Sixteen attributes were seventeen
+  ; store requests — and knowledger's /queries screen pulled 236 rows ×
+  ; 16 attributes × 4 renders that way (≈15 000 requests per page).
+  ;
+  ; The entity's datoms are one prefix. Read it once; serve every forward
+  ; element of the pattern from that read. Only a REVERSE reference
+  ; (`:p/_f`, VAET) and a NESTED pull (another entity) cost another read.
+  (is (= 1 (cost-of 10 (fn [db c] (datom.query.pull/pull db [:p/n :p/a] 1)))))
+  (is (= 1 (cost-of 10 (fn [db c] (datom.query.pull/pull db '[:p/n :p/a :p/city (default :p/f 0) (:p/n :as :name)] 1)))))
+  (is (= 1 (cost-of 10 (fn [db c] (datom.query.pull/pull db '[*] 1)))))
+  (is (= (cost-of 10 (fn [db c] (datom.query.pull/pull db [:p/n :p/a] 1)))
+         (cost-of 40 (fn [db c] (datom.query.pull/pull db [:p/n :p/a] 1))))))
+
+(deftest pull-many-costs-ONE-range-for-every-entity
+  ; The N+1 of screens: a list of ids, a pull each. `pull-many` is one
+  ; multi-prefix read for the whole list (the same MultiScan read the
+  ; semi-join uses), so a 236-row page costs one request, not 236 × 17.
+  (is (= 1 (cost-of 40 (fn [db c] (datom.query.pull/pull-many db [:p/n :p/a :p/city] [1 2 3 4 5 6 7 8 9 10])))))
+  (is (= 10 (count (datom.query.pull/pull-many (datom.conn/db (fixture 40)) [:p/n] [1 2 3 4 5 6 7 8 9 10])))))
+
+(deftest pull-many-gives-exactly-what-pull-gives
+  (let [db (datom.conn/db (fixture 12))
+        ids [1 5 9 999]
+        each (mapv (fn [e] (datom.query.pull/pull db '[:p/n :p/a (default :p/city "?")] e)) ids)
+        many (datom.query.pull/pull-many db '[:p/n :p/a (default :p/city "?")] ids)]
+    (is (= each many) "same maps, same order, nil for a missing entity")
+    (is (nil? (get many 3)))))
+
+(deftest an-aggregate-costs-what-its-query-costs
+  ; Aggregation folds rows already in memory, so it adds no store work.
+  (is (= (cost-of 10 (fn [db c] (datom.query.engine/q '[:find (count ?e) :where [?e :p/a ?v]] db)))
+         (cost-of 40 (fn [db c] (datom.query.engine/q '[:find (count ?e) :where [?e :p/a ?v]] db))))))
+
+(deftest time-travel-is-free-at-the-store
+  ; `as-of` is a filter over the same scan, not a different or larger
+  ; one: reading the past costs exactly what reading the present costs.
+  ; This is the db-as-value claim, stated as a number.
+  (let [now (cost-of 20 (fn [db c] (datom.query.engine/q '[:find ?v :where [?e :p/a ?v]] db)))
+        past (cost-of 20 (fn [db c]
+                           (datom.query.engine/q '[:find ?v :where [?e :p/a ?v]]
+                                                 (datom.time/as-of db 1000000))))]
+    (is (= now past))))
+
+;; ── writes are linear, and that is the contract ─────────────────────
+
+(deftest a-bulk-transaction-is-LINEAR-in-store-operations
+  ; Not constant — a transaction must check what each entity currently
+  ; holds — but linear, with a fixed cost per operation rather than a
+  ; growing one. Doubling the transaction doubles the work.
+  ;
+  ; Superlinear here would mean a large import degrades as it proceeds,
+  ; which is the failure mode that makes bulk loading impossible.
+  (let [_ (reset! COUNTER {})
+        _ (fixture 10)
+        ten (ranges)
+        _ (reset! COUNTER {})
+        _ (fixture 20)
+        twenty (ranges)
+        _ (reset! COUNTER {})
+        _ (fixture 40)
+        forty (ranges)]
+    ; Each transaction also reads for its own reification datom, a
+    ; CONSTANT overhead — so the relationship is `2n + k` rather than
+    ; exactly `2n`. What matters is that the per-entity cost does not
+    ; grow: the DIFFERENCE between sizes doubles even though the totals
+    ; carry a fixed offset.
+    (let [step-1 (- twenty ten)
+          step-2 (- forty twenty)]
+      (is (= (* 2 step-1) step-2)
+          (str "per-entity cost must stay flat: +" step-1 " for the first 10 more, +"
+               step-2 " for the next 20"))
+      (is (< forty (* 3 twenty))
+          (str "and the total must not explode: " twenty " -> " forty)))))
+
+(deftest a-transaction-commits-exactly-once
+  ; Every datom of a transaction reaches the store in ONE commit. A
+  ; transaction that committed per operation could be observed
+  ; half-applied, which is the property the whole design rests on.
+  ;
+  ; Counted from an OPEN connection, so the schema installation (itself a
+  ; transaction, since schema is written as datoms) is excluded.
+  (let [c (datom.conn/connect-with
+            (->CountingStore (datom.store.ets/open))
+            [{:db/ident :p/n :db/valueType :db.type/string}])]
+    (reset! COUNTER {})
+    (datom.conn/transact! c (mapv (fn [i] {:db/id (- 0 (+ i 1)) :p/n (str "n" i)})
+                                  (nums 20)))
+    (is (= 1 (get (deref COUNTER) :commit)))))
+
+;; ── range predicate pushdown ────────────────────────────────────────
+
+(defn- datoms-read
+  "How many datoms the store handed back while running `f`.
+
+   Ranges alone do not show this optimisation: a bounded scan and a full
+   scan are both ONE range. What changes is how much comes back."
+  [conn f]
+  (reset! COUNTER {})
+  (reset! ROWS 0)
+  (f (datom.conn/db conn))
+  (deref ROWS))
+
+(defn- indexed-fixture
+  [n]
+  (let [c (datom.conn/connect-with
+            (->CountingStore (datom.store.ets/open))
+            [{:db/ident :r/age :db/valueType :db.type/long :db/index true}
+             {:db/ident :r/plain :db/valueType :db.type/long}])]
+    (datom.conn/transact!
+      c (mapv (fn [i] {:db/id (- 0 (+ i 1)) :r/age i :r/plain i}) (nums n)))
+    c))
+
+(deftest a-range-predicate-on-an-indexed-attribute-reads-only-its-window
+  ; `[(> ?age 95)]` used to scan the whole column and filter afterwards:
+  ; cost proportional to the ATTRIBUTE rather than to the answer. AVET
+  ; sorts by value, so the comparison becomes a scan bound.
+  (let [c (indexed-fixture 100)
+        bounded (datoms-read c (fn [db] (datom.query.engine/q
+                                          '[:find ?a :where [?e :r/age ?a] [(> ?a 95)]] db)))
+        whole (datoms-read c (fn [db] (datom.query.engine/q
+                                        '[:find ?a :where [?e :r/age ?a]] db)))]
+    (is (< bounded 15) (str "reads its window, not the column (" bounded " datoms)"))
+    (is (= 100 whole) "while an unbounded scan still reads everything")))
+
+(deftest pushdown-does-not-change-the-ANSWER
+  ; The invariant that matters. An optimiser that changes results is a
+  ; bug generator, so the predicate still runs after the bound: an
+  ; off-by-one in the bounds can only make a query slower, never wrong.
+  (let [c (indexed-fixture 50)
+        db (datom.conn/db c)
+        indexed (datom.query.engine/q '[:find ?a :where [?e :r/age ?a] [(> ?a 45)]] db)
+        plain (datom.query.engine/q '[:find ?a :where [?e :r/plain ?a] [(> ?a 45)]] db)]
+    (is (= indexed plain)
+        "the indexed path and the unindexed path must agree exactly")
+    (is (= (set [[46] [47] [48] [49]]) indexed))))
+
+(deftest every-comparison-operator-bounds-correctly
+  ; Inclusive and exclusive, in both spellings. `[(< 30 ?a)]` says the
+  ; same as `[(> ?a 30)]`, and a language that understood only one would
+  ; be quietly demanding the author guess which.
+  (let [db (datom.conn/db (indexed-fixture 10))
+        ask (fn [q] (datom.query.engine/q q db))]
+    (are [query expected] (= expected (ask query))
+      '[:find ?a :where [?e :r/age ?a] [(> ?a 7)]]   (set [[8] [9]])
+      '[:find ?a :where [?e :r/age ?a] [(>= ?a 8)]]  (set [[8] [9]])
+      '[:find ?a :where [?e :r/age ?a] [(< ?a 2)]]   (set [[0] [1]])
+      '[:find ?a :where [?e :r/age ?a] [(<= ?a 1)]]  (set [[0] [1]])
+      '[:find ?a :where [?e :r/age ?a] [(< 7 ?a)]]   (set [[8] [9]]))))
+
+(deftest a-two-sided-window-is-one-bounded-scan
+  (let [c (indexed-fixture 100)
+        read (datoms-read c (fn [db] (datom.query.engine/q
+                                       '[:find ?a :where [?e :r/age ?a]
+                                                         [(> ?a 40)] [(< ?a 45)]] db)))]
+    (is (< read 15) (str "both bounds narrow the same scan (" read " datoms)"))
+    (is (= (set [[41] [42] [43] [44]])
+           (datom.query.engine/q '[:find ?a :where [?e :r/age ?a]
+                                                   [(> ?a 40)] [(< ?a 45)]]
+                                 (datom.conn/db c))))))
+
+(deftest an-unindexed-attribute-still-answers-correctly
+  ; Correctness must not depend on the schema. Without AVET there is no
+  ; value ordering to bound, so the predicate filters after a full scan —
+  ; slower, and exactly as right.
+  (let [c (indexed-fixture 100)
+        read (datoms-read c (fn [db] (datom.query.engine/q
+                                       '[:find ?a :where [?e :r/plain ?a] [(> ?a 95)]] db)))]
+    (is (= 100 read) "no index, so no bound")
+    (is (= (set [[96] [97] [98] [99]])
+           (datom.query.engine/q '[:find ?a :where [?e :r/plain ?a] [(> ?a 95)]]
+                                 (datom.conn/db c))))))
+
+;; ── semi-join: a bound join reads the ROWS it joins, not the column ─
+;;
+;; The constant-ranges contract above says a join is O(1) in store REQUESTS.
+;; It said nothing about how many datoms came back — and `pattern-scan-once`
+;; bounded its single scan only by what was common to EVERY binding row.
+;; Once the join variable took a different value per row (one entity per
+;; chunk), nothing was common, the scan fell to the whole AEVT column, and
+;; a 1 760-row join over a 64 708-row column read 129 416 datoms to keep
+;; 3 520 (measured on knowledger's sources-legales: 4–6 s where the same
+;; join done by hand took 0.8 s).
+;;
+;; The fix keeps the request count constant AND makes the rows read follow
+;; the ANSWER: when every row binds the join variable, the clause is read
+;; as ONE multi-prefix scan over the distinct join values (`MultiScan`), so
+;; the store hands back only the datoms of the entities being joined.
+
+(defn- selective-fixture
+  "`n` chunks over 2 sources: `n/2` per source, each chunk with an order
+   and a text. `:c/src` is a ref (AVET+VAET), the others plain columns."
+  [n]
+  (let [c (datom.conn/connect-with
+            (->CountingStore (datom.store.ets/open))
+            [{:db/ident :c/src :db/valueType :db.type/ref :db/index true}
+             {:db/ident :c/order :db/valueType :db.type/long}
+             {:db/ident :c/text :db/valueType :db.type/string}
+             {:db/ident :s/name :db/valueType :db.type/string}])
+        r (datom.conn/transact! c [{:db/id -1 :s/name "a"} {:db/id -2 :s/name "b"}])
+        a (get (:tempids r) -1) b (get (:tempids r) -2)]
+    (datom.conn/transact!
+      c (mapv (fn [i] {:db/id (- 0 (+ i 1))
+                       :c/src (if (even? i) a b)
+                       :c/order i
+                       :c/text (str "t" i)})
+              (nums n)))
+    [c a]))
+
+(def CHUNK-JOIN
+  '[:find ?o ?t :in $ ?src :where [?c :c/src ?src] [?c :c/order ?o] [?c :c/text ?t]])
+
+(deftest a-bound-join-reads-the-rows-it-joins-not-the-column
+  ; 100 chunks, 50 per source. The join for one source must read ~50
+  ; orders and ~50 texts, not 100 of each. Requests stay constant.
+  (let [[c a] (selective-fixture 100)
+        rows (datoms-read c (fn [db] (datom.query.engine/q CHUNK-JOIN db a)))
+        reqs (ranges)]
+    (is (= 50 (count (datom.query.engine/q CHUNK-JOIN (datom.conn/db c) a))))
+    ; 50 src datoms + 50 orders + 50 texts = 150; the column scan read 250.
+    (is (<= rows 160) (str "reads the joined entities' datoms only (" rows " datoms)"))
+    (is (<= reqs 4) (str "and still a constant number of store requests (" reqs ")"))))
+
+(deftest a-bound-join-cost-follows-the-answer-not-the-database
+  ; Doubling the database while the answer stays the same size must not
+  ; change what the store hands back.
+  (let [[c1 a1] (selective-fixture 40)
+        [c2 a2] (selective-fixture 400)
+        small (datoms-read c1 (fn [db] (datom.query.engine/q
+                                         '[:find ?o :in $ ?src :where [?c :c/src ?src] [?c :c/order ?o]] db a1)))
+        large (datoms-read c2 (fn [db] (datom.query.engine/q
+                                         '[:find ?o :in $ ?src :where [?c :c/src ?src] [?c :c/order ?o]] db a2)))]
+    ; 20 vs 200 answers: the rows read scale with the ANSWER (×10), never
+    ; with the database beyond it.
+    (is (< large (* 12 small)) (str small " datoms at N=40, " large " at N=400"))))
+
+(deftest a-semi-join-does-not-change-the-ANSWER
+  (let [[c a] (selective-fixture 60)
+        db (datom.conn/db c)
+        semi (datom.query.engine/q CHUNK-JOIN db a)
+        ; the same question, forced through the column path: no bound row set
+        column (set (filterv (fn [r] (some? r))
+                       (mapv (fn [r] (if (= a (get r 2)) [(get r 0) (get r 1)] nil))
+                             (datom.query.engine/q '[:find ?o ?t ?s :where [?c :c/src ?s] [?c :c/order ?o] [?c :c/text ?t]] db))))]
+    (is (= semi column))
+    (is (= 30 (count semi)))))
+
+(deftest a-join-wider-than-its-column-falls-back-to-one-column-scan
+  ; The bound-row set can be LARGER than what a column scan would return
+  ; (every entity bound, say). Then one column scan is the cheaper read,
+  ; and the engine must still issue exactly one request.
+  (let [[c a] (selective-fixture 40)
+        db (datom.conn/db c)]
+    (reset! COUNTER {})
+    (datom.query.engine/q '[:find ?o ?t :where [?c :c/order ?o] [?c :c/text ?t]] db)
+    (is (<= (ranges) 2))))
+
+
+;; ── per-call fixed costs: plan once, filter only when there is history ─
+
+(deftest a-query-form-is-parsed-and-planned-once
+  ; Measured: parse+validate+plan is ~0.45 ms of a ~0.86 ms point query —
+  ; half of every call, for a form that is a literal in the source and
+  ; never changes. The engine memoises the planned form by VALUE.
+  (let [q '[:find ?n :in $ ?e :where [?e :p/n ?n]]
+        db (datom.conn/db (fixture 5))]
+    (datom.query.engine/q q db 1)
+    (let [before (datom.query.engine/plan-cache-stats)]
+      (datom.query.engine/q q db 2)
+      (datom.query.engine/q q db 3)
+      (let [after (datom.query.engine/plan-cache-stats)]
+        (is (= 2 (- (:hits after) (:hits before))) "the second and third calls hit the memo")
+        (is (= (:misses after) (:misses before)) "and miss nothing")))))
+
+(deftest the-plan-memo-is-bounded
+  ; A memo keyed by query VALUE must not grow with every distinct literal a
+  ; program ever builds (an app that templates ids into the form would
+  ; leak). Bounded: past the cap the oldest entries go.
+  (let [db (datom.conn/db (fixture 3))
+        n (+ 50 datom.query.engine/PLAN-CACHE-MAX)]
+    (loop [i 0]
+      (when (< i n)
+        (datom.query.engine/q [:find '?n :where ['?e :p/a i] ['?e :p/n '?n]] db)
+        (recur (+ i 1))))
+    (is (<= (:size (datom.query.engine/plan-cache-stats)) datom.query.engine/PLAN-CACHE-MAX))))
+
+(deftest a-history-free-column-skips-the-retraction-pass
+  ; `filter-datoms` built a `[e a v] → tx` map over EVERY candidate to pair
+  ; retractions with assertions — 5 µs a row, 727 ms over 64 708 rows that
+  ; held ZERO retractions. When a scan holds no retraction and the value
+  ; has no since/valid bound, every visible assertion is current by
+  ; definition and the map is never built.
+  (let [c (fixture 30)
+        db (datom.conn/db c)]
+    (reset! datom.db/FILTER-STATS {})
+    (datom.db/datoms db :aevt :p/n)
+    (is (= 1 (get (deref datom.db/FILTER-STATS) :fast 0)) "no retractions → the fast path")
+    (is (nil? (get (deref datom.db/FILTER-STATS) :indexed)))
+    ; retract one value: the pairing pass is needed again, and the answer
+    ; must not include the retracted datom
+    (let [d0 (first (datom.db/datoms db :aevt :p/n))]
+      (datom.conn/transact! c [[:db/retract (datom.index/-e d0) :p/n (datom.index/-v d0)]]))
+    (let [db2 (datom.conn/db c)
+          _ (reset! datom.db/FILTER-STATS {})
+          ds (datom.db/datoms db2 :aevt :p/n)
+          gone (datom.index/-v (first (datom.db/datoms db :aevt :p/n)))]
+      (is (>= (get (deref datom.db/FILTER-STATS) :indexed 0) 1) "a retraction → the pairing pass")
+      (is (nil? (get (deref datom.db/FILTER-STATS) :fast)) "and never the fast one")
+      (is (= 29 (count ds)))
+      (is (not (some (fn [d] (= gone (datom.index/-v d))) ds))))))
+
+(deftest as-of-still-pairs-retractions
+  ; The fast path is only sound when nothing in the scan is a retraction.
+  ; An as-of view over a column WITH a retraction must see the old value.
+  (let [c (fixture 5)
+        t0 (:basis-t (datom.conn/db c))
+        d0 (first (datom.db/datoms (datom.conn/db c) :aevt :p/n))]
+    (datom.conn/transact! c [[:db/retract (datom.index/-e d0) :p/n (datom.index/-v d0)]])
+    (let [then (datom.time/as-of (datom.conn/db c) t0)
+          now (datom.conn/db c)]
+      (is (= 5 (count (datom.db/datoms then :aevt :p/n))))
+      (is (= 4 (count (datom.db/datoms now :aevt :p/n)))))))
+
+
+;; ── the work BETWEEN the store operations ─────────────────────────────
+;;
+;; The header says it: "a store operation count says nothing about the work done
+;; BETWEEN the operations", and a wall clock on a loaded host says almost
+;; nothing at all. Reductions are the third measure, and the one that closes
+;; that gap: the VM's OWN count of executed work, deterministic for one code
+;; path and unaffected by the neighbours.
+;;
+;; It has a law worth knowing: ~100-150 reductions per bl function call. So a
+;; per-row cost in this suite IS a calls-per-row cost, and the fix for a hot
+;; loop is to call less, not to reach for a faster data structure.
+
+(deftest a-column-filter-costs-few-calls-a-row
+  ; S1 measured a whole-column query as 43% read-filter and 57% fold, and the
+  ; read filter at ~1400 reductions a row over 64 708 rows on the real corpus.
+  ; The work was per-row CALLS: the filter re-read the db's own filter fields
+  ; inside the loop, ran a pass over the whole column just to ask "is any of
+  ; these a retraction?", and reached datom fields through `assertion? -> -op`.
+  ; Reading a field out of a large structure is what costs — `(:basis-t db)`
+  ; measured ~700 reductions a row against the real store and 14x that against a
+  ; padded one — so the fix is to hoist the scalars and call less.
+  ;
+  ; Stated as a RATIO against the field reads the filter cannot avoid, so the
+  ; number does not depend on the store, the values or the host. Measured over a
+  ; 2 000-row column (this fixture): 1.75 before, 1.27 after.
+  (let [c (fixture 2000)
+        db (datom.conn/db c)
+        rows (datom.index/scan (datom.db/store-of db) :aevt :p/n)
+        ref (datom.query.profile/reduced
+              (fn [] (count (filterv (fn [d] (and (= true (datom.index/-op d))
+                                                  (<= (datom.index/-tx d) 999999999)))
+                                    rows))))
+        got (datom.query.profile/reduced (fn [] (datom.db/filter-datoms db rows)))
+        ratio (/ (get got :reductions) 1.0 (get ref :reductions))]
+    (is (= 2000 (count (get got :value)))
+        "the fixture is filtered, not discarded — or this asserts nothing")
+    (is (< ratio 1.6)
+        (str "filtering 2 000 rows costs " (ec.core.numbers/round (* 100 ratio)) "% of the"
+             " field reads it needs; the shape this replaced cost 175%"))))
+
+(deftest a-column-filter-still-pairs-retractions
+  ; The fast path is only sound when nothing in the scan was retracted, so the
+  ; cheap shape must not have bought its speed by skipping the pairing. Same
+  ; column, one retraction: the retracted value goes, the rest stay, and the
+  ; indexed path is the one that ran.
+  (let [c (fixture 2000)
+        db0 (datom.conn/db c)
+        victim (first (datom.db/datoms db0 :aevt :p/n))
+        _ (datom.conn/transact! c [[:db/retract (datom.index/-e victim) :p/n (datom.index/-v victim)]])
+        db (datom.conn/db c)
+        rows (datom.index/scan (datom.db/store-of db) :aevt :p/n)
+        _ (reset! datom.db/FILTER-STATS {})
+        kept (datom.db/filter-datoms db rows)
+        gone (datom.index/-v victim)]
+    (is (= 1999 (count kept)) "one fact was retracted, so one row is gone")
+    (is (not (some (fn [d] (= gone (datom.index/-v d))) kept))
+        "and it is the RIGHT row — the pairing still happened")
+    (is (>= (get (deref datom.db/FILTER-STATS) :indexed 0) 1)
+        "through the indexed path, which is what makes the pairing observable")))
+
+;; ── the gate on the semi-join: the COLUMN decides, not the prefix count ─
+;;
+;; `SEMI-JOIN-MAX` alone used to decide the semi-join's shape, and that was
+;; measured wrong (FUP-118 W2d): a 692-row column joined by 685 entities was
+;; read as 685 prefixes instead of one scan — the /activity screen, 23.7M
+;; reductions on the engine without the semi-join and 67.3M with it, same 53
+;; rows. The missing fact was the SIZE OF THE TARGET COLUMN, and it cannot be
+;; inferred from an earlier clause's scan: a query's first scan can be of a
+;; column two rows wide while the semi-join targets one two hundred rows wide,
+;; and a gate built on that guess trades this regression for a worse one —
+;; measured, not feared (the W1 win is 32x on a column 3 000x the binding set).
+;;
+;; So the column is now ASKED, through the substrate's bounded key count
+;; (`datom.store/Count`, native `count-range` — keys only, no value decoded, no
+;; datom built, stopped the moment the answer is settled). The rule is
+;; `prefixes x SEMI-JOIN-PREFIX-RATIO < column-rows`, with an absolute
+;; allowance: a prefix list short enough to be cheap in any case is taken
+;; without a probe, and a store with no bounded counter keeps the constant
+;; gate. Both directions are asserted below — the activity-like column, and the
+;; 300x column the semi-join exists for.
+
+(deftest a-semi-join-declines-a-column-no-wider-than-its-bindings
+  ; /activity, as a contract, at the numbers it was measured at: a 692-row
+  ; audit column joined by 685 bound entities. 685 prefix seeks to avoid ONE
+  ; 692-row scan cost 2.8x the reductions on the real screen (67.3M against
+  ; 23.7M, same 53 rows) — and the column is only SEVEN rows wider than the
+  ; binding set, which is exactly the band a prefix count cannot judge.
+  ;
+  ; The gate asks the column's OWN bounded count first — keys only, stopped at
+  ; `685 x SEMI-JOIN-PREFIX-RATIO`, so it walks all 692 keys and learns the
+  ; column is narrower than the break-even. NO multi-prefix read is issued: the
+  ; clause is one column scan, and the request count is the probe plus that scan.
+  (let [c (fixture 692)
+        db (datom.conn/db c)
+        eids (vec (take 685 (mapv (fn [d] (datom.index/-e d))
+                                  (datom.db/datoms db :aevt :p/n))))]
+    (is (= 685 (count eids)) "685 of the 692 rows are bound")
+    (reset! COUNTER {}) (reset! ROWS 0)
+    (let [rows (datom.query.engine/q
+                 '[:find ?n :in $ [?e ...] :where [?e :p/n ?n]] db eids)]
+      (is (= 685 (count rows)) "every bound entity resolves")
+      (is (zero? (multiscans))
+          (str "a column the size of its binding set must NOT be read by prefix ("
+               (multiscans) " multi-prefix reads)"))
+      (is (= 1 (probes))
+          "exactly one bounded key probe decided it — the store was told how wide")
+      (is (= 2 (ranges))
+          "and the read is that probe plus ONE column scan, not 685 seeks")
+      (is (= 692 (deref ROWS))
+          (str "the column is read once (" (deref ROWS) " rows), no more")))))
+
+(deftest a-narrow-column-is-not-counted-past-its-end
+  ; The other side of the probe, at its own boundary: a column NARROWER than
+  ; the break-even is walked to its end, so the count is exact and `:capped` is
+  ; false. Exercised directly, because the engine only sees `:capped` — and a
+  ; probe that reported `:capped` for a range it had finished would pick the
+  ; prefix read for every small column.
+  (let [c (fixture 100)
+        store (datom.db/store-of (datom.conn/db c))
+        prefix (datom.index/key-prefix :aevt :p/n)
+        hi (datom.index/prefix-end prefix)]
+    (is (= {:count 100 :capped false}
+           (datom.store/count-range store prefix hi 250))
+        "the whole column, counted exactly")
+    (is (= {:count 50 :capped true}
+           (datom.store/count-range store prefix hi 50))
+        "stopped at the limit, and it says so")
+    ; The row count is NOT a datom decode: the probe hands back a number.
+    (reset! ROWS 0)
+    (datom.store/count-range store prefix hi 50)
+    (is (zero? (deref ROWS)) "a probe reads keys, never rows")))
+
+(deftest a-substrate-without-a-bounded-counter-keeps-the-constant-gate
+  ; The gate is OPT-IN per substrate: a store that cannot answer the column's
+  ; size without walking it is not asked, and the engine does NOT guess — it
+  ; keeps the constant it always had (`SEMI-JOIN-MAX`). So the /activity
+  ; regression is preserved exactly where the question cannot be answered, and
+  ; a wrapper that forgets to forward the capability degrades to the old shape
+  ; rather than to a wrong one.
+  (let [inner (->CountingStore (datom.store.ets/open))
+        _ (datom.index/open-key-format! inner)
+        c (datom.conn/connect-with
+            (->UncountableStore inner)
+            [{:db/ident :p/n :db/valueType :db.type/string}])
+        _ (datom.conn/transact!
+            c (mapv (fn [i] {:db/id (- 0 (+ i 1)) :p/n (str "n" i)}) (nums 700)))
+        db (datom.conn/db c)
+        eids (vec (mapv datom.index/-e (datom.db/datoms db :aevt :p/n)))]
+    (is (= 700 (count eids)))
+    (is (nil? (datom.store/count-range (datom.db/store-of db) (datom.index/key-prefix :aevt)
+                                       (datom.index/prefix-end (datom.index/key-prefix :aevt)) 8))
+        "the dispatcher says UNKNOWN rather than walking the range")
+    (reset! COUNTER {}) (reset! ROWS 0)
+    (let [rows (datom.query.engine/q
+                 '[:find ?n :in $ [?e ...] :where [?e :p/n ?n]] db eids)]
+      (is (= 700 (count rows)) "the answer is the same either way")
+      (is (zero? (probes)) "no counter, so nothing was asked")
+      (is (= 1 (multiscans))
+          "and the CONSTANT decided it — one prefix read, as before")
+      (is (= 1 (ranges))))))
+
+(deftest a-semi-join-still-pays-when-the-column-is-large
+  ; The other direction, or the fix would just delete the optimisation: a
+  ; 3 000-row column joined by 10 entities must read 10 entities' worth of
+  ; datoms, not the column.
+  (let [c (fixture 3000)
+        db (datom.conn/db c)
+        eids (vec (take 10 (mapv (fn [d] (datom.index/-e d))
+                                 (datom.db/datoms db :aevt :p/n))))]
+    (reset! COUNTER {}) (reset! ROWS 0)
+    (let [rows (datom.query.engine/q
+                 '[:find ?n :in $ [?e ...] :where [?e :p/n ?n]] db eids)]
+      (is (= 10 (count rows)) "every bound entity resolves")
+      (is (pos? (get (deref COUNTER) :multiscan 0))
+          "a column 300x the binding set is read by prefix")
+      (is (< (deref ROWS) 100)
+          (str "and it reads the entities, not the column: " (deref ROWS) " rows")))))
+
+(deftest oversized-query-literals-compute-without-plan-retention
+  (let [db (datom.conn/db (fixture 3))]
+    (doseq [v [(binary/copy "x" 20000)
+               (binary/part (binary/copy "y" (* 1024 1024)) 0 1024)]]
+      (let [query [:find '?e :where ['?e :p/n v]]
+            before (datom.query.engine/plan-cache-stats)]
+        (is (= #{} (datom.query.engine/q query db)))
+        (is (= #{} (datom.query.engine/q query db)))
+        (let [after (datom.query.engine/plan-cache-stats)]
+          (is (= (:size before) (:size after)))
+          (is (= (:hits before) (:hits after)))
+          (is (= 2 (- (:misses after) (:misses before)))))))))

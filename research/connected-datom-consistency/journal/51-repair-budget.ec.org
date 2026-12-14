@@ -18,11 +18,11 @@ the wire protocol nor the transaction/receipt rules changed.
 
 * Why the budget is exact
 
-[[file:../../../src/ec/runtime/cluster.ec][encode-wire]] wraps an external term in padded base64 and appends one newline.
+[[file:../../../packages/ec/src/system/cluster.ec][encode-wire]] wraps an external term in padded base64 and appends one newline.
 For a limit B bytes, at most 3 times floor((B − 1) / 4) raw bytes fit.
 Encode the actual header fields, an empty vector and the starting digest.
-Each subsequent digest has the same 64-byte size. The [[file:../../../enchant-native/src/host_ec.rs][native encoder]] and
-[[file:../../../enchant-native/wasm-browser/src/wasm_host.rs][browser encoder]] both use a fixed-width small tuple header through 255 items.
+Each subsequent digest has the same 64-byte size. The [[file:../../../runtime/src/host_ec.rs][native encoder]] and
+[[file:../../../packages/compiler/wasm-browser/src/wasm_host.rs][browser encoder]] both use a fixed-width small tuple header through 255 items.
 Here 64 is the maximum. A nested edit contributes its standalone encoding
 minus the one external term version byte. Encode the selected frame once
 and check its actual byte count before returning it. Revisit this arithmetic

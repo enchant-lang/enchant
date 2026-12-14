@@ -1,8 +1,8 @@
 (ns example.takeover
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.repair :as repair]
-            [datom.replica.apply :as log] [datom.dbsp.grouped :as g]
-            [datom.dbsp.subscription :as sub]))
+            [datom.replica.apply :as log] [datom.change.dbsp.grouped :as g]
+            [datom.change.dbsp.subscription :as sub]))
 
 ;; Keep both publishers alive through a handoff. The trusted host
 ;; requires the same mirror for every confirmation in the old term.
@@ -73,4 +73,4 @@
     (finally
       (doseq [c [east west ev wv old mirror spare]] (d/close! c))
       (doseq [name ["east" "west" "ev" "wv" "old" "mirror" "spare"] ext ["" ".blobs"]]
-        (ec.io.fs/rm-rf (str root name ext))))))
+        (ec.io.files/rm-rf (str root name ext))))))

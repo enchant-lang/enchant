@@ -18,7 +18,7 @@ way. This is the tour of datom's second axis.
 
 ```beam-lisp
 (ns guide.bitemporal
-  (:require [datom.conn] [datom.db] [datom.time] [datom.pull] [datom.query.engine]))
+  (:require [datom.conn] [datom.db] [datom.time] [datom.query.pull] [datom.query.engine]))
 ```
 
 ## Recording facts with a valid-time window
@@ -99,9 +99,9 @@ world:
 
 ```beam-lisp
 (println "pulled @day 90: "
-  (:price (datom.pull/pull (datom.time/valid-at (datom.conn/db conn) 90) [:price] [:sku "WIDGET"])))
+  (:price (datom.query.pull/pull (datom.time/valid-at (datom.conn/db conn) 90) [:price] [:sku "WIDGET"])))
 (println "pulled @day 200:"
-  (:price (datom.pull/pull (datom.time/valid-at (datom.conn/db conn) 200) [:price] [:sku "WIDGET"])))
+  (:price (datom.query.pull/pull (datom.time/valid-at (datom.conn/db conn) 200) [:price] [:sku "WIDGET"])))
 ```
 
 ## A range: `valid-between`

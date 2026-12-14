@@ -15,13 +15,13 @@ DATOM_GATEWAY_CONTROL=1 ec run examples/datom-live/gateways.ec
 ec run examples/datom-live/gateways.ec
 DATOM_GATEWAY_FAIL=stall ec run examples/datom-live/gateways.ec
 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
-ec test test/ec/api/standby_test.ec
+ec test tests/ec/api/standby_test.ec
 #+end_src
 
 * What can safely happen early
 
 A standby trusted to read the private data under its own provider
-grants can ask [[file:../../../src/ec/io/api/disclosure.ec][warm-workload!]] to resolve the graph, capture one
+grants can ask [[file:../../../packages/integrations/src/sync/disclosure.ec][warm-workload!]] to resolve the graph, capture one
 local assignment cut and update its private DBSP join. The existing
 count transducer independently classifies each task against the
 approved provider paths. The materialization must match. West holds
@@ -50,7 +50,7 @@ change. It does not isolate the benefit of either change alone.
 
 * Checks
 
-The [[file:../../../test/ec/api/standby_test.ec][standby tests]] cover absent provider grants, missing ownership,
+The [[file:../../../tests/ec/api/standby_test.ec][standby tests]] cover absent provider grants, missing ownership,
 activation reuse including concurrent attempts, a changed local cut,
 expiry, supersession, revocation before activation and ownership
 changing during the last provider check. The mock provider call count

@@ -16,7 +16,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 FINDINGS = 'research/execution-protocol-audit/findings.json'
 MANIFEST = 'research/execution-protocol-audit/cases.json'
-DRIVER = 'test/scripts/execution-history-driver.bl'
+DRIVER = 'tests/scripts/execution-history-driver.bl'
 ROLES = {'positive', 'original-negative'}
 
 
@@ -118,7 +118,7 @@ def capture(root, manifest):
                  if p.is_file() and p.suffix in ('.yml', '.yaml'))
     suffixes = ('.bl', '.bl.md', '.bl.org', '.clj', '.cljc', '.py', '.exs', '.erl',
                 '.rs', '.toml', '.lock', '.so', '.nix')
-    for directory in ['priv', 'test', 'scripts', 'native', 'tooling/drop', 'nix']:
+    for directory in ['priv', 'test', 'scripts', 'native', 'tools/drop', 'nix']:
         paths.update(p for p in (root / directory).rglob('*') if p.is_file()
                      and (p.name.endswith(suffixes) or directory == 'scripts')
                      and 'target' not in p.parts and '__pycache__' not in p.parts)

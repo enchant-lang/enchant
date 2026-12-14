@@ -10,9 +10,9 @@ from data stores as well as votes from the directory.
 
 * Confirm an input before advancing the decision
 
-The optional routing client on [[file:../../../src/ec/io/api/gateway.ec][assign-through! and resolver]] selects
+The optional routing client on [[file:../../../packages/integrations/src/sync/ownership.ec][assign-through! and resolver]] selects
 the replicated mode. Before initial assignment, promotion or a newly
-observed head, [[file:../../../packages/datom/src/datom/replica/routing.ec][confirm-through!]] takes the following steps.
+observed head, [[file:../../../packages/datom/src/replica/routing.ec][confirm-through!]] takes the following steps.
 
 1. Pin the trusted routing configuration in the session outbox. Bind
    the local source path and its repair name and epoch to the owner.
@@ -38,7 +38,7 @@ and health monitoring must restore redundancy after a failure.
 
 * Remote confirmation
 
-[[file:../../../packages/datom/src/datom/replica/repair.ec][serve-coverage]] has a separate attributes relay endpoint derived from
+[[file:../../../packages/datom/src/replica/repair.ec][serve-coverage]] has a separate attributes relay endpoint derived from
 the policy and both repair identities. A fresh request carries the
 position and prefix. Reply only after syncing and checking the same
 ordered prefix or a receipt covering it. The caller requires the exact
@@ -71,7 +71,7 @@ These exercises use the existing protected-prefix gateway plus a
 transfer check. The loss exercise uses the stricter continuous policy.
 
 Eleven focused files passed in 34.78 seconds, peak 64,880 KiB.
-[[file:../../../test/ec/api/gateway_copies_test.ec][The new tests]] include 16 combinations of domain, source epoch and
+[[file:../../../tests/ec/api/gateway_copies_test.ec][The new tests]] include 16 combinations of domain, source epoch and
 snapshot identity, equal-height forks, directory changes inside a
 callback, replay against a different receiver or source epoch, upgrade
 to three copies, refused downgrade and withdrawal with no data routes.

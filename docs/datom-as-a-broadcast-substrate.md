@@ -5,7 +5,7 @@ semantic vector search compose into **live, filtered, per-principal
 subscriptions over datom** — and why the result is *stronger* than the raw
 message-passing it is built on.
 
-> Status: L2 shipped (`datom/broadcast.bl`), L3 shipped (`datom/watch.bl`).
+> Status: L2 shipped (`datom/change/broadcast.bl`), L3 shipped (`datom/change/watch.bl`).
 > The invariants in §7 are the reviewable contract.
 
 ---
@@ -73,14 +73,14 @@ register the same key, `Registry.dispatch` fans out with a user callback. It is
 ### 1.3 Phoenix — cluster pub/sub and replicated presence
 
 Phoenix is a dependency here (`phoenix_pubsub ~> 2.1`), and the cross-node path
-is already wired: `datom/broadcast.bl` publishes to a configured
+is already wired: `datom/change/broadcast.bl` publishes to a configured
 `Phoenix.PubSub` server, whose name `datom/conn.bl` resolves from
 `Application.get_env(:beam_lisp, :datom_pubsub)`. A store with no web stack has
 none, and the local path runs unchanged.
 
 | Phoenix | adds | beam-lisp | in-tree |
 |---|---|---|---|
-| **`Phoenix.PubSub`** | topic pub/sub **across the cluster** (`:pg` adapter, or Redis) | `(Phoenix.PubSub/subscribe srv topic)` · `(Phoenix.PubSub/broadcast srv topic msg)` | ✓ (`datom/broadcast.bl`) |
+| **`Phoenix.PubSub`** | topic pub/sub **across the cluster** (`:pg` adapter, or Redis) | `(Phoenix.PubSub/subscribe srv topic)` · `(Phoenix.PubSub/broadcast srv topic msg)` | ✓ (`datom/change/broadcast.bl`) |
 | `broadcast_from` / `local_broadcast` | exclude self / this-node-only | `(Phoenix.PubSub/broadcast_from srv self topic msg)` | — |
 | **`Phoenix.Presence`** / `Phoenix.Tracker` | a **CRDT** of who/what is where, cluster-replicated (AP, converges) | `(Phoenix.Presence/track …)` · `(Phoenix.Presence/list topic)` | — |
 
@@ -95,7 +95,7 @@ picks a rung by *blast radius* at the seam (§5).
 ## 2. The seam already in the tree: `auth` ⋈ `datom`
 
 The reason filtered subscriptions are cheap is that **the filter already
-exists**. Study `priv/lib/auth/rls.bl` and `examples/auth/05-rls-filter-your-rows.bl`:
+exists**. Study `priv/lib/auth/policy/rls.bl` and `examples/auth/05-rls-filter-your-rows.bl`:
 
 ```clojure
 ;; auth guards a query by INJECTING datalog :where clauses — before it runs.
@@ -155,7 +155,7 @@ interested?(report, clauses) ≝ ∃ d ∈ report.tx-datoms . clauses unify with
 
 This is O(|tx-datoms| × |clauses|) per commit — cheap, and it reuses the engine
 that already exists rather than a parallel matcher that could drift from query
-semantics (the same anti-pattern `priv/lib/datom/datalog.bl` documents for the
+semantics (the same anti-pattern `priv/lib/compiler/datalog.bl` documents for the
 native fixpoint spike: *"a second engine that must agree"*).
 
 ### 3.1 Three filter tiers, cheapest first
@@ -178,7 +178,7 @@ maintained. A subscriber declares its tier; the writer routes accordingly.
 ### 3.2 The incremental-view escape hatch
 
 For T2 done *right* (recompute only the delta, never the whole answer), the tree
-already spiked the substrate: `priv/lib/datom/datalog.bl` exposes
+already spiked the substrate: `priv/lib/compiler/datalog.bl` exposes
 `dl-eval-incremental` (semi-naive maintenance under new base facts, in Rust).
 A materialized `datom/watch` view over a recursive rule is
 `dl-eval-incremental(rules, edb_before, new_edb=tx-datoms)`. Out of scope for
@@ -208,7 +208,7 @@ A subscription is the bound case. Given a query vector `?q`, the interest
   (fn [changes] …))
 ```
 
-Because embeddings are datoms (`priv/lib/datom/vector.bl`: *"a vector is just a
+Because embeddings are datoms (`priv/lib/datom/index/vector.bl`: *"a vector is just a
 fact"*), and the vector search NIF scores a **bound** entity set, the changefeed
 scores *only the entities in this commit* — not the whole corpus. And because
 `similar-to` reads through the db value's basis
@@ -581,13 +581,13 @@ projection); public shared views should.
 |---|---|
 | `conn.bl` single writer + monotonic basis | free **total ordering** of the feed |
 | `conn.bl` tx report `:tx-datoms` / `:db-after` | the event payload already exists |
-| `auth/rls.bl` monotonic clause injection | **filters = security**, one policy language |
+| `auth/policy/rls.bl` monotonic clause injection | **filters = security**, one policy language |
 | `query/engine.bl` `unify-pattern` | the datom-level matcher, already written |
 | `datom/index.bl` EAVT/AEVT/… | tells us which filter tier is cheap |
-| `datom/vector.bl` `similar-to` bound mode | a **semantic** changefeed for free |
-| `datom/datalog.bl` `dl-eval-incremental` | the substrate for true T2 view maintenance |
+| `datom/index/vector.bl` `similar-to` bound mode | a **semantic** changefeed for free |
+| `compiler/datalog.bl` `dl-eval-incremental` | the substrate for true T2 view maintenance |
 | `store.bl` 6-method port → Hobbes | **horizontal** scaling lives below L0 |
-| `datom/broadcast.bl` + `conn.bl` `pubsub-server` | the cluster transport; the *writer-never-projects* rule (§6) |
+| `datom/change/broadcast.bl` + `conn.bl` `pubsub-server` | the cluster transport; the *writer-never-projects* rule (§6) |
 | `examples/datom/07`,`08` | pid-as-entity, db-value-as-state — the L4 shape |
 
 Nothing here is a new subsystem. datom does not need to *become* a message bus;
@@ -599,9 +599,9 @@ made observable, with the filter and the security it already had.
 ## See also
 
 - `priv/lib/datom/conn.bl` — the single writer, the basis high-water mark, the tx report
-- `priv/lib/auth/rls.bl`, `examples/auth/05`,`08` — clause injection, "may you?" ⋈ "which rows?"
+- `priv/lib/auth/policy/rls.bl`, `examples/auth/05`,`08` — clause injection, "may you?" ⋈ "which rows?"
 - `priv/lib/datom/query/engine.bl` — `unify-pattern`, the matcher this reuses
-- `priv/lib/datom/vector.bl`, `examples/semantic/03`,`10` — similarity as a filtering clause
+- `priv/lib/datom/index/vector.bl`, `examples/semantic/03`,`10` — similarity as a filtering clause
 - `docs/the-application-is-a-value.md` — FEAT-016, *broadcast the moment, never the projection*
-- `priv/lib/datom/broadcast.bl` — local `publish!`, plus the opt-in `Phoenix.PubSub` cross-node path
+- `priv/lib/datom/change/broadcast.bl` — local `publish!`, plus the opt-in `Phoenix.PubSub` cross-node path
 - PLAN-033 (Hobbes substrate), PLAN-044 (L2 broadcast) / PLAN-045 (L3 filtered watch)

@@ -1,6 +1,6 @@
 (ns example.office-peer
   "One side of the two-office VM rehearsal. Only the data socket faces the relay."
-  (:require [clojure.string :as str] [datom.store-durable :as disk]
+  (:require [clojure.string :as str] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.exchange :as exchange]
             [datom.replica.repair :as r] [examples.datom-live.office :as office]))
 

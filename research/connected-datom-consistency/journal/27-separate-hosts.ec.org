@@ -51,7 +51,7 @@ grant permission to disclose data to an API client.
 
 #+begin_src sh
 ec run examples/datom-live/separate-hosts.ec
-ec test test/ec/datom/separate_hosts_test.ec test/ec/datom/generation_test.ec test/ec/datom/ballot_test.ec
+ec test tests/ec/datom/separate_hosts_test.ec tests/ec/datom/generation_test.ec tests/ec/datom/ballot_test.ec
 #+end_src
 
 The default example alternates hosts and opens one output per stage.

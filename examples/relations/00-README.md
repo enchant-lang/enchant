@@ -27,7 +27,7 @@ real model; the query syntax and engine are exactly what a real deployment
 uses — only the vector *source* is a toy).
 
 ```
-bl run -p examples examples/relations/01-defrelation.bl
+bl run -p examples examples/relations/01-defrelation.ec
 ```
 
 | # | file | what it shows |
@@ -47,7 +47,7 @@ bl run -p examples examples/relations/01-defrelation.bl
 ## The core API
 
 ```clojure
-(require '[datom.query.relation :as rel]
+(require '[compiler.datalog.relation :as rel]
          '[datom.query.relations :as rels])   ; provider library
 
 (rel/defrelation :~similar

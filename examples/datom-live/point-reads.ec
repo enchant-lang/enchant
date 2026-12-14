@@ -1,6 +1,6 @@
 (ns example.point-reads
   "Count page reads for one calendar update and its idempotent retry."
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [ec.data.ranges :as ranges] [datom.replica.attributes :as a]
             [examples.datom-live.office :as o]))
 
@@ -25,7 +25,7 @@
       (finally
         (o/close! site)
         (doseq [suffix ["" ".blobs" "-counts" "-counts.blobs"]]
-          (ec.io.fs/rm-rf (str root "west" suffix)))))))
+          (ec.io.files/rm-rf (str root "west" suffix)))))))
 
 (let [single (trial false) batch (trial true)]
   (assert (= (:id single) (:id batch)))

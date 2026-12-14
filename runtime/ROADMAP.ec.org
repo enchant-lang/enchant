@@ -1,0 +1,118 @@
+#+title: Enchant-native runtime — one execution kernel
+#+startup: showall
+
+* Destination
+Compile Enchant programs, including the runtime libraries themselves, to one
+executable contract. The kernel owns instruction semantics, calls, values,
+exceptions and suspension. Source evaluation, REPL turns, loaded images and
+compiled applications all enter through that contract. Optimized code may
+accelerate a kernel operation while preserving its observable behavior and
+a tested route back to the kernel.
+
+Write language semantics and runtime policy in Enchant wherever the kernel
+can express them. Keep a small documented native boundary for bootstrap,
+memory representation, operating-system interaction and machine code. A
+component moves to Enchant when the installed product executes its Enchant
+implementation and the redundant host path can be retired. A file move alone
+does not satisfy a milestone.
+
+* Starting point
+The [[file:kernel/lib.rs][independent kernel]] executes trusted register bytecode. Its Cargo dependency
+graph has no external crates. The full CLI and mobile host still assemble a
+larger runtime. The standalone library cannot yet execute the full application
+corpus. The [[file:../packages/compiler/ROADMAP.ec.org][compiler roadmap]] owns self-hosting, source analysis and emission.
+This roadmap owns how the resulting programs execute.
+
+#+begin_src sh
+cargo test --locked --offline --manifest-path runtime/kernel/Cargo.toml
+nix build .#kernel
+nix build .#enchant
+#+end_src
+
+* TODO R01 Inventory every execution entry point
+Trace source evaluation, macro expansion, REPL, image startup, actor dispatch,
+compiled functions, JIT entry and host callbacks. Record which of =vm.rs=,
+=ec_vm.rs= and =macro_eval.rs= executes each case. Include CLI, mobile and
+browser WASM. Record cold startup, peak and retained memory, image size and
+representative throughput on a fixed corpus.
+
+Exit when a trace identifies every transition between engines and the
+reference build can reproduce each result. Keep a pinned recovery build.
+
+* TODO R02 Define the kernel contract before replacing engines
+Specify the executable format, instruction version, call convention, arities,
+closures, tail calls, dynamic bindings, exception unwinding, cancellation,
+suspension and host-call results. Define validation before loading untrusted
+images. Preserve source maps for plain files and Org cells. Reject unsupported
+instructions and versions before executing code.
+
+Exercise numeric boundaries, division errors, nested control flow, resource
+lifetimes and malformed images. Compare values, effects, errors and source
+locations with the pinned reference. Resolve disagreements explicitly.
+
+* TODO R03 Move values and storage policy to Enchant
+Cover =arithmetic.rs=, =numeric.rs=, =value.rs=, =value/ownership.rs=,
+=closure_edges.rs=, =mem.rs=, byte buffers, packing and hashing. Move generic
+operations, collection algorithms and policy to Enchant. Document the native
+representation, allocation and ownership primitives. Specify how the host
+exposes captured values to the collector, including opaque foreign roots.
+
+Move the embedded library dependency list to a verified bootstrap manifest.
+Load modules in dependency order. Exercise the store format before the store,
+then load the independent Datom WAL through its package. Check empty load
+paths, cyclic values, snapshots, finalization and retention with =ec memory=.
+The minimal kernel must continue to build without Datom.
+
+* TODO R04 Run source, macros and the REPL through the kernel
+Coordinate with compiler milestones C03 through C05. Implement source loading,
+literate cell selection, expansion, binding and evaluation policy in Enchant.
+Have the compiler produce kernel instructions for a form or a whole module.
+Replace the general interpreter paths in =macro_eval.rs= and =dispatch.rs=
+incrementally. Run REPL turns and debugger restarts through the same call
+interface, preserving frame locals, live definitions and source locations.
+
+Exit when loading a file, evaluating its forms and replaying it through a
+realm agree. Verify live redefinition, suspended evaluation and retry.
+
+* TODO R05 Unify bytecode, images and compiled execution
+Compare =src/vm.rs= with =src/ec_vm.rs= instruction by instruction. Select a
+canonical representation after measuring the full corpus. Fill semantic gaps
+before retiring either implementation. Keep lowering in the compiler.
+Implement image metadata, loading policy, compatibility diagnostics and
+upgrade tooling in Enchant. Isolate native mapping and relocation primitives.
+
+Exercise existing images, new images, stripped images and corrupt input.
+Rebuild or translate old formats through a versioned path. Ensure the normal
+image loader never silently switches to a second evaluator.
+
+* TODO R06 Move scheduling and host services behind explicit interfaces
+Cover actors, fibers, mailboxes, timers, worker pools, reactors, I/O probes,
+bootstrap and host dispatch. Express supervision, scheduling policy, tracing,
+backpressure, cancellation and resource ownership in Enchant. Keep native
+polling, system calls, stack transitions and hardware-specific operations
+behind explicit capabilities. Inventory file descriptors, networking, TLS,
+cryptography, compression, time and OS services. Use maintained primitives
+for cryptography.
+
+Exercise fairness, shutdown, blocked I/O, reload, timeout, cancellation and
+resource cleanup. Include foreign callbacks from UI, Android and WASM.
+
+* TODO R07 Make JIT and AOT obey the same execution contract
+Move tier selection, eligibility checks and fallback policy to Enchant.
+Keep architecture-specific emission in the compiler. Require an instruction
+and source mapping for optimized frames. Test deoptimization, exceptions,
+closures and live code replacement on each supported backend. Compare
+optimized and unoptimized runs against the same kernel traces.
+
+* TODO R08 Promote the kernel to sole execution engine
+Build clean CLI, mobile, WASM and headless products from the verified compiler
+and kernel. Run the complete test suite, package import gate, installed product
+qualification, memory probes and migration rehearsal. Compare with R01,
+including regressions and unavailable targets. Rehearse rollback to the
+previous release before removing legacy code.
+
+Completion requires every supported entry point to execute under the kernel
+contract. Remove the redundant interpreter, image VM loops and fallback
+dispatch after parity. Fail CI if another execution path appears, a minimal
+build acquires a product dependency, or a required target lacks evidence.
+Record remaining host primitives with owners and reasons for retention.

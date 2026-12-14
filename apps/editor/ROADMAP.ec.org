@@ -1,0 +1,67 @@
+#+title: Enchant Edit — one workspace for a living Enchant project
+#+startup: showall
+
+* Vision
+Start with a bug reported in a literate notebook. Select the failing cell,
+jump to the definition it called, inspect the running value, edit the definition
+and replay the cell. Review the source diff alongside the original failure
+and the new result. A teammate or an agent should be able to reproduce that
+review from the saved project.
+
+The workspace keeps the project, document revision and realm connection
+consistent through that sequence. The editor, notebook and review surface
+each interpret the same selection for a different task. The user can move
+between them without copying source, restarting the realm or losing a draft.
+
+* Ownership today
+
+The [[file:src/editor/view.ec][editor view]] produces a portable screen. The app owns interaction,
+navigation, workspace layout, review and notebook presentation. Shared
+analysis lives in =dev.source.analysis=. The terminal progress display is
+=ui.patterns.progress=. The GPU training dashboard lives in
+=examples/compute/training.ec=.
+
+The CLI loads =dev.connections= for settings. Notebook clients use
+=dev.mcp.notebook= and =dev.notebook=. Both features run without this app.
+Use =ec ask modules editor --tree --all= for the application internals.
+
+* TODO W01 Make the workspace the owner of project context
+Specify project identity, realm connection, selected document, revision,
+cell address and draft ownership. Reuse the existing revision checks in
+[[file:../../packages/dev/src/workspace/document.ec][dev.workspace.document]]. A position in a file is a navigation hint. Before applying an edit,
+resolve the intended cell against its current revision.
+
+Acceptance test — open two projects with identically named cells. A command
+from one project cannot modify the other. An external edit produces a visible
+conflict with the draft still available.
+
+* TODO W02 Connect editor, notebook and live inspection
+Carry a source location and revision with an evaluation. Show the corresponding
+definition in the editor and let the user return to the originating notebook
+cell. Keep analysis independent of painting. Compare incremental results with
+a fresh analysis after edits, moves and undo.
+
+Acceptance test — reproduce the opening workflow on a plain source file and
+an Org document. Preserve prose, selection, undo history and unsaved changes
+when switching surfaces. Mark results stale after source or realm changes.
+
+* TODO W03 Make a reviewed change reproducible
+Present the proposed edit, affected definitions, checks, before and after
+values and the revision being reviewed. Route human and MCP requests through
+the same transaction. Keep preview, apply and commit distinct. Record the
+outcome of failed checks and canceled edits.
+
+Acceptance test — prepare a change in the notebook, inspect it in review and
+apply it once. A stale preview must be rejected. A failed verification must
+leave the previous source recoverable. Repeat from a headless client.
+
+* DONE W04 Separate reusable progress displays and training demonstrations
+The terminal progress widget belongs to UI. The training dashboard is an
+example with its own ML tests. Neither is an editor dependency.
+
+* TODO W05 Qualify the application boundary
+Run the same edit, replay and review scenario on supported terminal, native
+and web surfaces. Verify keyboard navigation, focus restoration, reconnect
+and recovery from interrupted writes. Exercise an installed build outside
+the checkout. Keep internal providers out of default discovery and check
+old imports with Smell twice. The second pass must produce no edits.

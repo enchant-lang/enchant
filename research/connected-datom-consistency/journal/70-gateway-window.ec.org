@@ -21,7 +21,7 @@ count subscriptions and existing full-history groups.
 * Checks
 
 Four focused files passed in 15.61 seconds at 59.3 MB peak. The test
-in test/ec/api/gateway_test.ec compares key counts at decisions 2 and 9.
+in tests/ec/api/gateway_test.ec compares key counts at decisions 2 and 9.
 C misses eight decisions. B persists decision 9 and loses its reply.
 A rejects a stale prepare. B and C recover the current owner and the
 returning owner gets a different token. A and C withdraw. After all

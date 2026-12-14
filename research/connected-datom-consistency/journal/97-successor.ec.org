@@ -9,7 +9,7 @@ owner that is still running. In a stream with a trusted, prebound
 replacement, the relevant question is whether the replacement has
 authority to serve *this* transition.
 
-Use [[file:../../../src/ec/io/api/gateway.ec][successor-resolver]] at the replacement gateway. Take an actual
+Use [[file:../../../packages/integrations/src/sync/ownership.ec][successor-resolver]] at the replacement gateway. Take an actual
 current! observation in that trusted process and bind a dedicated
 endpoint to one transition and grant. Require the configured owner
 and tenure equal to one plus the observed revision. An advance of
@@ -26,7 +26,7 @@ transition. There is no transferable proof for arbitrary clients.
 * Checks
 
 #+begin_src sh
-ec test test/ec/api/gateway_test.ec test/ec/api/standby_test.ec test/ec/datom/disclosure_test.ec
+ec test tests/ec/api/gateway_test.ec tests/ec/api/standby_test.ec tests/ec/datom/disclosure_test.ec
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
 nix build -j0 -L --no-link --print-out-paths .#datom-peers
 #+end_src

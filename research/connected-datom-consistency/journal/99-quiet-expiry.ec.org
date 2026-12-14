@@ -27,7 +27,7 @@ can legitimately receive a new full replacement.
 * Reproduction
 
 #+begin_src sh
-node --test test/browser/projection-view.test.mjs
+node --test tests/browser/projection-view.test.mjs
 DATOM_GATEWAY_EXPIRY=1 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
 nix build -j0 -L --no-link --print-out-paths .#datom-peers
 #+end_src

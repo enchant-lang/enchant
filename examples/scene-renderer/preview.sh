@@ -11,4 +11,4 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-./bin/bl --cold run examples/scene-renderer/preview.bl -- "${1:-/tmp/bl-scene}"
+./bin/bl --cold run examples/scene-renderer/preview.ec -- "${1:-/tmp/bl-scene}"

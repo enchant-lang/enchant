@@ -9,7 +9,7 @@ Fetching a calendar per assignment wastes provider budget. The local
 assignment snapshot is a second dependency that can change while a
 dashboard frame waits in a queue.
 
-[[file:../../../src/ec/io/api/disclosure.ec][queued-workload]] takes a trusted sample containing a cut and up to 64
+[[file:../../../packages/integrations/src/sync/disclosure.ec][queued-workload]] takes a trusted sample containing a cut and up to 64
 task-to-root links, matching the existing browser count bound. Supply a
 complete sample for the authorized task scope from one immutable basis.
 Reject unresolved conflicts in the sampler. The authority callback must
@@ -52,7 +52,7 @@ passed in 2.84 s. Nine focused API and Datom test files passed in
 14.64 s wall time with peak 62,328 KiB. Lint passed on three files.
 Half a CPU, 220 MiB cap, swap disabled for these jobs, tmpfs.
 
-[[file:../../../test/ec/datom/disclosure_test.ec][Bounded non-interference checks]] vary two private values under eight
+[[file:../../../tests/ec/datom/disclosure_test.ec][Bounded non-interference checks]] vary two private values under eight
 conditions including a changed link with equal totals, a changed cut,
 failed sampling, a wrong aggregate and an unknown provider root. The
 checks cover returned frames. Timing, traffic patterns and changes

@@ -13,8 +13,8 @@ format descriptor and a transaction counter.
 
 ```clojure
 (require '[datom.offline.native :as audit]
-         '[datom.store-durable :as disk]
-         '[datom.store-ec :as legacy])
+         '[datom.store.durable :as disk]
+         '[datom.store.ec :as legacy])
 
 (defn check-copy [path adapter]
   (let [[open check close] (case adapter
@@ -70,6 +70,6 @@ because their order in a legacy index can depend on the class being loaded.
 Unknown payload encodings are refused.
 
 Index format, application `dataVersion`, payload encoding and durable
-`datom.identity/value-v1` identities are separate contracts. Index upgrades keep
+`datom.schema.identity/value-v1` identities are separate contracts. Index upgrades keep
 existing credential associated data and migration seals stable. The disposable
 Codebase facts cache uses generation `facts-8` and rebuilds automatically.

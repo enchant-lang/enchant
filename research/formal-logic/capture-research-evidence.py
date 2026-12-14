@@ -8,7 +8,7 @@ def write(n,v):(E/n).write_text(json.dumps(v,indent=2)+'\n')
 pin=read(P/'sdk-pin.json');q=read(E/'qualification.json');kit=read(P/'evidence/word-presentation/kit-state.json')
 assert q['status']=='passed' and q['sdk_pin']==pin
 for name,digest in q['source_sha256'].items():assert sha(R/name)==digest
-script=P/'dossier/research-evidence-capture.bl';target=P/'elements/word-answer-evidence.bl.org'
+script=P/'dossier/research-evidence-capture.bl';target=P/'elements/word-answer-evidence.ec.org'
 assert not target.exists()
 commit=subprocess.check_output(['git','rev-parse','HEAD'],cwd=R,text=True).strip();files=[Path(__file__),script];digests={}
 for f in files:

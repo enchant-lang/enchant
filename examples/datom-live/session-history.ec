@@ -1,5 +1,5 @@
 (ns example.session-history
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.routing :as r]))
 
 ;; Small by default. The extended run goes beyond the old session limit.
@@ -8,7 +8,7 @@
 (def root (store/fresh-path ".history"))
 (defn open [suffix schema]
   (d/connect-with (disk/open (str root suffix) {:layout :paged-ranges}) schema))
-(defn now [] (ec.lang.time/monotonic-time :millisecond))
+(defn now [] (ec.core.time/monotonic-time :millisecond))
 (def edits [["job" :hours :add 1]])
 (defn saved-bytes [client]
   (let [s (r/status client)]
@@ -49,4 +49,4 @@
     (run! (dec n) n size))
   (finally
     (doseq [name ["source" "out"] suffix ["" ".blobs"]]
-      (ec.io.fs/rm-rf (str root name suffix)))))
+      (ec.io.files/rm-rf (str root name suffix)))))

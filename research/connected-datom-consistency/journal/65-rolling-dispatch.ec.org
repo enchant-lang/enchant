@@ -20,8 +20,8 @@ assumes trusted processes on the same machine.
 
 * A worker output position cannot identify the inputs
 
-[[file:../../../packages/datom/src/datom/dbsp/grouped.ec][candidate!]] tags a committed grouped answer with the query identity.
-Use [[file:../../../test/ec/datom/grouped_test.ec][at-cut?]] against a known source head to check query, exact prefix,
+[[file:../../../packages/datom/src/change/dbsp/grouped.ec][candidate!]] tags a committed grouped answer with the query identity.
+Use [[file:../../../tests/ec/datom/grouped_test.ec][at-cut?]] against a known source head to check query, exact prefix,
 input height, requested groups and nonnegative integer counts. Matching
 metadata establishes coverage on a trusted worker. The disclosure path
 independently recomputes totals and checks grants, dependencies, local

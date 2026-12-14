@@ -1,6 +1,6 @@
 (ns example.attributes
   (:require [datom :as d] [datom.replica.audit :as audit]
-            [datom.replica.attributes :as a] [datom.store-durable :as disk]))
+            [datom.replica.attributes :as a] [datom.store.durable :as disk]))
 (def path (str (ec.sys/tmp-dir) "/attrs-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (def p (a/plan "desk.1" {:owner :register :contacts :set :hours :counter}))
 (def c (d/connect-with (disk/open path {:layout :paged-ranges}) a/schema))
@@ -25,4 +25,4 @@
       (assert (= :conflict (:status (a/inspect db p "job" :owner))))
       (a/accept! c p (a/prepare db p "review" [["job" :owner :put "Ada"]]))
       (println "After review" (a/inspect (a/snapshot! c p) p "job" :owner))))
-  (finally (d/close! c) (ec.io.fs/rm-rf path) (ec.io.fs/rm-rf (str path ".blobs"))))
+  (finally (d/close! c) (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs"))))

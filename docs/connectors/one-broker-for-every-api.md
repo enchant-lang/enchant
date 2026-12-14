@@ -1,6 +1,6 @@
 # One broker for every API
 
-[Build and test a cached API read with Datom](read-harness.md)
+[Build and test a cached API read with Datom](read-harness.ec.org)
 
 **Experimental transport for trusted local programs.** For permission design,
 account selection and the Loom Settings demo, see [Connected apps](connected-apps.md).
@@ -10,7 +10,7 @@ without ever holding a GitHub token. On enchant-native, that is what
 `ec api` does.
 
 ```clojure
-(require '[ec.io.api :as api])
+(require '[gateway.client :as api])
 
 (api/get :github "/user")
 ;=> {:status 200 :headers {…} :body {"login" "…"} :outcome :accepted}
@@ -80,7 +80,7 @@ when strong application identity is required.
 ## What happens on a call
 
 1. The program writes one EDN line to the broker's Unix socket.
-2. The kernel says who connected (`SO_PEERCRED`, read by `auth.unix/peer!`).
+2. The kernel says who connected (`SO_PEERCRED`, read by `auth.boundary.unix/peer!`).
    The broker reads `/proc` for the process's executable, the script it runs,
    and its systemd unit. Those are the program's ids:
    `script:/abs/app.ec`, `exe:/abs/bin/tool`, `unit:app.service`.
@@ -90,8 +90,8 @@ when strong application identity is required.
    the decision; the `.edn` around it is a label.
 4. The credential comes out of `credential.store`'s sealed store
    (AES-256-GCM), and OAuth grants renew and write back through
-   `connector/access!`.
-5. The broker makes the request (`connector.transport/request!`) to the
+   `integrations/access!`.
+5. The broker makes the request (`ec.io.http/request!`) to the
    service's base URL plus the requested path, and replies with status,
    headers and body.
 

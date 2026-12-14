@@ -35,7 +35,7 @@ for part in projection['changes']:
     assert sha(R / part['source']) == sha(Path(pin['source']) / part['source']) == part['source_sha256']
     assert sha(R / part['projection']) == part['projection_sha256']
 assert read(P / 'evidence/retained-request/records-qualification.json')['status'] == 'passed'
-for path in [*sorted(S.rglob('*.bl')), S / 'README.md', S / 'projection.json', Path(__file__),
+for path in [*sorted(S.rglob('*.bl')), S / 'README.ec.org', S / 'projection.json', Path(__file__),
              P / 'prepare-indexed-ledger-prototype.py', P / 'proposals/indexed-ledger-read.patch',
              P / 'evidence/retained-request/corpus.json', P / 'evidence/retained-request/records-qualification.json', P / 'sdk-pin.json']:
     name = str(path.relative_to(R))

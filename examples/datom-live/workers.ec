@@ -1,4 +1,4 @@
-(ns example.workers (:require [datom :as d] [datom.live :as live] [datom.dbsp.totals :as totals]))
+(ns example.workers (:require [datom :as d] [datom.query.live :as live] [datom.change.dbsp.totals :as totals]))
 (def c (d/connect [{:db/ident :team :db/valueType :db.type/string}
                    {:db/ident :points :db/valueType :db.type/long}]))
 (def query '[:find ?id ?team ?n :where [?id :team ?team] [?id :points ?n]])
@@ -11,7 +11,7 @@
         retry (mapv #(totals/work (nth jobs %)) [2 0 0 1])]
     (assert (try (totals/finish plan (take 3 retry)) false (catch e true)))
     (assert (= (totals/values cpu) (totals/values (totals/finish plan retry))))
-    (when (:available (ec.compute.gpu/info))
+    (when (:available (compute.gpu/info))
       (let [gpu (totals/execute plan :gpu)]
         (assert (= (totals/values cpu) (totals/values gpu)))
         (println "Vulkan agrees" (totals/values gpu))))
@@ -37,6 +37,6 @@
         [first-totals (step first-totals [[11 1 -7] [11 2 5]])]))))
 (let [expected [{"red" 7 "blue" 7} {"red" 12 "blue" 0}]]
   (assert (= expected (joined :cpu)))
-  (when (:available (ec.compute.gpu/info))
+  (when (:available (compute.gpu/info))
     (assert (= expected (joined :gpu)))
     (println "Vulkan indexed join" expected)))

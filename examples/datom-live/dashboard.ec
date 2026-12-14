@@ -1,5 +1,5 @@
 (ns example.dashboard
-  (:require [datom :as d] [datom.live :as live] [live.app :as app]))
+  (:require [datom :as d] [datom.query.live :as live] [live.app :as app]))
 
 ;; Only local, synthetic data. All tabs share one board and writer lock.
 (def conn (d/connect [{:db/ident :team :db/valueType :db.type/string}
@@ -12,9 +12,9 @@
               {:db/id 12 :team "South" :size 3}])
 (d/transact! conn initial)
 (def current (atom (live/materialize (d/db conn) query)))
-(def lock (ec.runtime.process/lock))
+(def lock (ec.system.process/lock))
 (defn change! [action]
-  (ec.runtime.process/with-lock lock
+  (ec.system.process/with-lock lock
     (fn []
       (let [job (d/entity (d/db conn) 10)
             op (case action
@@ -26,7 +26,7 @@
         (reset! current result)
         {:ok true}))))
 (defn world [& _]
-  (ec.runtime.process/with-lock lock
+  (ec.system.process/with-lock lock
     (fn []
       {:job (d/entity (d/db conn) 10)
        :result (select-keys @current [:basis :rows :added :removed :visited])})))
@@ -72,5 +72,5 @@
         (println out)
         (assert (= code 0)))
       (do (println "Open" (:url srv) "in a browser. Press Ctrl+C to stop.")
-          (loop [] (ec.runtime.process/sleep 60000) (recur))))
+          (loop [] (ec.system.process/sleep 60000) (recur))))
     (finally (app/stop! srv) (d/close! conn))))

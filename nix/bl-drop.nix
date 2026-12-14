@@ -127,11 +127,11 @@ let
       ../scripts/check-source-floor
       ../scripts/check-execution-history
       ../nix/android-native-contract.py
-      ../test/scripts/artifact-generation.bl
+      ../tests/scripts/artifact-generation.bl
       (lib.fileset.unions (map (crate:
         cleanDirectory (../native + "/${crate}") [ "target" ".git" ".bl" ]) nativeCrates))
-      (cleanDirectory ../native/ports/formal_worker [ "target" ".git" ".bl" ])
-      ../tooling/drop/src ../tooling/drop/Cargo.toml ../tooling/drop/Cargo.lock
+      (cleanDirectory ../packages/logic/native/formal_worker [ "target" ".git" ".bl" ])
+      ../tools/drop/src ../tools/drop/Cargo.toml ../tools/drop/Cargo.lock
     ];
   src = lib.fileset.toSource { root = ../.; fileset = srcFiles; };
   # The producer checks prepared natives against their crate sources, but no
@@ -172,8 +172,8 @@ let
       for crate in ${toString nativeCrates}; do
         install -m755 ${natives}/$crate.so priv/native/$crate.so
       done
-      mkdir -p priv/android
-      ${pkgs.python3}/bin/python3 nix/android-native-contract.py --root "$PWD" > priv/android/native-contract.json
+      mkdir -p packages/ui/android
+      ${pkgs.python3}/bin/python3 nix/android-native-contract.py --root "$PWD" > packages/ui/android/native-contract.json
 
   '';
   workerFor = trace: import ./bounded-build.nix {

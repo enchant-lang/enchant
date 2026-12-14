@@ -22,7 +22,7 @@ the exact output comparison. Record startup separately from warm reuse.
   boundary where a new declaration snapshot starts.
 - Keep the complete qualification matrix for candidate artifacts. Use focused
   probes while comparing alternatives and diagnosing failed preconditions.
-  [[file:../../research/native-seed/speed/native-speed.bl.org][Compiler probes, complexity and qualification]]
+  [[file:../../research/native-seed/speed/native-speed.ec.org][Compiler probes, complexity and qualification]]
 
 The rebuilt immutable SDK passed the =contextual-pipeline-identity= boundary
 gate with frozen inputs. The selected SDK consumer passed 4,062 assertions
@@ -387,7 +387,7 @@ replaced its start. The ordered history query still visits the selected
 history. The complete publication probe measures shaping, serialization and
 verification individually. A full report still costs =Θ(B)= to write for =B=
 bytes.
-[[file:../../research/work-observatory/IMPLEMENTATION.bl.org][Editor and Station evidence]]
+[[file:../../research/work-observatory/IMPLEMENTATION.ec.org][Editor and Station evidence]]
 
 * 4. Qualify native wins at the user entry point
 
@@ -471,7 +471,7 @@ BEAM Scheme output byte-for-byte. The public reader facade with linked exception
 15 of 15 observations.
 The original image's wider comparison matched 117 of 121 observations, with
 the four differences on malformed Source diagnostics.
-[[file:../../research/checked-tiles/README.md][Whole-boot replay and technical evidence]]
+[[file:../../research/checked-tiles/README.ec.org][Whole-boot replay and technical evidence]]
 [[file:../../research/checked-tiles/evidence/boot-repeat.json][Independent whole-boot repeat]]
 [[file:../../research/native-seed/speed/attrib/raw/native-heldout-emitter.json][Matched emitter-only held-outs]]
 
@@ -486,7 +486,7 @@ macro AOT for this workload. Start with closed literal, variable,
 conditional and call shapes. Keep public ANF maps at extension boundaries
 and check emitted bytes, diagnostics, source spans and evaluation order on
 the same warm job and the held-out namespaces.
-[[file:../../research/checked-tiles/journal/04-native-concurrent-core.bl.org::*Why the native compiler is slower][Counted and sampled work on the warm compiler]]
+[[file:../../research/checked-tiles/journal/04-native-concurrent-core.ec.org::*Why the native compiler is slower][Counted and sampled work on the warm compiler]]
 
 The guarded unboxed scalar recurrence takes 55 microseconds over 32,768
 steps. The paired general native and Bend paths take 1,756 and 108
@@ -496,7 +496,7 @@ fork/join workload still takes 3.4 ms versus 0.087 ms with four Bend workers.
 The current winners cover bounded byte and scalar regions. Profile actual
 applications for time spent in those regions before promoting the adapters
 through the normal compiler entry point.
-[[file:../../research/checked-tiles/journal/04-native-concurrent-core.bl.org][Matched resident workloads, ablations and controls]]
+[[file:../../research/checked-tiles/journal/04-native-concurrent-core.ec.org][Matched resident workloads, ablations and controls]]
 [[file:../../research/checked-tiles/evidence/speed-ordinary-bytes.json][Ordinary byte loop observations]]
 [[file:../../research/checked-tiles/evidence/speed-bounds-word.json][Guarded scalar region observations]]
 
@@ -532,7 +532,7 @@ The Inspector's Server panel links a projection's visible status to the
 owner's latest decision. A focused link stays in place across samples and
 follows the next decision for the same projection. Verify the dashboard
 flow through its Live session, then qualify the resulting runtime artifact.
-[[file:../../research/work-observatory/IMPLEMENTATION.bl.org][Observatory workflows and instruments]]
+[[file:../../research/work-observatory/IMPLEMENTATION.ec.org][Observatory workflows and instruments]]
 [[file:../../research/work-observatory/evidence/projection-receipts.json][Projection receipt checks and sampling cost]]
 [[file:../../research/work-observatory/evidence/activity-receipts.json][Editor and Inspector receipt checks]]
 [[file:../../research/work-observatory/evidence/dashboard-receipts.json][Browser checks for dashboard receipts]]

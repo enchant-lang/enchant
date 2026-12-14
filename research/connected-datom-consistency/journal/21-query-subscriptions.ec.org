@@ -11,7 +11,7 @@ offset against west's history with =:diverged=. A client still needs a
 way to continue receiving changes when the workers process different
 orders or group edits into different pages.
 
-The new [[file:../../../packages/datom/src/datom/dbsp/subscription.ec][datom.dbsp.subscription]] keeps the consumer's position in a
+The new [[file:../../../packages/datom/src/change/dbsp/subscription.ec][datom.change.dbsp.subscription]] keeps the consumer's position in a
 dedicated durable output log. Each record binds the selected query,
 its source cut, the selected counts and the preceding output hash.
 The signed change and that record commit with the output position.
@@ -92,7 +92,7 @@ retention planning. It cannot survive losing its only copy.
 
 #+begin_src sh
 ec run examples/datom-live/subscription.ec
-ec test test/ec/datom/subscription_test.ec
+ec test tests/ec/datom/subscription_test.ec
 #+end_src
 
 The example at ba6d9aec1 used synthetic task and calendar facts.

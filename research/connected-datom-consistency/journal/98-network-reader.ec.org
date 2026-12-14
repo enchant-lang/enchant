@@ -10,7 +10,7 @@ on a different guest through the interrupted call?
 * One experiment
 
 #+begin_src sh
-python3 test/scripts/durable/relay_limits.py
+python3 tests/scripts/durable/relay_limits.py
 DATOM_GATEWAY_FAIL=move DATOM_BROWSER_TEST=1 ec run examples/datom-live/gateways.ec
 nix build -j0 -L --no-link --print-out-paths .#datom-peers
 #+end_src

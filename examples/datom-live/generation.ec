@@ -1,8 +1,8 @@
 (ns example.generation
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
-            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [datom.dbsp.generation :as route] [datom.replica.ballot :as ballot]))
+            [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
+            [datom.change.dbsp.generation :as route] [datom.replica.ballot :as ballot]))
 
 ;; Three directory voters. Start with west and central, recover with
 ;; central and east. The local demo uses three stores on one host.
@@ -22,7 +22,7 @@
         [status listener] (ec.io.net/listen-unix (str root "out.sock") :line)]
     (assert (= :ok status))
     (ballot/enroll! v voters member)
-    (ec.io.fs/write (str root "id") (ballot/endpoint voters member "counts"))
+    (ec.io.files/write (str root "id") (ballot/endpoint voters member "counts"))
     (loop [] (ballot/serve! v voters member "counts" listener) (recur))))
 
 (defn run! [member work]
@@ -76,8 +76,8 @@
                         (let [result (handoff out stream n previous owner)]
                           (when (= previous writer)
                             (when phase
-                              (ec.io.fs/write (str root "cut") "ready")
-                              (ec.runtime.process/sleep 60000))
+                              (ec.io.files/write (str root "cut") "ready")
+                              (ec.system.process/sleep 60000))
                             (throw (ex-info "Lost retirement reply" {:kind :interrupted})))
                           result))]
           (assert (= :interrupted
@@ -108,7 +108,7 @@
         (run! "east" resume!)
         (finally
           (doseq [name ["events" "view" "west" "central" "east" "a" "b"] ext ["" ".blobs"]]
-            (ec.io.fs/rm-rf (str root name ext)))))
+            (ec.io.files/rm-rf (str root name ext)))))
   "generation-central" (remote-voter! "central")
   "generation-east" (remote-voter! "east")
   "generation-check"

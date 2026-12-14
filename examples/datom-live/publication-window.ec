@@ -1,8 +1,8 @@
 (ns example.publication-window
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
-            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [datom.dbsp.publication :as pub] [datom.replica.ballot :as ballot]))
+            [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
+            [datom.change.dbsp.publication :as pub] [datom.replica.ballot :as ballot]))
 
 (def root (store/fresh-path ".counts"))
 (defn open [name schema]
@@ -65,4 +65,4 @@
     (finally
       (doseq [c (into voters [src view out dashboard])] (d/close! c))
       (doseq [n (into names ["src" "view" "out" "dashboard"]) ext ["" ".blobs"]]
-        (ec.io.fs/rm-rf (str root n ext))))))
+        (ec.io.files/rm-rf (str root n ext))))))

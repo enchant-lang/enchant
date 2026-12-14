@@ -1,0 +1,2597 @@
+; system.bl — the guarantee engine over a transition model (P16c–h, graduated).
+;
+; Everything here is a function of a transition system (model.bl) plus, for the
+; arithmetic guarantees, the bundled z3 (z3.bl). The engine division holds:
+;   datalog  owns structure/reachability (deadlock, message coverage)
+;   z3       owns arithmetic decisions (inductive invariants, refinement)
+;   miniKanren owns synthesis/abduction (auto-strengthening)
+;   footprint owns effect structure (purity/monotone/commute/frame, sandbox)
+;
+; The guarantees:
+;   inductive safety     □Inv, unbounded              (prove-box)
+;   auto-strengthening   abduce a missing precondition (abduce)
+;   deadlock-freedom     a datalog cycle query          (REACHABLE / deadlocked)
+;   bounded liveness     a BMC lasso, approximate       (find-lasso)
+;   refinement           a z3 simulation relation       (simulates? / hot-upgrade)
+;   sandbox              footprint ⊆ caps               (footprint-in-caps?)
+
+(ns system.core
+  (:require [z3] [oracle] [system.footprint :as fp] [typed] [logic :as mk] [system.gfp :as gfp]
+            [system.model :as model] [system.smt :as smt] [smt :as smtlib] [errors] [z3pool]
+            [system.formal :as formal]))
+
+; ── script building: ONE lane — forms, with the reader at the edge ─────────
+;
+; Every z3 script this module builds is DATA (see smt.bl): commands composed
+; with syntax-quote, rendered by smt/script at the port edge. A caller may still
+; hand in LEGACY TEXT — a `decls` block, an `inv`/`rel` predicate, a
+; `:guard`/`:next` term from an example or an older tool. The two helpers below
+; are the ONLY place text becomes a form: they READ it once (`smt/read-term` /
+; `smt/read-terms`) and everything downstream is form-only. That is what keeps a
+; quoted predicate from reaching z3 as an inert STRING LITERAL — it did once:
+; `(str "(assert " t ")")` cannot tell a TERM from a string, and z3 answered
+; `sat` for z > 1 ∧ z < 0. A malformed text throws at the reader, naming it.
+(defn- as-term
+  "A caller's TERM: legacy TEXT is READ once here (smt/read-term); a form passes
+   through; nil stays nil."
+  [t]
+  (if (string? t) (smtlib/read-term t) t))
+
+(defn- as-cmds
+  "A caller's COMMAND BLOCK as script items: legacy TEXT is READ
+   (smt/read-terms) into its commands; a seq of forms passes through; nil is no
+   commands."
+  [d]
+  (cond (nil? d) [] (string? d) (smtlib/read-terms d) :else d))
+
+(defn- asserted [t]
+  "An (assert t) command for a term that may be a form or legacy text."
+  (smtlib/assert (as-term t)))
+
+(defn- neg-asserted [t]
+  "An (assert (not t)) command, term-tolerant like `asserted`."
+  (smtlib/assert (list 'not (as-term t))))
+
+(defn- eq-asserted [a b]
+  "An (assert (= a b)) command, term-tolerant."
+  (smtlib/assert (list '= (as-term a) (as-term b))))
+
+(defn- and-asserted [g1 g2]
+  "An (assert (and g1 g2)) command, term-tolerant."
+  (smtlib/assert (list 'and (as-term g1) (as-term g2))))
+
+; ════════════════════════════════════════════════════════════════════════
+; INDUCTIVE SAFETY — □Inv, unbounded (P16c)
+;
+; z3 discharges the Hoare triple Inv(s) ∧ guard ∧ s'=next(s) ⊢ Inv(s') for
+; EVERY state and input. `inv` is a fn of a state-var NAME → an SMT predicate;
+; `decls` declares the state var(s) + input(s) as free ints; a transition is
+; {:label :guard :next} with guard/next as SMT terms — a form, or TEXT the
+; helpers read at the edge (beam-lisp prefix source is already valid SMT-LIB
+; arithmetic).
+; ════════════════════════════════════════════════════════════════════════
+
+(defn- preserves-obligation
+  "The per-transition half of `preserves?` as a VALUE: guard ∧ s2=next ∧ ¬Inv(s2),
+   over the `Inv(s)` and declaration prelude the caller has already sent. One
+   definition shared by the one-shot path and by `prove-box`'s session — the
+   prelude is declared ONCE there and each transition is a push/assert/check/pop."
+  [inv svar guard next]
+  (let [s2 (symbol (str svar "2"))]
+    (oracle/obligation :preserves
+      (vec (concat [(asserted (inv svar))]
+                   (if guard [(asserted guard)] [])
+                   [(eq-asserted s2 next)
+                    (neg-asserted (inv s2))])))))
+
+(defn- preserves-prelude
+  "What every transition of one box shares: the state/input declarations and the
+   primed variable, plus Inv(s) — asserted once instead of once per transition."
+  [inv svar decls]
+  (vec (concat (as-cmds decls)
+               [(smtlib/declare-const (symbol (str svar "2")) 'Int)
+                (asserted (inv svar))])))
+
+(defn preserves?
+  "Does the transition preserve Inv? Assert Inv(s) ∧ guard ∧ s2=next ∧ ¬Inv(s2);
+   unsat ⟹ preserved. The three-argument term form takes options, a closed
+   formal protocol and a transition name, and returns common formal evidence."
+  ([options definition transition] (formal/preserves options definition transition))
+  ([port inv svar decls guard next]
+  (let [cmds (concat (preserves-prelude inv svar decls)
+                     (:cmds (preserves-obligation inv svar guard next)))
+        r (oracle/ask (oracle/obligation :preserves? cmds) true)]
+    {:preserved (oracle/proven? r) :model (:raw-model r)})))
+
+(defn establishes?
+  "Check initial establishment. The term form takes options and a closed
+   formal protocol, and returns common formal evidence."
+  ([options definition] (formal/establishes options definition))
+  ([port inv decls init]
+  (let [r (oracle/ask (oracle/obligation :establishes? (concat (as-cmds decls) [(neg-asserted (inv init))])) true)]
+    {:established (oracle/proven? r) :model (:raw-model r)})))
+
+(defn prove-box
+  "□Inv iff init establishes AND every transition preserves. `transitions` is
+   [{:label :guard :next} …]. The term form accepts options and a closed
+   formal protocol, returning its checked induction and common evidence."
+  ([options definition] (formal/prove-box options definition))
+  ([port inv svar decls init transitions]
+  (let [init-r (establishes? port inv decls init)
+        ; ONE session for the box: the declarations and Inv(s) are shared, each
+        ; transition is a push/assert/check/pop over them. Measured on the
+        ; account machine: 3 questions cost 3 resets before, 1 declaration pass
+        ; now (37 ms → 12 ms warm); a 100-transition box is ~18× cheaper.
+        step-rs (if (empty? transitions)
+                  []
+                  (oracle/session (preserves-prelude inv svar decls)
+                    (fn []
+                      (vec (map (fn [t]
+                                  ;; `true` = ask for the model: z3 runs
+                                  ;; (get-model) only on `sat`, so the refutation
+                                  ;; carries its witness at no cost to a proof
+                                  (let [v (oracle/scoped (preserves-obligation inv svar (:guard t) (:next t)) true)]
+                                    {:label (:label t)
+                                     :preserved (oracle/proven? v)
+                                     :undecided (oracle/undecided? v)
+                                     :model (:raw-model v)
+                                     :us (:us v)}))
+                                transitions)))))
+        ; a failure is a REFUTED step: "the solver gave up" is neither proof nor
+        ; disproof, and reporting it as a violation is a claim outrunning its
+        ; evidence (FUP-058)
+        failures (filter (fn [r] (and (not (:preserved r)) (not (:undecided r)))) step-rs)
+        undecided (map :label (filter :undecided step-rs))]
+    {:holds (and (:established init-r) (empty? failures) (empty? undecided))
+     :init init-r :steps step-rs :failures failures
+     :undecided (into [] undecided)})))
+
+; ════════════════════════════════════════════════════════════════════════
+; AUTO-STRENGTHENING — abduce a missing precondition (P16d)
+;
+; When Inv is true but not inductive, search for P closing the triple. Three
+; engines, strict non-overlap: miniKanren ENUMERATES candidate predicates, z3
+; DECIDES sufficiency, datalog DISCHARGES against senders.
+; ════════════════════════════════════════════════════════════════════════
+
+; miniKanren enumerates plain data — lists of symbols and numbers — which IS
+; the SMT term as data. No rendering: the printer at the port edge renders.
+(defn- render-term [t] t)
+
+(defn- oneof [x xs] (mk/disj* (map (fn [v] (mk/=== x v)) xs)))
+
+(defn- term-atom
+  "A domain member as the FORM atom a candidate names: a numeric string → its
+   integer, any other string → a symbol, an already-formed symbol/number as-is.
+   The ONE place a repair vocabulary crosses from names to terms."
+  [x]
+  (cond (number? x) x
+        (symbol? x) x
+        (string? x) (try (ec.data.codec/parse-integer x)
+                         (catch _ (symbol x)))
+        :else x))
+
+(defn candidates
+  "Every (op a b), op ∈ {<= >=}, a,b ∈ domain — enumerated relationally by
+   miniKanren as deduped quoted FORMS. Domain members are normalised to term
+   atoms (numeric strings → ints, name strings → symbols) so a candidate is a
+   real SMT term, never a string literal."
+  [domain]
+  (let [dom (map term-atom domain)
+        terms (mk/run 400 q
+                (mk/fresh [op a b]
+                  (mk/=== q (list op a b))
+                  (oneof op (list '<= '>=))
+                  (oneof a dom)
+                  (oneof b dom)))]
+    (distinct (map render-term terms))))
+
+(defn sufficient?
+  "Does `cand` close the triple Inv ∧ cand ∧ guard ∧ s2=next ⊢ Inv(s2)?"
+  [port inv svar decls guard next cand]
+  (let [s2 (symbol (str svar "2"))]
+    (oracle/proven? (oracle/ask (oracle/obligation :sufficient? (concat (as-cmds decls)
+              [(smtlib/declare-const s2 'Int)
+               (asserted (inv svar))
+               (asserted cand)]
+              (if guard [(asserted guard)] [])
+              [(eq-asserted s2 next)
+               (neg-asserted (inv s2))]))))))
+
+(defn fireable?
+  "Is `cand` satisfiable with Inv and the guard? (rejects contradictory
+   candidates that 'close' the triple by forbidding the transition). NB: no
+   inline (check-sat) — z3/check appends it; a second one desyncs the reader.
+   The term form takes options, a closed protocol and a transition name."
+  ([options definition transition] (formal/fireable options definition transition))
+  ([port inv svar decls guard cand]
+  (oracle/refuted? (oracle/ask (oracle/obligation :fireable? (concat (as-cmds decls)
+             [(asserted (inv svar)) (asserted cand)]
+             (if guard [(asserted guard)] [])))))))
+
+(defn abduce
+  "Sufficient + fireable candidates over `domain`, shortest first (a shorter
+   predicate is a weaker, more general precondition)."
+  [port inv svar decls guard next domain]
+  (sort-by count
+           (filter (fn [c] (and (sufficient? port inv svar decls guard next c)
+                                (fireable? port inv svar decls guard c)))
+                   (candidates domain))))
+
+; ── P21: repair — the checker run backwards, ranked by permissiveness ────────
+;
+; abduce yields every SOUND guard that closes the triple. Several may qualify:
+; for a broken withdraw both (>= balance amt) and (<= amt 0) preserve balance≥0
+; — but (<= amt 0) forbids the useful case (withdrawing a positive amount). The
+; RIGHT repair is the WEAKEST sound guard: the one admitting the most behaviour.
+; "G1 weaker than G2" ≡ G2 ⇒ G1 under the invariant — z3 decides it.
+
+(defn- guard-implies?
+  "Under the invariant, does g2 imply g1? (g2 ⇒ g1 means g1 is WEAKER/more
+   permissive). Assert inv ∧ g2 ∧ ¬g1; unsat ⇒ the implication holds."
+  [port inv svar decls g1 g2]
+  (oracle/proven? (oracle/ask (oracle/obligation :guard-implies? (concat (as-cmds decls)
+             [(asserted (inv svar)) (asserted g2) (neg-asserted g1)])))))
+
+(defn repair-transition
+  "The WEAKEST sound guard that repairs a broken transition, or nil if none in
+   the candidate vocabulary works. `inv`/`svar`/`decls`/`next` describe the
+   transition (as abduce takes them); `domain` seeds the candidate predicates.
+   Returns {:repair guard :alternatives [all sound guards]} — the repair is the
+   maximal element under 'weaker-than' (implied by every other sound guard), so
+   it forbids the least. nil :repair ⇒ unrepairable from this vocabulary."
+  [port inv svar decls next domain]
+  (let [sound (abduce port inv svar decls nil next domain)]
+    (if (empty? sound)
+      {:repair nil :alternatives []}
+      ; the weakest: a g implied by every other sound candidate (g is the most
+      ; permissive — everything else is a special case of it).
+      (let [weakest (some (fn [g]
+                            (if (every? (fn [g2] (guard-implies? port inv svar decls g g2)) sound)
+                              g nil))
+                          sound)]
+        {:repair (or weakest (first sound)) :alternatives sound}))))
+
+(defn all-senders-guarantee?
+  "True when every sender of `label` in `db` guarantees `pred` — the discharge
+   only we can do (TLA+ has no callers). `q-fn` is (query db & args) → rows."
+  [db q-fn label pred]
+  (let [senders (q-fn '[:find ?c :in $ ?label
+                        :where [?c :call/callee ?label]]
+                      db label)
+        establishing (q-fn '[:find ?c :in $ ?label ?pred
+                             :where [?c :call/callee ?label]
+                                    [?c :call/guarantees ?pred]]
+                           db label pred)]
+    (and (seq senders) (= (count senders) (count establishing)))))
+
+; ════════════════════════════════════════════════════════════════════════
+; DEADLOCK-FREEDOM — a datalog cycle query (P16f)
+;
+; A synchronous call blocks; a cycle in the waits-for graph is a deadlock —
+; A reachable from A. The recursive rule runs on the SHIPPED fixpoint engine.
+; Callers assert :waits/on edges and pass this rule to datom/q.
+; ════════════════════════════════════════════════════════════════════════
+
+(def BLOCKED
+  '[[(blocked ?a ?b) [?a :waits/on ?b]]
+    [(blocked ?a ?b) [?a :waits/on ?x] (blocked ?x ?b)]])
+
+(defn deadlocked
+  "The names of servers in a deadlock (blocked on themselves). `q-fn` is
+   (query db & args) → rows; caller supplies a db with :server/name +
+   :waits/on and the BLOCKED rule."
+  [db q-fn]
+  (sort (map (fn [row] (get row 0))
+             (q-fn '[:find ?n :in $ %
+                     :where [(blocked ?a ?a)] [?a :server/name ?n]]
+                   db BLOCKED))))
+
+; ════════════════════════════════════════════════════════════════════════
+; BOUNDED LIVENESS — a BMC lasso, honestly approximate (P16g)
+;
+; Search for a lasso (a reachable loop that never reaches a progress state) up
+; to depth k. A found lasso is a real violation with a witness; no lasso ≤ k is
+; live UP TO k — registered as an APPROXIMATE guarantee.
+; ════════════════════════════════════════════════════════════════════════
+
+(defn find-lasso
+  "BFS/DFS the machine under `worst-input`; a phase repeat with no `progress`
+   phase between is a lasso. Returns {:lasso bool :depth :trace}."
+  [step-fn worst-input progress-phase phase-of init-state k]
+  (loop [s init-state seen [] i 0]
+    (let [ph (phase-of s)]
+      (cond
+        (>= i k) {:lasso false :depth i :trace (conj seen ph)}
+        (and (some (fn [p] (= p ph)) seen)
+             (not (some (fn [p] (= p progress-phase)) seen)))
+          {:lasso true :depth i :trace (conj seen ph)}
+        :else
+          (recur (step-fn s worst-input) (conj seen ph) (+ i 1))))))
+
+; the approximate-guarantee catalog: honesty is structural, queryable.
+(def guarantee-catalog (atom {}))
+
+(defn register-guarantee!
+  "Register a guarantee under `ident` with :extension :exact | :approximate
+   (and :bound when approximate). Idempotent per ident."
+  [ident spec]
+  (swap! guarantee-catalog assoc ident spec) ident)
+
+(defn approximate-guarantees []
+  (sort (map (fn [p] (first p))
+             (filter (fn [p] (= :approximate (:extension (second p))))
+                     (into [] (deref guarantee-catalog))))))
+
+(defn exact-guarantees []
+  (sort (map (fn [p] (first p))
+             (filter (fn [p] (= :exact (:extension (second p))))
+                     (into [] (deref guarantee-catalog))))))
+
+; ════════════════════════════════════════════════════════════════════════
+; REFINEMENT — a z3 simulation relation, incl. VERIFIED HOT UPGRADE (P16h)
+;
+; Concrete C refines abstract A via a simulation R(a,c): related states step to
+; related states. Discharged by z3: assume R, step both, ask if R(a',c') can
+; fail. unsat ⟹ preserved ⟹ C simulates A. `rel` is (a-var c-var) → an SMT term
+; (a form, or legacy text the helper READS at the edge).
+; ════════════════════════════════════════════════════════════════════════
+
+(defn simulates?
+  "Does the concrete step simulate the abstract one under R? decls declares
+   a-var, c-var, input; a-next/c-next are the two next-state SMT exprs; extra
+   is extra premise SMT commands (guards, initial-phase constraints), or nil.
+   `rel`, the next exprs and `extra` may be legacy TEXT — read at the edge."
+  [port rel decls a-var c-var a-next c-next extra]
+  (let [a2 (symbol (str a-var "2")) c2 (symbol (str c-var "2"))
+        cmds (concat (as-cmds decls)
+                     [(smtlib/declare-const a2 'Int)
+                      (smtlib/declare-const c2 'Int)
+                      (asserted (rel a-var c-var))]
+                     (as-cmds extra)
+                     [(eq-asserted a2 a-next)
+                      (eq-asserted c2 c-next)
+                      (neg-asserted (rel a2 c2))])]
+    (oracle/proven? (oracle/ask (oracle/obligation :simulates? cmds)))))
+
+(defn migration-preserves?
+  "A hot upgrade's code_change: does migrating v1 → v2 preserve v2's invariant
+   given v1's held? `inv` is state-var → SMT; migrate is the SMT expr for
+   v2's var in terms of v1's. Assert inv(v1) ∧ v2=migrate ∧ ¬inv(v2); unsat ⟹
+   the migration is safe."
+  [port inv decls v1 v2 migrate]
+  (oracle/proven? (oracle/ask (oracle/obligation :migration-preserves? (concat (as-cmds decls)
+             [(asserted (inv v1))
+              (eq-asserted v2 migrate)
+              (neg-asserted (inv v2))])))))
+
+; ════════════════════════════════════════════════════════════════════════
+; SANDBOX — footprint ⊆ caps, incl. refinement 2 (P16e)
+;
+; Capabilities and effect-footprints are one lattice: granted caps are the
+; upper bound, inferred footprint the lower. Verification = containment.
+; ════════════════════════════════════════════════════════════════════════
+
+(defn footprint-in-caps?
+  "Every resource the footprint touches is granted by `caps` (a set of
+   resource names). :opaque-world is in no finite cap set ⟹ escalation fails."
+  [footprint caps]
+  (every? (fn [r] (contains? caps r)) (into [] (fp/resources footprint))))
+
+; refinement 2: an UN-CONVEYED spawn escalates the spawned BODY's footprint to
+; :opaque-world (the child runs at :global authority). A spawn is conveyed when
+; its body is wrapped by capture/bind/with-env. We inspect the spawn form.
+(def convey-heads #{"capture" "bind" "with-env" "convey"})
+
+(defn- conveyed-spawn? [spawn-node]
+  ; (erlang/spawn (capture …)) or (erlang/spawn (bind env (fn …))) is conveyed;
+  ; (erlang/spawn (fn …)) is not.
+  (let [its (typed/node-items (typed/node-form spawn-node))]
+    (and (>= (count its) 2)
+         (let [arg (typed/node-form (second its))]
+           (and (= :list (typed/node-tag arg))
+                (let [h (typed/node-form (first (typed/node-items arg)))]
+                  (and (= :symbol (typed/node-tag h))
+                       (contains? convey-heads (typed/node-name h)))))))))
+
+(defn spawn-footprint
+  "The footprint contribution of a spawn form. A conveyed spawn contributes its
+   body's footprint (bounded by the env); an un-conveyed spawn escalates to
+   {:opaque-world :X} — the security-relevant refinement over the naive model."
+  [env spawn-node]
+  (if (conveyed-spawn? spawn-node)
+    ; conveyed: walk the CONVEY form's body, not the spawn wrapper (which would
+    ; read as an unknown op → opaque). The body is the args of capture/bind.
+    (let [its (typed/node-items (typed/node-form spawn-node))
+          convey-form (second its)
+          convey-items (rest (typed/node-items (typed/node-form convey-form)))]
+      (reduce (fn [m x] (fp/join-fp m (fp/fp-walk env x))) {} convey-items))
+    {fp/opaque-world :X}))
+
+; ═════════════════════════════════════════════════════════════════════
+; THE SEAM — point-and-verify (P17)
+;
+; verify-process takes a SOURCE FORM (a defserver/loop/defn) and does the whole
+; job: extract transitions (model.bl), read ^{:invariant} off the name meta,
+; translate guards/next to SMT (smt.bl), prove □Inv (prove-box), and return
+; warnings rendered for a human. No hand-written SMT, no hand-written maps.
+; This is what makes the tier a CHECKER rather than a set of libraries.
+; ═════════════════════════════════════════════════════════════════════
+
+(defn- name-meta
+  "The ANNOTATION MAP off a form's NAME meta (`^{…}` written on the defserver
+   name), or nil. Metadata is DATA — the reader stores it as a node in the name's
+   position slot and never evaluates it, which is exactly what lets
+   `^{:sorts {:rate Real}}` NAME a sort that is not a value at run time."
+  [node]
+  (let [its (typed/node-items (typed/node-form node))
+        name-node (second its)]
+    (if (and (ec.core.types/tuple? name-node)
+             (= :meta (first (ec.core.collections.tuple/to-list name-node))))
+      (let [meta (nth (ec.core.collections.tuple/to-list name-node) 2)]
+        (if (map? meta) meta nil))
+      nil)))
+
+(defn- invariant-node
+  "The ^{:invariant …} predicate node off a form's NAME meta, or nil."
+  [node]
+  (let [m (name-meta node)]
+    (if (and (some? m) (contains? m :invariant))
+      (:invariant m)
+      nil)))
+
+; ── the DECLARED lane: a sort the programmer STATES (FUP-059) ───────────────
+;
+; `state-shape` reads each state field's sort from its INIT LITERAL. That is a
+; good default and a bad authority: a machine whose init is a PARAMETER
+; (`(init [b] (ok {:rate b}))`) or a list of pass-through symbols has no literal
+; to read, so the field falls back to Int — and an INTEGER proof about a
+; REAL-valued machine is not sound in either direction. It can refuse a true
+; invariant, and `held over Int` says nothing about the Real machine: z3 would
+; have decided a different theory with the same words.
+;
+; The programmer already knows the answer, so the NAME meta may state it:
+;   (defserver ^{:invariant (>= rate 0.0) :sorts {:rate Real}} bank …)
+; A declared sort WINS over the literal rule and over the Int fallback; the
+; literal rule stays the fallback when nothing is declared. Two failure modes are
+; LOUD rather than silent, both because the alternative is a verdict about a
+; theory the machine does not have:
+;   * an unknown/unsupported sort NAME throws, naming the sort and the variable;
+;   * a declared sort that CONTRADICTS the init literal throws (see `field-sort`)
+;     — the annotation and the code disagreeing about what the state IS is a real
+;     defect, and a silent override would hide it behind a green check.
+
+(def ^:private scalar-sorts #{"Int" "Real" "Bool" "String"})
+
+(defn- declared-sort-name
+  "The SORT NAME a `:sorts` value declares: a symbol (`Real`), a keyword
+   (`:Real`), or the QUOTED form the reader produces for `'Real` — a
+   `(quote Real)` list node. Anything else has no sort name to read."
+  [n]
+  (let [f (typed/node-form n)
+        tg (typed/node-tag f)]
+    (cond
+      (= tg :symbol) (typed/node-name f)
+      (= tg :keyword) (typed/node-name f)
+      (= tg :list)
+        (let [its (into [] (typed/node-items f))]
+          (if (and (= 2 (count its))
+                   (= "quote" (typed/node-name (typed/node-form (first its))))
+                   (= :symbol (typed/node-tag (typed/node-form (second its)))))
+            (typed/node-name (typed/node-form (second its)))
+            nil))
+      :else nil)))
+
+(defn- declared-sorts
+  "The {state-var → z3 sort name} map declared in the form's ^{:sorts …} meta, or
+   {} when nothing is declared. EVERY declared value is validated HERE, once: an
+   unknown or unsupported sort throws, naming the sort and the variable it was
+   declared for. `Int` is not a safe stand-in for a theory we cannot name — that
+   is the whole defect this lane exists to close.
+
+   A key the machine's state does not have is NOT an error: `:sorts` also carries
+   the SORT OF A HELPER FUNCTION (`verify-process`'s `:defs` reads it there), and
+   the shape — not the annotation — decides which variables EXIST (see
+   `state-shape`)."
+  [node]
+  (let [m (name-meta node)]
+    (if (or (nil? m) (not (contains? m :sorts)))
+      {}
+      (let [f (typed/node-form (:sorts m))]
+        (if-not (= :map (typed/node-tag f))
+          (throw (ex-info (str "system.core: ^{:sorts …} must be a map of variable → sort; got a "
+                               (name (typed/node-tag f)))
+                          {:sorts (:sorts m)}))
+          (into {}
+            (map (fn [pair]
+                   (let [k (first (ec.core.collections.tuple/to-list pair))
+                         v (second (ec.core.collections.tuple/to-list pair))
+                         field (typed/node-name (typed/node-form k))
+                         srt (declared-sort-name v)]
+                     (if (or (nil? srt) (not (contains? scalar-sorts srt)))
+                       (throw (ex-info (str "system.core: unsupported declared sort "
+                                            (pr-str srt) " for " (pr-str field)
+                                            " — the supported sorts are Int, Real, Bool, String")
+                                       {:field field :sort srt}))
+                       [field srt]))))
+            (typed/node-items f)))))))
+
+(defn- defn-name-of
+  "The NAME a `defn` SOURCE declares — the `safe?` of `(defn safe? [v] …)`."
+  [src]
+  (let [node (first (BeamLisp.Reader/read_string src))
+        its (typed/node-items (typed/node-form node))]
+    (typed/node-name (typed/node-form (second its)))))
+
+; ── HELPERS as define-funs: the invariant's other half ─────────────────────
+;
+; A predicate that calls a `defn` (`(safe? balance)`) is opaque to the
+; translator — the ANF call site has no body for a name it was not handed a
+; program for — and an opaque predicate means the checker SILENTLY SKIPS the
+; machine (`:checked false`). The alternative is not to guess a meaning but to
+; let the caller HAND OVER the helper:
+;
+;   (verify-process port node {:defs ["(defn safe? [v] (>= v 0.0))"]})
+;
+; The helper becomes a z3 `(define-fun safe? ((v Real)) Bool (>= v 0.0))` in the
+; prelude and the invariant becomes an APPLICATION of it. `define-fun` (rather
+; than inlining the body) is the honest shape for a helper that appears more than
+; once and the one z3 optimizes; it also makes the helper's SORT visible, which
+; is the point — `defn->define-fun` cannot infer it, so it is TAKEN FROM THE
+; MACHINE'S ^{:sorts …}, the same declaration lane the state fields use.
+
+(defn- helper-define-fun
+  "Lower a helper `defn` SOURCE to the (define-fun …) the prelude needs, over the
+   RETURN SORT the machine's ^{:sorts …} declares for it (Int when it declares
+   none — the same integer default the state lane keeps). A helper that will not
+   lower throws rather than dropping out of the prelude: the invariant is about
+   to call it, and an undefined function in the prelude would surface as a z3
+   error instead of a verdict."
+  [src declared]
+  (let [nm (defn-name-of src)
+        d (smt/defn->define-fun src (get declared nm "Int"))]
+    (if (= d :untranslatable)
+      (throw (ex-info (str "system.core: :defs entry " (pr-str nm)
+                           " does not lower to a define-fun")
+                      {:defn src}))
+      d)))
+
+(defn- state-vars
+  "The state-variable NAMES of a machine, as a set of strings: the symbols the
+   invariant mentions that are NOT operators/predicates. Sound for the
+   integer-state common case.
+
+   A symbol in CALL POSITION (`(twice x)` → `twice`, `(count q)` → `count`) is
+   never a state variable — it names something being APPLIED. The op list below
+   already covers the builtins; skipping the head of every list covers anything
+   else a caller's invariant may call (a helper, a `defn`), which is what keeps
+   `:defs`'s helper from being read as a second state field."
+  [inv-node transitions]
+  (let [ops #{"+" "-" "*" "/" "and" "or" "not" "=" "<" ">" "<=" ">=" "mod"
+              "inc" "dec" "pos?" "neg?" "zero?" "nil?" "some?"}]
+    (letfn [(syms [n acc]
+              (let [f (typed/node-form n)
+                    tg (typed/node-tag f)]
+                (cond
+                  (= tg :symbol)
+                    (let [nm (typed/node-name f)]
+                      (if (contains? ops nm) acc (conj acc nm)))
+                  (= tg :list)
+                    (let [items (into [] (typed/node-items f))]
+                      (reduce (fn [a c] (syms c a)) acc
+                              (if (= :symbol (typed/node-tag (typed/node-form (first items))))
+                                (rest items)
+                                items)))
+                  (= tg :vector)
+                    (reduce (fn [a c] (syms c a)) acc (typed/node-items f))
+                  :else acc)))]
+      (if (nil? inv-node) #{} (syms inv-node #{})))))
+
+; (inv-fn / replace-var deleted: the joint define-fun path primes the whole
+;  state through z3 params — no textual variable substitution — so the single-
+;  var string-rewrite helpers had no callers left.)
+
+; ── Rungs 1–2 (P18): N state variables of MIXED SORTS, jointly ─────────────
+;
+; State is a PRODUCT of typed fields — a tuple of ints (Rung 1) or a record
+; whose fields have different sorts (Rung 2: {:balance Int, :frozen Bool}). The
+; shape and the per-field SORTS are read from the init state; each transition's
+; :next is a vector (positional) or a map (named) mapped to those fields; the
+; invariant becomes a z3 `define-fun` over the sorted fields, so priming needs
+; NO textual substitution. All-Int single-var is the special case — one path.
+;
+; The sort is the TYPE-DIRECTED part: smt.bl already emits true/false + not/and/
+; or, so the ONLY thing a bool field changes is its (declare-const v Bool). The
+; sorts come from the init literals here; the tag lattice is the fuller source.
+
+(defn- node-sort-raw
+  "The z3 sort the tag-lattice sort FUNCTOR reads off an init field VALUE node
+   (smt/sort-of-value): :int→Int :float→Real :bool→Bool :string→String, and
+   `:unknown` where the node carries no readable sort — a pass-through symbol, a
+   compound the scalar functor does not cover. The sentinel is kept (rather than
+   defaulted here) because the DECLARED lane must be able to tell 'the init says
+   Int' from 'the init says nothing', and only the second one may be overridden
+   without a word.
+
+   `smt/sort-of-value` answers `Int` for those (its tagset is `any`, and the
+   functor tests `:int` first), which is the integer DEFAULT wearing a reading's
+   clothes: `(init [rate] (ok {:rate rate}))` says nothing about `rate`'s sort,
+   and a reader that called that 'Int' would make `^{:sorts {:rate Bool}}` — or
+   `Real`, without the Int→Real widening below — look like a contradiction with
+   the source. The functor's TOP type is the honest sentinel; `node-sort` puts
+   the Int default back for every caller that wants it, so this changes no
+   verdict, only what the declared lane is allowed to see."
+  [valnode]
+  (let [tags (smt/value-tags valnode)]
+    (if (= tags typed/any) :unknown (smt/sort-of-tags tags))))
+
+(defn- node-sort
+  "`node-sort-raw` with the integer DEFAULT applied — the fallback lane, where an
+   unreadable init keeps the integer common case."
+  [valnode]
+  (let [s (node-sort-raw valnode)]
+    (if (= s :unknown) "Int" s)))
+
+(defn- sort-contradiction?
+  "Does a DECLARED sort contradict the init literal's own sort? Exactly two
+   agreements are allowed: the two are equal, or the literal is Int under a
+   declared Real (z3 coerces an integer literal into a Real context, so `3` is a
+   fine init for a Real field). Everything else — a Real literal under Int, a
+   Bool literal under Int, a scalar over an enum init — is the annotation and the
+   code disagreeing about what the machine's state IS. `:unknown` (the init says
+   nothing) never contradicts: that case is the entire reason the declared lane
+   exists."
+  [lit-sort decl]
+  (cond
+    (= lit-sort :unknown) false
+    (= lit-sort decl) false
+    (and (= lit-sort "Int") (= decl "Real")) false
+    :else true))
+
+(defn- field-sort
+  "The z3 sort of state field `f`: the DECLARED sort when the machine declares
+   one (`^{:sorts …}`, `declared`), else the init literal's functor sort, else
+   Int.
+
+   A declared sort that CONTRADICTS the literal THROWS rather than overriding it.
+   Chosen over a silent override deliberately: `^{:sorts {:x Int}}` over
+   `(init [x] (ok 0.5))` is a program whose annotation and whose code disagree,
+   and a checker that quietly picked one of them would return a verdict about a
+   program nobody wrote. The throw names the variable, the declared sort and the
+   literal's sort, which is the whole fix. `lit-sort` is `:unknown` where the init
+   reveals nothing, so a declared sort still wins there — that is the point of
+   the lane."
+  [f lit-sort declared]
+  (let [d (get declared f)]
+    (if (nil? d)
+      (if (= lit-sort :unknown) "Int" lit-sort)
+      (if (sort-contradiction? lit-sort d)
+        (throw (ex-info (str "system.core: declared sort " (pr-str d) " for state variable "
+                             (pr-str f) " contradicts its init literal (" (pr-str lit-sort) ")")
+                        {:field f :declared d :literal lit-sort}))
+        d))))
+
+; ── enum (sum-type) universe gathering (R1a) ───────────────────────────
+;
+; A field whose init value is a KEYWORD is a finite enum — a z3 datatype. Its
+; sort name is derived per field (E_<field>) so two enum fields never share a
+; constructor namespace. The variant UNIVERSE is every tag that mentions the
+; field anywhere — assigned in init/next, or compared in a guard/invariant — so
+; the declare-datatypes is complete and z3's no-junk axiom fences the field to
+; exactly those tags (structural, zero-cost: no phase=99 leak an Int allows).
+
+(defn- kw-node? [n] (= :keyword (typed/node-tag (typed/node-form n))))
+(defn- kw-name [n] (typed/node-name (typed/node-form n)))
+(defn- enum-sort-name [field] (str "E_" field))
+
+(defn- variant-value?
+  "Is a field's init VALUE node a variant arm? A bare keyword (:idle, nullary) or
+   a single-key map ({:on 5}, payload). A multi-key map is a record (Rung 2)."
+  [v]
+  (let [f (typed/node-form v) tg (typed/node-tag f)]
+    (or (= tg :keyword)
+        (and (= tg :map) (= 1 (count (typed/node-items f)))))))
+
+(defn- assigned-keyword
+  "The keyword tag a next-state NODE assigns to `field` (map value), or nil."
+  [field next-node]
+  (if (nil? next-node) nil
+    (let [f (typed/node-form next-node)]
+      (if (= :map (typed/node-tag f))
+        (some (fn [pair]
+                (let [k (first (ec.core.collections.tuple/to-list pair))
+                      v (second (ec.core.collections.tuple/to-list pair))]
+                  (if (and (= field (typed/node-name (typed/node-form k))) (kw-node? v))
+                    (kw-name v) nil)))
+              (typed/node-items f))
+        nil))))
+
+(defn- field-value-node
+  "The NODE assigned to `field` in a next-state map node, or nil."
+  [field next-node]
+  (if (nil? next-node) nil
+    (let [f (typed/node-form next-node)]
+      (if (= :map (typed/node-tag f))
+        (some (fn [pair]
+                (let [k (first (ec.core.collections.tuple/to-list pair))
+                      v (second (ec.core.collections.tuple/to-list pair))]
+                  (if (= field (typed/node-name (typed/node-form k))) v nil)))
+              (typed/node-items f))
+        nil))))
+
+(defn- assigned-arm
+  "The [tag payload-sort|nil] a next assigns to `field`, or nil when it assigns
+   no variant. A bare keyword :paused → [\"paused\" nil] (nullary). A single-key
+   map {:on lvl} → [\"on\" sort] where sort is the payload value's tag-lattice
+   sort (a literal's type; a symbol/expr defaults to Int)."
+  [field next-node]
+  (let [v (field-value-node field next-node)]
+    (if (nil? v) nil
+      (let [vf (typed/node-form v) vtg (typed/node-tag vf)]
+        (cond
+          (= vtg :keyword) [(kw-name v) nil]
+          (= vtg :map)
+            (let [items (typed/node-items vf)]
+              (if (= 1 (count items))
+                (let [pair (first items)
+                      k (typed/node-name (typed/node-form (first (ec.core.collections.tuple/to-list pair))))
+                      pv (second (ec.core.collections.tuple/to-list pair))
+                      ps (smt/sort-of-value pv)]
+                  [k (if (= ps :unknown) "Int" ps)])
+                nil))
+          :else nil)))))
+
+(defn- keywords-near
+  "Every keyword tag appearing in a LIST that also mentions the symbol `field`,
+   recursively through `node`. Catches (= field :open) and (= :open field)."
+  [field node]
+  (if (nil? node) []
+    (let [f (typed/node-form node)
+          tg (typed/node-tag f)]
+      (cond
+        (= tg :list)
+          (let [items (into [] (typed/node-items f))
+                mentions (some (fn [it]
+                                 (let [ff (typed/node-form it)]
+                                   (and (= :symbol (typed/node-tag ff))
+                                        (= field (typed/node-name ff)))))
+                               items)
+                here (if mentions (keep (fn [it] (if (kw-node? it) (kw-name it) nil)) items) [])]
+            (concat here (mapcat (fn [it] (keywords-near field it)) items)))
+        (= tg :vector)
+          (mapcat (fn [it] (keywords-near field it)) (typed/node-items f))
+        (= tg :map)
+          (mapcat (fn [pair]
+                    (concat (keywords-near field (first (ec.core.collections.tuple/to-list pair)))
+                            (keywords-near field (second (ec.core.collections.tuple/to-list pair)))))
+                  (typed/node-items f))
+        :else []))))
+
+(defn- variant-arms
+  "{tag → payload-sort|nil} — the complete arm set of variant `field`. A PAYLOAD
+   arm (a sort) comes from an assignment {:on lvl}; a NULLARY arm (nil) from a
+   bare-keyword assignment :paused OR a tag only mentioned in a guard/invariant
+   (= field :error). Payload sort wins over nullary if a tag appears both ways.
+   The universe is complete — init + every next + guards + invariant — so the
+   declare-datatypes is total and z3's no-junk axiom is exact."
+  [field inv-node init-c msg-cs]
+  (let [assigns (keep (fn [c] (assigned-arm field (:next-node c)))
+                      (cons init-c msg-cs))
+        mentioned (distinct (concat (mapcat (fn [c] (keywords-near field (:guard-node c))) msg-cs)
+                                    (keywords-near field inv-node)))]
+    (reduce (fn [m k] (if (contains? m k) m (assoc m k nil)))   ; nullary unless already payload
+            (into {} (map (fn [a] [(first a) (second a)]) assigns))
+            mentioned)))
+
+; ── phase graph: the enum's implicit STRUCTURE, reasoned by datalog (R1a) ──
+;
+; An enum field's transitions form a finite labelled graph over its tags: a
+; clause guarded (= field :from) that assigns :to is an edge from→to. That graph
+; is code-as-data — the implicit protocol properties are datalog queries over it,
+; not z3 (structure is the tag lattice's job; z3 decides only arithmetic). This
+; is the same move model.bl's REACHABLE rule + the coverage anti-joins already
+; make; here it answers "which tags are reachable / dead / terminal" for free.
+
+(defn phase-edges
+  "The (from-tag → to-tag) edges of enum `field`: for each message clause, the
+   tag its guard REQUIRES (= field :from) and the tag its next ASSIGNS to field.
+   Both present ⇒ an edge. A clause with no phase guard starts from the init tag."
+  [field init-tag msg-cs]
+  (keep (fn [c]
+          (let [froms (keywords-near field (:guard-node c))
+                to    (assigned-keyword field (:next-node c))
+                from  (if (seq froms) (first froms) init-tag)]
+            (if (and from to) [from to] nil)))
+        msg-cs))
+
+(defn phase-analysis
+  "Implicit structural facts about enum `field`, from datalog over its phase
+   graph. `reachable-from` is (edges init-tag)→#{tags reachable from init},
+   injected so system.core need not require datom — the caller wires the shipped
+   compiler.datalog.fixpoint REACHABLE rule (see examples/system). Returns
+     {:reachable #{tags} :dead #{declared-but-unreachable} :terminal #{no-outgoing}}.
+   dead tags = a variant the machine can never be in (a spec/impl mismatch);
+   terminal tags = a variant nothing leaves (a sink — often correct, e.g. closed)."
+  [field universe init-tag msg-cs reachable-from]
+  (let [edges (phase-edges field init-tag msg-cs)
+        reachable (conj (reachable-from edges init-tag) init-tag)
+        dead (into #{} (filter (fn [t] (not (contains? reachable t))) (into [] universe)))
+        has-out (into #{} (map first edges))
+        terminal (into #{} (filter (fn [t] (not (contains? has-out t))) (into [] universe)))]
+    {:reachable reachable :dead dead :terminal terminal}))
+
+(defn- state-shape
+  "{:svars [ordered names] :sorts {name→sort}} read from the init next-state,
+   with the machine's ^{:sorts …} DECLARATION (`declared`) winning wherever it
+   applies (see `field-sort`).
+   A map → named fields whose sorts come from the tag-lattice FUNCTOR on each
+   init VALUE (:int→Int :float→Real :bool→Bool :string→String — so a Real or
+   String field gets its true theory, not Int). A vector → positional fields
+   bound to pass-through params (values are symbols, sort unknown → Int, the
+   integer common case). A bare symbol → one Int field. Falls back to the
+   invariant's mentioned vars (all Int) when init is absent/opaque.
+
+   `declared` overrides the sort of any field the shape DOES name; a declared key
+   the shape does not name is ignored, because this function — not the annotation
+   — is the authority on which state variables exist. Every path below funnels
+   through `field-sort`, so there is exactly ONE place a declared sort is applied
+   and exactly one place a contradiction with the init literal can be raised."
+  [inv-node clauses declared]
+  (let [init-c (first (filter (fn [c] (= :init (:label c))) clauses))
+        fallback-vars (into [] (state-vars inv-node clauses))
+        fallback {:svars fallback-vars
+                  :sorts (into {} (map (fn [v] [v (field-sort v :unknown declared)])
+                                       fallback-vars))}]
+    (if (and init-c (:next-node init-c))
+      (let [f (typed/node-form (:next-node init-c))
+            tg (typed/node-tag f)]
+        (cond
+          (= tg :vector)
+            ;; Positional pass-through params: a symbol element names the field and
+            ;; keeps Int (no readable value — the integer common case). A vector of
+            ;; LITERALS names nothing, so it takes the fallback rather than guessing
+            ;; which invariant variable each value belongs to.
+            (let [names (into [] (keep (fn [it]
+                                        (let [ff (typed/node-form it)]
+                                          (if (= :symbol (typed/node-tag ff))
+                                            (typed/node-name ff) nil)))
+                                      (typed/node-items f)))]
+              (if (empty? names)
+                fallback
+                {:svars names
+                 :sorts (into {} (map (fn [v] [v (field-sort v :unknown declared)]) names))}))
+          (= tg :map)
+            (let [pairs (map (fn [pair]
+                               (let [k (first (ec.core.collections.tuple/to-list pair))
+                                     v (second (ec.core.collections.tuple/to-list pair))
+                                     field (typed/node-name (typed/node-form k))]
+                                 ; a variant init value (keyword or single-key map)
+                                 ; ⇒ a sum-type field: sort = E_<field>, arms gathered
+                                 ; later. A multi-key map / scalar keeps its functor sort.
+                                 ; The literal sort fed to `field-sort` is the ENUM sort
+                                 ; name here, so declaring a scalar over an enum init is a
+                                 ; contradiction rather than a silent disarm of the arms.
+                                 [field (if (variant-value? v)
+                                          (field-sort field (enum-sort-name field) declared)
+                                          (field-sort field (node-sort-raw v) declared))]))
+                             (typed/node-items f))]
+              {:svars (into [] (map first pairs))
+               :sorts (into {} pairs)})
+          (= tg :symbol)
+            (let [nm (typed/node-name f)]
+              {:svars [nm] :sorts {nm (field-sort nm :unknown declared)}})
+          :else
+            ;; A bare literal init (`(init [x] (ok 0.5))`). The field NAMES come
+            ;; from the invariant, so the mapping is unambiguous only when there is
+            ;; exactly one state variable — then the literal's own sort applies. A
+            ;; multi-variable machine keeps the fallback (all Int): guessing which
+            ;; field a single literal belongs to would be exactly the kind of
+            ;; locally-coherent guess this file avoids.
+            (let [vars (:svars fallback)
+                  srt (if (= 1 (count vars)) (node-sort-raw (:next-node init-c)) :unknown)]
+              (if (= srt :unknown)
+                fallback
+                {:svars vars
+                 :sorts (into {} (map (fn [v] [v (field-sort v srt declared)]) vars))}))))
+      fallback)))
+
+(defn- next-fields
+  "{svar → next-SMT} for a transition: its :next NODE mapped to the state fields.
+   A vector maps positionally to `svars`; a map maps by field name; a bare value
+   maps to the single field. nil when the shape/arity mismatches or any element
+   is untranslatable (the transition is then dropped — sound). Takes the reader
+   NODE and translates each child node DIRECTLY — no delaborate→re-read."
+  [svars sorts variants next-node]
+  (let [f (typed/node-form next-node)
+        tg (typed/node-tag f)
+        one (fn [nd] (smt/of-node (set svars) variants nd))
+        build (fn [assocs]
+                (loop [xs assocs m {}]
+                  (if (empty? xs)
+                    m
+                    (let [[v nd] (first xs)
+                          smt (one nd)]
+                      (if (or (nil? smt) (= smt :untranslatable))
+                        nil
+                        (recur (rest xs) (assoc m v smt)))))))]
+    (cond
+      (= tg :vector)
+        (let [elems (into [] (typed/node-items f))]
+          (if-not (= (count elems) (count svars)) nil
+            (build (map (fn [v e] [v e]) svars elems))))
+      (= tg :map)
+        (let [fm (into {} (map (fn [pair]
+                                 (let [k (first (ec.core.collections.tuple/to-list pair))
+                                       v (second (ec.core.collections.tuple/to-list pair))]
+                                   [(typed/node-name (typed/node-form k)) v]))
+                               (typed/node-items f)))]
+          (build (map (fn [v] [v (get fm v (typed/sym-node v))]) svars)))
+      :else
+        (if (= 1 (count svars)) (build [[(first svars) next-node]]) nil))))
+
+(defn- keep-translatable-multi
+  "Message transitions whose guard AND every next field translate, each as
+   {:label :guard smt|nil :nexts {svar→smt}}. Translates the reader NODES the
+   clause carries — no re-read. `variants` maps enum tags to z3 constructors."
+  [svars sorts variants clauses]
+  (keep (fn [c]
+          (let [g (:guard-node c)
+                gsmt (if (nil? g) nil (smt/of-node (set svars) variants g))
+                nmap (next-fields svars sorts variants (:next-node c))]
+            (if (or (= gsmt :untranslatable) (nil? nmap))
+              nil
+              {:label (:label c) :guard gsmt :nexts nmap})))
+        clauses))
+
+(defn- inv-define-fun
+  "prelude + (define-fun Inv ((v Sort)…) Bool <inv-smt>) — the invariant as a z3
+   function of the whole sorted state. `prelude` is any (declare-datatypes …)
+   the enum sorts need, emitted BEFORE the define-fun that references them.
+   Applying Inv to primed args needs no substitution."
+  [prelude svars sorts inv-smt]
+  (concat (as-cmds prelude)
+          [(apply list 'define-fun 'Inv
+                  ; eager lists: a form is data, never a half-realized thunk
+                  (apply list (map (fn [v] (list (symbol v) (symbol (get sorts v "Int")))) svars))
+                  'Bool
+                  (list inv-smt))]))
+
+(defn- decl-of [nm sort] (smtlib/declare-const (symbol nm) (symbol sort)))
+
+(defn- joint-prelude
+  "What every obligation of one machine shares: Inv as a define-fun, the state and
+   input declarations, the primed declarations, and Inv(s). Declared ONCE per
+   `oracle/session`; each transition is then a push/assert/check/pop over it."
+  [prelude svars sorts inv-smt decls]
+  (let [prime-decls (map (fn [v] (decl-of (str v "2") (get sorts v "Int"))) svars)
+        cur-args    (map symbol svars)]
+    (vec (concat (inv-define-fun prelude svars sorts inv-smt)
+                 (as-cmds decls)
+                 prime-decls
+                 [(smtlib/assert `(Inv ~@cur-args))]))))
+
+(defn- named-assert
+  "`(assert (! term :named NAME))` — an assertion z3 can BLAME.
+
+  A run of these is what makes `(get-unsat-core)` mean anything: the core comes
+  back as the NAMES of the assertions that are jointly unsatisfiable, and a name is
+  something a repair message can point at. `:named` is written as a SYMBOL, because
+  `emit` prints a keyword as its bare name (`:Int` -> `Int`) and SMT-LIB wants the
+  colon. Legacy TEXT is READ here (`as-term`) like everywhere else."
+  [nm term]
+  (smtlib/assert (list '! (as-term term) (symbol ":named") (symbol nm))))
+
+(defn- and-term
+  "The conjunction of the prime equalities as ONE term, so it can carry one NAME.
+   The next values are SMT TERMS already — a form from `next-fields`, or a VALUE
+   that is its own SMT term (a String literal, an Int). They are spliced RAW, not
+   `as-term`-ed: `as-term` reads a String as LEGACY TEXT, so the auditlog init
+   value `\"evt:init\"` became the symbol `evt:init` — an undefined symbol, and
+   a sound machine read as broken (measured by seam_test's string suite)."
+  [svars nexts]
+  (let [terms (vec (map (fn [v] (list '= (symbol (str v "2")) (get nexts v v)))
+                        svars))]
+    (if (empty? terms) nil (apply list 'and terms))))
+
+(defn- step-obligation
+  "The transition's question over the prelude: guard ∧ (⋀ vᵢ2=nextᵢ) ∧ ¬Inv(s2);
+   unsat ⟹ preserved. A VALUE — labelled, rendered once, memoisable.
+
+   THREE NAMED PARTS, so a refusal can say which one is at fault:
+     g_guard  the transition was allowed to happen
+     g_next   the post-state is the next-state expression
+     g_inv2   the post-state violates the invariant
+   Together they are the same question as before; separately, the unsat core NAMES
+   the culprits, which is what `oracle/explain` reads."
+  [label svars guard nexts]
+  (let [pri-args (map (fn [v] (symbol (str v "2"))) svars)
+        nxt (and-term svars nexts)
+        parts (concat (if guard [["g_guard" guard]] [])
+                      (if (nil? nxt) [] [["g_next" nxt]])
+                      [["g_inv2" (list 'not (apply list 'Inv pri-args))]])]
+    (oracle/obligation label (vec (map (fn [p] (named-assert (first p) (second p))) parts)))))
+
+(defn- preserves-joint?
+  "Does the transition preserve the sorted-state invariant? Assert Inv(s) ∧
+   guard ∧ (⋀ vᵢ2=nextᵢ) ∧ ¬Inv(s2); unsat ⟹ preserved. One-shot form, kept for
+   callers outside the session loop."
+  [port prelude svars sorts inv-smt decls guard nexts]
+  (let [obl (step-obligation :step svars guard nexts)
+        cmds (concat (joint-prelude prelude svars sorts inv-smt decls) (:cmds obl))]
+    {:preserved (oracle/proven? (oracle/ask (oracle/obligation :preserves-joint? cmds)))}))
+
+(defn- init-equations
+  "⋀ᵥ v = initᵥ as ASSERTIONS — the seed a question starts from. Two lanes need
+   it (the k=1 establishment check, and the k>1 induction BASE), so it lives in
+   one place: a seed written twice is a seed that will eventually disagree with
+   itself. Raw init values, NOT `as-term`-ed — see `establishment-verdict`."
+  [svars init-exprs]
+  (vec (map (fn [v e] (smtlib/assert (list '= (symbol v) e))) svars init-exprs)))
+
+(defn- establishment-verdict
+  "The invariant-at-init check as a VERDICT: declare the state, equate it with the
+   init expressions, and assert ¬Inv(state); unsat ⟹ established. The state vars
+   are NAMED here rather than substituted away, so a refusal's model is a
+   WITNESS — the init state that failed to establish the invariant — exactly as a
+   refuted step's model names s, s2 and the inputs. One-shot, with the model on:
+   a proof pays nothing for it (z3 runs `(get-model)` only on `sat`).
+
+   Raw init values, NOT `as-term`-ed: a String init is a String LITERAL, and
+   reading it as text would turn it into a symbol (see `and-term`)."
+  [prelude svars sorts inv-smt decls init-exprs]
+  (oracle/ask (oracle/obligation :establishes-joint?
+                 (concat (inv-define-fun prelude svars sorts inv-smt)
+                         (as-cmds decls) (init-equations svars init-exprs)
+                         [(smtlib/assert `(not (Inv ~@(map symbol svars))))]))
+                true))
+
+; ── a refusal as BLAME: the DUAL of a step's question ──────────────────────
+;
+; `step-obligation` asks "does the transition PRESERVE the invariant?" —
+; guard ∧ next ∧ ¬Inv(s2), expected UNSAT. A transition that is broken answers
+; `sat`, and that answer IS the counterexample (a MODEL).
+;
+; The DUAL asks "can the transition EVER produce a state satisfying the
+; invariant?" — guard ∧ next ∧ Inv(s2) — and when THAT is unsat the transition is
+; impossible, and the unsat core NAMES the part at fault (`oracle/explain` reads
+; the subset: `g_inv2` alone → the invariant itself is impossible; `g_next` +
+; `g_inv2` → the next-state expression can never be good; all three → the guard
+; excludes every good post-state).
+;
+; THE POLARITY IS THE POINT. A REFUTATION is `sat`, so its hint is a MODEL
+; (`oracle/witness`). A BLAME is a question expecting `unsat`, so its hint is a
+; CORE (`oracle/explain`). Asking for a core of a `sat` answer is asking z3 for
+; something it does not have — and z3 says so (`no-core`).
+(defn- blame-prelude
+  "What the dual question declares but does not assert: Inv as a define-fun, the
+   state/input declarations and the PRIMED declarations. NOT `Inv(s)`: the dual
+   asks about the POST-state, and asserting the pre-state invariant would make a
+   contradictory invariant unsatisfiable in the BACKGROUND — the core would come
+   back empty and the blame would say nothing."
+  [prelude svars sorts inv-smt decls]
+  (vec (concat (inv-define-fun prelude svars sorts inv-smt)
+               (as-cmds decls)
+               (map (fn [v] (decl-of (str v "2") (get sorts v "Int"))) svars))))
+
+(defn- blame-obligation
+  "The dual of `step-obligation`: the same three NAMED parts, with the post-state
+   assertion carrying `Inv` instead of `¬Inv`. Expected answer UNSAT."
+  [label svars guard nexts]
+  (let [pri-args (map (fn [v] (symbol (str v "2"))) svars)
+        nxt (and-term svars nexts)
+        parts (concat (if guard [["g_guard" guard]] [])
+                      (if (nil? nxt) [] [["g_next" nxt]])
+                      [["g_inv2" (apply list 'Inv pri-args)]])]
+    (oracle/obligation label (vec (map (fn [p] (named-assert (first p) (second p))) parts)))))
+
+(defn- blame-of
+  "Ask a blame obligation in its OWN session and read the unsat core as a
+   diagnosis (`oracle/explain`). Returns nil when there is nothing to ask, or
+   when the oracle is HANDLED rather than leashed — a table/`deny` handler answers
+   `ask`/`scoped` but has no core lane, and a core invented here would be a lie.
+   One extra question, on a refusal only."
+  [prelude obl]
+  (if (empty? (:cmds obl))
+    nil
+    (oracle/session prelude
+      (fn []
+        (if (nil? (z3pool/current))
+          nil
+          (let [pushed (z3pool/command "(push 1)")
+                sent   (if (:ok pushed) (z3pool/command (smtlib/script (:cmds obl))) {:ok false})]
+            ;; a command z3 REJECTED means the scope is not the question we meant
+            ;; to ask: pop it and report NO blame rather than read a stale core
+            (if (and (:ok pushed) (:ok sent))
+              (let [v (oracle/here-verdict {:core? true})]
+                (z3pool/command "(pop 1)")
+                (oracle/explain v))
+              (do (when (:ok pushed) (z3pool/command "(pop 1)"))
+                  nil))))))))
+
+(defn- invariant-clause
+  "The (invariant [s] pred) clause of a defserver NODE, as
+   {:node pred-node :binder \"s\"} — or nil. The clause alternative to
+   ^{:invariant} meta (invariant-node): same check, friendlier spelling.
+   The binder is the clause's OWN name for the state; verify-process
+   substitutes the init's state name for it (subst-sym) before translating."
+  [node]
+  (if (= "defserver" (model/head-name node))
+    (let [its (typed/node-items (typed/node-form node))]
+      (first
+        (keep (fn [c]
+                (if (= "invariant" (model/head-name c))
+                  (let [cits (typed/node-items (typed/node-form c))
+                        params (nth cits 1)
+                        binder (typed/node-name (typed/node-form (first (typed/node-items params))))]
+                    {:node (last cits) :binder binder})
+                  nil))
+              (drop 2 its))))
+    nil))
+
+(defn- subst-sym
+  "NODE with every symbol `from` replaced by symbol `to`, walking the reader
+   NODE tree DIRECTLY — no delaborate→string→re-read round-trip. A matching
+   symbol keeps its source position (the meta wrapper is preserved), so the
+   substituted invariant still points a caret at the user's own text. Lists
+   and vectors are rebuilt from their renamed children; everything else passes
+   through untouched."
+  [node from to]
+  (let [pos (typed/node-pos node)
+        inner (typed/node-form node)
+        tag (typed/node-tag inner)
+        rebuilt (cond
+                  (= :symbol tag)
+                    (if (= (typed/node-name inner) from) (typed/sym-node to) inner)
+                  (= :list tag)
+                    (typed/list-node (apply list (map (fn [c] (subst-sym c from to))
+                                                      (typed/node-items inner))))
+                  (= :vector tag)
+                    (typed/->tuple [:vector (apply list (map (fn [c] (subst-sym c from to))
+                                                             (typed/node-items inner)))])
+                  :else inner)]
+    (if (nil? pos) rebuilt (typed/meta-node rebuilt pos))))
+
+; ═════════════════════════════════════════════════════════════════
+; k-INDUCTION (P20): the invariant that needs a HISTORY
+;
+; The induction step above is the k=1 case: Inv(s) ∧ guard ∧ s'=next ⟹ Inv(s').
+; That is the right question for most machines and the WRONG one for a machine
+; whose safe states are not closed under one step — typically because `Inv`
+; admits an UNREACHABLE state that can step out of it (an "island"). The machine
+; is safe; z3 refuses it; and the refusal is not a bug in either of them.
+;
+; k-induction asks the stronger question: unroll k copies of the transition over
+; the states s₀ … s₍ₖ₎ (copy j of `x` is `x` then `x2`, `x3` … — the SAME naming
+; the single-step path uses for its one primed copy), ASSUME Inv at every one of
+; s₀ … s₍ₖ₋₁₎, and check Inv(sₖ). A machine that is safe but not 1-inductive is
+; then decided at k=2.
+;
+; NOTATION, because it matters: the assumption is Inv at EVERY EARLIER STEP, not
+; only at s₀. `Inv(s₀) ∧ ⋀trans` alone is not k-induction and not sound — it
+; would prove Inv at step k and say nothing about steps 1…k−1 between them, so a
+; state that violates Inv could sit in the middle of the path the solver just
+; accepted. Assuming Inv at s₀…s₍ₖ₋₁₎ and taking the transitions is exactly the
+; standard step, and it is what the word "k-induction" means everywhere.
+;
+; SOUNDNESS also needs a BASE, and the base is NOT free once k>1: the step above
+; only says "if Inv held for the previous k states, it holds for the next one".
+; Something has to say it HOLDS for the first k−1 — at k=1 that something is the
+; establishment check the engine already runs, and at k>1 it is one more query:
+;   init(s₀) ∧ trans(s₀→s₁) ∧ … ∧ trans(s₍ₖ₋₂₎→s₍ₖ₋₁₎) ⟹ Inv(s₁) ∧ … ∧ Inv(s₍ₖ₋₁₎)
+; Without it a k>1 `holds` would be a statement about a path that starts in a
+; state satisfying Inv and never has to REACH one. When the init is a pure
+; pass-through (the caller's contract — see `verify-process`) there is no init
+; expression to start from, so the seed is Inv(s₀) itself: the contract, which is
+; what the engine already trusts at k=1.
+;
+; The one-step relation is a DISJUNCTION over transition labels — and the two
+; queries differ in one place on purpose:
+;   * the BASE adds STUTTER (a state with no enabled guard stays where it is), so
+;     a depth-(k−1) path can always be EXTENDED: without it a machine that gets
+;     stuck one step in would have no such path and the base would check nothing,
+;     leaving exactly the states it exists to cover;
+;   * the STEP does NOT. Adding stutter there would let an `Inv` state that can
+;     step OUT of `Inv` also sit still, so the very state k-induction is supposed
+;     to exclude would reappear as its own predecessor and no k would ever help.
+; The pair is sound: a real path of n ≥ k transitions has its last k steps taken
+; from k states that the induction hypothesis already puts inside `Inv`.
+; The STEP query takes the LAST step per label, so a k>1 refusal still names the
+; transition whose result breaks the invariant — the same thing `:label` names
+; when k=1.
+;
+; k-induction finds PROOFS, not invariants: it can show an invariant is inductive
+; at depth k, and a refusal at any k proves nothing at all (a stronger invariant
+; might be 1-inductive). The engine's verdicts stay three-valued for that reason.
+; ═════════════════════════════════════════════════════════════════════
+
+(defn- unrolled-name
+  "The name of copy `j` of identifier `v`: copy 0 keeps the machine's own name,
+   copy j>0 takes the j-th prime (x, x2, x3 …). Same convention as the single-step
+   path's one primed copy, so a k=2 script reads as a k=1 script with a step
+   added."
+  [v j]
+  (if (zero? j) v (str v (+ j 1))))
+
+(defn- copy-names
+  "{name → its copy-j name} for every identifier in `names`. Inputs are renamed
+   per copy too, and that is not cosmetic: one input name shared across two steps
+   would say both steps saw the SAME amount, which restricts the paths the solver
+   may pick — and a proof over fewer paths is not a proof."
+  [names j]
+  (into {} (map (fn [v] [v (unrolled-name v j)]) names)))
+
+(defn- rename-form
+  "SMT FORM `t` with every SYMBOL renamed by `m` {old → new}. Strings, numbers,
+   booleans and keywords pass through untouched — a String literal is a VALUE, and
+   renaming one would be the same class of mistake `as-term` exists to prevent."
+  [t m]
+  (cond
+    (symbol? t) (let [n (get m (name t))] (if (nil? n) t (symbol n)))
+    (and (seq? t) (not (string? t))) (apply list (map (fn [c] (rename-form c m)) t))
+    (vector? t) (into [] (map (fn [c] (rename-form c m)) t))
+    :else t))
+
+(defn- copy-leg
+  "Transition `t`'s guard and per-field next terms, rewritten into copy `j` of
+   every identifier. NIL when the transition assigns no field — nothing to say
+   about the next state, so the caller treats it as an unusable leg."
+  [t svars names j]
+  (let [m (copy-names names j)]
+    (if (empty? svars) nil
+      {:guard (rename-form (:guard t) m)
+       :nexts (map (fn [v] (rename-form (get (:nexts t) v v) m)) svars)})))
+
+(defn- step-relation
+  "The one-step transition RELATION of copy j → copy j+1 as ONE term:
+     (or (and g₁(sⱼ) ⋀ᵥ v₍ⱼ₊₁₎ = next₁ᵥ(sⱼ)) … )
+   — every transition label, NO stutter (see the section note: stutter here would
+   let a bad `Inv` state be its own predecessor and make every k fail)."
+  [svars names ts j]
+  (let [to (copy-names svars (inc j))
+        legs (keep (fn [t]
+                     (let [c (copy-leg t svars names j)]
+                       (if (nil? c) nil
+                         (apply list 'and
+                                (concat (if (some? (:guard c)) [(:guard c)] [])
+                                        (map (fn [v nx] (list '= (symbol (get to v)) nx))
+                                             svars (:nexts c)))))))
+                   ts)]
+    ; NO legs is not `(or)` — that is not an SMT term. A machine with no usable
+    ; transition has an EMPTY relation, and `false` is what says so.
+    (cond (empty? legs) false
+          (= 1 (count legs)) (first legs)
+          :else (apply list 'or legs))))
+
+(defn- base-relation
+  "`step-relation` over copy j → j+1 with STUTTER added: when no guard fires the
+   machine stays where it is, so a base-case path can always be EXTENDED to depth
+   k−1. See the section note — stutter belongs exactly here and nowhere else."
+  [svars names ts j]
+  (let [to (copy-names svars (inc j))
+        same (apply list 'and (map (fn [v] (list '= (symbol (get to v)) (symbol v))) svars))]
+    (list 'or (step-relation svars names ts j) same)))
+
+(defn- step-leg
+  "The single-transition leg of `t`, copy j → copy j+1 — a CONJUNCTION where
+   `step-relation` is a disjunction over labels. Used for the LAST step of the
+   k-induction question, so the refusal can still name the transition at fault."
+  [svars names t j]
+  (let [to (copy-names svars (inc j))
+        c (copy-leg t svars names j)]
+    (apply list 'and
+           (concat (if (some? (:guard c)) [(:guard c)] [])
+                   (map (fn [v nx] (list '= (symbol (get to v)) nx)) svars (:nexts c))))))
+
+(defn- inv-at
+  "Inv applied to copy `j` of the state — positional, so the define-fun needs no
+   rewriting per copy."
+  [svars j]
+  (apply list 'Inv (map (fn [v] (symbol (unrolled-name v j))) svars)))
+
+(defn- copy-names-of
+  "Every identifier (state and input) of copies 0…`upto` — the names a k-induction
+   counterexample can mention."
+  [svars inputs upto]
+  (vec (concat (mapcat (fn [j] (map (fn [v] (unrolled-name v j)) svars)) (range (inc upto)))
+               (mapcat (fn [j] (map (fn [a] (unrolled-name a j)) inputs)) (range (inc upto))))))
+
+(defn- k-induction-check
+  "The k>1 questions for ONE machine, over a prelude declaring k+1 copies of the
+   state and k copies of the inputs. Returns {:failures [{:label :counterexample}]
+   :undecided [label]} — the SAME shape the k=1 path produces, so a caller (and
+   `box-warnings`) never has to know which k answered. `seed-inv?` true means the
+   init is a pure pass-through: the caller's contract IS Inv(s₀), as at k=1."
+  [k svars sorts inputs input-sort ts decls prelude-inv inv-smt init-eqs seed-inv?]
+  (let [names (into [] (concat svars inputs))
+        copies (range 1 (inc k))
+        decls* (vec (concat (inv-define-fun prelude-inv svars sorts inv-smt)
+                            (as-cmds decls)
+                            (mapcat (fn [j] (map (fn [v] (decl-of (unrolled-name v j)
+                                                                  (get sorts v "Int")))
+                                                 svars))
+                                    copies)
+                            (mapcat (fn [j] (map (fn [a] (decl-of (unrolled-name a j) (input-sort a)))
+                                                 inputs))
+                                    copies)))
+        wnames (copy-names-of svars inputs k)
+        ; the base only involves copies 0…k−1, so its witness names those
+        wnames-base (copy-names-of svars inputs (dec k))
+        ; the k−1 INTERMEDIATE steps, each a disjunction over labels. TWO copies
+        ; of the same relation, differing only in stutter: the base needs it, the
+        ; step must not have it (see the section note).
+        rels-base (vec (map (fn [j] (smtlib/assert (base-relation svars names ts j)))
+                            (range (dec k))))
+        rels-step (vec (map (fn [j] (smtlib/assert (step-relation svars names ts j)))
+                            (range (dec k))))
+        base-obl (oracle/obligation :base
+                   (vec (concat (if seed-inv?
+                                  [(smtlib/assert (inv-at svars 0))]
+                                  init-eqs)
+                                rels-base
+                                [(smtlib/assert (list 'not (apply list 'and
+                                                                 (map (fn [j] (inv-at svars j))
+                                                                      (range 1 k)))))])))]
+    (oracle/session decls*
+      (fn []
+        (let [steps (vec (map (fn [t]
+                                (let [obl (oracle/obligation (:label t)
+                                            (vec (concat (map (fn [j] (smtlib/assert (inv-at svars j)))
+                                                              (range k))
+                                                         rels-step
+                                                         [(smtlib/assert (step-leg svars names t (dec k)))
+                                                          (smtlib/assert (list 'not (inv-at svars k)))])))
+                                      v (oracle/scoped obl)
+                                      s {:label (:label t)
+                                         :preserved (oracle/proven? v)
+                                         :undecided (oracle/undecided? v)}]
+                                  (if (oracle/refuted? v)
+                                    (assoc s :counterexample
+                                           (oracle/witness (oracle/scoped obl true) wnames))
+                                    s)))
+                              ts))
+              bv (oracle/scoped base-obl)]
+          {:failures (vec (concat
+                            (if (oracle/refuted? bv)
+                              [{:label :base
+                                :counterexample (oracle/witness (oracle/scoped base-obl true) wnames-base)}]
+                              [])
+                            (map (fn [x] {:label (:label x) :counterexample (:counterexample x)})
+                                 (filter (fn [x] (and (not (:preserved x)) (not (:undecided x))))
+                                         steps))))
+           :undecided (into [] (concat (map :label (filter :undecided steps))
+                                       (if (oracle/undecided? bv) [:base] [])))})))))
+
+
+
+(defn- verify-process-model
+  "Verify a process SOURCE FORM end to end. Returns:
+     {:name :holds :k :warnings [{:msg :line :col}] :checked bool}
+   :checked=false when there is no ^{:invariant} or it is untranslatable (the
+   checker stays silent on what it cannot model — sound-warnings-only).
+   Handles N state variables of MIXED SORTS jointly (P18 Rungs 1–2): a relational
+   invariant over a tuple (balance ≥ reserved) or a record ((or (not frozen)
+   (= balance 0))) is proven for the whole primed state at once. Each field's sort
+   is the init literal's, unless the machine DECLARES one with ^{:sorts …} — see
+   the DECLARED lane above.
+
+   OPTIONS (P20), every one of them defaulting to the behaviour above:
+     :k     the induction depth (default 1 = the single-step question). k>1
+            unrolls k transitions and assumes the invariant at every earlier
+            state — see the k-INDUCTION section. `:k` is echoed in the result, so
+            a verdict is never ambiguous about how strong a question answered it.
+     :defs  a seq of `defn` SOURCE strings the invariant may call. Each is lowered
+            to a z3 (define-fun …) over the RETURN SORT the machine's ^{:sorts …}
+            declares for it (Int when it declares none), and the invariant is
+            translated with those names as APPLICATIONS of it. Additive: with no
+            :defs the translator sees exactly what it saw before.
+     :emit  when true the result also carries :emitted — the declarations and the
+            invariant define-fun the verdict is a statement ABOUT. A verdict is
+            only as meaningful as the sorts it was decided over."
+  ([port node] (verify-process-model port node {}))
+  ([port node opts]
+   (let [sm (model/system-model node)
+        clauses (:transitions sm)
+        ; a depth below 1 is the depth 1 question: there is no "zero copies"
+        ; induction, and `:k 0` must not become a malformed script.
+        k (max 1 (get opts :k 1))
+        declared (declared-sorts node)
+        defs-srcs (into [] (get opts :defs []))
+        defs-forms (vec (map (fn [src] (helper-define-fun src declared)) defs-srcs))
+        ; the names come from the SOURCES, not from the emitted forms: a
+        ; define-fun's name slot is an SMT symbol, and the translator looks up a
+        ; plain string — reading the name twice, in two notations, is how the two
+        ; silently stop agreeing.
+        funs (into {} (map (fn [src] [(defn-name-of src) true]) defs-srcs))
+        ; the invariant comes from ^{:invariant …} name meta OR an
+        ; (invariant [s] pred) clause — same check, two spellings
+        inv-spec (let [m (invariant-node node)]
+                   (if (some? m) {:node m :binder nil} (invariant-clause node)))]
+    (if (nil? inv-spec)
+      {:name (:name sm) :k k :holds nil :checked false :warnings []}
+      (let [preshape (state-shape (:node inv-spec) clauses (declared-sorts node))
+            binder (:binder inv-spec)]
+        (if (and (some? binder) (not= 1 (count (:svars preshape))))
+          {:name (:name sm) :k k :holds nil :checked false :warnings []
+           :reason "invariant clause needs single-field state; for map/vector state use ^{:invariant} meta naming the fields"}
+          (let [inv-node (if (some? binder)
+                           (subst-sym (:node inv-spec) binder (first (:svars preshape)))
+                           (:node inv-spec))
+            shape preshape
+            svars (:svars shape)
+            sorts (:sorts shape)
+            init-c0 (first (filter (fn [c] (= :init (:label c))) clauses))
+            msg-cs0 (filter (fn [c] (not (= :init (:label c)))) clauses)
+            ; VARIANT fields (sort E_*): gather each one's arm map {tag→sort|nil}
+            ; (nullary + payload), build the combined declare-datatypes prelude +
+            ; the tag→entry map the translator reads.
+            enum-fields (filter (fn [v] (= (get sorts v) (enum-sort-name v))) svars)
+            arm-maps (into {} (map (fn [v] [v (variant-arms v inv-node init-c0 msg-cs0)]) enum-fields))
+            ; datatype-decl returns one FORM per sort — the prelude IS the
+            ; command list now
+            ; the helper (define-fun …)s go FIRST: Inv's body is about to call
+            ; them, and SMT-LIB wants a definition before its use.
+            prelude (vec (concat defs-forms
+                                 (map (fn [v] (smt/datatype-decl (enum-sort-name v) (get arm-maps v)))
+                                      enum-fields)))
+            variants (reduce (fn [m v] (merge m (smt/variants-map (enum-sort-name v) (get arm-maps v))))
+                             {} enum-fields)
+            ; a helper the caller handed over (`:defs`) translates as an
+            ; APPLICATION of its define-fun; with none, this is the plain
+            ; translator, unchanged.
+            inv-smt (cond
+                      (empty? svars) :untranslatable
+                      (> (count funs) 0) (smt/of-node-funs (set svars) variants funs inv-node)
+                      :else (smt/translate (set svars) variants inv-node))]
+        (if (or (empty? svars) (= inv-smt :untranslatable))
+          {:name (:name sm) :k k :holds nil :checked false :warnings []
+           :reason "invariant not translatable to integer/bool arithmetic"}
+          (let [init-c init-c0
+                msg-cs msg-cs0
+                ts (keep-translatable-multi svars sorts variants msg-cs)
+                ; COMPLETENESS: a transition whose next-state does not translate
+                ; to arithmetic is DROPPED from `ts` and never checked. Track the
+                ; labels dropped so the verdict can report :partial instead of a
+                ; silent holds=true — a proof over a subset of transitions must
+                ; not read as a proof over all of them.
+                kept-labels (set (map :label ts))
+                unmodelled (map :label (filter (fn [c] (not (contains? kept-labels (:label c)))) msg-cs))
+                pos (typed/node-pos node)
+                svarset (set svars)
+                ; inputs: free syms across the TRANSLATED guards + nexts, minus
+                ; the state vars. Inputs default to Int (amounts/counters); a
+                ; bool input is rare and would surface as an untranslatable use.
+                input-names (reduce
+                              (fn [acc t]
+                                (reduce (fn [a s] (if (nil? s) a (into a (free-syms s))))
+                                        acc (cons (:guard t) (into [] (vals (:nexts t))))))
+                              #{} ts)
+                ; enum CONSTRUCTORS (E_phase-open, …) appear in translated guards/
+                ; nexts but are VALUES, not inputs — declaring them shadows the
+                ; datatype and desyncs z3 (same class as the true/false exclusion).
+                ; a variant entry is a constructor STRING (nullary) or a MAP
+                ; {:ctor :field} (payload). All of ctor/field are z3 datatype
+                ; names, never inputs — exclude every one from input decls.
+                ctor-set (into #{} (mapcat (fn [e] (if (map? e) [(:ctor e) (:field e)] [e]))
+                                           (into [] (vals variants))))
+                inputs (filter (fn [nm] (and (not (contains? svarset nm))
+                                             (not (contains? ctor-set nm))))
+                               (into [] input-names))
+                ; INPUT SORTS by flow: an input that appears in field v's :next
+                ; must share v's sort (z3 has no Int+Real). Scan each transition's
+                ; nexts; an input inherits the sort of the FIRST SCALAR field whose
+                ; next mentions it; unmentioned inputs default Int. A VARIANT field
+                ; (sort E_*) is skipped — an input feeding it is a PAYLOAD arg (a
+                ; scalar), not the datatype itself, so it defaults Int (R1b payloads
+                ; are scalars; a Real/String payload would need arm-sort lookup).
+                scalar-sort? (fn [s] (contains? #{"Int" "Real" "Bool" "String"} s))
+                input-sort (fn [nm]
+                             (or (some (fn [t]
+                                         (some (fn [v]
+                                                 (let [nx (get (:nexts t) v)
+                                                       vs (get sorts v)]
+                                                   (if (and nx (scalar-sort? vs)
+                                                            (contains? (into #{} (free-syms nx)) nm))
+                                                     vs nil)))
+                                               svars))
+                                       ts)
+                                 "Int"))
+                decls (vec (concat (map (fn [v] (decl-of v (get sorts v "Int"))) svars)
+                                   (map (fn [nm] (decl-of nm (input-sort nm))) inputs)))
+                ; establishment: a pure pass-through init (the opening state) is
+                ; the caller's contract, trusted. A computed init is checked.
+                init-nexts (if init-c (next-fields svars sorts variants (:next-node init-c)) nil)
+                ; a pass-through init's next value is the var itself — as a
+                ; FORM that is the symbol `v`, as legacy text the string "v"
+                passthrough? (and (some? init-nexts)
+                                  (every? (fn [v] (let [iv (get init-nexts v)]
+                                                    (or (= iv v) (= iv (symbol v)))))
+                                          svars))
+                ; the establishment check as a VERDICT (not just a bit), so a
+                ; refusal is reported the way a refuted step is: with the state
+                ; that failed to establish it. `nil` = trusted/not checked (no
+                ; init, an unmodelled init, or a pure pass-through opening state).
+                ; the init expressions, in state-variable order — the seed BOTH
+                ; the establishment check and the k-induction base start from
+                init-exprs (if (some? init-nexts) (vec (map (fn [v] (get init-nexts v v)) svars)) [])
+                ; no init to start from ⇒ the opening state is the caller's
+                ; CONTRACT. `init-r` skips the check, and a k>1 base seeds with
+                ; Inv(s₀) instead — the same thing the engine already trusts.
+                init-plain? (or (nil? init-c) (nil? init-nexts) passthrough?)
+                init-r (if init-plain?
+                         nil
+                         (establishment-verdict prelude svars sorts inv-smt decls init-exprs))
+                init-est (or (nil? init-r) (oracle/proven? init-r))
+                ; a REFUTED establishment is a failure in the SAME shape as a
+                ; refuted step; an UNDECIDED one is neither (FUP-058). The blame
+                ; is the DUAL question's core — `:invariant-impossible` when the
+                ; invariant admits no post-state at all, `:next-step-breaks-it`
+                ; when the init EXPRESSION is what is wrong.
+                init-failure (when (and (some? init-r) (oracle/refuted? init-r))
+                               (let [w (oracle/witness init-r (vec svars))
+                                     b (blame-of (blame-prelude prelude svars sorts inv-smt decls)
+                                                 (blame-obligation :init svars nil init-nexts))]
+                                 (if (and (some? b) (not= :no-core (:blame b)))
+                                   {:label :init :counterexample w :blame b}
+                                   {:label :init :counterexample w})))
+                ; ONE session per machine: the prelude is declared once and every
+                ; transition is a push/assert/check/pop over it. Each answer is a
+                ; VERDICT (three-valued): preserved, refuted, or undecided.
+                ; k=1 runs the code below UNCHANGED — the suites that pin it are
+                ; the proof that the default did not move, so the deeper question
+                ; is a separate branch, not a generalization of this loop.
+                k1? (= k 1)
+                k-res (when-not k1?
+                        (k-induction-check k svars sorts inputs input-sort ts decls
+                                           prelude inv-smt
+                                           (if init-plain? [] (init-equations svars init-exprs))
+                                           init-plain?))
+                step-rs (if (or (not k1?) (empty? ts))
+                          []
+                          (oracle/session (joint-prelude prelude svars sorts inv-smt decls)
+                            (fn []
+                              (vec (map (fn [t]
+                                          (let [obl (step-obligation (:label t) svars (:guard t) (:nexts t))
+                                                    v (oracle/scoped obl)
+                                                    step {:label (:label t)
+                                                          :preserved (oracle/proven? v)
+                                                          :undecided (oracle/undecided? v)
+                                                          :us (:us v)}]
+                                                (if (oracle/refuted? v)
+                                                  ;; A REFUTED step answered SAT — the answer IS the
+                                                  ;; counterexample. Ask once more with the model on
+                                                  ;; (failures only) and carry the concrete values:
+                                                  ;; real numbers to put in a failing test.
+                                                  (assoc step :counterexample (oracle/witness (oracle/scoped obl true)
+                                                                  (vec (concat svars (map (fn [v] (str v "2")) svars) inputs))))
+                                                  step)))
+                                        ts)))))
+                ; a failure is a REFUTED step: an undecided one is neither, and is
+                ; reported on its own line (FUP-058) rather than as a violation.
+                ; At k>1 the two lists arrive from `k-induction-check`, in the
+                ; SAME shape — a refusal never has to say which depth refused it
+                ; for the caller to read it.
+                failures (if k1?
+                           (filter (fn [x] (and (not (:preserved x)) (not (:undecided x)))) step-rs)
+                           (:failures k-res))
+                undecided (if k1?
+                            (map :label (filter :undecided step-rs))
+                            (:undecided k-res))
+                ; what a caller reads as refusals: the establishment refusal (if
+                ; any) FIRST, then the refuted steps — one shape for both, so a
+                ; refusal never arrives as a bare `holds: false`
+                step-failures (if k1?
+                                (map (fn [x] {:label (:label x) :counterexample (:counterexample x)}) failures)
+                                failures)
+                all-failures (vec (concat (if (some? init-failure) [init-failure] []) step-failures))
+                ; what the verdict was decided OVER — only on request, because a
+                ; caller that does not ask should not have to carry it
+                emitted (when (get opts :emit false)
+                          {:decls (vec decls)
+                           :prelude (vec (as-cmds prelude))
+                           :inv (vec (inv-define-fun prelude svars sorts inv-smt))})]
+            (merge {:name (:name sm)
+                    :k k
+                    :holds (and init-est (empty? step-failures) (empty? undecided))
+                    :undecided (into [] undecided)
+                    :checked true
+                    ; :complete false ⇒ some transition's next-state could not
+                    ; be modelled and was NOT checked; :unmodelled names them. A
+                    ; holds=true with :complete false is a PARTIAL proof, not a
+                    ; total one.
+                    :complete (empty? unmodelled)
+                    :unmodelled (into [] unmodelled)
+                    ;; Every refusal carries its SEED: a refuted step — or a
+                    ;; refuted init — arrives as {:label :counterexample}, and an
+                    ;; init refusal may also carry :blame, the DUAL question's
+                    ;; unsat core read by `oracle/explain`.
+                    :failures (into [] all-failures)
+                    :warnings (box-warnings {:failures all-failures} pos)}
+                    (if (some? emitted) {:emitted emitted} {})))))))))))
+
+;; The legacy SMT printer describes exact mathematical Reals. It must never
+;; certify rounded Source Float execution. The explicitly requested model lane
+;; retains its result under :model-result and grants no Source proof authority.
+(defn- contains-runtime-float? [x]
+ (cond
+  (float? x) true
+  (ec.core.types/tuple? x) (some contains-runtime-float? (ec.core.collections.tuple/to-list x))
+  (map? x) (some contains-runtime-float? (vals x))
+  (ec.core.types/map? x) (some #(contains-runtime-float? (elem % 1)) (maps/to_list x))
+  (or (list? x) (vector? x) (ec.core.types/list? x)) (some contains-runtime-float? x)
+  :else false))
+(defn- real-source-model? [node opts]
+ (or (contains-runtime-float? node)
+     (some #(= "Real" %) (vals (declared-sorts node)))
+     (some (fn [text] (some contains-runtime-float? (BeamLisp.Reader/read_string text))) (:defs opts))))
+(defn- float-source-refusal [node]
+ (let [pos (typed/node-pos node)
+       message "Float Source verification requires binary64 terms; exact Real arithmetic is not runtime Float arithmetic. Use proof.source with proof.beam-float inputs."]
+  {:name (:name (model/system-model node)) :status :unsupported :holds nil :checked false :complete false
+   :reason :runtime-float-needs-binary64 :profile :bl/legacy-source-float-refusal-v1
+   :source-correspondence :not-established :compiler-proof-authority false
+   :warnings [{:msg message :line (get pos :line 0) :col (get pos :col 0)}]}))
+(defn verify-process
+ "Legacy process model entry. Known Float/Real Source is refused by default.
+  :semantics :ideal-real-model requests a mathematical model result only;
+  its :holds never becomes a Source proof. Typed binary64 Source is available
+  through proof.source. Other legacy models retain their declared scope."
+ ([port node] (verify-process port node {}))
+ ([port node opts]
+  (let [semantics (:semantics opts)
+        _ (when-not (contains? #{nil :ideal-real-model} semantics)
+            (throw (ex-info "Unknown process verification semantics" {:semantics semantics})))
+        request? (or (invariant-node node) (invariant-clause node))]
+   (cond
+    (= semantics :ideal-real-model)
+     {:name (:name (model/system-model node)) :status :model-only :holds nil :checked false :complete false
+      :profile :bl/ideal-real-source-model-v1 :source-correspondence :not-established
+      :compiler-proof-authority false :warnings [] :model-result (verify-process-model port node opts)}
+    (and request? (real-source-model? node opts)) (float-source-refusal node)
+    :else (assoc (verify-process-model port node opts)
+           :profile :bl/legacy-mathematical-process-model-v1 :source-correspondence :not-established
+           :compiler-proof-authority false :native-proof-certificate-checked false)))))
+
+(defn- repair-process-model
+  "For each transition that BREAKS the invariant, synthesize the weakest extra
+   guard that repairs it — the checker run backwards over the whole process.
+   Returns {:name :repairs [{:label :guard} …] :holds bool}. :holds true ⇒
+   nothing to repair; a :guard of nil ⇒ that transition is unrepairable from the
+   candidate vocabulary. The synthesized guard is ROUND-TRIPPED: it is accepted
+   only when, ADDED to the transition, the joint preservation check passes — so a
+   repair is verified by the same forward checker that found the break."
+  [port node]
+  (let [sm (model/system-model node)
+        clauses (:transitions sm)
+        inv-node (invariant-node node)]
+    (if (nil? inv-node)
+      {:name (:name sm) :repairs [] :holds nil :checked false}
+      (let [shape (state-shape inv-node clauses (declared-sorts node))
+            svars (:svars shape)
+            sorts (:sorts shape)
+            inv-smt (if (empty? svars) :untranslatable (smt/translate (set svars) {} inv-node))]
+        (if (or (empty? svars) (= inv-smt :untranslatable))
+          {:name (:name sm) :repairs [] :holds nil :checked false}
+          (let [msg-cs (filter (fn [c] (not (= :init (:label c)))) clauses)
+                ts (keep-translatable-multi svars sorts {} msg-cs)
+                svarset (set svars)
+                input-names (reduce (fn [acc t]
+                                      (reduce (fn [a s] (if (nil? s) a (into a (free-syms s))))
+                                              acc (cons (:guard t) (into [] (vals (:nexts t))))))
+                                    #{} ts)
+                inputs (filter (fn [nm] (not (contains? svarset nm))) (into [] input-names))
+                decls (vec (concat (map (fn [v] (decl-of v (get sorts v "Int"))) svars)
+                                   (map (fn [nm] (decl-of nm "Int")) inputs)))
+                ; candidate domain: state vars + inputs + {0}, the abduce vocabulary
+                domain (concat svars inputs (list "0"))
+                cands (candidates domain)
+                ; a strengthened guard G repairs t iff (Inv ∧ guard ∧ G ∧ s2=next)
+                ; preserves Inv AND is still fireable (not vacuously false).
+                repair-for (fn [t]
+                             (let [g0 (:guard t)
+                                   works (filter (fn [c]
+                                                   (let [combined (if g0 (apply list 'and g0 [c]) c)]
+                                                     (and (:preserved (preserves-joint? port "" svars sorts inv-smt decls combined (:nexts t)))
+                                                          (joint-fireable? port svars sorts inv-smt decls g0 c))))
+                                                 cands)]
+                               (if (empty? works) nil
+                                 (or (some (fn [g] (if (every? (fn [g2] (guard-implies-multi? port svars sorts inv-smt decls g g2)) works) g nil)) works)
+                                     (first (sort-by count works))))))
+                 broken (filter (fn [t]
+                                  (not (:preserved (preserves-joint? port "" svars sorts inv-smt decls (:guard t) (:nexts t)))))
+                                ts)
+                 ; A REPAIRABLE transition reports its guard. An UNREPAIRABLE one
+                 ; is no longer a dead end: the DUAL question (`blame-obligation`)
+                 ; is asked and its unsat core read as the blame
+                 ; (`oracle/explain`), beside the counterexample that shows the
+                 ; break. THE POLARITY IS THE POINT — see `blame-obligation`.
+                 names (vec (concat svars (map (fn [v] (str v "2")) svars) inputs))
+                 blame-prel (blame-prelude "" svars sorts inv-smt decls)
+                 repair-entry (fn [t]
+                                (let [g (repair-for t)]
+                                  (if (some? g)
+                                    {:label (:label t) :guard g}
+                                    (let [; the BREAK question, over the machine's own prelude (Inv as a
+                                          ; define-fun, the state and the primed state): its `sat`
+                                          ; answer is the counterexample
+                                          obl (step-obligation (:label t) svars (:guard t) (:nexts t))
+                                          base {:label (:label t) :guard nil
+                                                :counterexample (oracle/witness
+                                                                  (oracle/ask (oracle/obligation (:label t)
+                                                                                 (concat (joint-prelude "" svars sorts inv-smt decls) (:cmds obl)))
+                                                                              true)
+                                                                  names)}
+                                          b (blame-of blame-prel
+                                                       (blame-obligation (:label t) svars (:guard t) (:nexts t)))]
+                                      (if (and (some? b) (not= :no-core (:blame b)))
+                                        (assoc base :blame b)
+                                        base)))))
+                 repairs (map repair-entry broken)]
+            {:name (:name sm)
+             :repairs (into [] repairs)
+             :holds (empty? broken)
+             :checked true}))))))
+
+(defn- joint-fireable?
+  "Is the strengthened guard (and guard cand) satisfiable with the invariant?
+   Rejects a candidate that 'repairs' by making the transition impossible."
+  [port svars sorts inv-smt decls guard cand]
+  (oracle/refuted? (oracle/ask (oracle/obligation :joint-fireable? (concat (inv-define-fun [] svars sorts inv-smt)
+             (as-cmds decls)
+             [(smtlib/assert `(Inv ~@(map symbol svars)))]
+             (if guard [(asserted guard)] [])
+             [(asserted cand)])))))
+
+(defn- guard-implies-multi?
+  "Under the invariant (joint), does g2 imply g1? g2 ⇒ g1 ≡ g1 is weaker."
+  [port svars sorts inv-smt decls g1 g2]
+  (oracle/proven? (oracle/ask (oracle/obligation :guard-implies-multi? (concat (inv-define-fun [] svars sorts inv-smt)
+             (as-cmds decls)
+             [(smtlib/assert `(Inv ~@(map symbol svars)))
+              (asserted g2)
+              (neg-asserted g1)])))))
+
+(defn- syms-in [t]
+  "The symbol NAMES inside a form, flattened."
+  (cond (symbol? t) [(name t)]
+        (list? t)   (mapcat syms-in t)
+        (vector? t) (mapcat syms-in t)
+        :else []))
+
+(defn- free-syms
+  "The identifier tokens in an SMT-ish or source string — words that are not ops,
+   numbers, or keywords. A cheap lexer: strips ( ) [ ] { } then splits on space.
+   Keyword tokens (leading :) are message tags, not variables, so dropped."
+  [src]
+  (let [toks (if (string? src)
+               (let [stripped (reduce (fn [s d] (join " " (split s d))) src ["(" ")" "[" "]" "{" "}"])]
+                 (split stripped " "))
+               ; a translated FORM (the shape smt/of-node now returns): walk
+               ; its symbols — a keyword tag is a message tag, not a var
+               (mapcat syms-in [src]))
+        ops #{"+" "-" "*" "and" "or" "not" "=" "<" ">" "<=" ">=" "mod"
+              "inc" "dec" "pos?" "neg?" "zero?"
+              ; boolean literals are VALUES, not variables — declaring them as
+              ; Int inputs would shadow SMT's true/false and break bool logic
+              "true" "false" ""}]
+    (filter (fn [t] (and (not (contains? ops t))
+                         (not (int-string? t))
+                         (not (= ":" (subs t 0 (min 1 (count t)))))))
+            toks)))
+
+(defn- int-string? [s]
+  (and (> (count s) 0)
+       (every? (fn [ch] (contains? #{"0" "1" "2" "3" "4" "5" "6" "7" "8" "9" "-"} ch))
+               (map (fn [i] (subs s i (+ i 1))) (range 0 (count s))))))
+
+
+(defn- box-warnings
+  "Turn box failures into {:msg :line :col} warnings. A step failure says the
+   invariant was not PRESERVED; an establishment failure (`:init`) says it was
+   not ESTABLISHED — two different refusals, so the message says which."
+  [r pos]
+  (let [line (if (map? pos) (get pos :line) 0)
+        col  (if (map? pos) (get pos :col) 0)]
+    (map (fn [f]
+           {:msg (cond
+                   (= :init (:label f)) "invariant not established by the init state"
+                   (= :base (:label f)) "invariant not reached within k-1 steps of the init state"
+                   :else (str "invariant not preserved by " (name (:label f))))
+            :line line :col col})
+         (:failures r))))
+
+; ═════════════════════════════════════════════════════════════════
+; INVARIANT DISCOVERY — the invariant from NOTHING (P18 ★)
+;
+; verify-process needs you to WRITE ^{:invariant …}. abduce STRENGTHENS a given
+; invariant with a missing conjunct. This DISCOVERS the whole invariant when
+; there is no annotation — the last annotate-only property, closed.
+;
+; It is a HOUDINI fixpoint (Flanagan–Leino) over exactly the pieces the tier
+; already has: `candidates` (miniKanren enumerates predicates), the state vars
+; (from state-shape), and z3 — which decides every question through ONE session
+; held for the machine (`init-scope` / `induction-scope` are the scopes).
+;   1. establishment filter — keep candidates true at the INIT state. This is
+;      also what makes the seed CONSISTENT: the full vocabulary contains
+;      contradictory predicates ((>= v 5) ∧ (<= v 0)) whose conjunction is
+;      empty, and induction over an unsatisfiable antecedent is vacuous. Init
+;      witnesses a satisfiable set, so induction has teeth.
+;   2. induction fixpoint — drop any conjunct some transition can break under
+;      the CURRENT surviving set; iterate to a fixpoint.
+; The result is the strongest inductive invariant expressible in the candidate
+; vocabulary — sound by construction (proven established + inductive).
+; ═════════════════════════════════════════════════════════════════
+
+(defn- candidate-invariants
+  "The candidate predicate vocabulary over the state vars: (op v k) for each
+   state var v, op ∈ {<= >=}, k ∈ small constants. Reuses `candidates` — one
+   engine (miniKanren) enumerates, deduped."
+  [svars]
+  (let [consts (list 0 1)
+        per-var (mapcat
+                  (fn [v]
+                    (map (fn [op-k]
+                           (list (symbol (first op-k)) (symbol v) (second op-k)))
+                         (mapcat (fn [op] (map (fn [k] [op k]) consts))
+                                 (list '<= '>=))))
+                  svars)]
+    (distinct per-var)))
+
+(defn- oracle-sessions?
+  "May the candidate loops hold ONE solver conversation? ON by default;
+   `BL_ORACLE_SESSIONS=off` restores the one-shot path, which is what
+   `examples/oracle/07-sessions.ec` measures the session against. A SWITCH for a
+   differential, not a feature flag: the two lanes must answer the same question,
+   and the example is the differential that says so."
+  []
+  (let [v (System/get_env "BL_ORACLE_SESSIONS")]
+    ;; UNSET means ON: the switch is the deliberate OFF, and `nil`/`""` must not
+    ;; read as one. (The first cut wrote `(or (nil? v) …)` inside the `not`,
+    ;; which made an unset variable turn sessions OFF — every lane was the
+    ;; one-shot lane and the differential below still passed, because BOTH lanes
+    ;; gave the same answer. The mechanism needs its own test: `memo-hits` in the
+    ;; ledger distinguishes the lanes — `scoped` is never memoised, `ask` is.)
+    (not (or (= "" v) (= "off" v) (= "0" v) (= "false" v)))))
+
+(defn- candidate-ask
+  "Ask ONE candidate question the way the switch says: inside a session
+   (`oracle/scoped` — a push/assert/check/pop over the declared-once prelude) or
+   one-shot (`oracle/ask` — a complete script that re-declares everything). The
+   SCOPE is built once by the caller, so both lanes ask the SAME question; only
+   the cost differs."
+  [sessions? prelude scope]
+  (if sessions?
+    (oracle/proven? (oracle/scoped (oracle/obligation :candidate scope)))
+    (oracle/proven? (oracle/ask (oracle/obligation :candidate (concat prelude scope))))))
+
+(defn- init-scope
+  "Does `cand` hold at the init state? The commands of one SCOPE: init-eqs ∧
+   ¬cand; unsat ⟹ holds. `init-vals` is {svar → init-SMT}; a pass-through field
+   (init = the var) is a free opening value, so a candidate over it must hold for
+   ALL openings — modelled by leaving it free (no equation), the sound reading."
+  [svars init-vals cand]
+  (let [eqs (keep (fn [v]
+                    (let [iv (get init-vals v)]
+                      ; a pass-through field (init = the var, by symbol or by
+                      ; legacy name string) stays free — see the docstring
+                      (if (or (nil? iv) (= iv v) (= iv (symbol v))) nil
+                        (eq-asserted (symbol v) iv))))
+                  svars)]
+    (vec (concat eqs [(neg-asserted cand)]))))
+
+(defn- prime-sym [t v]
+  "Prime every occurrence of state var `v` in a FORM: v → v2. Legacy TEXT is
+   READ at the edge (`as-term` at the call site); what walks here is a form."
+  (cond (symbol? t) (if (= t (symbol v)) (symbol (str v "2")) t)
+        (list? t)   (apply list (map (fn [x] (prime-sym x v)) t))
+        :else t))
+
+(defn- induction-scope
+  "Under the conjunction `conj-set` as antecedent, ONE transition `t`'s question
+   for candidate `cand`, as the commands of one SCOPE: (⋀ conj-set)(s) ∧ guard ∧
+   (⋀ v2=next) ∧ ¬cand(s2); unsat ⟹ this transition preserves cand."
+  [svars conj-set t cand]
+  (let [prime-eqs (map (fn [v] (eq-asserted (symbol (str v "2")) (get (:nexts t) v v))) svars)
+        ; prime the candidate over WHICHEVER state var it mentions —
+        ; only sound for the single-var vocabulary, as before
+        cprimed (prime-sym (as-term cand) (first svars))]
+    (vec (concat (map asserted conj-set)
+                 (if (:guard t) [(asserted (:guard t))] [])
+                 prime-eqs
+                 [(neg-asserted cprimed)]))))
+
+(defn- discover-invariant-model
+  "Discover an inductive invariant for a process form with NO annotation (or to
+   corroborate one). Returns {:name :discovered form|nil :conjuncts […]
+   :checked bool}. Sound: every returned conjunct is proven established at init
+   AND preserved by every transition (a Houdini fixpoint). :discovered is nil
+   when the vocabulary yields nothing (honest: we found no invariant, not a
+   false one)."
+  [port node]
+  (let [sm (model/system-model node)
+        clauses (:transitions sm)
+        init-c (first (filter (fn [c] (= :init (:label c))) clauses))
+        shape0 (state-shape nil clauses (declared-sorts node))
+        ; state vars: the init shape when it names them (vector/map/symbol);
+        ; else DERIVE them from the message transitions. Principled signal: a
+        ; MESSAGE INPUT is bound by that message's pattern ([:deposit amt] binds
+        ; amt); a STATE VAR appears in guards/nexts but in NO message pattern.
+        ; That distinguishes state from per-message input without a name list.
+        msg-cs0 (filter (fn [c] (not (= :init (:label c)))) clauses)
+        pattern-vars (into #{} (mapcat (fn [c] (free-syms (or (:pattern c) ""))) msg-cs0))
+        derived (into [] (distinct
+                           (filter (fn [v] (not (contains? pattern-vars v)))
+                             (mapcat (fn [c]
+                                       (concat (if (:guard-node c) (free-syms (or (smt/of-node #{} (:guard-node c)) "")) [])
+                                               (free-syms (or (smt/of-node #{} (:next-node c)) ""))))
+                                     msg-cs0))))
+        svars (if (seq (:svars shape0)) (:svars shape0) derived)
+        sorts (if (seq (:svars shape0)) (:sorts shape0)
+                (into {} (map (fn [v] [v "Int"]) svars)))]
+    (if (empty? svars)
+      {:name (:name sm) :discovered nil :conjuncts [] :checked false}
+      (let [msg-cs (filter (fn [c] (not (= :init (:label c)))) clauses)
+            ts (keep-translatable-multi svars sorts {} msg-cs)
+            svarset (set svars)
+            input-names (reduce
+                          (fn [acc t]
+                            (reduce (fn [a s] (if (nil? s) a (into a (free-syms s))))
+                                    acc (cons (:guard t) (into [] (vals (:nexts t))))))
+                          #{} ts)
+            inputs (filter (fn [nm] (not (contains? svarset nm))) (into [] input-names))
+            decls (vec (concat (map (fn [v] (decl-of v (get sorts v "Int"))) svars)
+                               (map (fn [nm] (decl-of nm "Int")) inputs)))
+            init-vals (if init-c (next-fields svars sorts {} (:next-node init-c)) {})
+            cands (candidate-invariants svars)
+            ; the declared-once prefix of the Houdini fixpoint: the state/input
+            ; declarations and their PRIMED copies (the induction question
+            ; mentions v2, never v). ONE session per machine declares it once;
+            ; each candidate question is then a push/assert/check/pop over it —
+            ; measured ~13x cheaper per question than a fresh context
+            ; (examples/oracle/07-sessions.ec).
+            prime-decls (map (fn [v] (decl-of (str v "2") (get sorts v "Int"))) svars)
+            prelude (vec (concat (as-cmds decls) prime-decls))
+            sessions? (oracle-sessions?)
+            ask (fn [scope] (candidate-ask sessions? prelude scope))
+            ; 1. establishment filter → a CONSISTENT seed
+            ; 2. Houdini induction fixpoint
+            ; ONE loop body: `ask` is the only thing the switch changes (scoped
+            ; inside a session, a one-shot script otherwise), so the two lanes
+            ; cannot drift — they ask the same questions in the same order.
+            run (fn []
+                  (let [established (filter (fn [c] (ask (init-scope svars init-vals c))) cands)
+                        fixpoint (loop [survivors established]
+                                   (let [next-set (filter
+                                                    (fn [c] (every? (fn [t] (ask (induction-scope svars survivors t c))) ts))
+                                                    survivors)]
+                                     (if (= (count next-set) (count survivors))
+                                       survivors
+                                       (recur next-set))))]
+                    fixpoint))
+            ; a machine with no candidates to try gets no session
+            fixpoint (if (and sessions? (seq cands)) (oracle/session prelude run) (run))]
+        {:name (:name sm)
+         :discovered (if (empty? fixpoint) nil
+                       (apply list 'and (sort-by pr-str fixpoint)))
+         :conjuncts (sort-by pr-str fixpoint)
+         :checked true}))))
+
+; ═════════════════════════════════════════════════════════════════
+; COLLECTION STATE — capacity via length abstraction (P18 Rung 3a)
+;
+; A collection state var (a queue, a set) is abstracted to its LENGTH — an Int —
+; which makes CAPACITY / SIZE invariants ((<= (count queue) 10)) decidable
+; integer arithmetic, exactly Rung 1 over a derived quantity. smt/translate-len
+; does the rewrite (count→_len, conj→+1, rest→-1); we add the c_len ≥ 0 axiom
+; (a length is never negative) and register the result as an EXACT guarantee.
+;
+; CONTENT invariants (no-duplicate, membership) need the elements, not just the
+; length — those stay untranslatable here and are the bounded Rung 3(b) check
+; (a BMC over z3 sequences), registered as APPROXIMATE. The catalog keeps the
+; two honestly apart.
+; ═════════════════════════════════════════════════════════════════
+
+(defn- collection-vars
+  "State var names the invariant treats as COLLECTIONS: those appearing as the
+   argument of (count …)/(empty? …) in the invariant source."
+  [inv-node]
+  (letfn [(walk [n acc]
+            (let [f (typed/node-form n)
+                  tg (typed/node-tag f)]
+              (if (= tg :list)
+                (let [its (typed/node-items f)
+                      h (typed/node-form (first its))]
+                  (if (and (= :symbol (typed/node-tag h))
+                           (contains? #{"count" "empty?"} (typed/node-name h))
+                           (= 2 (count its))
+                           (= :symbol (typed/node-tag (typed/node-form (second its)))))
+                    (reduce (fn [a c] (walk c a))
+                            (conj acc (typed/node-name (typed/node-form (second its))))
+                            (typed/node-items f))
+                    (reduce (fn [a c] (walk c a)) acc (typed/node-items f))))
+                acc)))]
+    (walk inv-node #{})))
+
+(defn repair-process [port node]
+ (if (real-source-model? node {})
+  (assoc (float-source-refusal node) :repairs []) (repair-process-model port node)))
+
+(defn discover-invariant [port node]
+ (if (real-source-model? node {})
+  (assoc (float-source-refusal node) :discovered nil :conjuncts []) (discover-invariant-model port node)))
+
+(defn verify-capacity
+  "Verify a capacity/size invariant over a collection-valued process (P18 Rung
+   3a). The collection is abstracted to its length; count/conj/rest become
+   integer arithmetic; a c_len ≥ 0 axiom is added. Returns
+   {:name :holds :checked :warnings :extension :exact}. :checked=false when the
+   invariant is not a pure length/capacity property (e.g. it mentions elements)
+   — that is the bounded Rung 3(b) check, not this. Registers an EXACT guarantee."
+  [port node]
+  (let [sm (model/system-model node)
+        clauses (:transitions sm)
+        inv-node (invariant-node node)]
+    (if (nil? inv-node)
+      {:name (:name sm) :holds nil :checked false :warnings []}
+      (let [colls (collection-vars inv-node)
+            svars (into [] colls)
+            len-vars (map (fn [c] (str c "_len")) svars)
+            inv-smt (if (empty? colls) :untranslatable
+                      (smt/translate-len (set svars) colls inv-node))]
+        (if (or (empty? colls) (= inv-smt :untranslatable))
+          {:name (:name sm) :holds nil :checked false :warnings []
+           :reason "not a pure length/capacity invariant (content → bounded check)"}
+          (let [init-c (first (filter (fn [c] (= :init (:label c))) clauses))
+                msg-cs (filter (fn [c] (not (= :init (:label c)))) clauses)
+                ; translate each transition's guard + next under length abstraction,
+                ; from the clause NODES the model carries (no delaborate→re-read)
+                ts (keep (fn [c]
+                           (let [g (:guard-node c)
+                                 gsmt (if (nil? g) nil (smt/of-node-len (set svars) colls g))
+                                 nsmt (smt/of-node-len (set svars) colls (:next-node c))]
+                             (if (or (= gsmt :untranslatable) (= nsmt :untranslatable) (nil? nsmt))
+                               nil
+                               {:label (:label c) :guard gsmt :next nsmt})))
+                         msg-cs)
+                pos (typed/node-pos node)
+                ; the length domain: each c_len is a non-negative Int; plus any
+                ; input (e.g. x on enqueue) is irrelevant to length, so ignored.
+                len-var (first len-vars)   ; single-collection common case
+                nonneg (map (fn [lv] (smtlib/assert `(>= ~(symbol lv) 0))) len-vars)
+                decls (map (fn [lv] (smtlib/declare-const (symbol lv) 'Int)) len-vars)
+                ; Inv as a define-fun over the length vars
+                idef (apply list 'define-fun 'Inv
+                            (apply list (map (fn [lv] (list (symbol lv) 'Int)) len-vars))
+                            'Bool (list inv-smt))
+                ; establishment: init [] → length 0
+                init-len (if init-c (smt/of-node-len (set svars) colls (:next-node init-c)) nil)
+                ; ONE session for the machine: the length abstraction (`idef`), the
+                ; declarations and the non-negativity facts are shared; the
+                ; establishment question and each transition are push/assert/
+                ; check/pop over them (measured: 3 resets → 1 declaration pass).
+                prelude (vec (concat [idef] decls nonneg
+                                     [(smtlib/declare-const (symbol (str len-var "2")) 'Int)
+                                      ;; the PRE-state satisfies the invariant: the
+                                      ;; per-transition question needs it (without
+                                      ;; it z3 picks a violating pre-state and a true
+                                      ;; machine reads as broken — measured), and it
+                                      ;; is inert for the init question, whose free
+                                      ;; `len` is unrelated to `init-len`.
+                                      (smtlib/assert `(Inv ~(symbol len-var)))]))
+                init-cmds (if (or (nil? init-len) (= init-len :untranslatable))
+                            []
+                            [(smtlib/assert `(not (Inv ~init-len)))])
+                step-cmds (fn [t] (vec (concat (if (:guard t) [(asserted (:guard t))] [])
+                                               [(eq-asserted (symbol (str len-var "2")) (:next t))
+                                                (smtlib/assert `(not (Inv ~(symbol (str len-var "2")))))])))
+                [init-est step-fails]
+                  (oracle/session prelude
+                    (fn []
+                      (let [iv (oracle/scoped (oracle/obligation :verify-capacity-init init-cmds))
+                            est (if (or (nil? init-len) (= init-len :untranslatable))
+                                  true
+                                  (oracle/proven? iv))
+                            fails (keep (fn [t]
+                                          (let [v (oracle/scoped (oracle/obligation :verify-capacity (step-cmds t)))]
+                                            (when (and (not (oracle/proven? v)) (not (oracle/undecided? v)))
+                                              {:label (:label t)})))
+                                        ts)]
+                        [est (vec fails)])))]
+            (register-guarantee! (keyword (str (:name sm) "-capacity"))
+                                 {:extension :exact :kind :capacity})
+            {:name (:name sm)
+             :holds (and init-est (empty? step-fails))
+             :checked true
+             :extension :exact
+             :warnings (box-warnings {:failures step-fails} pos)}))))))
+
+; ── R5: capacity SYNTHESIS — discover the tightest bound, don't check one ──
+;
+; verify-capacity CHECKS an annotated (count c ≤ k). Synthesis instead DISCOVERS
+; the smallest k for which (count c ≤ k) is INDUCTIVE (established at init AND
+; preserved by every transition). k-inductiveness is monotone in k — if k works,
+; k+1 works — so the smallest inductive k is the tightest safe capacity, found by
+; searching upward. A machine whose length can grow without bound has no finite
+; k (search hits the ceiling → :unbounded). This is the verifier run backwards:
+; the annotation stops being an input and becomes an output.
+
+(defn- len-init-scope
+  "The establishment question for ONE candidate bound k, as the commands of one
+   SCOPE: the bound as a define-fun, then ¬Inv(init-len). `nil` when there is no
+   init length to check — establishment is then free, not unanswered."
+  [idef-form init-len]
+  (if (or (nil? init-len) (= init-len :untranslatable))
+    nil
+    [idef-form (smtlib/assert `(not (Inv ~init-len)))]))
+
+(defn- len-step-scope
+  "The preservation question for ONE candidate bound over ONE transition, as the
+   commands of one scope: Inv(len) ∧ guard ∧ len2=next ∧ ¬Inv(len2)."
+  [len-var idef-form t]
+  (vec (concat [idef-form
+                (smtlib/assert `(Inv ~(symbol len-var)))]
+               (if (:guard t) [(asserted (:guard t))] [])
+               [(eq-asserted (symbol (str len-var "2")) (:next t))
+                (smtlib/assert `(not (Inv ~(symbol (str len-var "2")))))])))
+
+(defn- len-bound-inductive?
+  "Is (<= len-var k) established at init AND preserved by all transitions `ts`?
+   `ask` is the ONE way a candidate question is asked (`candidate-ask`): inside a
+   session that is a push/assert/check/pop over the declared-once prelude,
+   otherwise a complete one-shot script. The candidate-dependent define-fun is
+   in the SCOPE either way, so both lanes ask the same question."
+  [ask len-var idef-form init-len ts]
+  (let [iscope (len-init-scope idef-form init-len)
+        est (if (nil? iscope) true (ask iscope))]
+    (and est (every? (fn [t] (ask (len-step-scope len-var idef-form t))) ts))))
+
+(defn synthesize-capacity
+  "DISCOVER the tightest capacity of a single-collection process: the smallest k
+   for which (count c ≤ k) is inductive, searched over 0..`ceiling` (default 64).
+   Returns {:name :synthesized k|nil :bounded bool}. :synthesized nil + :bounded
+   false ⇒ no finite bound ≤ ceiling (the length can grow unboundedly). No
+   annotation needed — the invariant is the OUTPUT."
+  ([port node] (synthesize-capacity port node 64))
+  ([port node ceiling]
+   (let [sm (model/system-model node)
+         clauses (:transitions sm)
+         colls (collection-vars-any clauses)
+         svars (into [] colls)
+         len-var (str (first svars) "_len")
+         len-vars [len-var]]
+     (if (empty? colls)
+       {:name (:name sm) :synthesized nil :bounded false :reason "no collection state"}
+       (let [init-c (first (filter (fn [c] (= :init (:label c))) clauses))
+             msg-cs (filter (fn [c] (not (= :init (:label c)))) clauses)
+             coll (first svars)
+             ts (keep (fn [c]
+                        (let [g (:guard-node c)
+                              gsmt (if (nil? g) nil (smt/of-node-len (set svars) colls g))
+                              ; the collection field's VALUE node (unpack the map),
+                              ; then length-abstract THAT — not the whole next map.
+                              vnode (field-value-node coll (:next-node c))
+                              nsmt (if (nil? vnode) nil (smt/of-node-len (set svars) colls vnode))]
+                          (if (or (= gsmt :untranslatable) (= nsmt :untranslatable) (nil? nsmt))
+                            nil {:label (:label c) :guard gsmt :next nsmt})))
+                      msg-cs)
+             decl-cmds [(smtlib/declare-const (symbol len-var) 'Int)]
+             nonneg-cmds [(smtlib/assert `(>= ~(symbol len-var) 0))]
+             init-vnode (if init-c (field-value-node coll (:next-node init-c)) nil)
+             init-len (if init-vnode (smt/of-node-len (set svars) colls init-vnode) nil)
+             idef-of (fn [k] (apply list 'define-fun 'Inv
+                                    (apply list [(list (symbol len-var) 'Int)])
+                                    'Bool (list `(<= ~(symbol len-var) ~k))))
+             ; the declared-once prefix of the search: the length is a
+             ; non-negative Int and its successor is declared. Each candidate k is
+             ; then a push/assert/check/pop over it (`candidate-ask`) — the
+             ; define-fun Inv is K-DEPENDENT, so it lives in each SCOPE, not the
+             ; prelude (the same pattern prove-box uses for a candidate-specific
+             ; definition). Measured: 1 lease + 1 declaration pass instead of one
+             ; context rebuild per question (examples/oracle/07-sessions.ec).
+             prelude (vec (concat decl-cmds nonneg-cmds
+                                  [(smtlib/declare-const (symbol (str len-var "2")) 'Int)]))
+             sessions? (oracle-sessions?)
+             ask (fn [scope] (candidate-ask sessions? prelude scope))
+             search (fn [] (some (fn [k]
+                                   (if (len-bound-inductive? ask len-var (idef-of k) init-len ts)
+                                     k nil))
+                                 (range 0 (+ ceiling 1))))
+             ; a machine with nothing to ask — no establishment expression AND no
+             ; transition — gets no session: do not open a conversation you will
+             ; not use
+             asks? (or (and (some? init-len) (not= init-len :untranslatable)) (seq ts))
+             found (if (and sessions? asks?) (oracle/session prelude search) (search))]
+         (if (nil? found)
+           {:name (:name sm) :synthesized nil :bounded false}
+           {:name (:name sm) :synthesized found :bounded true}))))))
+
+(defn- collection-vars-any
+  "Collection var names inferred from the transitions (not the invariant): a
+   field a next grows/shrinks with conj/rest, or count/empty? reads. Used by
+   synthesis, which has NO invariant to read collections from."
+  [clauses]
+  (into #{}
+    (distinct
+      (mapcat (fn [c]
+                (let [n (:next-node c)]
+                  (if (nil? n) []
+                    (let [f (typed/node-form n)]
+                      (if (= :map (typed/node-tag f))
+                        (keep (fn [pair]
+                                (let [k (typed/node-name (typed/node-form (first (ec.core.collections.tuple/to-list pair))))
+                                      v (second (ec.core.collections.tuple/to-list pair))
+                                      vf (typed/node-form v)]
+                                  ; a field whose next is (conj field _)/(rest field) is a collection
+                                  (if (and (= :list (typed/node-tag vf))
+                                           (contains? #{"conj" "rest" "pop" "next"}
+                                                      (typed/node-name (typed/node-form (first (typed/node-items vf))))))
+                                    k nil)))
+                              (typed/node-items f))
+                        [])))))
+              clauses))))
+
+; ── P22: collection CONTENT invariants over the z3 Array theory ─────────────
+;
+; Length-abstraction (verify-capacity) sees how MANY items a collection holds,
+; never WHAT. z3's Array theory reasons about the elements: this proves a
+; collection stays DUPLICATE-FREE. The collection is (Array Int T) + a length;
+; an enqueue (conj items x) appends x at index len; distinctness is
+;   ∀ i,j. 0≤i<j<len ⇒ a[i] ≠ a[j]
+; established by the empty init and preserved by a FRESH-guarded enqueue
+; (∀ i<len. a[i] ≠ x). An enqueue without the freshness guard is a duplicate risk.
+; Quantified array reasoning can return :unknown — then the guarantee is
+; :approximate, never a false proof (reachable ≠ decidable).
+
+; the Distinct definition as DATA — one form, part of the scripts below
+(def ^:private distinct-def-form
+  (apply list 'define-fun 'Distinct
+         (apply list [(list 'a '(Array Int Int)) (list 'len 'Int)])
+         'Bool
+         (list '(forall ((i Int) (j Int))
+                 (=> (and (<= 0 i) (< i j) (< j len))
+                     (not (= (select a i) (select a j))))))))
+
+(defn- enqueue-fresh-guarded?
+  "Does clause `c` append a value to `coll` UNDER a freshness guard — i.e. its
+   guard entails the appended element is not already present? We recognise the
+   syntactic freshness guard (not (includes? coll x)) / (not (contains? coll x)),
+   the way a programmer writes 'only add if absent'."
+  [coll c]
+  (let [g (:guard c)]
+    (if (nil? g) false
+      (let [gs (errors/delaborate (:guard-node c))]
+        (or (includes? gs (str "(not (includes? " coll))
+            (includes? gs (str "(not (contains? " coll)))))))
+
+(defn- appends-to?
+  "Does clause `c`'s next assign (conj coll _) to field `coll`?"
+  [coll c]
+  (let [v (field-value-node coll (:next-node c))]
+    (if (nil? v) false
+      (let [vf (typed/node-form v)]
+        (and (= :list (typed/node-tag vf))
+             (= "conj" (typed/node-name (typed/node-form (first (typed/node-items vf)))))
+             (= coll (typed/node-name (typed/node-form (second (typed/node-items vf))))))))))
+
+(defn verify-content
+  "Prove a collection-valued process keeps its collection DUPLICATE-FREE, over
+   the z3 Array theory. Returns {:name :holds :checked :extension :warnings}.
+   :checked=false when there is no single collection field. The distinctness is
+   established by the empty init and must be preserved by every append: an append
+   guarded by a freshness test (not (includes? coll x)) preserves it; an
+   unguarded append is flagged. Registers an :approximate guarantee (quantified
+   array reasoning is not always decidable)."
+  [port node]
+  (let [sm (model/system-model node)
+        clauses (:transitions sm)
+        colls (collection-vars-any clauses)]
+    (if-not (= 1 (count colls))
+      {:name (:name sm) :holds nil :checked false
+       :reason "content check needs exactly one collection field"}
+      (let [coll (first (into [] colls))
+            msg-cs (filter (fn [c] (not (= :init (:label c)))) clauses)
+            appends (filter (fn [c] (appends-to? coll c)) msg-cs)
+            ; establishment: the empty queue (len 0) is trivially distinct.
+            est (oracle/proven? (oracle/ask (oracle/obligation :verify-content [distinct-def-form
+                   (smtlib/declare-const 'a '(Array Int Int))
+                   (smtlib/assert `(not (Distinct a 0)))])))
+            ; each append preserves distinctness iff it is freshness-guarded.
+            unguarded (filter (fn [c] (not (enqueue-fresh-guarded? coll c))) appends)
+            ; z3 confirms: a fresh-guarded append DOES preserve distinctness.
+            fresh-preserves (oracle/proven? (oracle/ask (oracle/obligation :verify-content [distinct-def-form
+                               (smtlib/declare-const 'a '(Array Int Int))
+                               (smtlib/declare-const 'len 'Int)
+                               (smtlib/declare-const 'x 'Int)
+                               (smtlib/assert `(>= len 0))
+                               (smtlib/assert `(Distinct a len))
+                               (smtlib/assert `(forall ((i Int)) (=> (and (<= 0 i) (< i len)) (not (= (select a i) x)))))
+                               (smtlib/assert `(not (Distinct (store a len x) (+ len 1))))])))
+            pos (typed/node-pos node)
+            fails (map (fn [c] {:label (:label c)}) unguarded)]
+        (register-guarantee! (keyword (str (:name sm) "-distinct"))
+                             {:extension :approximate :kind :content})
+        {:name (:name sm)
+         :holds (and est fresh-preserves (empty? unguarded))
+         :checked true
+         :extension :approximate
+         :warnings (box-warnings {:failures fails} pos)}))))
+
+; ── P22: LIVENESS (◇ eventually) over the phase graph ─────────────────────
+;
+; Everything else here is SAFETY (□, nothing bad). Liveness is the other half:
+; from the init phase, is a GOAL phase UNAVOIDABLE — does every path eventually
+; reach it? That is AF, a least fixpoint over the phase graph (system.gfp/af),
+; the dual of the safe-region greatest fixpoint. A phase that can loop forever
+; without reaching the goal (a starvation trap) fails.
+
+(defn verify-liveness
+  "Prove that from its initial phase, `field` always eventually reaches a phase
+   in `goal-tags` (a set of tag strings). Returns {:name :holds :checked
+   :reachable-goal bool :from init-tag}. :checked=false when `field` is not an
+   enum phase. Uses the phase graph + AF (least fixpoint); a starvation loop — a
+   cycle that never reaches a goal — makes :holds false."
+  [node field goal-tags]
+  (let [sm (model/system-model node)
+        clauses (:transitions sm)
+        inv-node (invariant-node node)
+        init-c (first (filter (fn [c] (= :init (:label c))) clauses))
+        msg-cs (filter (fn [c] (not (= :init (:label c)))) clauses)
+        init-tag (assigned-keyword field (:next-node init-c))]
+    (if (nil? init-tag)
+      {:name (:name sm) :holds nil :checked false :reason "field is not an init'd enum phase"}
+      (let [arms (variant-arms field inv-node init-c msg-cs)
+            states (into [] (keys arms))
+            edges (phase-edges field init-tag msg-cs)
+            succ (fn [s] (into [] (keep (fn [e] (if (= (first e) s) (second e) nil)) edges)))
+            goal? (fn [s] (contains? goal-tags s))
+            holds (gfp/af-holds? states succ goal? init-tag)]
+        {:name (:name sm) :holds holds :checked true
+         :from init-tag :reachable-goal holds
+         :af (gfp/af states succ goal?)}))))
+
+(defn verify-process-report
+  "verify-process, with its warnings RENDERED through errors/render for a human:
+   file:line:col + the offending line + a caret, like every other beam-lisp
+   checker warning. Returns {:name :holds :checked :rendered [str…]}. `file` and
+   `src` are the source location; `node` the form (its pos drives the caret)."
+  [port file src node]
+  (let [r (verify-process port node)
+        rendered (map (fn [w] (errors/render file src w)) (:warnings r))
+        ; a PARTIAL proof (some transition unmodelled) is surfaced as its own
+        ; line so a green holds=true is never mistaken for a total proof.
+        partial (if (and (:checked r) (not (nil? (:complete r))) (not (:complete r)))
+                  (list (str (:name r) ": invariant holds for the modelled "
+                             "transitions, but these were NOT verified (next-state "
+                             "not expressible as arithmetic): "
+                             (join ", " (map (fn [l] (str l)) (:unmodelled r)))))
+                  (list))
+        ; "the solver gave up" is not "your invariant is broken" (FUP-058): an
+        ; UNDECIDED transition gets a line of its own, and `:holds` is already
+        ; false for it — but the line says WHY, which `box-warnings` cannot.
+        gave-up (if (and (:checked r) (seq (:undecided r)))
+                  (list (str (:name r) ": the solver did not decide "
+                             (count (:undecided r)) " transition(s) — neither proved "
+                             "nor violated: " (join ", " (map (fn [l] (str l)) (:undecided r)))))
+                  (list))]
+    {:name (:name r)
+     :status (:status r) :reason (:reason r) :profile (:profile r)
+     :holds (:holds r)
+     :checked (:checked r)
+     :complete (:complete r)
+     :unmodelled (:unmodelled r)
+     :undecided (:undecided r)
+     :rendered (concat rendered partial gave-up)}))
+
+(defn verify-file
+  "Verify every process form in a source string, returning rendered warnings for
+   the whole file. The one-call entry a build/CI would use."
+  [port file src]
+  (let [forms (vec (BeamLisp.Reader/read_string src))]
+    (if (< (count forms) 2)
+      (mapcat (fn [node]
+                (let [r (verify-process-report port file src node)]
+                  (:rendered r)))
+              forms)
+      ; FAN-OUT: one process per form. Every form's obligations go through
+      ; `oracle/session`, which LEASES a solver, so N forms are served by the
+      ; pool's N solvers instead of queueing behind one — and the lease registry
+      ; is the backpressure. Measured: the pool's high-water mark was 1 for its
+      ; whole life because every consumer asked serially; this is the first
+      ; caller that uses the width the bundle already had.
+      (let [parent (ec.system.process/self)
+            idxs (vec (range (count forms)))]
+        (vec (map (fn [i] (ec.system.process/start (fn [] (ec.system.process/send parent [:vf i (verify-process-report port file src (get forms i))]))))
+                  idxs))
+        (let [got (reduce (fn [acc _]
+                            (let [m (receive [:vf i r] [i r] (after 300000 :timeout))]
+                              (if (= m :timeout) acc (assoc acc (first m) (second m)))))
+                          {} idxs)]
+          (vec (mapcat (fn [i]
+                         (let [r (get got i)]
+                           (if r (:rendered r) (to-list []))))
+                       idxs)))))))
+
+(defn- head-is?
+  "Head-name match that tolerates namespace qualification: a form written
+   (super/defsupervisor app …) has head \"super/defsupervisor\"."
+  [n want]
+  (let [h (model/head-name n)]
+    (and (not (nil? h)) (= want (last (String/split h "/"))))))
+
+(defn- supervisor-targets
+  "The child target NAMES of a defsupervisor form, pools unwrapped:
+   (child :acct account 100) → [\"account\"]; (child :w (pool worker 4)) → [\"worker\"]."
+  [node]
+  (let [its (typed/node-items (typed/node-form node))]
+    (vec (mapcat (fn [c]
+                   (if (head-is? c "child")
+                     (let [cf (typed/node-form c)
+                           cits (typed/node-items cf)]
+                       (if (< (count cits) 3)
+                         []
+                         (let [tf (typed/node-form (nth cits 2))]
+                           (cond
+                             (and (= :list (typed/node-tag tf))
+                                  (head-is? (nth cits 2) "pool"))
+                             (let [inner (typed/node-form (second (typed/node-items tf)))]
+                               (if (= :symbol (typed/node-tag inner))
+                                 [(typed/node-name inner)]
+                                 []))
+                             (= :symbol (typed/node-tag tf)) [(typed/node-name tf)]
+                             :else []))))
+                     []))
+                 (drop 2 its)))))
+
+(defn verify
+  "(verify 'ns/name) — verify `name` from SOURCE: resolve the ns over the load
+   path, read the file, find the form, prove under a fresh z3 port.
+
+   A DEFSERVER proves its invariant (establish + preserve).
+   A DEFSUPERVISOR proves the invariant of every child it names (the tree is
+   only as true as its leaves; the supervisor itself has no state to assert
+   over). → :ok | {:unsafe [rendered-warnings]} | :unchecked.
+
+   One quoted name, no port management, no reader plumbing. Opens a z3 process
+   per call — right for pre-boot gates, not hot loops."
+  [qname]
+  (let [ns-str (namespace qname)
+        nm (name qname)
+        rel (str (String/replace ns-str "." "/") ".bl")
+        dir (first (filter (fn [d] (File/exists? (str d "/" rel)))
+                           (cons (second (File/cwd)) (BeamLisp.Env/load_paths))))]
+    (if (nil? dir)
+      :unchecked
+      (let [path (str dir "/" rel)
+            src (second (File/read path))
+            forms (BeamLisp.Reader/read_string src)
+            named? (fn [n]
+                     (= nm (typed/node-name
+                             (typed/node-form
+                               (second (typed/node-items (typed/node-form n)))))))
+            defserver-node (first (filter (fn [n] (and (head-is? n "defserver")
+                                                       (named? n)))
+                                          forms))
+            defsupervisor-node (first (filter (fn [n] (and (head-is? n "defsupervisor")
+                                                           (named? n)))
+                                              forms))]
+        (cond
+          (not (nil? defserver-node))
+          (let [port (z3/open)
+                r (verify-process-report port path src defserver-node)]
+            (cond
+              (not (:checked r)) :unchecked
+              (:holds r) :ok
+              ; an undecided obligation is neither safe nor unsafe — the honest
+              ; answer is that the checker could not tell, with the labels
+              (seq (:undecided r)) {:undecided (vec (:rendered r))}
+              :else {:unsafe (vec (:rendered r))}))
+
+          (not (nil? defsupervisor-node))
+          (let [port (z3/open)
+                targets (supervisor-targets defsupervisor-node)
+                ;; Per child: :skipped (no invariant declared — buses,
+                ;; registries have nothing to prove), :ok, :unchecked (an
+                ;; invariant exists but the checker cannot model it), or
+                ;; :unsafe. Verdict: any :unsafe → the tree is unsafe; else
+                ;; at least one proven child → :ok; else :unchecked. A tree
+                ;; of zero invariants never reads as proven.
+                results (map (fn [t]
+                               (let [tn (first (filter (fn [n]
+                                                         (and (head-is? n "defserver")
+                                                              (= t (typed/node-name
+                                                                     (typed/node-form
+                                                                       (second (typed/node-items (typed/node-form n))))))))
+                                                       forms))]
+                                 (if (nil? tn)
+                                   {:name t :status :skipped :rendered []}
+                                   (if (nil? (:invariant (model/system-model tn)))
+                                     {:name t :status :skipped :rendered []}
+                                     (let [r (verify-process-report port path src tn)]
+                                       (cond
+                                         (not (:checked r)) {:name t :status :unchecked :rendered []}
+                                         (:holds r) {:name t :status :ok :rendered []}
+                                         :else {:name t :status :unsafe :rendered (vec (:rendered r))}))))))
+                             targets)]
+            (cond
+              (some (fn [r] (= :unsafe (:status r))) results)
+              {:unsafe (vec (mapcat (fn [r] (:rendered r)) results))}
+              (some (fn [r] (= :ok (:status r))) results) :ok
+              :else :unchecked))
+
+          :else :unchecked)))))
+
+; ════════════════════════════════════════════════════════════════════
+; MESSAGE COVERAGE — the check only we can do (P17)
+;
+; A machine HANDLES a set of message labels (its transition labels). Its SENDERS
+; — every call/cast/send site in the codebase aimed at it — send a set of
+; message labels. An UNHANDLED message is one that is sent but has no clause: a
+; latent FunctionClauseError, found from the WHOLE call graph. TLA+ cannot do
+; this — it has no callers. Here the senders are datoms (MVP-B :call/* facts).
+; ════════════════════════════════════════════════════════════════════
+
+(defn handled-labels
+  "The set of message labels a machine handles (its non-init transition labels)."
+  [clauses]
+  (set (map :label (filter (fn [c] (not (= :init (:label c)))) clauses))))
+
+(defn unhandled-messages
+  "The message labels SENT to `machine` (per the sender set) that it does NOT
+   handle — each a latent FunctionClauseError. `sent-labels` is the set of
+   labels aimed at the machine (a datalog query over :call/* in the caller)."
+  [clauses sent-labels]
+  (let [handled (handled-labels clauses)]
+    (sort (filter (fn [l] (not (contains? handled l)))
+                  (into [] sent-labels)))))
+
+; the recursive-free datalog helper: labels sent to a callee, from :call/* facts.
+(defn sent-to-labels
+  "Every message label sent to `callee` in `db` (schema: [?c :call/callee kw]
+   [?c :call/msg kw]). `q-fn` is (query db & args) → rows."
+  [db q-fn callee]
+  (set (map (fn [row] (get row 0))
+            (q-fn '[:find ?msg :in $ ?callee
+                    :where [?c :call/callee ?callee] [?c :call/msg ?msg]]
+                  db callee))))
+
+; ════════════════════════════════════════════════════════════════════
+; DISPATCH DETERMINISM — guard disjointness (P17)
+;
+; Two clauses with the SAME label whose guards can be simultaneously satisfied
+; are a nondeterministic dispatch: on some input, both fire. z3 decides pairwise
+; disjointness. An overlap is a warning (unless intentional priority, annotated
+; — out of this tier's scope). Guards are SMT terms over the state/input vars.
+; ════════════════════════════════════════════════════════════════════
+
+(defn guards-overlap?
+  "Can both guards hold at once? Assert (and g1 g2); sat ⇒ they overlap ⇒
+   nondeterministic. decls declares the free vars."
+  [port decls g1 g2]
+  (oracle/refuted? (oracle/ask (oracle/obligation :guards-overlap? (concat (as-cmds decls) [(and-asserted g1 g2)])))))
+
+(defn nondeterministic-pairs
+  "Pairs of same-label transitions whose guards overlap. `transitions` is
+   [{:label :guard} …] with guard as an SMT term (nil = always-enabled, which
+   overlaps with everything of the same label)."
+  [port decls transitions]
+  (let [by-label (group-by :label transitions)]
+    (mapcat
+      (fn [pair]
+        (let [group (second pair)]
+          (if (< (count group) 2)
+            []
+            ; every unordered pair within the label group
+            (mapcat
+              (fn [i]
+                (keep
+                  (fn [j]
+                    (if (< i j)
+                      (let [a (nth group i) b (nth group j)
+                            g1 (or (:guard a) "true")
+                            g2 (or (:guard b) "true")]
+                        (if (guards-overlap? port decls g1 g2)
+                          {:label (:label a) :a i :b j}
+                          nil))
+                      nil))
+                  (range 0 (count group))))
+              (range 0 (count group))))))
+      (into [] by-label))))

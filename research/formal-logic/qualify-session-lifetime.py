@@ -100,7 +100,7 @@ for name in ('advanced', 'features', 'native'):
     total += len(current['cases'])
 require(total == 187, 'all paired native questions')
 files = sorted(set(candidate['source_sha256']) | {
-    'research/formal-logic/SESSION-LIFETIME.md', 'research/formal-logic/qualify-session-lifetime.py'})
+    'research/formal-logic/SESSION-LIFETIME.ec.org', 'research/formal-logic/qualify-session-lifetime.py'})
 report = {'schema': 'enchant.formal.session-lifetime-qualification.v1', 'checkpoint': 33,
     'sdk_pin': pin, 'source': {'code_commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=R, text=True).strip(),
                              'sha256': {name: sha(R / name) for name in files}},

@@ -1,13 +1,13 @@
 #+title: Kernel Unix identity and the existing principal context
 
-The =auth.unix= library passed 18 native assertions on an SDK matching its
+The =auth.boundary.unix= library passed 18 native assertions on an SDK matching its
 committed source exactly. A real cross-user NixOS gate also passes: separate
 Alice/Bob principals, ignored forged payload identity, unmapped-account denial
 and independent filesystem admission. A supervised production listener is still
 unfinished. See [[file:../research/field-station/integration/evidence/unix-identity-native.json][the precise qualification scope]].
 
 #+begin_src clojure
-(require '[auth.unix :as unix] '[auth.identity :as identity] '[datom :as d])
+(require '[auth.boundary.unix :as unix] '[auth.identity :as identity] '[datom :as d])
 
 (unix/with-peer! accepted-socket "messages"
  (fn [uid]

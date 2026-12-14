@@ -1,7 +1,7 @@
 (ns example.window
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
-            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub] [datom.dbsp.generation :as route]))
+            [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub] [datom.change.dbsp.generation :as route]))
 
 ;; Keep at most two new answers per publisher store in this tiny demo.
 ;; Rotate while reads continue. A disconnected dashboard can replace
@@ -61,4 +61,4 @@
     (finally
       (doseq [c [source view old mirror fresh directory]] (d/close! c))
       (doseq [suffix ["events" "view" "old" "mirror" "fresh" "directory"] ext ["" ".blobs"]]
-        (ec.io.fs/rm-rf (str root suffix ext))))))
+        (ec.io.files/rm-rf (str root suffix ext))))))

@@ -33,7 +33,7 @@ history needed by a returning client.
 
 Run =ec run examples/datom-live/rolling.ec= for the small directory and
 request recovery example. The process fault test is separate. Set
-=DATOM_ROLLING= to =extended= and run =python3 test/scripts/durable/rolling.py=
+=DATOM_ROLLING= to =extended= and run =python3 tests/scripts/durable/rolling.py=
 from the checkout root with =ENCHANT_NATIVE_BIN= and =ROLLING_PREVIOUS_BIN=
 pointing to the two installed native executables. The previous package
 supplies its own libraries. Omitting the previous binary skips rollback.

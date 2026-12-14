@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 release=${ECVM_RELEASE:-$HOME/ecvm/current}
-if [[ ! -f $release/init/ecvm/client.ec || ! -f $release/share/enchant-native/src/ec/dev/build/nix.ec ]]; then
+if [[ ! -f $release/init/ecvm/control/client.ec || ! -f $release/share/enchant-native/packages/dev/src/build/nix.ec ]]; then
     echo "Run examples/ecvm/run --stage to install this checkout alongside the Build service." >&2
     exit 1
 fi

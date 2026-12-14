@@ -1,11 +1,11 @@
 (ns example.authorized-work
-  (:require [datom :as d] [ec.io.api.disclosure :as public] [ec.io.api :as api] [ec.io.api.access :as access]
-            [ec.io.api.operation :as op] [ec.io.api.relationship :as rel]
-            [connector.connected :as cc] [bl.json :as json]
-            [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [integrations.sync.disclosure :as public] [gateway.client :as api] [integrations.preview :as access]
+            [integrations.operation :as op] [integrations.sync.planner :as rel]
+            [integrations.sync.connected :as cc] [bl.json :as json]
+            [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.audit :as audit] [datom.replica.apply :as log]
-            [datom.replica.ballot :as ballot] [datom.dbsp.grouped :as g]
-            [datom.dbsp.subscription :as sub] [datom.dbsp.publication :as pub]))
+            [datom.replica.ballot :as ballot] [datom.change.dbsp.grouped :as g]
+            [datom.change.dbsp.subscription :as sub] [datom.change.dbsp.publication :as pub]))
 
 ;; Three synthetic providers. Two tasks share one owner and one calendar.
 (defn lookup [service inputs outputs]
@@ -105,7 +105,7 @@
       (finally
         (doseq [c (into voters [src view shadow index out])] (d/close! c))
         (doseq [n (into names ["src" "view" "shadow" "index" "out"]) ext ["" ".blobs"]]
-          (ec.io.fs/rm-rf (str root n ext)))))))
+          (ec.io.files/rm-rf (str root n ext)))))))
 
 (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)})
               api/call reply]

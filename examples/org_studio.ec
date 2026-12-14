@@ -18,9 +18,9 @@
 ;;   (defn brand-title [] "Enchant Live!")
 (ns org-studio
   (:require [clojure.string  :as str]
-            [enchant.editor.org :as org]
+            [ui.input.org :as org]
             [ui.render.input    :as km]
-            [live.edit.model :as model]
+            [ui.edit.model :as model]
             [ui.render.session      :as live]
             [ui.patterns    :as motifs]
             [ui.components     :as p]
@@ -167,7 +167,7 @@
       :file/save
       (let [path (or (:file-path state) "/tmp/enchant_org_studio.org")]
         (try
-          (ec.io.fs/write path (str (or (:src state) "")))
+          (ec.io.files/write path (str (or (:src state) "")))
           (assoc state :file-path path :saved-src (:src state)
                  :save-msg (str "Saved " path) :palette/open? false)
           (catch e
@@ -176,7 +176,7 @@
       :file/open
       (let [path (str arg)]
         (try
-          (let [content (ec.io.fs/read path)]
+          (let [content (ec.io.files/read path)]
             (assoc state :file-path path :src content :saved-src content
                    :folded #{} :block-results {} :save-msg (str "Opened " path)
                    :palette/open? false))
@@ -466,8 +466,8 @@
   "REPL helper: `(org-studio/start! {:target :web :port 4040 :non-blocking true})`."
   [opts]
   (when-let [fp (:file opts)]
-    (when (ec.io.fs/exists? fp)
-      (let [txt (ec.io.fs/read fp)]
+    (when (ec.io.files/exists? fp)
+      (let [txt (ec.io.files/read fp)]
         (swap! STATE assoc :file-path fp :src txt :saved-src txt :save-msg (str "Opened " fp)))))
   (portable/run! (app-spec) opts))
 

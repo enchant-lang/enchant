@@ -81,7 +81,7 @@ checks the implementation for one history. The induction above explains
 the general property under its assumptions.
 
 #+begin_src enchant
-(require '[datom.dbsp.subscription :as sub] '[datom.replica.repair :as r] '[datom.replica.apply :as log] '[datom.replica.attributes :as a] '[datom.dbsp.grouped :as g] '[datom :as d] '[datom.store :as store] '[datom.store-durable :as disk])
+(require '[datom.change.dbsp.subscription :as sub] '[datom.replica.repair :as r] '[datom.replica.apply :as log] '[datom.replica.attributes :as a] '[datom.change.dbsp.grouped :as g] '[datom :as d] '[datom.store :as store] '[datom.store.durable :as disk])
 (def root (store/fresh-path ".mirror"))
 (defn open [name schema] (d/connect-with (disk/open (str root name) {:layout :paged-ranges}) schema))
 (def p (a/causal-plan "team" {:owner :register :status :register :hours :counter}))
@@ -118,7 +118,7 @@ the general property under its assumptions.
                   (= i j) (assert (nil? (read!)))
                   :else (assert (= (nth original i) (read!))))))
         :matrix-passed))
-      (finally (doseq [c [out mirror src view]] (d/close! c)) (doseq [name ["src" "view" "out" "backup"] ext ["" ".blobs"]] (ec.io.fs/rm-rf (str root name ext))))))
+      (finally (doseq [c [out mirror src view]] (d/close! c)) (doseq [name ["src" "view" "out" "backup"] ext ["" ".blobs"]] (ec.io.files/rm-rf (str root name ext))))))
 #+end_src
 
 * Remote qualification

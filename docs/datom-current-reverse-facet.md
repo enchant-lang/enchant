@@ -5,7 +5,7 @@ live values. Its key order is attribute, value, entity, using the existing Datom
 codec under a private internal prefix. History stays authoritative for older
 transaction bases, valid-time views and incomplete adoption.
 
-The facet belongs to `datom.current`. It shares the native store and atomic source
+The facet belongs to `datom.change.current`. It shares the native store and atomic source
 commit with forward current pairs and committed attribute marks. It supports
 schema-indexed attributes, whose values already have an ordered AVET encoding.
 It has no application-owned counter, cache, budget ledger or background scheduler.
@@ -18,7 +18,7 @@ is current only when its through-basis equals the committed attribute mark.
 An older writer advancing that mark invalidates the header. A later maintained
 write cannot certify a gap.
 
-`datom.current/reverse-values` accepts an immutable database, attribute and optional
+`datom.change.current/reverse-values` accepts an immutable database, attribute and optional
 excluded values. A certified hit returns current `[entity value]` rows. `nil`
 requires the caller's ordinary historical path. Excluding a value uses physical
 ordered ranges around its exact prefix.
@@ -100,7 +100,7 @@ The native source writer reduces operations to their net effect before committin
 history. Retract then reassert of an existing many-valued fact in one transaction
 creates no contradictory historical pair: the unchanged fact stays current.
 The reverse writer consumes those realized datoms through the same current-value
-reduction. Adoption follows `datom.current/from-history`: for legacy contradictory
+reduction. Adoption follows `datom.change.current/from-history`: for legacy contradictory
 assertion/retraction datoms at the same transaction, retraction wins. Native tests
 compare actual many-valued query results before and after coverage withdrawal and
 bounded rebuild. Index withdrawal/re-enablement with intervening writes requires

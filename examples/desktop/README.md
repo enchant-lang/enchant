@@ -21,7 +21,7 @@ step.
 ```
 
 - **`:view`** — a pure function `state → loom hiccup`. Use any loom component
-  (`ui.controls`, `ui.layout`, `ui.design.tokens`); they render here unchanged.
+  (`ui.components.controls`, `ui.layout`, `ui.style.tokens`); they render here unchanged.
 - **`:on-event`** — a pure reducer `(state, event) → new-state`. The `event` is
   exactly the term you wrote in the view (`[:inc]`, `[:assign …]`), parsed back
   to beam-lisp data.
@@ -82,7 +82,7 @@ loom component.
 ### `hello-app.bl` — the whole loop on one screen
 
 ```
-bl run examples/desktop/hello-app.bl
+bl run examples/desktop/hello-app.ec
 ```
 
 A counter with a name field, built from real loom components (card, heading,
@@ -92,7 +92,7 @@ event and the window converges. `quit` halts the node.
 ### `statusbar.bl` — a top-bar that watches the VM it runs in
 
 ```
-bl run examples/desktop/statusbar.bl
+bl run examples/desktop/statusbar.ec
 ```
 
 A frameless layer-shell strip docked to the top of the screen, glassmorphic

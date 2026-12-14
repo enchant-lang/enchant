@@ -1,8 +1,8 @@
 (ns example.publication
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
-            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [datom.dbsp.publication :as pub] [datom.replica.ballot :as ballot]))
+            [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
+            [datom.change.dbsp.publication :as pub] [datom.replica.ballot :as ballot]))
 
 ;; Simulate a crash after a majority accepts output 1, before any
 ;; local output cache gets it. The second worker needs no handoff.
@@ -24,13 +24,13 @@
         [status listener] (ec.io.net/listen-unix (str root "voter.sock") :line)]
     (assert (= :ok status))
     (ballot/enroll! c group "witness")
-    (ec.io.fs/write (str root "id") (ballot/endpoint group "witness" "counts"))
+    (ec.io.files/write (str root "id") (ballot/endpoint group "witness" "counts"))
     (loop [] (ballot/serve! c group "witness" "counts" listener) (recur))))
 
 (defn interrupt! [& _]
   (when phase
-    (ec.io.fs/write (str root "cut") "chosen")
-    (ec.runtime.process/sleep 60000))
+    (ec.io.files/write (str root "cut") "chosen")
+    (ec.system.process/sleep 60000))
   (throw (ex-info "Publisher stopped" {:kind :interrupted})))
 
 (defn run! [name]
@@ -74,7 +74,7 @@
 
 (defn remove-host! [name]
   (doseq [suffix ["vote" "events" "view" "out"] ext ["" ".blobs"]]
-    (ec.io.fs/rm-rf (str root name "-" suffix ext))))
+    (ec.io.files/rm-rf (str root name "-" suffix ext))))
 
 (case (or phase (when (= "1" (ec.sys/env "DATOM_CRASH")) "crash"))
   "crash" (let [[out code] (ec.sys/cmd "python3" ["examples/datom-live/publication_crash.py"])]
@@ -89,4 +89,4 @@
         (run! "new")
         (finally
           (doseq [name ["old" "new"]] (remove-host! name))
-          (doseq [ext ["" ".blobs"]] (ec.io.fs/rm-rf (str root "witness" ext))))))
+          (doseq [ext ["" ".blobs"]] (ec.io.files/rm-rf (str root "witness" ext))))))

@@ -50,7 +50,7 @@ Directory and storage failures escape the peer catch.
   published by the application.
 
 The executable bounded model in
-[[file:../../../test/ec/datom/membership_fence_test.ec][membership_fence_test.ec]] exercises three pre-dispatch positions
+[[file:../../../tests/ec/datom/membership_fence_test.ec][membership_fence_test.ec]] exercises three pre-dispatch positions
 for each of delivery, private read and projected read. Each of the nine
 cases closes and reopens the outbox, observes the durable epoch and
 checks the exact sequence of callback invocations. Separate tests
@@ -81,7 +81,7 @@ barrier.
 
 #+begin_src sh
 ec run examples/datom-live/rolling.ec
-ec test test/ec/datom/membership_fence_test.ec test/ec/datom/routing_test.ec test/ec/datom/session_chain_test.ec
+ec test tests/ec/datom/membership_fence_test.ec tests/ec/datom/routing_test.ec tests/ec/datom/session_chain_test.ec
 #+end_src
 
 On work the focused final run passed three files in 9.60 s reported

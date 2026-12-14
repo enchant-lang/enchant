@@ -1,8 +1,8 @@
 (ns example.gateways
-  (:require [examples.datom-live.desk :as desk] [ec.io.api.gateway :as gate]
-            [bl.json :as json] [ec.io.api.disclosure :as public] [ec.runtime.cluster :as wire]
-            [ec.io.api :as api] [ec.io.api.access :as access] [ec.io.api.relationship :as rel]
-            [datom :as d] [datom.store-durable :as disk] [datom.dbsp.grouped :as g]
+  (:require [examples.datom-live.desk :as desk] [integrations.sync.ownership :as gate]
+            [bl.json :as json] [integrations.sync.disclosure :as public] [ec.system.cluster :as wire]
+            [gateway.client :as api] [integrations.preview :as access] [integrations.sync.planner :as rel]
+            [datom :as d] [datom.store.durable :as disk] [datom.change.dbsp.grouped :as g]
             [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]
             [datom.replica.repair :as repair] [datom.replica.routing :as route]
             [datom.replica.exchange :as exchange]))
@@ -23,11 +23,11 @@
 (defn path [n] (str (ec.sys/env "DATOM_QUERY_DIR") (if vm? "/gw-" "/") n))
 (defn storage [n] (disk/open (path (str office "-" n)) {:layout :paged-ranges}))
 (defn open [n schema] (d/connect-with (storage n) schema))
-(defn signal! [n] (ec.io.fs/write (path n) "ready"))
-(defn ready? [n] (ec.io.fs/exists? (path n)))
+(defn signal! [n] (ec.io.files/write (path n) "ready"))
+(defn ready? [n] (ec.io.files/exists? (path n)))
 (defn wait! [n]
   (loop []
-    (when-not (ready? n) (ec.runtime.process/sleep 20) (recur))))
+    (when-not (ready? n) (ec.system.process/sleep 20) (recur))))
 
 (defn witness! []
   (let [c (open "vote" ballot/schema)
@@ -35,11 +35,11 @@
     (assert (= :ok status))
     (ballot/enroll! c group office)
     (if vm?
-      (ec.io.fs/write (path "id") (ballot/endpoint group office "dispatch"))
+      (ec.io.files/write (path "id") (ballot/endpoint group office "dispatch"))
       (signal! "ready"))
     (loop [] (ballot/serve! c group office "dispatch" socket) (recur))))
 
-(defn now [] (ec.lang.time/system-time :millisecond))
+(defn now [] (ec.core.time/system-time :millisecond))
 (defn count-id [name]
   (a/digest [:counts.v1 (:id group) "dispatch" (:version policy) scope name]))
 (defn request [name] (str (count-id name) "/snapshot\n"))
@@ -59,13 +59,13 @@
                          ;; On a planned drain stop admitting East connections
                          ;; before returning its final authorized snapshot.
                          (when (and (= office "east") (not crash?))
-                           (ec.io.fs/rm-rf file))
+                           (ec.io.files/rm-rf file))
                          (let [frame (release)]
                            (assert (= :ok (ec.io.net/send socket (wire/encode-wire frame))))
                            frame)
                          (finally (ec.io.net/close socket)))))]
       (assert (= :ok ok))
-      (when vm? (ec.io.fs/write (path "count-id") (count-id office)))
+      (when vm? (ec.io.files/write (path "count-id") (count-id office)))
       (try (run publish!)
         (finally (ec.io.net/close server)))))
 
@@ -82,12 +82,12 @@
 (defn confirmed-exit? []
   ;; Wait briefly for the local supervisor to reap this exact process.
   ;; This evidence permits a fresh read only. It grants no ownership.
-  (let [limit (+ (ec.lang.time/monotonic-time :millisecond) 100)]
+  (let [limit (+ (ec.core.time/monotonic-time :millisecond) 100)]
     (loop []
       (cond
         (ready? "down") true
-        (>= (ec.lang.time/monotonic-time :millisecond) limit) false
-        :else (do (ec.runtime.process/sleep 2) (recur))))))
+        (>= (ec.core.time/monotonic-time :millisecond) limit) false
+        :else (do (ec.system.process/sleep 2) (recur))))))
 
 (defn reader! []
   (let [browser (browser!)
@@ -136,7 +136,7 @@
           (do
             (assert (= (nth expected seen) (:edits frame)))
             (when (= n 2)
-              (when vm? (ec.io.fs/write (path "reader-ms") (str (- at last-at))))
+              (when vm? (ec.io.files/write (path "reader-ms") (str (- at last-at))))
               (println "Reader resumed on West after ms" (- at last-at)))))
         (if (= n 4)
           (do
@@ -148,7 +148,7 @@
                        (inc i)))
             (when @interrupted (println "Recovered from an interrupted East request."))
             (println "One reader applied three snapshots and withdrawal in" (inc i) "polls."))
-          (do (ec.runtime.process/sleep 25) (recur (inc i) n (if (= n seen) last-at at))))))))
+          (do (ec.system.process/sleep 25) (recur (inc i) n (if (= n seen) last-at at))))))))
 
 (defn serve! [transport queue send! expected]
   (let [frame (transport #(send! (queue) nil))]
@@ -173,7 +173,7 @@
         [status socket] (ec.io.net/listen-unix (path (if vm? "receive.sock" "proof.sock")) :line)]
     (assert (= :ok status))
     (try
-      (ec.io.fs/write (path "coverage") (repair/coverage-endpoint policy via receiver))
+      (ec.io.files/write (path "coverage") (repair/coverage-endpoint policy via receiver))
       (signal! "warm")
       (let [serve (repair/serve-coverage tasks policy via receiver)]
         (assert (= :sent (exchange/serve-page! serve socket))))
@@ -194,7 +194,7 @@
         [status listener] (ec.io.net/listen-unix (path (if vm? "source.sock" "repair.sock")) :line)]
     (assert (= :ok status))
     (gate/assign-through! dir "dispatch" policy scope nil office tasks 1)
-    (ec.io.fs/write (path "source-id") key)
+    (ec.io.files/write (path "source-id") key)
     (let [box (start) queue #((:stage! box) 4 {}) send! (:deliver! box)
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 1]])]
       (read!)
@@ -207,7 +207,7 @@
                 pair (when-not control? ((:stage-readers! box) 4 {} 2))
                 last-at (serve! publish! (if pair #(first pair) queue) send! [[2 1] [1 1]])
                 pending (if pair (second pair) (queue))]
-            (ec.io.fs/write (path "last") (str last-at))
+            (ec.io.files/write (path "last") (str last-at))
             (cond
               ;; Monitor repair while the reader awaits a pending ticket.
               crash? (publish! #(watch-source! send-page listener))
@@ -226,10 +226,10 @@
               (assert (= ["clear" []] [(:kind late) (:edits late)])))
             (println "East served" (inc n) "snapshots and withheld its delayed result.")
             (signal! "fenced")
-            (ec.runtime.process/sleep 180000))
-          (do (read!) (ec.runtime.process/sleep 20) (recur (inc n))))))))
+            (ec.system.process/sleep 180000))
+          (do (read!) (ec.system.process/sleep 20) (recur (inc n))))))))
 
-(defn clock-ms [] (ec.lang.time/monotonic-time :millisecond))
+(defn clock-ms [] (ec.core.time/monotonic-time :millisecond))
 
 (defn west! [dir tasks ledger host start prepare! publish! old]
   (let [_ (desk/assign! tasks "mail" "mail" "Ada")
@@ -268,11 +268,11 @@
                      (loop []
                        (if-let [chosen (step!)]
                          chosen
-                         (do (ec.runtime.process/sleep 50) (recur))))
+                         (do (ec.system.process/sleep 50) (recur))))
                      (do (wait! "queued") (move)))
           voted-at (clock-ms)
           ;; Keep the second poll outstanding beyond the shorter display deadline.
-          _ (when (= "1" (ec.sys/env "DATOM_GATEWAY_EXPIRY")) (ec.runtime.process/sleep 1600))
+          _ (when (= "1" (ec.sys/env "DATOM_GATEWAY_EXPIRY")) (ec.system.process/sleep 1600))
           box (activate) queue #((:stage! box) 4 {}) send! (:deliver! box)
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 2]])
           first-response (serve! publish! (if control? queue #(:ticket box)) send! [[2 1] [1 2]])
@@ -286,16 +286,16 @@
           (println "West promoted by quorum. Detection, vote and first snapshot in ms"
                    detection promotion delivery)
           (when vm?
-            (ec.io.fs/write (path "recovery-ms") (str detection " " promotion " " delivery)))))
+            (ec.io.files/write (path "recovery-ms") (str detection " " promotion " " delivery)))))
       ;; Only compare clocks inside a single operating system.
       (when-not vm?
-        (let [gap (- first-response (parse-long (ec.io.fs/read (path "last"))))]
+        (let [gap (- first-response (parse-long (ec.io.files/read (path "last"))))]
           (assert (<= 0 gap 30000))
           (println "Handoff gap in ms" gap)))
       (signal! "switched")
       (when-not crash?
         (loop []
-          (when-not (ready? "down") (read!) (ec.runtime.process/sleep 20) (recur))))
+          (when-not (ready? "down") (read!) (ec.system.process/sleep 20) (recur))))
       (desk/assign! tasks "move" "visit" "Ada")
       (serve! publish! queue send! [[2 0] [1 3]])
       (assert (= 4 @desk/calls))

@@ -9,11 +9,11 @@ The same idea applies to a file tree. The Drive adapter keeps the provider curso
 Use the checkout's release binary built from this branch. Run from the repository root in the Nix dev shell.
 
 ```sh
-cargo build --release --bin enchant-native --manifest-path enchant-native/Cargo.toml
-./bin/ec test test/ec/data/durable*.ec test/ec/datom/*.ec test/ec/api/*.ec
-./bin/ec run test/ec/api/broker_test.ec
-python3 test/scripts/durable/crash.py
-./bin/ec run test/scripts/durable/bench.ec
+cargo build --release --bin enchant-native --manifest-path runtime/Cargo.toml
+./bin/ec test tests/ec/data/durable*.ec tests/ec/datom/*.ec tests/ec/api/*.ec
+./bin/ec run tests/ec/api/broker_test.ec
+python3 tests/scripts/durable/crash.py
+./bin/ec run tests/scripts/durable/bench.ec
 node examples/connected-datom/verify.mjs
 ```
 
@@ -22,9 +22,9 @@ The broker test starts temporary loopback listeners, a Unix socket, synthetic pr
 ## Use from Enchant
 
 ```clojure
-(require '[datom :as d] '[datom.store-durable :as disk]
-         '[connector.observation :as obs] '[connector.connected :as connected]
-         '[connector.relationships :as crm])
+(require '[datom :as d] '[datom.store.durable :as disk]
+         '[integrations.sync.observation :as obs] '[integrations.sync.connected :as connected]
+         '[integrations.sync.relationships :as crm])
 
 (def store (disk/open "/private/path/to/account.ecdb"))
 (def conn (d/connect-with store obs/schema))
@@ -34,16 +34,16 @@ The broker test starts temporary loopback listeners, a Unix socket, synthetic pr
   (finally (d/close! conn)))
 ```
 
-Use a separate private store per trust boundary. The host supplies the trusted location, grant generation and freshness interval in milliseconds. Share one session for fetches and invalidations. Use `crm/invalidate!` after authenticating a change. Call `connected/calendar-busy!` with a Google session, calendar ID and two RFC 3339 strings. For Drive, pass `(connected/drive-keep google-session ["root-id"])` to `connector.keep/step!` on a connection with `connector.keep/full-schema`. The credential must cover the operation. The existing Calendar-only grant cannot read Drive.
+Use a separate private store per trust boundary. The host supplies the trusted location, grant generation and freshness interval in milliseconds. Share one session for fetches and invalidations. Use `crm/invalidate!` after authenticating a change. Call `connected/calendar-busy!` with a Google session, calendar ID and two RFC 3339 strings. For Drive, pass `(connected/drive-keep google-session ["root-id"])` to `integrations.sync.keep/step!` on a connection with `integrations.sync.keep/full-schema`. The credential must cover the operation. The existing Calendar-only grant cannot read Drive.
 
 The example CRM route expects a HighLevel-style JSON schema with opportunity and contact resources. It requires a configured broker route and GET grants. The test pins the projected fields. Production onboarding, OAuth registration, webhook authentication, provider-specific headers and rate policy remain deployment work.
 
 ## One authority and one set of facts
 
-* `ec.io.api` and `enchant.broker` own credentials, identity and policy. A local HMAC identifies the caller, grant, route, credential and connection lifetime. Scope checks on hits require a currently permitted operation. A miss also binds the outbound request to that partition. A Station placeholder lacks a unique lifetime across reconnects. Cached reads therefore fail closed for this backend. Existing direct Station calls are unchanged.
-* `connector.connected` stores projections through `connector.observation`. HTTP failures and partial Calendar responses never become successful observations. Freshness is checked at query time. Cache scope is separate from authorization. The broker cannot retract plaintext already shared with an application. A trusted host must control direct database and export access.
-* `connector.relationships` registers `:~connector/opportunity-contact`. The join reads only observations from its supplied database, context and time. The returned dependency IDs support inspection. The original consent fixture in `ec.io.api.access` remains a fixture and does not mint grants.
-* `connector.projection/contact-groups` takes up to 4,096 distinct, previously authorized opportunity IDs at one basis. It refuses missing edges. The host keeps IDs and the contact dictionary. A worker receives ECG1, two little-endian u32 counts for rows and groups, and one u32 group per row. Node, browser JS and a WGSL shader count the same groups. Group equality and cardinality are still information. Send only approved selections. Bind the digest to the job, basis and audience on an authenticated channel. The digest protects bytes only. Codes are local to a page.
+* `gateway.client` and `gateway` own credentials, identity and policy. A local HMAC identifies the caller, grant, route, credential and connection lifetime. Scope checks on hits require a currently permitted operation. A miss also binds the outbound request to that partition. A Station placeholder lacks a unique lifetime across reconnects. Cached reads therefore fail closed for this backend. Existing direct Station calls are unchanged.
+* `integrations.sync.connected` stores projections through `integrations.sync.observation`. HTTP failures and partial Calendar responses never become successful observations. Freshness is checked at query time. Cache scope is separate from authorization. The broker cannot retract plaintext already shared with an application. A trusted host must control direct database and export access.
+* `integrations.sync.relationships` registers `:~connector/opportunity-contact`. The join reads only observations from its supplied database, context and time. The returned dependency IDs support inspection. The original consent fixture in `integrations.preview` remains a fixture and does not mint grants.
+* `integrations.sync.projection/contact-groups` takes up to 4,096 distinct, previously authorized opportunity IDs at one basis. It refuses missing edges. The host keeps IDs and the contact dictionary. A worker receives ECG1, two little-endian u32 counts for rows and groups, and one u32 group per row. Node, browser JS and a WGSL shader count the same groups. Group equality and cardinality are still information. Send only approved selections. Bind the digest to the job, basis and audience on an authenticated channel. The digest protects bytes only. Codes are local to a page.
 
 ## Limits before production
 

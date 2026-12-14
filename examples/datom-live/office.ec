@@ -1,13 +1,13 @@
 (ns examples.datom-live.office
   "Each office owns different facts. Both maintain the same private query."
-  (:require [datom :as d] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.repair :as r]
-            [datom.dbsp.grouped :as g]))
+            [datom.change.dbsp.grouped :as g]))
 
 (def policy (a/plan "desk" {:task/owner :register :calendar/status :register}))
 (def query (g/plan policy "workload" :task/owner :calendar/status))
 (def groups ["free" "busy"])
-(defn now [] (ec.lang.time/monotonic-time :millisecond))
+(defn now [] (ec.core.time/monotonic-time :millisecond))
 (defn connect [root name schema]
   (d/connect-with (disk/open (str root name) {:layout :paged-ranges :wal-budget 65536}) schema))
 (defn open-site [root name]

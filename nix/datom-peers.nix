@@ -59,7 +59,6 @@ let
     cd /var/lib/project
     cp -r ${enchant}/share/enchant-native/. .
     chmod -R u+w .
-    cp ${../env.ec} env.ec
     cp ${../bin/ec} bin/ec
     chmod +x bin/ec
     mkdir -p examples/datom-live
@@ -67,8 +66,8 @@ let
     cp ${../examples/datom-live/sealed-wal.ec} examples/datom-live/sealed-wal.ec
     cp ${../examples/datom-live/group-commit.ec} examples/datom-live/group-commit.ec
     cp ${../examples/datom-live/gateways.ec} examples/datom-live/gateways.ec
-    mkdir -p test/browser packages/datom/src/browser
-    cp ${../test/browser/chromium.cjs} test/browser/chromium.cjs
+    mkdir -p tests/browser packages/datom/src/browser
+    cp ${../tests/browser/chromium.cjs} tests/browser/chromium.cjs
     cp ${../examples/datom-live/counts.cjs} examples/datom-live/counts.cjs
     cp ${../packages/datom/src/browser/projection-worker.js} packages/datom/src/browser/projection-worker.js
     cp ${../packages/datom/src/browser/projection-view.mjs} packages/datom/src/browser/projection-view.mjs
@@ -79,10 +78,10 @@ let
     cp ${../examples/datom-live/publication.ec} publication.ec
     cp ${../examples/datom-live/separate-hosts.ec} separate-hosts.ec
     cp ${../examples/datom-live/generation.ec} generation.ec
-    cp ${../test/scripts/durable/relay.ec} relay.ec
-    cp ${../test/scripts/durable/concurrent_peer.ec} concurrent_peer.ec
-    cp ${../test/scripts/durable/attribute_peer.ec} attribute_peer.ec
-    cp ${../test/scripts/durable/live_peer.ec} live_peer.ec
+    cp ${../tests/scripts/durable/relay.ec} relay.ec
+    cp ${../tests/scripts/durable/concurrent_peer.ec} concurrent_peer.ec
+    cp ${../tests/scripts/durable/attribute_peer.ec} attribute_peer.ec
+    cp ${../tests/scripts/durable/live_peer.ec} live_peer.ec
     cd /var/lib/relay
     for id in node other; do
       ${pkgs.openssl}/bin/openssl req -x509 -newkey ed25519 -noenc -days 2 \
@@ -92,7 +91,7 @@ let
   '';
   peer = pkgs.writeShellScriptBin "peer" ''
     cd /var/lib/relay
-    exec ${pkgs.python3}/bin/python3 ${../test/scripts/durable/peer.py} "$@"
+    exec ${pkgs.python3}/bin/python3 ${../tests/scripts/durable/peer.py} "$@"
   '';
   node = { ... }: {
     virtualisation.memorySize = 1024;

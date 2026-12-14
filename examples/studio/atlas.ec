@@ -1,5 +1,5 @@
-(ns studio.atlas (:require [enchant.editor.surface :as surface] [studio.fields :as fields] [studio.document :as studio] [enchant.workspace :as w] [enchant.notebook :as book]
-                    [enchant.notebook.witness :as witness] [ec.dev.source.syntax :as sx] [clojure.string :as str]))
+(ns studio.atlas (:require [editor.internal.surface :as surface] [studio.fields :as fields] [studio.document :as studio] [dev.workspace.document :as w] [dev.notebook :as book]
+                    [dev.notebook.evidence :as witness] [dev.source.syntax :as sx] [clojure.string :as str]))
 
 (defn projection [source projection file]
   (let [doc (:book projection) rows (fields/anchored source projection)

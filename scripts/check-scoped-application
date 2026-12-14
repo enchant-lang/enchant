@@ -61,7 +61,7 @@ def receiver(label, product, answer):
     env = dict(os.environ, BL_APPLICATION_SDK=sdk, BL_APPLICATION_PRODUCT=str(product),
                BL_APPLICATION_EXPECT_ANSWER=str(answer), BL_APPLICATION_EXPECT_BASE='50',
                ELIXIR_ERL_OPTIONS='+S 4:4 +SDcpu 2:2 +SDio 1:1')
-    run(label + '-receiver', [str(args.elixir), str(root / 'test/scripts/nix_application_receiver.exs')], env)
+    run(label + '-receiver', [str(args.elixir), str(root / 'tests/scripts/nix_application_receiver.exs')], env)
 
 try:
     run('snapshot', ['nix-build', '--max-jobs', '0', str(root / 'nix/project-snapshot.nix'),

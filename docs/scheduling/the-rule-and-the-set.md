@@ -184,7 +184,7 @@ Verified by reading `priv/lib/datom/time.bl`:
 | EDTF masks via `read-iso8601` (`156X` → a decade) | ✅ |
 | Term-native Z3/OxiZ: `overlap-result`, `overlap-verdict`, `consistency-result` and strict Boolean `consistent?` | ✅ |
 | a **set** type (an `IntervalSet`, sweep-line, coalesced) | ❌ |
-| a rule → occurrences generator, and RRULE parse/emit | ❌ (being built: `datom.recur`) |
+| a rule → occurrences generator, and RRULE parse/emit | ❌ (being built: `datom.time.recur`) |
 | time zones / DST | ❌ (`sched`: "Time zones are not implemented yet") |
 
 So the missing piece is not a language. It is: **a rule that yields a set**, a
@@ -225,7 +225,7 @@ writing it:
 
 * The constructor is **`rule`**, not `recur`: `recur` is a special form in this
   Lisp, and a surface that shadows it is a trap, not a convenience. The sentence
-  survives because the words are `:refer`red — `(:require [datom.recur :refer
+  survives because the words are `:refer`red — `(:require [datom.time.recur :refer
   [rule on at in day every times until starting]])` — which is also why the
   surface is **functions and not a macro**: a rule assembled at runtime (from a
   config, a store row, a REPL) is then the same kind of thing as a written one,
@@ -314,7 +314,7 @@ case, it is arithmetic on widths.
 
 | piece | home | state |
 |---|---|---|
-| the rule model, `occurrences`, `next`/`prev`, RRULE parse/emit, `explain` | `priv/lib/datom/recur.bl` (new) | being built |
+| the rule model, `occurrences`, `next`/`prev`, RRULE parse/emit, `explain` | `priv/lib/datom/time/recur.bl` (new) | being built |
 | the interval algebra it stands on | `priv/lib/datom/time.bl` | exists |
 | z3 access | `priv/std/z3pool.bl` (`check`, `command`, `with-solver`) | exists |
 | the wheel that fires | `priv/std/proc/sched.bl` (`:every` / `:daily` / `:at`; `:cron` and `:tz` refused *by name*) | exists, gains a `:rule` |
@@ -325,7 +325,7 @@ case, it is arithmetic on widths.
 
 ## 6. Roadmap (replacing §6.4's "a library, not a decision")
 
-* **R1 — the rule as data.** `datom.recur`: the rule value, validation that
+* **R1 — the rule as data.** `datom.time.recur`: the rule value, validation that
   refuses an unknown key *by name*, `occurrences`/`next`/`prev`, and RRULE
   parse/emit for the parts that matter (FREQ, INTERVAL, COUNT, UNTIL, WKST,
   BYDAY with ordinals, BYMONTHDAY, BYMONTH, BYHOUR, BYMINUTE, BYSETPOS).

@@ -1,8 +1,8 @@
 (ns example.throughput
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]))
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn open [path] (disk/open path {:layout :paged-ranges}))
-(defn clean [path] (ec.io.fs/rm-rf path))
+(defn clean [path] (ec.io.files/rm-rf path))
 (def schema [{:db/ident :job/score :db/valueType :db.type/long}
              {:db/ident :job/team :db/valueType :db.type/long}
              {:db/ident :job/name :db/valueType :db.type/string}])

@@ -99,12 +99,12 @@ priv/lib/connector/schema.bl        T1 — the universal pack
 priv/lib/msg.bl                     T2 — :msg/*, the :~msg/* relations
 priv/lib/sched.bl                   T2 — :sched/*; interval algebra, free/busy
 priv/lib/person.bl                  T2 — identities, shared by every domain
-priv/lib/datom/file.bl              T2 — :file/*, joining its own DFile
+priv/lib/datom/store/file.bl              T2 — :file/*, joining its own DFile
 priv/lib/connector/google/gmail.bl  T3 — the spec, and its few :gmail/* quirks
 ```
 
 `connector` depends on the domains it can serve; a local importer depends on `msg`
-without depending on `connector` at all. `datom.file` is both the precedent and the
+without depending on `connector` at all. `datom.store.file` is both the precedent and the
 proof: its docstring already tells you to *"look files up by a sibling `:file/sha`
 string attribute"* — the file domain was always meant to exist.
 
@@ -179,13 +179,13 @@ domains are their own modules, at the level datom's own domains already occupy:
 priv/lib/connector/schema.bl        T1 — the universal pack
 priv/lib/msg.bl                     T2 — :msg/*, the :~msg/* relations
 priv/lib/sched.bl                   T2 — :sched/*; interval algebra, free/busy
-priv/lib/datom/file.bl              T2 — :file/*, joining its own DFile (already there)
+priv/lib/datom/store/file.bl              T2 — :file/*, joining its own DFile (already there)
 priv/lib/person.bl                  T2 — identities, shared by all of the above
 priv/lib/connector/google/gmail.bl  T3 — the spec, and its few :gmail/* quirks
 ```
 
 `connector` depends on the domains it can serve; a local importer depends on `msg`
-without depending on `connector` at all. `datom.file` is both the precedent and the
+without depending on `connector` at all. `datom.store.file` is both the precedent and the
 proof: its docstring already tells you to *"look files up by a sibling `:file/sha`
 string attribute"* — the file domain was always meant to exist.
 
@@ -245,9 +245,9 @@ consistent (`:msg/sent-at` must lie within `:conn/when`).
  {:db/ident :msg/unread      :db/valueType :db.type/bool}
  {:db/ident :msg/snippet     :db/valueType :db.type/string}]
 
-;; sched.bl — and this is where datom.time and datom.recur get cashed in
+;; sched.bl — and this is where datom.time and datom.time.recur get cashed in
 [{:db/ident :sched/all-day?     :db/valueType :db.type/bool}
- {:db/ident :sched/recurrence   :db/valueType :db.type/term}   ; a datom.recur rule
+ {:db/ident :sched/recurrence   :db/valueType :db.type/term}   ; a datom.time.recur rule
  {:db/ident :sched/recurring-of :db/valueType :db.type/ref}    ; instance → master
  {:db/ident :sched/status       :db/valueType :db.type/keyword}
  {:db/ident :sched/attendees    :db/valueType :db.type/ref :db/cardinality :db.cardinality/many}
@@ -255,7 +255,7 @@ consistent (`:msg/sent-at` must lie within `:conn/when`).
  {:db/ident :sched/location     :db/valueType :db.type/string}
  {:db/ident :sched/conference   :db/valueType :db.type/string}]
 
-;; datom.file gains the entity-level half; the module already owns the value half
+;; datom.store.file gains the entity-level half; the module already owns the value half
 [{:db/ident :file/sha     :db/valueType :db.type/string :db/index true}
  {:db/ident :file/mime    :db/valueType :db.type/string}
  {:db/ident :file/size    :db/valueType :db.type/long}

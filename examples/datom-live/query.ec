@@ -1,4 +1,4 @@
-(ns example.live-query (:require [datom :as d] [datom.live :as live]))
+(ns example.live-query (:require [datom :as d] [datom.query.live :as live]))
 
 ;; Which teams have open work, and how much? Two equal amounts count twice.
 (def q '[:find ?team (sum ?amount) :with ?job

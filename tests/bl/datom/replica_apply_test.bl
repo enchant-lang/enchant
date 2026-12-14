@@ -1,0 +1,39 @@
+(ns datom.replica-apply-test
+ (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom :as d] [datom.replica.apply :as replica] [datom.store.fjall :as fjall]))
+
+(defn refuse [f] (try (f) nil (catch error (:kind (ex-data error)))))
+(defn entry [position id value]
+ {:stream "tenant" :position position :id id :command "record" :input {"value" value}})
+(defn plan [_ command input]
+ (when (= "record" command)
+  {:tx [{:db/id -1 :example/value (get input "value")}]
+   :result {"value" (get input "value")}}))
+
+(deftest a-replica-commits-state-receipts-and-log-position-together
+ (let [path (str (System/tmp_dir!) "/replica-apply-" (System/unique_integer (list :positive)) ".fjall")
+       connection (d/connect-with (fjall/open path) [{:db/ident :example/value :db/valueType :db.type/string}])
+       first-entry (entry 1 "a" "one") second-entry (entry 2 "b" "two")]
+  (try
+   (replica/install! connection)
+   (is (= 0 (replica/position (d/db connection) "tenant")))
+   (is (= :replica-behind (refuse #(replica/db-at-least connection "tenant" 1))))
+   (is (= :out-of-order (refuse #(replica/apply! connection second-entry plan))))
+   (is (= {:position 1 :result {"value" "one"}} (replica/apply! connection first-entry plan)))
+   (is (= :operation-conflict (refuse #(replica/apply! connection (entry 1 "a" "altered") plan))))
+   (is (= 1 (replica/position (d/db connection) "tenant")))
+   (is (= :invalid-plan (refuse #(replica/apply! connection second-entry (fn [_ _ _] {:tx nil})))))
+   (is (= 1 (replica/position (d/db connection) "tenant")))
+   (is (= {:position 2 :result {"value" "two"}} (replica/apply! connection second-entry plan)))
+   (is (= {:position 1 :result {"value" "one"}}
+          (replica/apply! connection first-entry (fn [_ _ _] (throw (ex-info "unexpected replay" {}))))))
+   (is (= 2 (replica/position (replica/db-at-least connection "tenant" 2) "tenant")))
+   (is (= #{"one" "two"} (set (map first (d/q '[:find ?v :where [?id :example/value ?v]] (d/db connection))))))
+   (finally
+    (d/close! connection)
+    (File/rm_rf! path)
+    (File/rm_rf! (str path ".blobs"))))))
+
+(let [r (run-ns-report 'datom.replica-apply-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

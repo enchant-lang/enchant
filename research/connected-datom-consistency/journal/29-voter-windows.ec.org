@@ -58,7 +58,7 @@ again and repeat on a fresh store if the window has moved too far.
 * Experiments
 
 #+begin_src sh
-ec test test/ec/datom/publication_window_test.ec test/ec/data/paged_ranges_test.ec
+ec test tests/ec/datom/publication_window_test.ec tests/ec/data/paged_ranges_test.ec
 ec run examples/datom-live/publication-window.ec
 ec run examples/datom-live/publication-cost.ec
 DATOM_WINDOWED=1 ec run examples/datom-live/publication-cost.ec
@@ -89,7 +89,7 @@ the store's reported byte counts. The WAL column precedes checkpoint.
 The dashboard then replaced totals at twelve and applied only change
 thirteen. Elapsed time 2.71 s and peak RSS 52,556 KiB. Real payload
 sizes and compaction frequency matter. Keep room for old and new packs,
-the WAL and pinned readers as described in [[file:../../../docs/datom-range-layouts.md][the operator guide]].
+the WAL and pinned readers as described in [[file:../../../docs/datom-range-layouts.ec.org][the operator guide]].
 
 The cost example alternated local and majority appends for each cut.
 Six outputs, microseconds. Full history ran first. Both replacement

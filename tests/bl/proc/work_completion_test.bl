@@ -1,0 +1,29 @@
+(ns proc.work-completion-test (:require [proc.work :as work]))
+(deftest owned-terminal-notification-is-exactly-once
+  (let [tag (ec.system.process/make-ref) owner (work/start! {:max-active 1 :history 1 :completion-tag tag})]
+    (try
+      (let [job (work/submit! owner {} (fn [_] :done))
+            receipt (receive [t :work-finished id status] [t id status] (after 5000 nil))]
+        (is (= [tag (:id job) :done] receipt))
+        ;; A synchronous snapshot is a barrier after completion handling.
+        (is (= :done (:status (first (work/snapshot owner)))))
+        (is (= :none (receive [t :work-finished _ _] t (after 0 :none)))))
+      (finally (work/stop! owner)))))
+
+(deftest a-result-message-cannot-release-a-live-worker-slot
+  (let [tag (ec.system.process/make-ref) parent (ec.system.process/self)
+        owner (work/start! {:max-active 1 :history 1 :completion-tag tag})]
+    (try
+      (let [job (work/submit! owner {} (fn [_]
+                  (ec.system.process/send parent [:held-worker (ec.system.process/self)]) (receive :release :done)))
+            worker (receive [:held-worker pid] pid (after 5000 nil))]
+        (is (some? worker))
+        (ec.system.process/send owner [:work-finished (:id job) :done])
+        (is (= :running (:status (first (work/snapshot owner)))))
+        (is (= false (:ok (work/submit! owner {} (fn [_] :should-not-run)))))
+        (is (= :none (receive [t :work-finished _ _] t (after 0 :none))))
+        (ec.system.process/send worker :release)
+        (is (= [tag (:id job) :done]
+               (receive [t :work-finished id status] [t id status] (after 5000 nil))))
+        (is (not (Process/alive? worker))))
+      (finally (work/stop! owner)))))

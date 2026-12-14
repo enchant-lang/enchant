@@ -1,8 +1,8 @@
 (ns example.query-crash
-  (:require [datom :as d] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
             [datom.replica.repair :as repair] [datom.replica.exchange :as exchange]
-            [datom.replica.audit :as audit] [datom.dbsp.grouped :as g]))
+            [datom.replica.audit :as audit] [datom.change.dbsp.grouped :as g]))
 
 ;; Two native runtimes with separate stores. Only repair pages cross the socket.
 (def phase (ec.sys/env "DATOM_QUERY_PHASE"))
@@ -12,11 +12,11 @@
 (defn path [name] (str (ec.sys/env "DATOM_QUERY_DIR") "/" name))
 (defn open [name schema]
   (d/connect-with (disk/open (path name) {:layout :paged-ranges}) schema))
-(defn signal! [name] (ec.io.fs/write (path name) "ready"))
+(defn signal! [name] (ec.io.files/write (path name) "ready"))
 (defn wait! [name]
   (loop []
-    (when-not (ec.io.fs/exists? (path name))
-      (ec.runtime.process/sleep 25)
+    (when-not (ec.io.files/exists? (path name))
+      (ec.system.process/sleep 25)
       (recur))))
 (defn listen! []
   (let [[status listener] (ec.io.net/listen-unix (path "source.sock") :line)]
@@ -67,8 +67,8 @@
         ids (into #{} (map :id) (:batches page))]
     (assert (= 6 (count ids)))
     (assert (= (:through page) (:head page)))
-    (ec.io.fs/write (path "edits") (a/digest (vec (sort ids))))
-    (ec.io.fs/write (path "order") (get-in page [:through :prefix]))))
+    (ec.io.files/write (path "edits") (a/digest (vec (sort ids))))
+    (ec.io.files/write (path "order") (get-in page [:through :prefix]))))
 
 (defn east! [facts view]
   (seed! facts view "east" "busy")
@@ -101,7 +101,7 @@
     (with-redefs [log/apply! (fn [& args]
                                (when-not before? (apply apply-entry args))
                                (signal! phase)
-                               (ec.runtime.process/sleep 180000)
+                               (ec.system.process/sleep 180000)
                                (throw (ex-info "Supervisor missed kill point" {})))]
       (g/advance! facts view query 1 32768 nil))))
 

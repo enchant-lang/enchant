@@ -2,11 +2,11 @@
  (:require [formal.collections] [formal.graph-observation-examples] [formal.bounded-point-examples]
            [formal.numeric-point-examples]
            [dossier.notebook :as notebook] [bl.doc :as doc]))
-(def model (notebook/read-model "research/formal-logic/ATLAS.bl.org"))
+(def model (notebook/read-model "research/formal-logic/ATLAS.ec.org"))
 (assert (= [] (notebook/problems model)))
 (assert (= "/evidence/term-forest-evaluation/sharing.json" (get-in model [:source_urls "sharing_fixture"])))
 (assert (every? #(contains? #{"structure" "observed"} (get % "phase")) (:formulas model)))
-(def cells (doc/cells (:ok (doc/slice-doc "research/formal-logic/ATLAS.bl.org"))))
+(def cells (doc/cells (:ok (doc/slice-doc "research/formal-logic/ATLAS.ec.org"))))
 (assert (= 90 (count cells)))
 (assert (= 1 (count (filter #(= "story-retained-request" (:id %)) cells))))
 (assert (= ["story-float-backends"] (mapv :id (filter :frozen? cells))))

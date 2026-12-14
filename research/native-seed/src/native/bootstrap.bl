@@ -107,8 +107,8 @@
 ; the native self-emission (compile-bundle, run by stage1 and stage2) both
 ; build it from the bundle metadata (native.resolution-ledger/bundle-metadata,
 ; carried in bundle.scm) and the units' definitions, and emit through
-; emit-definition below. Cells: research/native-seed/speed/link/RESULT.md;
-; plan and host modules: research/native-seed/speed/closure/RESULT.md.
+; emit-definition below. Cells: research/native-seed/speed/link/RESULT.ec.org;
+; plan and host modules: research/native-seed/speed/closure/RESULT.ec.org.
 (defn link-plan [metadata units]
  (let [named (fn [u] (filter :name (:defs u)))]
   {:leaves (set (:leaves metadata))

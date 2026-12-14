@@ -1,5 +1,5 @@
 (ns example.restore
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.audit :as audit]
             [datom.replica.repair :as repair]))
 
@@ -80,4 +80,4 @@
           (println "Reopened after convergence" rows)))))
   (finally
     (doseq [name ["west" "east" "backup"] ext ["" ".blobs"]]
-      (ec.io.fs/rm-rf (str root name ext)))))
+      (ec.io.files/rm-rf (str root name ext)))))

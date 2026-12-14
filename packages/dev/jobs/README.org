@@ -1,0 +1,10 @@
+#+title: Durable build jobs
+
+=dev.build.jobs= owns the directory ledger, idempotent admission, event
+limits and worker recovery. The adjacent =manifest.json= identifies the
+original Foundry sources and hashes for provenance. The canonical modules
+live under =packages/dev/src/build/jobs.ec= and =jobs/=.
+
+The preparation coordinator keeps its independent bootstrap host. Its Nix
+assembly selects the six modules explicitly and supplies the source suffix
+that host reads. Policy and build operation dispatch stay in the adapters.

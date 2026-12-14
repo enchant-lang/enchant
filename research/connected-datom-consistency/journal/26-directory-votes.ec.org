@@ -51,7 +51,7 @@ away from untrusted API clients.
 * Experiments
 
 #+begin_src sh
-ec test test/ec/datom/ballot_test.ec test/ec/datom/generation_test.ec
+ec test tests/ec/datom/ballot_test.ec tests/ec/datom/generation_test.ec
 ec run examples/datom-live/generation.ec
 ec run examples/datom-live/switch-cost.ec
 DATOM_QUORUM=1 ec run examples/datom-live/switch-cost.ec

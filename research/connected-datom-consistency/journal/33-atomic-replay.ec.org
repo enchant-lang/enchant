@@ -34,7 +34,7 @@ Request two if those slots should be used before rotating the cache.
 #+begin_src sh
 ec run examples/datom-live/publication-cost.ec
 DATOM_WINDOWED=1 ec run examples/datom-live/publication-cost.ec
-ec test test/ec/datom/publication_batch_test.ec
+ec test tests/ec/datom/publication_batch_test.ec
 #+end_src
 
 On work, serial commands at half a CPU and 220 MiB with tmpfs. Three

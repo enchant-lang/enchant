@@ -1,0 +1,87 @@
+(ns proc.restoration-authority-test
+ (:require [proc.queue :as q] [proc.queue-runtime :as runtime]
+           [datom.conn :as dc] [datom.store.map :as sm] [reload.generation :as generation]))
+
+(defn handler [srv digest]
+ (runtime/prepare srv {:declaration {:of :tests/restoration :generation digest}
+                       :perform (fn [_] :ok)}))
+(defn result-kind [f] (try (f) (catch e (:kind (ex-data e)))))
+
+(deftest competing-stagers-have-one-authority-and-stale-cleanup-is-harmless
+ (let [srv :stage-competing qh (handler srv "stage-v1") parent (ec.system.process/self)
+       workers (mapv (fn [_]
+                       (ec.system.process/start (fn []
+                         (let [result (result-kind #(runtime/restore! srv "stage-v1" [qh]))]
+                          (ec.system.process/send parent [:stage-result (ec.system.process/self) result])
+                          (receive [:release] :ok))))) (range 2))
+       results (mapv (fn [_] (receive [:stage-result pid result] [pid result])) (range 2))
+       winner (first (filter #(map? (second %)) results))
+       old (second winner)]
+  (try
+   (is (= 1 (count (filter #(map? (second %)) results))))
+   (is (= [:restoration-already-bound] (mapv second (filter #(not (map? (second %))) results))))
+   (runtime/release-restoration! old)
+   (let [new (runtime/restore! srv "stage-v1" [qh])]
+    (try
+     (runtime/release-restoration! old)
+     (is (= :restoration-already-bound (result-kind #(runtime/restore! srv "stage-v1" [qh]))))
+     (finally (runtime/release-restoration! new))))
+   (finally (doseq [pid workers] (ec.system.process/send pid [:release]))))))
+
+(deftest dead-stager-can-be-reclaimed-without-erasing-replacement
+ (let [srv :stage-dead qh (handler srv "dead-v1") parent (ec.system.process/self)
+       pid (ec.system.process/start (fn [] (ec.system.process/send parent [:dead-stage (runtime/restore! srv "dead-v1" [qh])])) )
+       old (receive [:dead-stage token] token)]
+  (loop [] (when (Process/alive? pid) (Process/sleep 1) (recur)))
+  (let [replacement (runtime/restore! srv "dead-v1" [qh])]
+   (try
+    (is (not= (:ticket old) (:ticket replacement)))
+    (runtime/release-restoration! old)
+    (is (= :restoration-already-bound (result-kind #(runtime/restore! srv "dead-v1" [qh]))))
+    (finally (runtime/release-restoration! replacement))))))
+
+(defn queue-graph [app]
+ (generation/prepare! {:application-id app :protocols {:imports 1}
+   :stable-namespaces #{"proc.queue-runtime"}
+   :sources {"restoration.queue.app"
+    "(ns restoration.queue.app (:require [proc.queue-runtime :as runtime]))
+     (defn handler []
+      (runtime/prepare :imports {:declaration {:of :tests/restoration :protocol 1}
+                                 :perform (fn [_] :ok)}))"}}))
+(defn in-app [graph action] (generation/with! graph action))
+
+(deftest application-queue-identities-are-pinned-and-never-fall-back
+ (let [ga (queue-graph "alpha") gb (queue-graph "beta")
+       a (generation/invoke! ga "restoration.queue.app/handler" [])
+       b (generation/invoke! gb "restoration.queue.app/handler" [])
+       ca (dc/connect-with (sm/open) []) cb (dc/connect-with (sm/open) [])]
+  (is (= :imports (q/resolve-server :imports)))
+  (is (= :blq.alpha__imports (:server a)))
+  (is (= :blq.beta__imports (:server b)))
+  (is (= "imports" (q/logical-name (:server a))))
+  (is (= "alpha" (q/application-id (:server a))))
+  (is (= :queue-application-mismatch (in-app ga #(result-kind (fn [] (q/conn (:server b)))))))
+  (q/attach-store! (:server a) ca) (q/attach-store! (:server b) cb)
+  (let [pa (runtime/start! a) pb (runtime/start! b)]
+   (try
+    (is (not= pa pb))
+    (is (= ca (in-app ga #(q/conn :imports))))
+    (is (= cb (in-app gb #(q/conn :imports))))
+    (is (= (:digest ga) (:generation (runtime/status (:server a)))))
+    (is (= (:digest gb) (:generation (runtime/status (:server b)))))
+    (is (= #{:blq.alpha__imports} (in-app ga #(set (map :server (q/registered-queues))))))
+    (is (= :stopped (:status (runtime/stop! (:server a)))))
+    (is (= (:digest gb) (:generation (runtime/status (:server b)))))
+    (finally (runtime/stop! (:server a)) (runtime/stop! (:server b))
+             (dc/close! ca) (dc/close! cb)
+             (generation/retire! ga) (generation/retire! gb))))))
+
+(deftest competing-store-attachments-cannot-publish-two-source-authorities
+ (let [srv :competing-store-authority parent (ec.system.process/self)
+       connections [(dc/connect-with (sm/open) []) (dc/connect-with (sm/open) [])]
+       workers (mapv (fn [c] (ec.system.process/start
+                              (fn [] (ec.system.process/send parent [:attach-result (result-kind #(q/attach-store! srv c))])))) connections)
+       results (mapv (fn [_] (receive [:attach-result result] result)) workers)]
+  (is (= 1 (count (filter map? results))))
+  (is (= [:store-already-bound] (vec (remove map? results))))
+  (is (contains? (set connections) (q/conn srv)))))

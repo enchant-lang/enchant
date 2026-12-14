@@ -11,13 +11,13 @@ dest=$(cd "$dest" && pwd)
 install -Dm755 "$binary" "$dest/bin/enchant-native"
 ln -s enchant-native "$dest/bin/ec"
 share="$dest/share/enchant-native"
-mkdir -p "$share/priv" "$share/src"
-cp -R src/ec src/enchant "$share/src/"
-for name in datom auth ui ecvm; do mkdir -p "$share/packages/$name"; cp -R "packages/$name/src" "$share/packages/$name/"; done
-for tier in assets boot std lib enchant compat; do cp -R "priv/$tier" "$share/priv/"; done
-install -Dm644 priv/build/source-graph.bl "$share/priv/build/source-graph.bl"
-# The mobile SDK and NIF tracer require a running OTP node.
-rm -f "$share/priv/std/bl/android.bl.md" "$share/priv/std/vm/nif-trace.bl"
+profile=${3:-standard}
+selected=$(ENCHANT_CORE="$PWD/runtime/bootstrap/core.ec" "$binary" run scripts/distribution.ec -- "$profile" --layout)
+while IFS= read -r path; do
+  [[ "$path" =~ ^(packages|apps|runtime)/[a-zA-Z0-9_./-]+$ && "$path" != *..* ]]
+  mkdir -p "$share/$(dirname "$path")"
+  cp -R "$path" "$share/$path"
+done <<< "$selected"
 install -Dm644 docs/man/man1/ec.1 "$dest/share/man/man1/ec.1"
 install -Dm644 LICENSE "$dest/share/doc/enchant/LICENSE"
 if find "$dest" -name '*.beam' -o -name '*.so' | grep -q .; then

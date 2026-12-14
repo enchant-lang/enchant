@@ -3,7 +3,7 @@
 
 ;; Hold the starting tree fixed. Time only insertion, then compare every
 ;; key and value in order. A batch may split leaves at different places.
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn rows [n key-at]
   (mapv (fn [i] [(ec.data.bytes/pack [:u32 (key-at i)]) (+ 10000 i)]) (range n)))
 

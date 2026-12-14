@@ -11,4 +11,4 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 scene_out=${1:-/tmp/bl-postcard-studio}
 mkdir -p "$scene_out"
-flock -n "$scene_out/.studio.lock" ./bin/bl --cold -p examples/scene-renderer run examples/scene-renderer/studio.bl -- "$scene_out"
+flock -n "$scene_out/.studio.lock" ./bin/bl --cold -p examples/scene-renderer run examples/scene-renderer/studio.ec -- "$scene_out"

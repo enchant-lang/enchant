@@ -1,8 +1,8 @@
 (ns example.confirmed-device
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
-            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [datom.dbsp.totals :as totals]))
+            [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
+            [datom.change.dbsp.totals :as totals]))
 
 ;; The private host verifies a complete batch before dispatch. Only
 ;; dense group slots and signed amounts are sent to a trusted device.
@@ -51,4 +51,4 @@
     (finally
       (doseq [c [source view out mirror]] (d/close! c))
       (doseq [suffix ["events" "view" "publisher" "mirror"] ext ["" ".blobs"]]
-        (ec.io.fs/rm-rf (str root suffix ext))))))
+        (ec.io.files/rm-rf (str root suffix ext))))))

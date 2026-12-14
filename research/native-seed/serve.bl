@@ -6,7 +6,7 @@
            [dossier.feedback :as feedback] [dossier.review.http :as comments]
            [dossier.share.assets :as assets] [codebase-review.blocks :as cards]))
 
-(def path (Path/expand (or (first (BeamLisp/argv)) "research/native-seed/native-seed.bl.org")))
+(def path (Path/expand (or (first (BeamLisp/argv)) "research/native-seed/native-seed.ec.org")))
 (def kit (Path/expand "~/projects/enchanted-skills/bl-org-dossier/kit"))
 (def review-kit (Path/expand "~/projects/enchanted-skills/codebase-review/kit"))
 (when (blank? (System/get_env "DOSSIER_OWNER"))

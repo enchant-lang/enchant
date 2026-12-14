@@ -37,7 +37,7 @@ Choose **Theme** for Garden, Loom, Ledger, Reactor or Pebble. Each supports ligh
 Run the same browser workspace from the repository root with your own file.
 
 ```sh
-./bin/ec run examples/enchant_edit.ec -- --target web --port 4189 --file examples/enchant_edit/pricing.ec
+./bin/ec run apps/editor/src/editor/main.ec -- --target web --port 4189 --file apps/editor/examples/pricing.ec
 examples/studio/run node 4188 --file examples/studio/garden.ec.org
 ```
 
@@ -78,12 +78,12 @@ After saving the default practice document, run `examples/studio/checkpoint`. In
 
 | Owner | Contract used here |
 | --- | --- |
-| Enchant and Omega | omega.document-source/index calls bl.doc.spans, assigns cell IDs and computes the outline. Omega's heading model interprets workflows from prose. live.edit.model retains physical endings. |
+| Enchant and Omega | omega.document-source/index calls bl.doc.spans, assigns cell IDs and computes the outline. Omega's heading model interprets workflows from prose. ui.edit.model retains physical endings. |
 | Enchanted Skills | dossier.registry supplies the catalogue, templates, cell enums and allowed statuses. dossier.attrs reads headers and patches answers. |
 | Team Machine Next | machine.spanned locates attributes, checkbox tokens and pipe cells in bytes. Convert at the row boundary into editor codepoints before producing a splice. |
-| Harness | harness.doc creates named cells, headings and escaped steer text. A recorded result remains visible alongside its cell. |
+| Harness | gen.harness.document creates named cells, headings and escaped steer text. A recorded result remains visible alongside its cell. |
 | Loom | Editable regions own draft and commit interactions. The command palette supplies search and selection. The split motif and one event handler serve web, GPU and terminal. |
-| Enchant Edit | ec.dev.source.syntax and ec.dev.source.ops handle eligible single-call rewrites. ec.dev.source.history stores inverse splices and before/after hashes as ec.image datoms. ec.workbench journals saves. |
+| Enchant Edit | dev.source.syntax and dev.source.ops handle eligible single-call rewrites. dev.source.history stores inverse splices and before/after hashes as ec.image datoms. ec.workbench journals saves. |
 
 The demo requires the native binary used by bin/ec and trusted local checkouts. Override OMEGA_ROOT, TEAM_ROOT and DOSSIER_KIT to select them. Defaults are ~/projects/omega, ~/projects/general/team-machine-next and ~/projects/enchanted-skills/bl-org-dossier/kit. The launcher builds a cached native provider from named definitions in machine.spanned using Enchant's structural reader. It also selects regex-aware split for two Omega calls. These compatibility steps belong in upstream portable packages once qualified. No product checkout is rewritten.
 

@@ -1,7 +1,7 @@
 (ns example.query-handoff
-  (:require [datom :as d] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store.durable :as disk]
             [datom.replica.routing :as r] [datom.replica.attributes :as a]
-            [datom.dbsp.grouped :as g]))
+            [datom.change.dbsp.grouped :as g]))
 
 ;; Two independent local replicas and two restartable query workers.
 ;; All data is synthetic. Keep the last read cut as well as the session write floor.
@@ -72,4 +72,4 @@
   (finally
     (doseq [c [east west outbox (get views "east") (get views "west")]] (d/close! c))
     (doseq [name ["east" "west" "session" "e-view" "w-view"] ext ["" ".blobs"]]
-      (ec.io.fs/rm-rf (str root name ext)))))
+      (ec.io.files/rm-rf (str root name ext)))))

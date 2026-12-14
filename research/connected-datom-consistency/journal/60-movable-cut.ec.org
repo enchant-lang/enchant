@@ -10,7 +10,7 @@ The next edit failed with =:aggregate-gap=. That made the availability
 problem visible one transaction too late. The same probe after the fix
 returned =[:unsealed :ok]=. The old owner remained available.
 
-[[file:../../../packages/datom/src/datom/dbsp/movable.ec][Movable joins]] check a nonempty aggregate's receipt, input position,
+[[file:../../../packages/datom/src/change/dbsp/movable.ec][Movable joins]] check a nonempty aggregate's receipt, input position,
 stream and query before advancing, including an exact retry. At genesis
 the aggregate must have zero totals and no previous receipt or basis.
 Freeze, thaw and switch also check the actual counts. Both sides of a
@@ -41,7 +41,7 @@ handoff runs with full pair expansion set to throw.
 #+begin_src sh
 ec run examples/datom-live/move-query.ec
 DATOM_MOVE_GPU=1 ec run examples/datom-live/move-query.ec
-ec run test/ec/datom/targets_test.ec
+ec run tests/ec/datom/targets_test.ec
 #+end_src
 
 The [[file:../../../examples/datom-live/move-query.ec][example]] requires a GPU result under the flag. One CPU worker produced a

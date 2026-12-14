@@ -1,5 +1,5 @@
 (ns example.evidence
-  (:require [ec.dev.check.verify.model :as model] [ec.dev.check.verify.evidence :as e]))
+  (:require [dev.verify.model :as model] [dev.verify.evidence :as e]))
 
 ;; One remaining slot cannot cover a group reservation.
 (def broken (model/forall (model/gen-int 0 1000)

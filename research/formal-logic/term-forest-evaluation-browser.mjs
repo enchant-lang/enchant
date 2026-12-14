@@ -71,7 +71,7 @@ try{
   check(size.name+': actual notebook cell checks every integer setting',await evaluate("document.querySelector('#cell-story-graph-sharing-notebook .result').innerText.includes(':settings-checked 17')"));
   await center('#cell-story-graph-point-2');await shot(size.name+'-graph-point-cell');
  }
- for(const path of ['TERM-FOREST-EVALUATION.md','src/formal/term-forest-evaluate.bl','evidence/term-forest-evaluation/qualification.json']){
+ for(const path of ['TERM-FOREST-EVALUATION.ec.org','src/formal/term-forest-evaluate.bl','evidence/term-forest-evaluation/qualification.json']){
   const r=await fetch(base+'/'+path),body=Buffer.from(await r.arrayBuffer());
   check('Declared source bytes: '+path,r.status===200&&createHash('sha256').update(body).digest('hex')===createHash('sha256').update(await readFile(join(project,path))).digest('hex'));
  }

@@ -1,8 +1,8 @@
 (ns example.disk-loss
-  (:require [examples.datom-live.desk :as desk] [ec.io.api.gateway :as gate]
-            [ec.io.api :as api] [ec.io.api.access :as access]
-            [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
-            [datom.dbsp.grouped :as g] [datom.replica.attributes :as a]
+  (:require [examples.datom-live.desk :as desk] [integrations.sync.ownership :as gate]
+            [gateway.client :as api] [integrations.preview :as access]
+            [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
+            [datom.change.dbsp.grouped :as g] [datom.replica.attributes :as a]
             [datom.replica.exchange :as exchange] [datom.replica.repair :as repair]
             [datom.replica.ballot :as vote] [datom.replica.routing :as route]))
 
@@ -13,7 +13,7 @@
 (defn open [n schema]
   (d/connect-with (disk/open (str root n) {:layout :paged-ranges}) schema))
 (defn erase! [name]
-  (doseq [suffix ["" ".blobs"]] (ec.io.fs/rm-rf (str root name suffix))))
+  (doseq [suffix ["" ".blobs"]] (ec.io.files/rm-rf (str root name suffix))))
 (defn member [c id]
   (assoc (route/local c p id id) :repair-source [id 1]))
 (defn copies [out epoch nodes]
@@ -87,7 +87,7 @@
           (println "West and the spare cover all four edits including the offline task.")))
       (finally
         (ec.io.net/close listener)
-        (ec.io.fs/rm-rf socket)
+        (ec.io.files/rm-rf socket)
         (doseq [c [west spare out]] (d/close! c))))))
 
 (def names ["a" "b" "c"])
@@ -99,7 +99,7 @@
       (original! (vote/directory group (subvec peers 0 2)))
       (doseq [name ["east" "east-out" "east-facts" "east-view"]]
         (erase! name)
-        (assert (not (ec.io.fs/exists? (str root name)))))
+        (assert (not (ec.io.files/exists? (str root name)))))
       (println "Deleted East's temporary stores. Recovering from West and another voting pair.")
       (recover! (vote/directory group (subvec peers 1 3))))
     (finally

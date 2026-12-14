@@ -1,6 +1,6 @@
 (ns example.maintenance
   "Measure foreground maintenance while retaining an old Datom view."
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [ec.data.durable :as durable]))
 
 (def schema [{:db/ident :job/score :db/valueType :db.type/long}])
@@ -8,7 +8,7 @@
 (def ids (mapv #(+ total %) (range 32)))
 (defn job [i] (+ total 1 (mod (* 7 i) 31)))
 (defn connect [path] (d/connect-with (disk/open path {:layout :paged-ranges}) schema))
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn score [db id] (:job/score (d/entity db id)))
 (defn verify! [db expected]
   (let [rows (d/q '[:find ?e ?n :where [?e :job/score ?n]] db)]
@@ -83,4 +83,4 @@
       (try (verify! (d/db reader) expected)
            (println "Pinned, current and reopened scores verified.")
            (finally (d/close! reader))))
-    (finally (ec.io.fs/rm-rf path) (ec.io.fs/rm-rf (str path ".blobs")))))
+    (finally (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs")))))

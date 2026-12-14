@@ -9,8 +9,8 @@ subsequent cache hit and incremental join can repeat an answer the
 provider never finished sending. This failure belongs below projection
 validation. See [[https://www.rfc-editor.org/rfc/rfc9112.html#section-6.3][RFC 9112 on body length]] and [[https://www.rfc-editor.org/rfc/rfc9112.html#section-8][incomplete messages]].
 
-I traced an application call through =ec.io.api=, the broker,
-=connector.transport=, the native =httpc= compatibility layer and the
+I traced an application call through =gateway.client=, the broker,
+=ec.io.http=, the native =httpc= compatibility layer and the
 socket reader. The broker computed a limit and the compatibility layer
 dropped it. The caller could reject an oversized result after the reader
 had already allocated the body or sent it into the actor mailbox.
@@ -45,13 +45,13 @@ cannot enforce a project-wide budget across processes.
 
 * Regression checks
 
-The [[file:../../../test/ec/api/broker_test.ec][loopback provider]] sends valid JSON inside short success and error
+The [[file:../../../tests/ec/api/broker_test.ec][loopback provider]] sends valid JSON inside short success and error
 responses, conflicting headers, incomplete chunks and truncated trailers.
 Separate fixtures exercise the three-byte rejection and four-byte success
 boundary across fixed, chunked, close-delimited and 429 replies.
 The connected test reopens each failed query in cache-only mode and
 requires a miss. A complete reply still produces a usable value.
-The [[file:../../../test/ec/api/quota_test.ec][virtual clock]] verifies a page request during cooldown spends no
+The [[file:../../../tests/ec/api/quota_test.ec][virtual clock]] verifies a page request during cooldown spends no
 provider call.
 
 * Running qualification

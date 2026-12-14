@@ -1,8 +1,8 @@
 (ns example.switch-cost
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
-            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [datom.dbsp.generation :as route] [datom.replica.ballot :as ballot]))
+            [datom.change.dbsp.grouped :as g] [datom.change.dbsp.subscription :as sub]
+            [datom.change.dbsp.generation :as route] [datom.replica.ballot :as ballot]))
 
 ;; Six consecutive local switches with a fixed one-output history.
 ;; Exclude enrollment, catch-up and checks from the three timer intervals.
@@ -13,7 +13,7 @@
 (def query (g/plan policy "availability" :owner :status))
 (def feed (sub/plan query "counts" ["busy" "free"]))
 
-(defn now [] (ec.lang.time/monotonic-time :microsecond))
+(defn now [] (ec.core.time/monotonic-time :microsecond))
 (defn switch! [src view directory stores i]
   (let [prior (route/status! directory feed)
         old (get stores (get-in prior [:active :name]))
@@ -68,4 +68,4 @@
     (finally
       (doseq [c (into (into [src view] disks) (vals stores))] (d/close! c))
       (doseq [name (into (into names paths) ["source" "view" "origin"]) ext ["" ".blobs"]]
-        (ec.io.fs/rm-rf (str root name ext))))))
+        (ec.io.files/rm-rf (str root name ext))))))

@@ -6,7 +6,7 @@
     "data.worklist" "system.analyze" "lsp" "codebase" "bl.check"
     "live.observatory" "live.inspector"}
   (fn [_entries rename]
-    (let [source (File/read! (Path/join (System/fetch_env! "BL_TEST_SOURCE_ROOT") "examples/tooling/work-observatory.bl"))]
+    (let [source (File/read! (Path/join (System/fetch_env! "BL_TEST_SOURCE_ROOT") "examples/tooling/work-observatory.ec"))]
       ;; The retained SDK attests its framework classes; keep its live.app socket.
       ;; Only ordinary candidate functions decorate that canonical framework.
       (BeamLisp/eval

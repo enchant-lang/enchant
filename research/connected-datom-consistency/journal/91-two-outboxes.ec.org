@@ -84,9 +84,9 @@ coverage for every unindexed attribute, even where there was nothing
 to invalidate. West never used the outbox after opening it. East did
 and synced it during delivery.
 
-[[file:../../../packages/datom/src/datom/index-coverage.bl][Index invalidation]] now checks for a record under the existing
+[[file:../../../packages/datom/src/index/coverage.ec][Index invalidation]] now checks for a record under the existing
 writer before deleting it. This avoids writing those frames at all.
-It adds a lookup for each invalidation. The [[file:../../../test/ec/datom/edit_delivery_test.ec][regression test]] reopens a
+It adds a lookup for each invalidation. The [[file:../../../tests/ec/datom/edit_delivery_test.ec][regression test]] reopens a
 staged outbox and checks unchanged WAL length, absence of a fresh
 durability attestation, deletion of a real partial certificate and
 idempotent repeated invalidation. Edit delivery, confirmed retry and

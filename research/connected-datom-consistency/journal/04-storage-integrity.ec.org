@@ -28,7 +28,7 @@ Measurements from nested spans overlap. Adding them double counts work.
 Commit =eb4fc4c92= shares a pre-transaction pair read between realization
 and projection. The memo ends with the transaction. Reusing encoded fields
 across index permutations and accumulating lists brought one small run to
-1,657 ms. The [[file:../../../test/ec/datom/transaction_reader_test.ec][reader tests]] compare with history and uncached realization
+1,657 ms. The [[file:../../../tests/ec/datom/transaction_reader_test.ec][reader tests]] compare with history and uncached realization
 and independently reconstruct the keys. Commit =d6b74e998= repairs the
 shape of range pairs and tests a history of 55,423 facts. A fixture using
 repeated collection copies timed out at 240 seconds. Direct fixture
@@ -49,7 +49,7 @@ winner. These are individual measurements on the workstation.
 Commit =532ef2b39= keeps up to 32 decoded pages per immutable generation.
 Each access rereads and verifies the bytes. A 20-byte inline prefix often
 settles a long directory key comparison. The repeated 4,096-key permutation
-went from 1,555 ms to 520 ms. The [[file:../../../test/ec/data/ranges_test.ec][range tests]] corrupt a warm page
+went from 1,555 ms to 520 ms. The [[file:../../../tests/ec/data/ranges_test.ec][range tests]] corrupt a warm page
 and the directory. A checkpoint must refuse a damaged source.
 
 * One owner per identity
@@ -60,7 +60,7 @@ selected 9010 when both 9010 and 9011 owned the key. Commits =ddf36f0f6=,
 same-transaction transfer and reject an ambiguous prior index. Value and
 derived identity claims are indexed once per transaction. A validation
 probe with 128, 256 and 512 unique inputs went from 26/60/151 ms to
-17/29/31 ms. The [[file:../../../test/ec/datom/identity_owners_test.ec][ownership tests]] retain the old basis and exercise
+17/29/31 ms. The [[file:../../../tests/ec/datom/identity_owners_test.ec][ownership tests]] retain the old basis and exercise
 reopen. Existing duplicate owners need reconciliation by the data owner.
 
 * An integer must survive every execution tier
@@ -71,14 +71,14 @@ The native unsigned writer used zero when a number did not fit signed
 for wide integers. Its decoder saturated large magnitudes. The index path
 could also give large numbers a zero float prefix, saturate truncation or
 lose the exact low bytes in a floating remainder. Commit =10d9840d1=
-fixes the numerical path. The [[file:../../../test/ec/datom/integer_storage_test.ec][storage tests]] include a 256-byte ETF
+fixes the numerical path. The [[file:../../../tests/ec/datom/integer_storage_test.ec][storage tests]] include a 256-byte ETF
 magnitude, malformed lengths and signs, WAL replay and checkpoint reopen.
 
 Even after those tests passed, a generated case changed the lane of
 3745785431469840 after promotion. The interpreter, bytecode and x86 JIT
 recognized different integer representations. Commit =294c6b9f6= shares a
 predicate for immediate, boxed 64-bit and arbitrary precision integers.
-The [[file:../../../test/scripts/durable/integer_oracle.py][independent oracle]] uses Python integer bytes, binary64 packing and
+The [[file:../../../tests/scripts/durable/integer_oracle.py][independent oracle]] uses Python integer bytes, binary64 packing and
 exact integer-to-float comparisons. It checks payloads past the finite
 binary64 range separately. The exercise makes no claim about ordering an
 integer with a nonfinite floating prefix.
@@ -87,21 +87,21 @@ integer with a nonfinite floating prefix.
 
 Stop writes, keep the original and a verified backup, and open only a
 separate quiescent copy. Opening can recover the WAL. Do not initialize
-a connection or migrate in place. The [[file:../../../packages/datom/src/datom/offline/native.ec][streaming check]] reads existing
+a connection or migrate in place. The [[file:../../../packages/datom/src/offline/native.ec][streaming check]] reads existing
 index rows, strictly decodes slots and compares each reconstructed key
 against the stored bytes. It requires a supported version descriptor and
 transaction counter. Use the actual adapter that wrote the copy.
 
 #+begin_src enchant
-(require '[datom.offline.native :as audit] '[datom.store-durable :as disk])
+(require '[datom.offline.native :as audit] '[datom.store.durable :as disk])
 (defn audit-copy [copy-path]
   (let [s (disk/open copy-path)]
     (try (audit/check-durable! s)
          (finally (disk/close! s)))))
 #+end_src
 
-For =datom.store-ec= use its open and close functions with
-=audit/check-store-ec!=. The [[file:../../../test/ec/datom/index_slot_audit_test.ec][negative control]] writes an incorrect zero with
+For =datom.store.ec= use its open and close functions with
+=audit/check-store-ec!=. The [[file:../../../tests/ec/datom/index_slot_audit_test.ec][negative control]] writes an incorrect zero with
 a valid checksum. A passing audit cannot establish the absence of missing
 rows, corrupted metadata or consistent loss on both sides. Compare with
 trusted exports or a known-good log. Rebuild into a fresh store and verify
@@ -134,10 +134,10 @@ unstarted groups. Provider work can outlive cancellation. Use idempotent
 targets keyed by source and revision, with one drain owner per scope.
 Do not apply this retry model to an irreversible command.
 
-The [[file:../../../test/bl/datom/projection_identity_test.bl][projection regression]] delays the first callback, completes the second
+The [[file:../../../tests/bl/datom/projection_identity_test.bl][projection regression]] delays the first callback, completes the second
 and leaves the third unstarted. The next drain publishes a fresh target.
 After the old callback's deadline the target must still be fresh.
-The [[file:../../../test/bl/datom/reconcile_test.bl][fake Drive model]] exercises fail-after-target and the [[file:../../../test/bl/datom/projection_test.bl][projection model]]
+The [[file:../../../tests/bl/datom/reconcile_test.bl][fake Drive model]] exercises fail-after-target and the [[file:../../../tests/bl/datom/projection_test.bl][projection model]]
 checks generated membership histories.
 
 The store also needs one writer. Under overlap, twenty acknowledged
@@ -152,7 +152,7 @@ effectful callback twice.
 Commit =42aae97b3= serializes named Agent startup and uses the same
 per-Agent lock for reads, updates and decisions via PID or name. No global
 lock spans every database write. This is process-local synchronization.
-The [[file:../../../test/bl/datom/concurrency_test.bl][existing writer suite]] and a [[file:../../../test/ec/datom/writer_contention_test.ec][barrier-driven contention test]] each
+The [[file:../../../tests/bl/datom/concurrency_test.bl][existing writer suite]] and a [[file:../../../tests/ec/datom/writer_contention_test.ec][barrier-driven contention test]] each
 passed three runs on the remote builder. The new test races eight starters,
 then mixes PID and name access, checks exception recovery, and uses sixteen
 writers across two connections to four identities on all three disk
@@ -178,7 +178,7 @@ working directory with synthetic fixtures and no user account state.
 nix build -j0 -L .#datom-qualification
 cat result/report
 export ENCHANT_NATIVE_BIN="$(cat result/runtime)"
-./bin/ec run test/ec/datom/targets_test.ec
+./bin/ec run tests/ec/datom/targets_test.ec
 ./bin/ec run research/connected-datom-consistency/veto.ec
 #+end_example
 
@@ -214,7 +214,7 @@ runs on one deployment volume before selecting a batch size.
 
 ** What grows with the volume?
 
-The [[file:../../../test/scripts/durable/scale.ec][scale fixture]] writes a distinct 32 KiB payload per key, changes one
+The [[file:../../../tests/scripts/durable/scale.ec][scale fixture]] writes a distinct 32 KiB payload per key, changes one
 row, checkpoints, closes and reopens. It compares every key and value in
 order, including the changed row. Results from the remote Nix builder
 follow. The 1 GiB row uses the installed package. The 4 GiB run used the

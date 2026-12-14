@@ -1,5 +1,5 @@
 (ns example.shared-prefix
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.repair :as r]))
 
 ;; A replacement has a verified local copy. A directory rotation gives
@@ -9,7 +9,7 @@
 (defn open [name] (d/connect-with (disk/open (str root name) {:layout :paged-ranges}) r/schema))
 (def source (open "source"))
 (def target (open "target"))
-(defn now [] (ec.lang.time/monotonic-time :millisecond))
+(defn now [] (ec.core.time/monotonic-time :millisecond))
 (defn connect [epoch]
   (let [handler (r/serve source p "west" epoch)]
     (fn [name n] (when (= [name n] ["west" epoch]) handler))))
@@ -48,4 +48,4 @@
   (finally
     (d/close! source) (d/close! target)
     (doseq [name ["source" "target"] ext ["" ".blobs"]]
-      (ec.io.fs/rm-rf (str root name ext)))))
+      (ec.io.files/rm-rf (str root name ext)))))

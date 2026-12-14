@@ -37,7 +37,7 @@ from a failed disk or external disclosure authorization.
 
 * Hash one join key per person
 
-[[file:../../../packages/datom/src/datom/dbsp/grouped.ec][Grouped maintenance]] previously hashed the plan, join tag and person
+[[file:../../../packages/datom/src/change/dbsp/grouped.ec][Grouped maintenance]] previously hashed the plan, join tag and person
 on every signed row. Accumulate operation vectors by person in source
 order and hash once per distinct person at the page boundary. The stored
 grouped.v1 input stays compatible. Apply every operation, including

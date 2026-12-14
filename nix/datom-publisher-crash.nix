@@ -34,9 +34,8 @@ in bounded (pkgs.runCommand "datom-publisher-power" {
   if ! test -f .installed; then
     cp -r ${enchant}/share/enchant-native/. .
     chmod -R u+w .
-    cp ${../env.ec} env.ec
     cp ${../bin/ec} bin/ec
-    cp ${../test/scripts/durable/consent.ec} consent.ec
+    cp ${../tests/scripts/durable/consent.ec} consent.ec
     chmod +x bin/ec
     touch .installed
   fi
@@ -46,7 +45,7 @@ in bounded (pkgs.runCommand "datom-publisher-power" {
   echo "guest $operation $scenario $STORE_DIR"
   # Flush the fixture before dispatch. Nothing here flushes application writes
   # between the acknowledgement and the host killing QEMU.
-  cmp consent.ec ${../test/scripts/durable/consent.ec}
+  cmp consent.ec ${../tests/scripts/durable/consent.ec}
   sync -f /build
   if test "$operation" = prepare; then
     PHASE=dispatch ./bin/ec run consent.ec &

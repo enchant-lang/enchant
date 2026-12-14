@@ -1,0 +1,1233 @@
+; lsp.bl — a language "server" that is not a server.
+;
+; ── Why beam-lisp collapses the LSP split ────────────────────────────────
+;
+; A conventional LSP has two halves that do not trust each other: a dumb server
+; that re-parses text and answers positional questions, and a host editor that
+; owns the truth. beam-lisp has no such split — the compiler IS the analyzer,
+; and every ANF node's :ann already carries {position + proofs + types}. So a
+; "language server" here is a thin projection: index the analyzed program by
+; source position, and answer each request by reading the node under the cursor.
+;
+; This module implements the CORE LSP requests (hover, diagnostics, definition,
+; references, document-symbols, signature) as pure functions over source text —
+; no protocol, no process, no re-parse. A transport (stdio JSON-RPC) is a
+; trivial shell around these; the intelligence is here.
+;
+; It also implements requests LSP has NO WORDS FOR, because they need proofs the
+; compiler computed: purity/termination hover, native-eligibility, effect
+; footprint, "prove this invariant", and whole-program impact.
+
+(ns lsp
+  (:require [lsp.scope :as scope] [env]
+            [system.ir :as ir]
+            [system.analyze :as analyze]
+            [system.summary :as summary]
+            [system.typecheck :as tc]
+            [system.footprint :as fp]
+            [system.emission :as lin]
+            [system.arity :as ar]
+            [termination :as term]
+            [reader-node :as rn]
+            [typed]
+            [errors]
+            [data.bounded-cache :as cache] [data.provenance :as provenance] [data.single-flight :as flight] [runtime.activity :as activity]))
+
+; ── the position index ───────────────────────────────────────────────────
+
+(defn- in-span?
+  "Does source point [line col] fall inside node annotation `ann`'s span?
+   Half-open on the end so adjacent nodes never both claim a point."
+  [ann line col]
+  (and (map? ann) (int? (:line ann)) (int? (:end-line ann))
+       (let [sl (:line ann) sc (:col ann) el (:end-line ann) ec (:end-col ann)]
+         (and (or (> line sl) (and (= line sl) (>= col sc)))
+              (or (< line el) (and (= line el) (< col ec)))))))
+
+(defn innermost-at
+  "The innermost ANF node under `n` whose span contains [line col], or nil.
+   Descends greedily: a child that contains the point wins over its parent, so
+   the cursor resolves to the most specific expression."
+  [n line col]
+  (when (ir/node? n)
+    (if (in-span? (:ann n) line col)
+      (or (some (fn [c] (innermost-at c line col)) (ir/child-nodes n)) n)
+      (some (fn [c] (innermost-at c line col)) (ir/child-nodes n)))))
+
+; ── project-sized, bounded content retention ─────────────────────────────
+;
+; Use the shared finite-value cache policy: byte accounting, FIFO eviction,
+; admission limits and aggregate VM accounting have one implementation. Each
+; projection retains up to 32 MiB rather than evicting the fifth project file.
+; Keys isolate definition environments; revisions fence live compiler/provider
+; changes, including macros outside the built-in engine namespaces.
+
+(def ^:private analyzed-cache :lsp.analysis)
+(def ^:private growth-cache :lsp.growth)
+(def ^:private diagnostics-cache :lsp.diagnostics)
+(def ^:private defn-cache :lsp.defns)
+(def ^:private analysis-builds (atom 0))
+(def ^:private growth-builds (atom 0))
+(def ^:private defn-builds (atom 0))
+(def ^:private declined-retention (atom 0))
+(def ^:private changed-during-build (atom 0))
+
+(def ^:private ^:per-env ready-engines (atom #{}))
+
+(defn- ready-engines! [feature namespaces]
+  ; Initialize only engines this feature will actually call, before capturing
+  ; memo evidence. Initializing a provider during a computation correctly
+  ; declines retention, but doing that for the standard engines wastes the
+  ; first result. Readiness is scope-local; it grants no cache/code authority.
+  (when-not (contains? (deref ready-engines) feature)
+    (BeamLisp.Loader/with_loading_session
+      (fn [] (doseq [ns namespaces] (BeamLisp.Loader/ensure_loaded ns))))
+    (swap! ready-engines conj feature)))
+
+(defn- memo-context [] (provenance/definition-revision))
+
+(defn- document-key [slot] (tuple (env/id) :document slot))
+
+(defn with-document-memo
+  "Use a document owner's slot while answering this request. The source and
+   code identities still select the exact answer within that slot."
+  [slot src f]
+  (let [previous (Process/get :lsp/document-memo)]
+    (try
+      (Process/put :lsp/document-memo (when (and slot (string? src)) [slot (sha256-hex src)]))
+      (f)
+      (finally
+        (if (nil? previous) (Process/delete :lsp/document-memo)
+          (Process/put :lsp/document-memo previous))))))
+
+(defn release-document-memo! [slot]
+  ;; The document's request owner serializes close and publication. Release
+  ;; the four bounded entries through their owners. If optional admission
+  ;; refuses, normal FIFO eviction still bounds the old revision.
+  (when slot
+    (doseq [name [analyzed-cache growth-cache diagnostics-cache defn-cache]]
+      (cache/forget! name (document-key slot))))
+  nil)
+
+(defn- memo-value
+  ([name key compute]
+   (cache/ready! name)
+   (let [revision (memo-context)]
+     (when (= name analyzed-cache)
+       (activity/evidence! revision ["system.analyze" "system.source"]))
+     (memo-value name key revision compute)))
+  ([name key before compute]
+   (cache/ready! name)
+   (let [[slot document-source] (Process/get :lsp/document-memo)
+         slot (when (= document-source (elem key (dec (ec.core.collections.tuple/size key)))) slot)
+         revision (when before (if slot (tuple before key) before))
+         key (if slot (document-key slot) key)
+         run (fn []
+     (let [hit (when revision (cache/lookup name key revision))]
+       (if (and (:hit? hit) (= before (memo-context))) (do (activity/mark! :reused) (:value hit))
+         (let [_ (activity/mark! :computed) value (compute)]
+           (if (and before (= before (memo-context)))
+             (when-not (cache/put! name key revision value) (activity/mark! :declined) (swap! declined-retention inc))
+             (do (activity/mark! :unstable) (swap! changed-during-build inc)))
+           value))))]
+     (let [hit (when revision (cache/lookup name key revision))]
+       (if (and (:hit? hit) (= before (memo-context))) (do (activity/mark! :reused) (:value hit))
+         (if revision (flight/with-key [name key revision] run) (run)))))))
+
+(defn- ready-analysis! []
+  (ready-engines! :analysis ["data.single-flight" "data.worklist" "reader-node" "typed" "system.ir" "termination"
+                             "system.footprint" "system.summary" "system.analyze"
+                             "lsp.scope" "syntax" "env"]))
+
+(defn ready-document!
+  "Initialize document providers and optional retention before a caller captures
+   code-validity evidence. Does not parse, analyze or index a document."
+  []
+  (ready-analysis!)
+  (ready-engines! :diagnostics ["system.typecheck" "system.ir.identity" "system.emission"
+                                "system.source" "compiler.datalog.shape" "system.arity" "system.arity.anf" "diag" "errors"])
+  (cache/ready! analyzed-cache)
+  (cache/ready! diagnostics-cache))
+
+(defn- analyzed*
+  "One parsed and lowered program, shared by every diagnostic and projection.
+   Retained by exact source bytes, environment and live definition context."
+  [src digest]
+  (ready-analysis!)
+  (memo-value analyzed-cache (tuple (env/id) digest)
+    (fn []
+      (swap! analysis-builds inc)
+      (let [context (memo-context)
+            program (analyze/prepare-program src)
+            bodies (:bodies program)
+            summaries (:summaries (analyze/analyze-prepared program {} (set (keys bodies))))
+            known (reduce (fn [m [name s]] (assoc m name (:returns s))) {} (into [] summaries))]
+        {:summaries summaries :bodies bodies :known known :forms (:forms program)
+         :context (when (= context (memo-context)) context)}))))
+
+(defn analyzed
+  "One exact-source program shared by diagnostics and projections; records actual work when enabled."
+  [src]
+  (let [digest (sha256-hex src)]
+    (activity/with-operation :editor
+      {:subject "Document" :source digest :document-slot (first (Process/get :lsp/document-memo))}
+      (fn [] (analyzed* src digest)))))
+
+(defn retained-forms [digest]
+  (when-let [revision (memo-context)]
+    (let [hit (cache/lookup analyzed-cache (tuple (env/id) digest) revision)]
+      (when (:hit? hit) (:forms (:value hit))))))
+
+(defn- growth-of-src
+  ([src] (growth-of-src src (analyzed src)))
+  ([src bundle]
+   (memo-value growth-cache (tuple (env/id) (sha256-hex src)) (:context bundle)
+     (fn [] (swap! growth-builds inc) (term/growth-bodies (:bodies bundle))))))
+
+(defn memo-stats
+  "Retained occupancy/bytes and actual computation counts. Tests can enforce
+   reuse across a whole project without depending on wall-clock timing."
+  []
+  (let [a (cache/stats analyzed-cache) g (cache/stats growth-cache)
+        d (cache/stats diagnostics-cache) f (cache/stats defn-cache)]
+    {:analyzed (:size a) :growth (:size g) :diagnostics (:size d) :defns (:size f)
+     :bytes (+ (:bytes a) (:bytes g) (:bytes d) (:bytes f))
+     :max-bytes (* 4 32 1024 1024)
+     :declined (deref declined-retention) :unstable (deref changed-during-build)
+     :builds (deref analysis-builds) :growth-builds (deref growth-builds)
+     :defn-builds (deref defn-builds)}))
+
+(defn- clause-bodies
+  "Every clause body of `d`, in source order. A multi-arity/multi-clause fn's
+   LATER clauses are real code a position feature must see, not only the first;
+   an entry that predates `:clauses` (the synthetic `<top>`) carries a single
+   `:body` and returns just that."
+  [d]
+  (if (seq (:clauses d)) (map :body (:clauses d)) [(:body d)]))
+
+(defn- fn-at
+  "[fn-name node] for the innermost node at [line col], searching EVERY clause
+   body of every fn — so a point inside a later arity resolves to that clause
+   instead of to nothing. The enclosing function name lets a request read that
+   fn's summary."
+  [a line col]
+  (some (fn [[name d]]
+          (some (fn [b] (let [hit (innermost-at b line col)] (when hit [name hit])))
+                (clause-bodies d)))
+        (into [] (:bodies a))))
+
+; hover answers with a fn's FULL projection; the projection reads the growth
+; table and the native gate, both defined further down.
+(declare fn-projection defn-info)
+
+; ── reading an answer, for humans ─────────────────────────────────────────
+;
+; Three renderers every human-facing surface shares, so a type is spelled once
+; and spelled the same everywhere. `tagset-str` is the one place a tagset
+; becomes words: the compiler's universal set is `any` (fourteen tags nobody
+; reads), the empty set is `never`, and anything else is a sorted, `|`-joined
+; list of names. `value-str` is the one place a literal becomes words: a string
+; is quoted ONCE, where `pr-str` inside a string quotes it twice. `callee-str`
+; is the one place a resolved callee key becomes a name.
+
+(defn tagset-str
+  "A tagset as a person writes it: `any` for the universal set, `never` for the
+   empty one, else `float | int` — sorted, keyword colons dropped."
+  [tags]
+  (let [ts (into [] tags)]
+    (cond
+      (empty? ts) "never"
+      (= summary/all-tags (set ts)) "any"
+      :else (join " | " (map (fn [t] (if (keyword? t) (name t) (pr-str t)))
+                             (sort ts))))))
+
+(defn value-str
+  "A literal's value as the reader would write it: a string in quotes, every
+   other value through `pr-str` — which is readable for those, and which a
+   hover must NOT use on a string, because the pr-str of a string IS a quoted
+   string, and those quotes arrive escaped."
+  [v]
+  (if (ec.core.types/binary? v) (str "\"" v "\"") (pr-str v)))
+
+(defn callee-str
+  "A resolved callee key as a name: a user function is its name, a host op is
+   `mod/fun`, and a call through a VALUE says so rather than printing a key
+   nobody can read."
+  [c]
+  (cond
+    (string? c) c
+    (and (vector? c) (= :flow (first c))) (str (second c) " (through a value)")
+    (and (vector? c) (>= (count c) 2)) (str (first c) "/" (second c))
+    :else (pr-str c)))
+
+; ── CORE LSP requests ─────────────────────────────────────────────────────
+
+(defn- span-text
+  "The source text a node's annotation covers, or nil when it carries no span.
+   Sliced by CODEPOINT, so a line holding non-ASCII reads the way the reader
+   counted it."
+  [src ann]
+  (when (and (map? ann) (int? (:line ann)) (int? (:end-line ann)))
+    (try
+      (let [lines (into [] (split src "\n"))
+            sl (:line ann) sc (:col ann) el (:end-line ann) ec (:end-col ann)
+            at (fn [i] (get lines (dec i)))
+            cp (fn [s a b] (join "" (take (max 0 (- b a))
+                                          (drop a (String/codepoints s)))))]
+        (if (= sl el)
+          (cp (at sl) (dec sc) (dec ec))
+          (join "\n" (concat [(cp (at sl) (dec sc) (count (String/codepoints (at sl))))]
+                              (map (fn [i] (at i)) (range sl (dec el)))
+                              [(cp (at el) 0 (dec ec))]))))
+      (catch _e nil))))
+
+(defn- callee-node
+  "The callable operand from the canonical IR call view. Lowering details
+   do not define editor identity; non-call/control nodes have no callee."
+  [node]
+  (:callee (ir/call-site node)))
+
+; ── the token layer ─────────────────────────────────────────────────────
+;
+; The reader stamps only LIST forms with source positions — atoms stay bare,
+; to match the Elixir answer key — so an argument (a parameter use, a literal)
+; has no ANF span of its own: the innermost stamped node covering it is the
+; enclosing call. The token layer closes that gap WITHOUT touching the reader:
+; given a point inside a stamped span, read the token the point is actually
+; on. The ANF answer stays the authority on what the form IS; the token
+; refines WHERE inside it the cursor rests.
+
+(def ^:private token-delims
+  "Chars that bound a token: whitespace, brackets, the string quote, the
+   comment char, and reader-macro chars that never appear inside a symbol."
+  (set (String/codepoints " \t\r\n()[]{}\"`,;^'~@")))
+
+(def ^:private digits (set (String/codepoints "0123456789")))
+
+(defn- digit? [c] (contains? digits c))
+
+; A raw string (`#|…|`, `#tag|…|`, `#||…||`) is delimited by a RUN of pipes whose
+; length the opener fixes — so this scanner has to remember how many pipes the
+; opener asked for and count the run at the tail. That is why the state at [line
+; col] cannot be a pair of booleans any more.
+(def ^:private pipe "|")
+(def ^:private quote-mark "\"")
+
+(defn- lex-advance
+  "One character of the lexical state: `:string`, `:esc`, `:comment`, and the
+   pipe-delimited raw-string state (`:raw` = the opener's pipe count, 0 when no
+   body is open; `:hash` = a `#`-dispatch tag run is directly behind us; `:run` =
+   the pipe run at the tail).
+
+   The raw forms are the reason for the machine. `#|a|b|` is the string `a`
+   followed by the symbol `b|`, while `#||a|b||` is the single string `a|b`: the
+   only difference is how many pipes the opener spent, so the count has to be
+   carried. A body's quotes and semicolons are ordinary characters, and a body
+   may span lines."
+  [s c]
+  (cond
+    (:comment s) s
+    (:esc s) (assoc s :esc false)
+
+    (pos? (:raw s))
+      (if (= c pipe)
+        (let [run (inc (:run s))]
+          (if (= run (:raw s)) (assoc s :raw 0 :run 0) (assoc s :run run)))
+        (assoc s :run 0))
+
+    ; a `#`, optionally followed by a tag, is directly behind us
+    (:hash s)
+      (cond
+        (= c pipe) (assoc s :run (inc (:run s)))
+        ; the opener just ended: THIS character is already inside the body
+        (pos? (:run s)) (assoc s :raw (:run s) :hash false :run 0)
+        (= c quote-mark) (assoc s :string true :hash false)   ; `#"…"` unchanged
+        (= c ";") (assoc s :comment true :hash false)
+        (contains? token-delims c) (assoc s :hash false)
+        :else s)
+
+    (and (:string s) (= c "\\")) (assoc s :esc true)
+    (= c quote-mark) (assoc s :string (not (:string s)))
+    (= c "#") (assoc s :hash true :run 0)
+    (= c ";") (assoc s :comment true)
+    :else s))
+
+(defn- lex-state-at
+  "The lexical state at [line col] (both 1-based): :string when the point
+   rests inside a string literal — INCLUDING a pipe-delimited raw body, whose
+   whole body is one string — :comment when inside a line comment, else :code.
+   Scanned from the start of the source, so a multi-line string's quotes are
+   counted honestly; a comment never outlives its own line."
+  [src line col]
+  (let [lines (into [] (split src "\n"))]
+    (loop [ln 1 carry {:string false :esc false :comment false :raw 0 :run 0 :hash false}]
+      (let [cps (into [] (String/codepoints (get lines (dec ln) "")))
+            limit (if (= ln line) (min (dec col) (count cps)) (count cps))
+            st (reduce (fn [s idx] (lex-advance s (nth cps idx)))
+                       (assoc carry :comment false)
+                       (range 0 limit))]
+        (if (= ln line)
+          (cond (:comment st) :comment
+                ; `:hash` with a pipe run at the tail IS an open body: the run has
+                ; ended only because the target column is the character right
+                ; after it, which is already content. Without this clause the
+                ; FIRST character of a body answered :code.
+                (or (:string st) (pos? (:raw st))
+                    (and (:hash st) (pos? (:run st)))) :string
+                :else :code)
+          (recur (inc ln) st))))))
+
+(defn- token-at
+  "The token under [line col] (both 1-based), as {:text :start :end} with
+   0-based bounds (end exclusive), or {:in :string} / {:in :comment} when the
+   point rests inside one, or nil on whitespace and brackets."
+  [src line col]
+  (let [state (lex-state-at src line col)]
+    (if (not= state :code)
+      {:in state}
+      (let [lt (get (into [] (split src "\n")) (dec line))]
+        (when (string? lt)
+          (let [cps (into [] (String/codepoints lt))
+                n (count cps)
+                i (dec col)]
+            (when (and (>= i 0) (< i n) (not (contains? token-delims (nth cps i))))
+              (let [start (loop [j i]
+                            (if (and (> j 0) (not (contains? token-delims (nth cps (dec j)))))
+                              (recur (dec j)) j))
+                    end (loop [j i]
+                          (if (and (< j n) (not (contains? token-delims (nth cps j))))
+                            (recur (inc j)) j))]
+                {:text (join "" (take (- end start) (drop start cps)))
+                 :start start :end end}))))))))
+
+(defn- float-spelling?
+  "Does the codepoint seq `cs` spell a float: digits with a `.` or an
+   exponent, an optional leading `-`, nothing else?"
+  [cs]
+  (let [b (into [] (if (= "-" (first cs)) (rest cs) cs))
+        s (join "" b)]
+    (and (seq b)
+         (some digit? b)
+         (or (some? (index-of s ".")) (some? (index-of s "e")) (some? (index-of s "E")))
+         (every? (fn [c] (or (digit? c) (contains? #{"." "e" "E" "+" "-"} c))) b))))
+
+(defn- literal-token-tag
+  "The tag of the literal `tok` spells (:int :float :kw :bool :nil), or nil
+   when `tok` is not a literal. Shapes only — the value is the source's
+   business."
+  [tok]
+  (let [cs (into [] (String/codepoints tok))
+        n (count cs)
+        all-digits (fn [from] (every? digit? (take (- n from) (drop from cs))))]
+    (cond
+      (= n 0) nil
+      (or (= tok "true") (= tok "false")) :bool
+      (= tok "nil") :nil
+      (and (> n 1) (= ":" (first cs))) :kw
+      (and (digit? (first cs)) (all-digits 1)) :int
+      (and (= "-" (first cs)) (> n 1) (all-digits 1)) :int
+      (float-spelling? cs) :float
+      :else nil)))
+
+(defn- enclosing-defn
+  "The name of the top-level definition whose form span contains [line col],
+   or nil. Read from the reader's own form wrappers (they carry end
+   positions), so a point inside a LITERAL body — a map, a vector, a bare
+   value the ANF never stamps with a span — still knows which fn it lives in."
+  [src line col]
+  (first
+   (filter some?
+    (map (fn [form]
+           (try
+             (let [f (rn/node-form form)]
+               (when (= :list (rn/node-tag f))
+                 (let [its (into [] (rn/node-items f))]
+                   (when (>= (count its) 2)
+                     (let [head (rn/node-form (first its))
+                           nm (rn/node-form (second its))]
+                       (when (and (= :symbol (rn/node-tag head))
+                                  (contains? #{"defn" "defn-" "defmacro" "defmacro-"}
+                                             (rn/node-name head))
+                                  (= :symbol (rn/node-tag nm)))
+                         (let [pos (rn/node-pos form)]
+                           (when (and (map? pos) (in-span? pos line col))
+                             (rn/node-name nm)))))))))
+             (catch _e nil)))
+         (try (BeamLisp.Reader/read_string src)
+              (catch _e []))))))
+
+(defn- param-of?
+  "Is `tok` a parameter name in `fname`'s definition? Read from the source's
+   own defn facts — the names the programmer wrote, not the hygienic ones."
+  [src fname tok]
+  (let [ps (:params (get (defn-info src) fname))]
+    (and (some? ps)
+         (some? (some (fn [arity] (some (fn [p] (if (= p tok) p nil)) arity)) ps)))))
+
+(defn- refine-with-token
+  "Sharpen `answer` with the source token under the point. The ANF resolves
+   the FORM; the token resolves the CURSOR inside it: a parameter use, a
+   literal, or a function named as a value each answer as themselves, while a
+   point on the callee's own name keeps the call answer. Whitespace, comments,
+   and positions the node already explains change nothing."
+  [src a fname answer line col]
+  (if (= :literal (:kind answer))
+    answer
+    (let [t (token-at src line col)]
+      (cond
+        (nil? t) answer
+        (= :string (:in t))
+        (merge answer {:kind :literal :label "a string" :type #{:string}
+                       :fn nil :projection nil :code nil})
+        (:in t) answer
+        (= (:text t) (:label answer)) answer
+        (some? (literal-token-tag (:text t)))
+        (merge answer {:kind :literal :label (:text t) :type #{(literal-token-tag (:text t))}
+                       :fn nil :projection nil :code (:text t)})
+        (and (some? fname) (not= fname analyze/top-name) (param-of? src fname (:text t)))
+        ; a param's own type is not inferred (yet) — `any`, not the enclosing
+        ; node's tagset, which describes the FORM's value, not the variable's
+        (merge answer {:kind :param :label (:text t) :in-fn fname :type summary/all-tags
+                       :fn nil :projection nil :code (:text t)})
+        (contains? (:summaries a) (:text t))
+        (merge answer {:kind :fn :label (:text t) :fn (:text t)
+                       :projection (fn-projection src (:text t))})
+        :else answer))))
+
+(defn hover
+  "textDocument/hover, as DATA: what the expression at [line col] is, and the
+   tagset the compiler inferred for its value.
+
+   → {:kind  :call | :op | :fn | :var | :param | :literal | :expr
+      :label `greet`            the name to show, already resolved
+      :type  #{:string}         the inferred return tagset
+      :fn    `greet` | nil      the user fn a proof card can be read for
+      :projection fn-projection | nil   the fn's whole proof card, as DATA
+      :code  `(greet x)` | nil  the source the point covers
+      :in-fn `greet` | nil      for :param, the fn whose parameter this is
+   → {:kind :none}              no analyzed node covers the point
+
+   A call names its CALLEE through system.ir's canonical call view. The resolved
+   name is the fact a reader wants, independent of runtime lowering. `:op` is a direct
+   host call (`erlang/+`) OR the canonical arith op it spells (`+` IS
+   `erlang/+` — one op, one answer). `:fn` is a function used as a value.
+   `:param` and inner literals come from the token layer: the ANF spans the
+   form, the token resolves the cursor inside it."
+  [src line col]
+  (let [a (analyzed src)
+        hit (fn-at a line col)]
+    (if (nil? hit)
+      ;; No stamped node covers the point — a literal body (a map, a bare
+      ;; value), a defn's own head, the gaps between forms. The token layer
+      ;; still answers what it can (a literal, a param, a fn named as a
+      ;; value); anything else is honestly :none.
+      (refine-with-token src a (enclosing-defn src line col)
+                         {:kind :none :type summary/all-tags} line col)
+      (let [[fname node] hit
+            summaries (:summaries a)
+            tags (summary/returns-tag (:known a) node)
+            callee (callee-node node)
+            local? (fn [nm] (contains? summaries nm))
+            proj (fn [nm] (when (local? nm) (fn-projection src nm)))
+            base {:type tags :code (span-text src (:ann node))}
+            answer (cond
+                     (and (some? callee) (= :global (:op callee)))
+                     (let [nm (:name callee)]
+                       (merge base {:kind :call :label nm :fn (when (local? nm) nm)
+                                    :projection (proj nm)}))
+
+                     (and (some? callee) (= :var (:op callee)))
+                     (merge base {:kind :var :label (:name callee)})
+
+                     (= :remote (:op node))
+                     (merge base {:kind :op :label (str (:mod node) "/" (:fun node))})
+
+                     ; `+` IS `erlang/+`: the canonical arith op answers as
+                     ; the operator it is, with the BIF's inferred tagset —
+                     ; never "arith — expression, type any".
+                     (= :arith (:op node))
+                     (merge base {:kind :op :label (name (:bif node))})
+
+                     (= :var (:op node))
+                     (merge base {:kind :var :label (:name node)})
+
+                     (= :global (:op node))
+                     (merge base {:kind :fn :label (:name node)
+                                  :fn (when (local? (:name node)) (:name node))
+                                  :projection (proj (:name node))})
+
+                     (= :lit (:op node))
+                     (merge base {:kind :literal :label (value-str (:val node))})
+
+                     :else
+                     (merge base {:kind :expr
+                                  :label (if (keyword? (:op node)) (name (:op node)) "expression")}))]
+        (refine-with-token src a fname answer line col)))))
+
+; ── the hover card ────────────────────────────────────────────────────────
+;
+; An editor's tooltip is where a reader meets a name they did not write, so it
+; answers the questions someone meeting the language actually has: what is
+; this, how do I call it, what did its author say, and what did the compiler
+; prove. The DATA is `hover`; this is the rendering. A source's docstrings are
+; read once and memoized with the rest of the analysis, so a report over every
+; symbol does not re-read the source per symbol.
+
+(defn- defn-form-info
+  "`[name {:doc str|nil :params [[names]…]}]` when `form` is a top-level
+   definition, else nil. `typed/defn-clauses` is the compiler's own reading of a
+   definition's shape, so the docstring and the parameter names found here are
+   the ones the compiler found — a metadata map, or a body that happens to be a
+   string, cannot be mistaken for a docstring, and the names are the SOURCE's,
+   not the hygienic ones the ANF carries."
+  [form]
+  (let [f (typed/node-form form)]
+    (when (= :list (typed/node-tag f))
+      (let [its (into [] (typed/node-items f))]
+        (when (>= (count its) 2)
+          (let [head (typed/node-form (first its))
+                nm (typed/node-form (second its))]
+            (when (and (= :symbol (typed/node-tag head))
+                       (= :symbol (typed/node-tag nm))
+                       (contains? #{"defn" "defn-" "defmacro" "defmacro-"}
+                                  (typed/node-name head)))
+              (let [parsed (typed/defn-clauses its)
+                    doc (second parsed)
+                    arities (map (fn [c]
+                                   (mapv (fn [p]
+                                          (let [pf (typed/node-form p)]
+                                            (if (= :symbol (typed/node-tag pf))
+                                              (typed/node-name pf)
+                                              "_")))
+                                        (:params c)))
+                                 (nth parsed 2))]
+                [(first parsed) {:doc (when (string? doc) doc)
+                                 :params (into [] arities)}]))))))))
+
+(defn defn-info
+  "Definition docs and source parameter names, retained with the other views."
+  [src]
+  (ready-engines! :docs ["reader-node" "typed"])
+  (memo-value defn-cache (tuple (env/id) (sha256-hex src))
+    (fn []
+      (swap! defn-builds inc)
+      (reduce (fn [m form]
+                (let [d (try (defn-form-info form) (catch _e nil))]
+                  (if (nil? d) m (assoc m (first d) (second d)))))
+              {} (try (BeamLisp.Reader/read_string src) (catch _e []))))))
+
+(defn docstring-of
+  "The docstring `nm`'s definition carries, or nil."
+  [src nm]
+  (:doc (get (defn-info src) nm)))
+
+(defn signature-of
+  "How `nm` is called, written in the parameter names its source used: `(f a b)`
+   for one arity, `(f [a] [b c])` for several. nil when `src` does not define
+   `nm`."
+  [src nm]
+  (let [ps (:params (get (defn-info src) nm))]
+    (when (some? ps)
+      (if (= 1 (count ps))
+        (let [names (first ps)]
+          (str "(" nm (when (seq names) (str " " (join " " names))) ")"))
+        (str "(" nm " "
+             (join " " (map (fn [names] (str "[" (join " " names) "]")) ps))
+             ")")))))
+
+(defn footprint-str
+  "A footprint as a phrase a reader can act on: the resources a function
+   touches, or nil when it touches none. The terminal report and the hover card
+   say the same words for the same fact."
+  [fp]
+  (when (seq fp)
+    (join ", " (sort (map effect-name (keys fp))))))
+
+(defn- kind-word
+  "What the point is on, in the language's words rather than the IR's op
+   names."
+  [k]
+  (case k
+    :call    "function"
+    :op      "BEAM function"
+    :fn      "function value"
+    :var     "variable"
+    :param   "parameter"
+    :literal "literal"
+    "expression"))
+
+(defn- effect-name
+  "A footprint resource as a phrase a reader can act on. The compiler's own
+   name for the one it cannot see through is `:opaque-world`, which is honest
+   and unhelpful — the interesting fact is that the call reaches OUT."
+  [k]
+  (cond
+    (= k :opaque-world) "state outside the program"
+    (= k :datom/all) "datom:* (wildcard read)"
+    (and (vector? k) (= :datom/attr (first k)) (keyword? (second k)))
+      (str "datom " (pr-str (second k)))
+    (keyword? k) (name k)
+    :else (pr-str k)))
+
+(defn- proof-bullets
+  "What the compiler proved about the fn projection `p`, one markdown bullet
+   each. Nothing is claimed that was not computed: a function with no effects
+   says so, one that calls nothing says nothing, and only a self-recursive fn
+   carries a growth class."
+  [p]
+  (str "- **returns** `" (tagset-str (:returns p)) "`\n"
+       (if (empty? (:footprint p))
+         "- **pure** — it touches no state, so a call to it may be reordered or dropped\n"
+         (str "- **effects** — it touches "
+              (join ", " (sort (map (fn [k] (effect-name k))
+                                    (keys (:footprint p)))))
+              "\n"))
+       (if (:terminates p)
+         "- **terminates** — every loop in it halts\n"
+         "- **may diverge** — a loop in it is not proven to halt\n")
+       (when (some? (:growth-label p))
+         (str "- **grows** `" (:growth-label p) "` — self-recursive; that is its recursion's cost shape\n"))
+       (when (:native p)
+         "- **native-eligible** — pure ∧ terminating, a candidate for native offload\n")
+       (when (seq (:calls p))
+         (str "- **calls** "
+              (join ", " (map (fn [c] (str "`" (callee-str c) "`"))
+                               (sort (into [] (:calls p)))))
+              "\n"))))
+
+(defn render-fn-card
+  "The markdown card for a fn projection: what its author wrote, how it is
+   called, and what the compiler proved. The ONE renderer — `fn-card`,
+   `hover-card`, and the terminal report all project through it, so an editor
+   and a terminal can never disagree about the same fact."
+  [p]
+  (str "### " (:label p) " — function\n"
+       "\n"
+       (when (string? (:doc p)) (str "> " (:doc p) "\n\n"))
+       "```beam-lisp\n" (or (:sig p) (str "(" (:label p) ")")) "\n```\n"
+       "\n"
+       (proof-bullets p)))
+
+(defn fn-card
+  "The markdown card for the function `nm` of `src`: what its author wrote,
+   how it is called, and what the compiler proved about it."
+  [src nm]
+  (let [p (fn-projection src nm)]
+    (if (nil? p)
+      (str "### " nm "\n\nNot defined in this file.\n")
+      (render-fn-card p))))
+
+(defn- expr-card
+  "The card for a node that is not a call to a function of this source: what it
+   is, the source it covers, and the type the compiler inferred for it."
+  [h]
+  (str "### " (:label h) " — " (kind-word (:kind h))
+       (if (some? (:in-fn h)) (str " of `" (:in-fn h) "`") "")
+       "\n"
+       (when (some? (:code h)) (str "\n```beam-lisp\n" (:code h) "\n```\n"))
+       "\n- **"
+       (if (or (= :call (:kind h)) (= :op (:kind h))) "returns" "type")
+       "** `" (tagset-str (:type h)) "`\n"))
+
+(defn hover-card
+  "The markdown an editor shows for the point at [line col]: the expression
+   there and its inferred type, or — when it names a function of this source —
+   the author's docstring and the compiler's proof. nil when no analyzed node
+   covers the point at all (the caller may still be on a definition's name;
+   see `fn-card`)."
+  [src line col]
+  (let [h (hover src line col)]
+    (cond
+      (some? (:projection h)) (render-fn-card (:projection h))
+      (not= :none (:kind h)) (expr-card h)
+      :else nil)))
+(defn- diagnostics-from-bundle
+  "textDocument/publishDiagnostics — every warning the compiler and engines
+   produce, each already positioned via :ann. Merges the single-function type
+   checker, the inter-procedural checker, and (extensible) any other engine.
+   Returns a list of {:msg :line :col :end-col ...} ready to render as squiggles.
+   Env-scoped so ward forks isolate (BUG-041)."
+  [src ns a ambient?]
+  (let [k (tuple (env/id) ns (sha256-hex src))]
+    ; Ambient engine warnings (recorded between checks, e.g. a positionless
+    ; diagnostic) are SESSION state, not source state: merged after the memo,
+    ; never cached — and per-process, so a suite file sees only its own.
+    (concat
+      (memo-value diagnostics-cache k (:context a)
+        (fn [] (let [
+              ; All engines share the same parsed forms and lowered bodies.
+              interproc (tc/check-source* (:known a) (:bodies a))
+              local (:warnings (typed/check-source (:forms a) ns))
+              ; emission linearity (system.linear tier 3): a fn whose compiled body
+              ; carries a duplicated subtree is paying for a macro/constructor that
+              ; splices a child twice — exponential in nesting, invisible otherwise
+              linear (lin/diagnostics-bodies (:bodies a))
+              ; call-site arity (system.arity): a RESOLVED callee handed a
+              ; count it cannot take — `(keep f)`, legal Clojure, a runtime
+              ; BadArityError here. The compiler emits a generic RT.invoke and
+              ; resolves the callee at runtime, so this is the only pass that
+              ; can refuse it.
+              arity (ar/diagnostics-forms (or (BeamLisp.Loader/declared_ns src) "user") (:forms a))
+              memo-diags
+                (letfn [(walk-memo [n parent-ann]
+                          (if-not (map? n) []
+                            (let [cur-ann (if (and (map? (:ann n)) (some? (:line (:ann n)))) (:ann n) parent-ann)
+                                  here
+                                  (let [cs (try (ir/call-site n) (catch _ nil))]
+                                    (if (and cs (>= (count (:args cs)) 3)
+                                             (or (and (= :remote (:mode cs))
+                                                      (or (= (:mod cs) :Elixir.BeamLisp.Ns.Datom) (= (:mod cs) :datom))
+                                                      (= :memo (:fun cs)))
+                                                 (and (= :invoke (:mode cs))
+                                                      (= :global (:op (:callee cs)))
+                                                      (contains? #{"datom/memo" "d/memo"} (ir/global-key (:callee cs))))))
+                                      (let [fn-arg (nth (:args cs) 2)
+                                            fn-node (fp/unwrap-anf-fn fn-arg)
+                                            fp (when fn-node (fp/fp-fn-body fn-node))]
+                                        (if (and (map? fp) (not (fp/pure? fp)))
+                                          (let [ann (or (when (some? (:line (:ann n))) (:ann n))
+                                                        (when (some? (:line (:ann fn-arg))) (:ann fn-arg))
+                                                        cur-ann
+                                                        {})]
+                                            [{:msg (str "datom/memo body is not read-only ("
+                                                        (footprint-str fp)
+                                                        ") — cached value may hide side effects or serve stale results")
+                                              :line (or (:line ann) 1)
+                                              :col (or (:col ann) 1)
+                                              :end-col (or (:end-col ann) 1)
+                                              :severity :warning
+                                              :source "system.footprint"}])
+                                          []))
+                                      []))]
+                              (into here (mapcat (fn [c] (walk-memo c cur-ann))
+                                                 (try (ir/child-nodes n) (catch _ [])))))))]
+                  (into [] (mapcat (fn [[_ b]]
+                                     (if (seq (:clauses b))
+                                       (mapcat (fn [cl] (walk-memo (:body cl) nil)) (:clauses b))
+                                       (walk-memo (:body b) nil)))
+                                   (:bodies a))))]
+          (into [] (concat interproc local linear arity memo-diags)))))
+      (if ambient? (typed/ambient-warnings) []))))
+
+(defn check-document
+  "One parsed/lowered document shared by diagnostics and function facts. The
+   returned bundle remains local even when concurrent/lazy publication safely
+   declines cache retention. No consumer needs a second lowering pass."
+  ([src ns] (check-document src ns {:ambient? true}))
+  ([src ns options]
+  (ready-document!)
+  (let [a (analyzed src)]
+    {:analysis a :diagnostics (diagnostics-from-bundle src ns a (:ambient? options true))})))
+
+(defn diagnostics [src ns] (:diagnostics (check-document src ns)))
+
+(defn function-summaries*
+  "Function facts from an existing prepared bundle, without growth analysis."
+  [bundle]
+  (map (fn [[name s]]
+         {:name name
+          :returns (sort (into [] (:returns s)))
+          :terminates (:terminates s)
+          :pure (empty? (:footprint s))
+          :calls (into [] (:edges s))
+          :footprint (:footprint s)})
+       (filter (fn [[name _]] (not= analyze/top-name name))
+               (into [] (:summaries bundle)))))
+
+(defn function-summaries [src] (function-summaries* (analyzed src)))
+
+(defn document-symbols
+  "LSP outline with proven function facts and recursion-growth badges."
+  [src]
+  (let [bundle (analyzed src)
+        facts (function-summaries* bundle)
+        growths (growth-of-src src bundle)]
+    (map (fn [s]
+           (let [g (get growths (:name s))]
+             (assoc s :growth (:class g) :growth-label (:label g)))) facts)))
+
+(defn growth-of
+  "The growth entry {:class :label :witness :detail} for `fn-name` in `src`, or
+   nil when it is not self-recursive."
+  [src fn-name]
+  (get (growth-of-src src) fn-name))
+
+(defn definition
+  "textDocument/definition — for a call/var under the cursor, the name it
+   resolves to. (A full impl returns the definition's span; here we resolve the
+   callee name through the same graph the compiler uses.)"
+  [src line col]
+  (let [a (analyzed src)
+        hit (fn-at a line col)]
+    (when hit
+      (let [[fname node] hit callee (callee-node node)]
+        (cond
+          (= :global (:op callee)) {:resolves-to (:name callee) :kind :user-fn}
+          (= :remote (:op node)) {:resolves-to (str (:mod node) "/" (:fun node)) :kind :host}
+          (= :global (:op node)) {:resolves-to (:name node) :kind :user-fn}
+          :else nil)))))
+
+(defn references
+  "textDocument/references — every function that calls `target`, from the
+   whole-program call graph (higher-order calls included). This is a GRAPH
+   answer, not a text grep: a fn passed as a callback is a real reference."
+  [src target]
+  (let [a (analyzed src)]
+    (filter (fn [name] (contains? (:edges (get (:summaries a) name)) target))
+            (into [] (map first (into [] (:summaries a)))))))
+
+; ── BEYOND LSP: requests that need PROOFS, which no LSP can express ────────
+
+(defn proof-hover
+  "There is no LSP request for this. Point at a function and learn what the
+   compiler PROVED about it: its effect footprint, whether it terminates, its
+   inferred return type, and who it calls — the whole summary, as a hover card."
+  [src fn-name]
+  (let [a (analyzed src)
+        s (get (:summaries a) fn-name)]
+    (if (nil? s)
+      (str "∅ no such fn: " fn-name)
+      {:fn fn-name
+       :pure (empty? (:footprint s))
+       :footprint (:footprint s)
+       :terminates (:terminates s)
+       :returns (sort (into [] (:returns s)))
+       :calls (into [] (:edges s))})))
+
+(defn native-eligible*
+  "`native-eligible` over an already-computed `analyzed` bundle. A caller that
+   renders EVERY symbol holds the bundle once (lsp.cli/report asks for a
+   whole-program analysis per symbol otherwise)."
+  [a fn-name]
+  (let [s (get (:summaries a) fn-name)]
+    (cond
+      (nil? s) {:eligible false :reason (str "no such fn: " fn-name)}
+      (seq (:footprint s)) {:eligible false :reason :impure :footprint (:footprint s)}
+      (not (:terminates s)) {:eligible false :reason :may-diverge}
+      :else {:eligible true :note "pure ∧ terminating — candidate for native offload"})))
+
+(defn native-eligible
+  "No LSP request for this either. Answer, per function, whether it could be
+   compiled to a native NIF — the doc-05 conjunction (pure ∧ terminates), read
+   straight off the summary. A green light in the gutter for 'this can go
+   native'; a refusal names the theorem that failed."
+  [src fn-name]
+  (native-eligible* (analyzed src) fn-name))
+
+(defn fn-projection
+  "Everything the compiler knows about the function `nm` of `src`, as DATA —
+   the author's docstring and signature, and the whole proof: return type,
+   effect footprint, termination, callees, recursion growth class, native
+   eligibility. This is the hover answer for anything that resolves to a fn
+   (the `:projection` key), and the ONE source `render-fn-card` draws on, so
+   the data and the prose can never disagree. nil when `src` does not define
+   `nm`."
+  [src nm]
+  (let [a (analyzed src)
+        s (get (:summaries a) nm)]
+    (when (some? s)
+      (let [g (growth-of src nm)]
+        {:kind :fn
+         :label nm
+         :fn nm
+         :doc (docstring-of src nm)
+         :sig (signature-of src nm)
+         :type (:returns s)
+         :returns (sort (into [] (:returns s)))
+         :pure (empty? (:footprint s))
+         :footprint (:footprint s)
+         :terminates (:terminates s)
+         :calls (into [] (:edges s))
+         :growth (:class g)
+         :growth-label (:label g)
+         :native (:eligible (native-eligible* a nm))}))))
+
+(defn impact
+  "No LSP request for this. Every function that transitively CALLS `fn-name` —
+   what a change to it can break, computed by inverting the call graph. LSP
+   references go one hop; this goes all of them. The same direction `bl ask
+   impact` answers; `reachable` is the other one."
+  [src fn-name]
+  (let [g (analyze/call-graph (:summaries (analyzed src)))
+        callers-of (fn [n] (into [] (map first (filter (fn [[_ callees]] (contains? callees n)) (into [] g)))))]
+    (loop [seen #{} frontier [fn-name]]
+      (if (empty? frontier)
+        (into [] (sort seen))
+        (let [n (first frontier)
+              nexts (filter (fn [x] (not (contains? seen x))) (callers-of n))]
+          (recur (into seen nexts) (concat (rest frontier) nexts)))))))
+
+(defn dead-code
+  "No LSP request for this. Functions unreachable from `roots` — sound dead
+   code, keeping higher-order callbacks correctly live. The synthetic `<top>`
+   is always a root: a script's top level IS an entry point."
+  [src roots]
+  (let [summaries (:summaries (analyzed src))
+        roots' (if (contains? summaries analyze/top-name)
+                 (conj (into [] roots) analyze/top-name)
+                 roots)]
+    (analyze/dead-fns summaries roots')))
+
+; ── the rest of the core surface (completion / signature / inlay / …) ─────
+
+(defn completion
+  "Names at a source point: lexical bindings shadow source functions, declared
+   imports and implicit core names. Import discovery never initializes a
+   provider. Hosts may supply static exports for namespaces not loaded here."
+  ([src line col] (completion src line col {}))
+  ([src line col options]
+   (let [a (try (analyzed src) (catch _ {:summaries {} :forms []}))
+         header (scope/imports (:forms a))
+         exports (fn [namespace]
+                   (get-in options [:exports namespace] (BeamLisp.Env/public_names namespace)))
+         implicit (mapv (fn [name] {:label name :kind :variable :detail "Core binding"})
+                    (remove (set (:core-excludes header)) (env/implicit-names)))
+         imported (concat
+                    (mapcat (fn [pair]
+                      (let [alias (elem pair 0) namespace (elem pair 1)]
+                       (mapv (fn [name] {:label (str alias "/" name) :kind :reference :detail (str "From " namespace)}) (exports namespace))))
+                     (:aliases header))
+                    (mapv (fn [pair] {:label (elem pair 0) :kind :reference :detail (str "Declared import from " (elem pair 1))}) (:refers header))
+                    (mapcat (fn [namespace]
+                      (mapv (fn [name] {:label name :kind :reference :detail (str "From " namespace)}) (exports namespace))) (:refer_alls header)))
+         source-bindings (mapv (fn [name] {:label name :kind :variable :detail "Source binding"})
+                           (typed/ordinary-bound-names (:forms a)))
+         functions (mapv (fn [[name s]]
+                       {:label name :detail (str "→ " (tagset-str (:returns s))
+                                          (if (empty? (:footprint s)) " · pure" " · effects")
+                                          (if (:terminates s) " ↓" " ⟳?"))
+                        :kind :function})
+                      (remove #(= analyze/top-name (first %)) (into [] (:summaries a))))
+         locals (try (scope/visible src line col) (catch _ []))
+         entries (reduce (fn [out item] (assoc out (:label item) item)) {}
+                         (concat implicit imported source-bindings functions locals))
+         local-kinds (into {} (map (fn [item] [(:label item) (:kind item)]) locals))]
+    (vec (sort-by (fn [item] [(get {:variable 0 :parameter 1 :function 2} (get local-kinds (:label item)) 3) (:label item)]) (vals entries))))))
+
+(defn- invoke-argc
+  "The canonical call's known argument count, or nil for a computed tail."
+  [node]
+  (:arity (ir/call-site node)))
+
+(defn- clause-params-at
+  "The param names of the clause of `d` whose arity is `argc`, else `d`'s
+   primary params — the ANF clause list keeps every arity, so a 2-ary call is
+   not described by the 1-ary clause."
+  [d argc]
+  (let [match (first (filter (fn [c] (= argc (count (:params c)))) (:clauses d)))]
+    (if (some? match) (:params match) (:params d))))
+
+(defn signature-help
+  "textDocument/signatureHelp — for the call under the cursor, the callee's
+   inferred signature: argument arity from its ANF params and return tagset
+   from its summary. Unlike an LSP that reads a docstring, this is the type the
+   compiler INFERRED, so it is right even with no annotation."
+  [src line col]
+  (let [a (analyzed src)
+        hit (fn-at a line col)]
+    (when hit
+      (let [[_ node] hit callee (callee-node node)]
+            (when (= :global (:op callee))
+              (let [name (:name callee)
+                    d (get (:bodies a) name)
+                    s (get (:summaries a) name)
+                    ps (when (some? d) (clause-params-at d (invoke-argc node)))]
+                (when (and d s)
+                  {:label (or (signature-of src name)
+                              (str "(" name (when (seq ps) (str " " (join " " ps))) ")"))
+                   :returns (sort (into [] (:returns s)))})))))))
+
+(defn inlay-hints
+  "textDocument/inlayHint — a hint at each top-level fn: its inferred return
+   type and an effect marker. LSP inlay hints usually show inferred types from
+   an external type-checker; here they are the compiler's own inference, and
+   they include an EFFECT hint (`!` = touches state) no LSP has. `<top>` is
+   plumbing: no hint on a function that is not there."
+  [src]
+  (let [a (analyzed src)]
+    (map (fn [[name s]]
+           {:fn name
+            :hint (str "→ " (tagset-str (:returns s))
+                       (if (empty? (:footprint s)) "" " !"))})
+         (filter (fn [[name _s]] (not= analyze/top-name name))
+                 (into [] (:summaries a))))))
+
+(defn document-highlight
+  "textDocument/documentHighlight — every call site of `target`, from the ANF
+   (a real occurrence, not a text match): direct calls match the INVOKE node
+   (its :ann spans the whole call form; the synthesized callee node carries
+   none), passed-as-value references match the :global node itself. With
+   `<top>` in the bodies this covers a script's top-level uses too. Returns
+   the spans to highlight when the cursor rests on a use of `target`."
+  [src target]
+  (let [a (analyzed src)
+        spans (atom [])
+        walk (fn walk [n]
+               (when (ir/node? n)
+                 (when (and (= :global (:op n)) (= (:name n) target)
+                            (contains? (:ann n) :line))
+                   (swap! spans conj (select-keys (:ann n) [:line :col :end-col])))
+                 (when-let [callee (callee-node n)]
+                     (when (and (ir/node? callee) (= :global (:op callee))
+                                (= (:name callee) target))
+                       (swap! spans conj (select-keys (:ann n) [:line :col :end-col]))))
+                 (doseq [c (ir/child-nodes n)] (walk c))))]
+    (doseq [[_ d] (into [] (:bodies a))]
+      (doseq [b (clause-bodies d)] (walk b)))
+    (filter (fn [s] (contains? s :line)) (deref spans))))
+
+; ── code actions, as data ───────────────────────────────────────────────
+;
+; A conventional server hardcodes its quick-fixes in the request handler, and
+; adding one means editing the handler. Here the handler is one walker over a
+; TABLE of providers: each provider is data with two fns, `:applies?` and
+; `:offer`, reading a shared context. Adding an action to the server is adding
+; ONE entry to the table — providers compose, never see each other, and the
+; table itself can be listed and tested as data.
+
+(defn- annotated-name?
+  "Does a defn's name node carry `^` metadata? The reader rides author
+   metadata in the same {:meta …} channel as source position, with the spec's
+   keys — so a wrapped name whose map mentions :args or :ret is annotated."
+  [nmnode]
+  (and (ec.core.types/tuple? nmnode)
+       (= :meta (rn/node-tag nmnode))
+       (let [m (rn/node-pos nmnode)]
+         (and (map? m) (or (contains? m :args) (contains? m :ret))))))
+
+(defn- defn-head
+  "The head of `nm`'s definition: the {:line :col} of the NAME token (where a
+   `^{…}` annotation is inserted) and whether the name is annotated already.
+   Positions come from the reader's own wrapper on the defn form, and the
+   computed name column is verified against the token actually there — a
+   multi-line head answers nil rather than misplacing an edit. nil when `src`
+   does not define `nm`."
+  [src nm]
+  (first
+   (filter some?
+    (map (fn [form]
+           (try
+             (let [f (rn/node-form form)]
+               (when (= :list (rn/node-tag f))
+                 (let [its (into [] (rn/node-items f))]
+                   (when (>= (count its) 2)
+                     (let [head (rn/node-form (first its))
+                           nmnode (second its)
+                           nmf (rn/node-form nmnode)]
+                       (when (and (= :symbol (rn/node-tag head))
+                                  (contains? #{"defn" "defn-" "defmacro" "defmacro-"}
+                                             (rn/node-name head))
+                                  (= :symbol (rn/node-tag nmf))
+                                  (= nm (rn/node-name nmf)))
+                         (let [pos (rn/node-pos form)]
+                           (when (and (map? pos) (int? (:line pos)) (int? (:col pos)))
+                             ; ( defn ␣ — the name starts at open + 1 + len(head) + 1
+                             (let [line (:line pos)
+                                   col (+ (:col pos) 2 (count (rn/node-name head)))
+                                   t (token-at src line col)]
+                               (when (and (some? t) (= nm (:text t)))
+                                 {:line line :col col
+                                  :annotated (annotated-name? nmnode)}))))))))))
+             (catch _e nil)))
+         (try (BeamLisp.Reader/read_string src)
+              (catch _e []))))))
+
+(defn- tagset->type-expr
+  "A tagset spelled in the typed checker's annotation language (P0): the
+   numeric pair is `number`, one tag is its name, several are a union."
+  [tags]
+  (let [ts (set tags)]
+    (cond
+      (= ts #{:int :float}) "number"
+      (= 1 (count ts)) (name (first ts))
+      :else (str "(U " (join " " (map name (sort (into [] ts)))) ")"))))
+
+(defn- annotate-target
+  "The edit that would annotate the context's enclosing fn with its inferred
+   signature, or nil: no enclosing fn, an `any` return (nothing worth writing
+   down), or a head already annotated. Multi-arity fns annotate the first
+   arity — the checker's table is per-name, not per-arity."
+  [ctx]
+  (let [src (:src ctx)
+        nm (:enclosing ctx)
+        s (:summary ctx)]
+    (when (and (some? nm) (some? s)
+               (not= summary/all-tags (set (:returns s))))
+      (let [h (defn-head src nm)]
+        (when (and (some? h) (not (:annotated h)))
+          (let [params (first (:params (get (defn-info src) nm)))
+                args (if (some? params) (join " " (map (fn [_] "any") params)) "")
+                ann (str "^{:args [" args "] :ret " (tagset->type-expr (:returns s)) "} ")]
+            {:edit {:line (:line h) :col (:col h) :insert ann}
+             :annotation ann}))))))
+
+(defn- action-ctx
+  "The one bundle every provider reads: the point, the analysis, this line's
+   diagnostics, and the enclosing definition (nil at a script's top level — a
+   refactor that names a function has no function to name there)."
+  [src ns line col]
+  (let [a (analyzed src)
+        hit (fn-at a line col)
+        enclosing (when (and (some? hit) (not= (first hit) analyze/top-name))
+                    (first hit))]
+    {:src src :ns ns :line line :col col
+     :a a
+     :diags (into [] (filter (fn [d] (= line (:line d))) (diagnostics src ns)))
+     :hit hit
+     :enclosing enclosing
+     :summary (when (some? enclosing) (get (:summaries a) enclosing))}))
+
+(def action-providers
+  "Every quick-fix and refactor this server offers, as a table of DATA
+   providers:
+     {:id       a stable keyword — tests and telemetry name it
+      :kind     :quickfix | :refactor
+      :doc      what it offers, and when
+      :applies? (fn [ctx] → truthy)     is it relevant at this point?
+      :offer    (fn [ctx] → [action …]) the actions, each {:title :kind, plus
+                :at (a span), :fn (a name), or :edit {:line :col :insert}}}
+   ctx is `action-ctx`. `code-actions` asks every provider and concatenates,
+   so a new action is one new entry here — never an edit to the handler."
+  [{:id :diagnostic-quickfix
+    :kind :quickfix
+    :doc "every diagnostic on the line whose engine has a rewrite becomes a
+          fix action (a deodorant smell → the trivia-preserving edit)"
+    :applies? (fn [ctx] (seq (:diags ctx)))
+    :offer (fn [ctx]
+             (into [] (map (fn [d] {:title (str "fix: " (:msg d)) :kind :quickfix
+                                    :at (select-keys d [:line :col :end-col])})
+                           (:diags ctx))))}
+   {:id :native-compile
+    :kind :refactor
+    :doc "a pure ∧ terminating fn can go native — the doc-05 gate read off
+          the summary; the refused cases are simply not offered"
+    :applies? (fn [ctx]
+                (let [s (:summary ctx)]
+                  (and (some? s) (empty? (:footprint s)) (:terminates s))))
+    :offer (fn [ctx]
+             [{:title (str "compile '" (:enclosing ctx) "' to native (pure ∧ terminating)")
+               :kind :refactor :fn (:enclosing ctx)}])}
+   {:id :annotate-return-type
+    :kind :refactor
+    :doc "the inferred return type, materialized as the ^{:args … :ret …}
+          metadata the typed checker consumes (P0) — offered when inference
+          found something narrower than `any` and the defn is unannotated"
+    :applies? (fn [ctx] (some? (annotate-target ctx)))
+    :offer (fn [ctx]
+             (let [t (annotate-target ctx)]
+               [{:title (str "annotate '" (:enclosing ctx) "' — returns "
+                             (tagset-str (:returns (:summary ctx))))
+                 :kind :refactor :fn (:enclosing ctx)
+                 :edit (:edit t)}]))}])
+
+(defn code-actions
+  "textDocument/codeAction — the quick-fixes and refactors available at a
+   point. The actions are whatever the PROVIDERS (the data table above) offer
+   for the shared context; this fn builds the context once and concatenates.
+   Returns action descriptors {:title :kind [:at|:fn|:edit]}; applying uses
+   span-rewrite so the edit is formatting-safe."
+  [src ns line col]
+  (let [ctx (action-ctx src ns line col)]
+    (into [] (mapcat (fn [p] (if ((:applies? p) ctx) ((:offer p) ctx) []))
+                     action-providers))))
+

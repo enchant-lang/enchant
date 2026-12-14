@@ -1,5 +1,5 @@
 (ns example.repair-budget
-  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.repair :as r]))
 
 ;; A disconnected peer needs nine short notes followed by seven large ones.
@@ -9,7 +9,7 @@
 (defn open [name] (d/connect-with (disk/open (str path name) {:layout :paged-ranges}) r/schema))
 (def small (apply str (repeat 100 "w")))
 (def big (apply str (repeat 32768 "x")))
-(defn us [] (ec.lang.time/monotonic-time :microsecond))
+(defn us [] (ec.core.time/monotonic-time :microsecond))
 
 (let [src (open "src") dst (open "dst")
       serve (r/serve src p "peer" 1) key (r/endpoint p "peer" 1)
@@ -41,4 +41,4 @@
     (finally
       (d/close! src)
       (d/close! dst)
-      (doseq [s ["src" "dst"] ext ["" ".blobs"]] (ec.io.fs/rm-rf (str path s ext))))))
+      (doseq [s ["src" "dst"] ext ["" ".blobs"]] (ec.io.files/rm-rf (str path s ext))))))

@@ -1,5 +1,5 @@
 (ns example.rolling
-  (:require [datom :as d] [datom.store-durable :as disk]
+  (:require [datom :as d] [datom.store.durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.routing :as r]))
 (def root (str (ec.sys/tmp-dir) "/roll-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (def p (a/plan "desk" {:hours :counter}))
@@ -55,4 +55,4 @@
       (assert (= ["spare" 3] [(:node result) hours])))
     (finally
       (doseq [c stores] (d/close! c))
-      (doseq [s ["x" "y" "z" "client"] ext ["" ".blobs"]] (ec.io.fs/rm-rf (str root s ext))))))
+      (doseq [s ["x" "y" "z" "client"] ext ["" ".blobs"]] (ec.io.files/rm-rf (str root s ext))))))
