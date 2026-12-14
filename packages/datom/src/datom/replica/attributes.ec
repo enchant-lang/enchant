@@ -35,7 +35,7 @@
    orders delivery across cells. Only observed cell tags withdraw values."
   [scope policies]
   (let [base (plan scope policies)]
-    (assoc base :causal true :version (digest ["attributes.causal.v1" (:version base)]))))
+    (assoc base :causal true :version (digest ["attributes.causal.v2" (:version base)]))))
 
 (defn valid-plan? [p]
   (= p ((if (:causal p) causal-plan plan) (:scope p) (:policies p))))
@@ -97,6 +97,8 @@
       (nil? (:sync/value r)) {:status :deleted}
       :else {:status :present :value (:sync/value r)})))
 
+(def ^:private insert-parent-limit 16)
+
 (defn- validate-op [p op]
   (let [[s a verb x seen] op]
     (check (and (vector? op) (= 5 (count op)) (label? s) (vector? seen)
@@ -105,7 +107,8 @@
                   :register (and (= verb :put) (or (nil? x) (string? x)))
                   :counter (and (= verb :add) (int? x) (<= -1000000 x 1000000) (empty? seen))
                   :set (and (contains? #{:insert :remove} verb) (label? x)
-                            (or (= :remove verb) (empty? seen)))
+                            (or (= :remove verb) (empty? seen)
+                                (and (:causal p) (<= (count seen) insert-parent-limit))))
                   false)) :invalid-op)
     op))
 
@@ -137,7 +140,14 @@
              (let [[s a verb x] requested]
                (check (and (vector? requested) (= 4 (count requested))) :invalid-op)
                (let [st (:sync/state (row db p s a))
-                     seen (case verb :put (keys st) :remove (get st x) [])]
+                     ;; A repeated add can retire observed tags for this
+                     ;; member. Cap the extra context per insert so a large
+                     ;; concurrent frontier can shrink without sending it all.
+                     seen (case verb
+                            :put (keys st)
+                            :remove (get st x)
+                            :insert (when (:causal p) (take insert-parent-limit (sort (get st x))))
+                            [])]
                  [s a verb x (vec (sort seen))]))) edits) after)))
 
 (defn- calculate [db p id [s a verb x seen]]
@@ -152,7 +162,7 @@
     (let [new (case verb
                 :put (assoc (reduce dissoc (or st {}) seen) id x)
                 :add (+ (or st 0) x)
-                :insert (assoc (or st {}) x (conj (get st x #{}) id))
+                :insert (assoc (or st {}) x (conj (reduce disj (get st x #{}) seen) id))
                 :remove (let [remaining (reduce disj (get st x #{}) seen)]
                           (if (seq remaining) (assoc st x remaining) (dissoc (or st {}) x))))
           value (case verb
