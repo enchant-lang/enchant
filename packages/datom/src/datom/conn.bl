@@ -94,9 +94,11 @@
 (def TX-COUNTER-KEY
   (ec.data.bytes/from-iolist (to-list [0 116])))   ; 0x00 't'
 
-; Transaction ids start high enough to be visually distinct from entity
-; ids in a datom, the same reason Datomic partitions its id space.
+; Transactions are themselves entities. Preserve small automatic IDs
+; and existing transaction numbers, then reserve a separate upper range
+; for larger entity batches. 2^52 is exact in browser number arithmetic.
 (def FIRST-TX 1000000)
+(def FIRST-HIGH-ENTITY 4503599627370496)
 
 (defn- refuse-counter! [counter reason]
  (throw (ex-info "Datom counter metadata requires offline inventory before writes"
@@ -121,11 +123,19 @@
 
 (defn- checked-tx-counter! [value basis]
  (checked-counter-value! :transaction value (- FIRST-TX 1))
+ (when (and (some? value) (>= value (dec FIRST-HIGH-ENTITY)))
+  (refuse-counter! :transaction :exhausted))
  (when (and (>= basis FIRST-TX) (nil? value))
   (refuse-counter! :transaction :missing))
  (when (and (some? value) (< value basis))
   (refuse-counter! :transaction :regressed))
  value)
+
+(defn- check-entity-space! [value]
+  ;; A legacy writer could have allocated a transaction as an entity.
+  ;; Neither the surviving facts nor the counter can undo such a merge.
+  (when (and (some? value) (<= FIRST-TX value) (< value FIRST-HIGH-ENTITY))
+    (refuse-counter! :entity :overlapping-id-space)))
 
 (defn- check-writer-counters! [conn]
  ;; Refuse before the turn can allocate tempids, upload blobs or publish
@@ -133,7 +143,7 @@
  (checked-tx-counter!
   (read-counter! (:store conn) TX-COUNTER-KEY :transaction (- FIRST-TX 1))
   @(:basis conn))
- (read-counter! (:store conn) ENTITY-COUNTER-KEY :entity 0))
+ (check-entity-space! (read-counter! (:store conn) ENTITY-COUNTER-KEY :entity 0)))
 
 (defn- recover-tx-counter! [store]
  (let [tx (read-counter! store TX-COUNTER-KEY :transaction (- FIRST-TX 1))
@@ -151,6 +161,24 @@
      (or (read-counter! store TX-COUNTER-KEY :transaction (- FIRST-TX 1))
          (refuse-counter! :transaction :missing)))))))
 
+(defn- check-unused-ids! [store counter start end]
+  ;; Explicit IDs bypass both allocators. Refuse to attach a new
+  ;; identity to an existing entity, even one with only history.
+  (let [lo (datom.index/key-prefix :eavt start)
+        hi (datom.index/prefix-end (if (= start end) lo (datom.index/key-prefix :eavt end)))
+        found (datom.store/count-range store lo hi 1)]
+    (when (if found (pos? (:count found)) (seq (datom.store/-range store lo hi)))
+      (refuse-counter! counter :occupied-id))))
+
+(defn- check-explicit-ids! [ops counter start end]
+  ;; The existing-store probe cannot see explicit entities in this batch.
+  ;; Transaction annotations use :db/current-tx until after this check.
+  (when (some (fn [op]
+                (let [id (get op 1)]
+                  (and (int? id) (<= start id end)))) ops)
+    (throw (ex-info "An explicit entity ID conflicts with a reservation"
+                    {:kind :reserved-entity-id :counter counter}))))
+
 (defn- reserve-entity-ids
   "Advance the same durable high-water mark once per transaction. As with
    single allocations, a failed transaction may leave a gap."
@@ -158,11 +186,18 @@
   (let [last-id (get (datom.store/-update store ENTITY-COUNTER-KEY
                        (fn [cur]
                          (checked-counter-value! :entity cur 0)
-                         (when (> (or cur 0) (- 9223372036854775807 n))
-                           (refuse-counter! :entity :exhausted))
-                         (+ (or cur 0) n)))
+                         (check-entity-space! cur)
+                         ;; Move the whole reservation together. The IDs
+                         ;; returned by a single reservation are contiguous.
+                         (let [prior (or cur 0)
+                               base (if (and (< prior FIRST-TX) (>= n (- FIRST-TX prior)))
+                                      (dec FIRST-HIGH-ENTITY) prior)]
+                           (when (> base (- 9223372036854775807 n))
+                             (refuse-counter! :entity :exhausted))
+                           (+ base n))))
                      1)
         base (- last-id n)]
+    (when (pos? n) (check-unused-ids! store :entity (inc base) last-id))
     (mapv (fn [i] (+ base (inc i))) (range n))))
 
 (defn- next-entity-id [store]
@@ -170,11 +205,13 @@
 
 (defn- next-tx-id
   [store basis]
-  (get (datom.store/-update store TX-COUNTER-KEY
-                            (fn [cur]
-                             (checked-tx-counter! cur basis)
-                             (if (nil? cur) FIRST-TX (inc cur))))
-       1))
+  (let [tx (get (datom.store/-update store TX-COUNTER-KEY
+                  (fn [cur]
+                    (checked-tx-counter! cur basis)
+                    (if (nil? cur) FIRST-TX (inc cur))))
+                1)]
+    (check-unused-ids! store :transaction tx tx)
+    tx))
 
 ;; ── the connection ──────────────────────────────────────────────────
 ;;
@@ -2453,7 +2490,11 @@
         ; must be validated like anything else). Resolution therefore
         ; runs first, on the unexpanded ops — which is correct, because
         ; neither form introduces a tempid.
-        resolved (datom.tx/resolve-tempids-batched store schema ops (fn [n] (reserve-entity-ids store n)))
+        resolved (datom.tx/resolve-tempids-batched store schema ops
+                   (fn [n]
+                     (let [ids (reserve-entity-ids store n)]
+                       (check-explicit-ids! ops :entity (first ids) (peek ids))
+                       ids)))
         expanded0 (datom.tx/expand-store-ops store schema (get resolved 0))
         ; DERIVE tuple values (`:db.type/tuple` / `:db/tupleAttrs`) from the
         ; components this transaction touched, and append them BEFORE validation
@@ -2473,6 +2514,7 @@
     (if (seq problems)
       (throw (ex-info "transaction rejected by schema" {:problems problems}))
       (let [tx (next-tx-id store (datom.db/basis-t db-before))
+            _ (check-explicit-ids! expanded :transaction tx tx)
             ; The transaction REIFIES: it is an entity, and it records
             ; when it happened. That single datom is what lets a query
             ; ask `what changed on Tuesday?` rather than only `what
@@ -2590,9 +2632,13 @@
                 (checked-tx-counter!
                   (read-counter! store TX-COUNTER-KEY :transaction (dec FIRST-TX)) basis))
         tx (if batch? (if (nil? prior) FIRST-TX (inc prior)) (next-tx-id store basis))
-        counter (when batch? [TX-COUNTER-KEY prior tx])
+        counter (when batch?
+                  (check-unused-ids! store :transaction tx tx)
+                  [TX-COUNTER-KEY prior tx])
         instant [:db/add tx :db/txInstant (ec.lang.time/system-time :millisecond)]
-        [datoms grouped] (datom.tx/fresh-groups tx (conj (datom.tx/expand schema tx-data) instant))]
+        expanded (datom.tx/expand schema tx-data)
+        _ (check-explicit-ids! expanded :transaction tx tx)
+        [datoms grouped] (datom.tx/fresh-groups tx (conj expanded instant))]
     ; One atomic commit for every index of every datom, exactly as the
     ; general path does it: a transaction visible in EAVT but not AEVT is a
     ; corrupt database, not a fast one.
