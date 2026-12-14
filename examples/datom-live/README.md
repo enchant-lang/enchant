@@ -87,6 +87,8 @@ DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 DATOM_GATEWAY_UNCONFIRMED=1 ec run examples/datom-live/gateways.ec
 # Use West's dedicated successor endpoint without a supervisor signal.
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
+# Compare a one-second display deadline with the normal view while West waits.
+DATOM_GATEWAY_EXPIRY=1 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
 # Three KVM guests, pinned TLS and Chromium on the remote builder
 nix build -j0 -L --no-link .#datom-peers
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=stall ec run examples/datom-live/gateways.ec
@@ -299,6 +301,9 @@ IDs and change feeds externally after confirmation. See the
   offline use to data whose policy permits this delay. The separate
   [count channel](../../docs/connectors/read-harness.md#send-approved-counts-to-a-browser)
   applies signed changes to up to 64 numeric slots. It rejects edits.
+  Use [projectionView](../../packages/datom/src/browser/projection-view.mjs)
+  to clear displayed counts or selections when their deadline passes
+  while the next response is still pending.
 
 For release checks run `scripts/qualify-datom --live` with a remote KVM
 builder, a local GPU, Chromium and Node. This mode skips the terabyte

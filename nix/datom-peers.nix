@@ -71,6 +71,7 @@ let
     cp ${../test/browser/chromium.cjs} test/browser/chromium.cjs
     cp ${../examples/datom-live/counts.cjs} examples/datom-live/counts.cjs
     cp ${../packages/datom/src/browser/projection-worker.js} packages/datom/src/browser/projection-worker.js
+    cp ${../packages/datom/src/browser/projection-view.mjs} packages/datom/src/browser/projection-view.mjs
     cp ${../examples/datom-live/office.ec} examples/datom-live/office.ec
     cp ${../examples/datom-live/office-peer.ec} examples/datom-live/office-peer.ec
     cp ${../examples/datom-live/desk.ec} examples/datom-live/desk.ec
@@ -539,7 +540,7 @@ in pkgs.testers.runNixOSTest {
             witness.wait_for_file(f"{root}/gw-browser.sock", timeout=timedelta(seconds=30))
             witness.succeed(
                 "systemd-run --unit=gw-browser --working-directory=/var/lib/project "
-                "--setenv=DATOM_GATEWAY_FAIL=move --setenv=HOME=/tmp "
+                "--setenv=DATOM_GATEWAY_FAIL=move --setenv=DATOM_GATEWAY_EXPIRY=1 --setenv=HOME=/tmp "
                 "--setenv=CHROME_BIN=$(which chromium) "
                 f"$(which node) examples/datom-live/counts.cjs --live {root}/gw-browser.sock"
             )
@@ -560,6 +561,7 @@ in pkgs.testers.runNixOSTest {
             witness.wait_for_file(f"{root}/gw-reader-done", timeout=timedelta(seconds=30))
             witness.wait_until_succeeds("! systemctl is-active gw-browser", timeout=timedelta(seconds=30))
             witness.succeed("journalctl -u gw-browser | grep 'Chromium followed the handoff'")
+            witness.succeed("journalctl -u gw-browser | grep 'Short view expired during handoff'")
             reader_gap = int(witness.succeed(f"cat {root}/gw-reader-ms"))
             print(f"Reader gap over pinned TLS in ms: {reader_gap}")
             assert 0 < reader_gap < 30000

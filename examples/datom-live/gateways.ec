@@ -271,6 +271,8 @@
                          (do (ec.runtime.process/sleep 50) (recur))))
                      (do (wait! "queued") (move)))
           voted-at (clock-ms)
+          ;; Keep the second poll outstanding beyond the shorter display deadline.
+          _ (when (= "1" (ec.sys/env "DATOM_GATEWAY_EXPIRY")) (ec.runtime.process/sleep 1600))
           box (activate) queue #((:stage! box) 4 {}) send! (:deliver! box)
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 2]])
           first-response (serve! publish! (if control? queue #(:ticket box)) send! [[2 1] [1 2]])

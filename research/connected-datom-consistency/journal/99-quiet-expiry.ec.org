@@ -1,0 +1,54 @@
+#+title: What stays visible while a replacement is pending?
+#+date: 2026-12-14
+
+* The missing clock
+
+[[file:98-network-reader.ec.org][The network reader]] checked IndexedDB immediately before
+the next frame. A page might have already rendered the last answer.
+Checking only on worker messages leaves those pixels in place when
+no message arrives. Polling the server to hide a stale result would
+make expiry depend on network progress.
+
+[[file:../../../packages/datom/src/browser/projection-view.mjs][projectionView]] owns a text element for one stream of authorized
+counts or selections. It tracks position, deadline and a timer. Each
+new position clears the previous text before accepting the worker's
+answer. A delayed or repeated position cannot refresh the lifetime.
+Use the earlier of wall expiry and the remaining interval measured
+on a monotonic clock. Recheck after visibility changes, retire on
+pagehide, and close explicitly when a stream ends.
+
+This is a display policy. It assumes a trusted clock at receipt and
+a responsive event loop. A timer may run late. The helper cannot
+erase disclosed information or revoke access to IndexedDB. A shorter
+first-frame deadline is independent of provider grant revocation.
+The demonstration leaves the provider grant in force so both streams
+can legitimately receive a new full replacement.
+
+* Reproduction
+
+#+begin_src sh
+node --test test/browser/projection-view.test.mjs
+DATOM_GATEWAY_EXPIRY=1 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-peers
+#+end_src
+
+Three deterministic timer tests passed. They cover rollback,
+rescheduling after an old timer fires, stale replay after withdrawal,
+long delays, visibility changes and page exit.
+
+The local run delayed West by 1600 ms. Across the 1902 ms reader gap
+Chromium kept the normal view and cleared the one-second view.
+The test inspected both DOM elements before sending any new worker
+request, checked the short stream was unavailable and replayed its
+first result without restoring it. Both accepted West's new snapshot
+and cleared at withdrawal. Work ran at most half a core and peaked
+at 614.7 MiB without swap.
+
+The three-guest TLS test on build passed all 22 cases. In this run
+only Chromium used the short lifetime option. West added no sleep.
+The reader observed a 2924 ms gap. The old short view was already
+empty at inspection and the original was intact. West measured
+2061 ms for detection, 195 ms for promotion and 88 ms for delivery.
+Both writers recovered the same history in the receipt-loss test.
+Build result =/nix/store/5d81f6vf40ss0k4fcmi4kdda58sgmhxa-vm-test-run-datom-peers=.
+The three guests shared a physical machine.

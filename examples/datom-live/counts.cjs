@@ -1,22 +1,29 @@
 // Exercise real host frames in a temporary Chromium origin. Serve only
-// the static worker and an empty page. No private ledger goes to HTTP.
+// the static worker, display helper and test page. No ledger goes to HTTP.
 const {chromium, until} = require('../../test/browser/chromium.cjs');
 const {readFileSync} = require('node:fs');
 const {createServer} = require('node:http');
 const assert = require('node:assert/strict');
 const live = process.argv[2] === '--live';
 const worker = readFileSync('packages/datom/src/browser/projection-worker.js');
+const view = readFileSync('packages/datom/src/browser/projection-view.mjs');
 const server = createServer((req, res) => {
-  if (req.url === '/worker.js') {
+  if (req.url === '/worker.js' || req.url === '/view.mjs') {
     res.setHeader('Content-Type', 'text/javascript');
-    res.end(worker);
-  } else res.end('<!doctype html><title>Public counts</title>');
+    res.end(req.url === '/worker.js' ? worker : view);
+  } else res.end(`<!doctype html><title>Public counts</title>
+    <output id="normal"></output><output id="brief"></output>
+    <script type="module">
+      import {projectionView} from '/view.mjs';
+      window.views = [projectionView(document.getElementById('normal')),
+                      projectionView(document.getElementById('brief'))];
+    </script>`);
 });
 
 async function exercise({send, evaluate}) {
   await send('Page.enable');
   await send('Page.navigate', {url: 'http://127.0.0.1:' + server.address().port});
-  await until(() => evaluate('document.title === "Public counts"'), 'page ready');
+  await until(() => evaluate('window.views?.length === 2'), 'page ready');
   const start = () => evaluate('window.replica = new Worker("/worker.js"); true');
   async function call(data, stream = 'counts-1') {
     const msg = JSON.stringify({stream, ...data});
@@ -32,17 +39,29 @@ async function exercise({send, evaluate}) {
   const read = {op:'read'};
   await start();
   if (live) {
+    const expiry = process.env.DATOM_GATEWAY_EXPIRY === '1';
+    const display = (index, position, result) =>
+      evaluate(`views[${index}].apply(${position}, ${JSON.stringify(result)}); true`);
+    const shown = () => evaluate('Array.from(document.querySelectorAll("output"), n => n.textContent)');
     const socket = require('node:net').connect(process.argv[3]);
     socket.setTimeout(30000, () => socket.destroy(Error('reader timeout')));
     const input = require('node:readline').createInterface({input:socket});
     const expected = [[[2,1],[1,1]], [[2,1],[1,2]], [[2,0],[1,3]]];
     const unconfirmed = process.env.DATOM_GATEWAY_FAIL === '1' &&
                         process.env.DATOM_GATEWAY_UNCONFIRMED === '1';
-    let position = 0, snapshots = 0, cleared = false, first, previous;
+    let position = 0, snapshots = 0, cleared = false, first, previous, short;
     try {
       for await (const line of input) {
         const [frame, done] = JSON.parse(line);
         assert.equal(frame.position, ++position);
+        if (expiry && position === 2) {
+          // Inspect the DOM before sending any further message to either worker stream.
+          assert.deepEqual(await shown(), [JSON.stringify(expected[0]), '']);
+          assert.equal((await call(read, 'brief')).error, 'unavailable');
+          await display(1, 1, short);
+          assert.equal((await shown())[1], '');
+          console.log('Short view expired during handoff while the original remained readable.');
+        }
         if (frame.kind === 'snapshot' && snapshots) {
           const prior = await call(read);
           if (cleared && snapshots === 1) {
@@ -54,6 +73,15 @@ async function exercise({send, evaluate}) {
           }
         }
         const result = await call(frame);
+        await display(0, position, result);
+        if (expiry) {
+          const limited = position === 1 ? {...frame, until:Math.min(frame.until, Date.now() + 1000)} : frame;
+          const reply = await call(limited, 'brief');
+          if (position === 1) short = reply;
+          await display(1, position, reply);
+        }
+        const text = frame.kind === 'snapshot' ? JSON.stringify(frame.edits) : '';
+        assert.deepEqual(await shown(), [text, expiry ? text : '']);
         if (frame.kind === 'snapshot') {
           if (!first) first = frame;
           previous = frame;

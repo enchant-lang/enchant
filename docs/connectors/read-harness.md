@@ -371,6 +371,36 @@ and numeric slots together. On an unavailable response clear the UI
 and request a snapshot. Reevaluate at the returned deadline, including
 offline. Clearing cannot retract information already disclosed.
 
+### Clear rendered counts during a quiet connection
+
+Serve [projection-view.mjs](../../packages/datom/src/browser/projection-view.mjs)
+alongside the worker. Bind a dedicated text element to one stream.
+Feed the worker's serialized replies, including errors, to the view
+with the position from the corresponding input frame.
+
+```js
+import { projectionView } from './projection-view.mjs';
+
+const counts = projectionView(document.querySelector('output'),
+  rows => rows.map(([slot, count]) => slot + ' = ' + count).join(', '));
+// For each authenticated frame, after the worker replies
+counts.apply(frame.position, reply);
+// On disposal, grant change or loss of the worker
+counts.close();
+```
+
+The view accepts a fresh position once and clears on an unavailable
+reply. Use a new binding for a new stream. Each display expires at the
+earlier of its absolute deadline and its original remaining time on
+the page's monotonic clock. A hidden or suspended tab may delay timers.
+The view checks again on visibility changes and closes on page exit.
+Use a trusted clock and allow for skew. This controls visible text,
+not storage access or distribution of previously disclosed information.
+
+Run `DATOM_GATEWAY_EXPIRY=1 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec`
+to compare the normal stream with a second stream whose first frame
+has a shorter local lifetime. The same provider grant covers both.
+
 ## Share a computation across views of one grant
 
 Run `ec run examples/datom-live/readers.ec` for a dispatcher with four
