@@ -111,14 +111,49 @@
                         (if (= (:totals cpu) (:totals out)) out (assoc cpu :fallback true))) out)]
         (assoc checked :receipt (:receipt s))))))
 
+(defn- check-cut! [s totals]
+  (a/check (if (zero? (:position s))
+             (and (nil? (:basis totals)) (nil? (:receipt totals)) (every? zero? (:totals totals)))
+             (and (= (:receipt s) (:receipt totals))
+                  (= (:position s) (:basis totals))
+                  (= [(:stream s) :join] (:origin totals))
+                  (= :multiplicity (:query totals))))
+           :unsealed))
+
+(defn- verify-totals! [s totals]
+  ;; At a transfer boundary check the two bags directly. The count at
+  ;; one join key is the product of their weights, without expanding pairs.
+  (check-cut! s totals)
+  (a/check (and (int? (:workers s)) (<= 1 (:workers s) 32)) :invalid-plan)
+  (let [counts (t/values totals) groups (:groups totals) amounts (:totals totals)]
+    (a/check (and (vector? groups) (vector? amounts)
+                  (<= 1 (count groups) 65536)
+                  (= (count groups) (count amounts) (count counts))
+                  (every? #(and (int? %) (<= 0 %)) amounts)) :wrong-totals)
+    ;; Correct shard placement makes each key unique. Count matches
+    ;; instead of allocating a smaller copy of the totals map per key.
+    (let [positive (transduce (filter pos?) (completing (fn [n _] (inc n))) 0 amounts)
+          matched
+          (reduce (fn [n [slot part]]
+                    (reduce (fn [seen [k [left right]]]
+                              (a/check (= slot (mod k (:workers s))) :wrong-shard)
+                              (let [weight (* (reduce + 0 (vals left)) (reduce + 0 (vals right)))]
+                                (a/check (= weight (get counts k 0)) :wrong-totals)
+                                (if (pos? weight) (inc seen) seen)))
+                            n part))
+                  0 (:shards s))]
+      (a/check (= positive matched) :wrong-totals))
+    counts))
+
 (defn advance-view [{:keys [join totals]} b target]
+  (check-cut! join totals)
   (let [next (advance join b)]
     (if (= (:position next) (:position join))
       {:join next :totals totals}
       {:join next :totals (aggregate totals next target)})))
 
 (defn freeze [{:keys [join totals]}]
-  (a/check (= (:receipt join) (:receipt totals)) :unsealed)
+  (verify-totals! join totals)
   (let [frame (wire/encode-wire [(:frame (checkpoint join)) totals])]
     {:pin (a/digest frame) :frame frame :bytes (ec.data.bytes/size frame)}))
 
@@ -126,12 +161,13 @@
   (a/check (= pin (a/digest frame)) :bad-checkpoint)
   (let [[raw totals] (wire/decode-wire frame)
         s (restore raw (a/digest raw) workers)]
-    (a/check (= (:receipt s) (:receipt totals)) :unsealed)
+    (verify-totals! s totals)
     {:join s :totals totals}))
 
 (defn switch! [slot active shadow]
   (let [next (promote (:join active) (:join shadow))]
-    (a/check (= (t/values (:totals active)) (t/values (:totals shadow))) :wrong-totals)
+    (a/check (= (verify-totals! (:join active) (:totals active))
+                (verify-totals! next (:totals shadow))) :wrong-totals)
     (swap! slot (fn [current]
                   (a/check (= current active) :stale-publisher)
                   (assoc shadow :join next)))

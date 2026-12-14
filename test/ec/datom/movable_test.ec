@@ -52,3 +52,36 @@
   (doseq [[l r] [[left (side 9 24)] [(side 0 33) []] [[] (side 0 33)]]]
     (assert (= :fanout (try (m/advance s (m/batch s l r)) nil
                             (catch e (:kind (ex-data e))))))))
+
+;; Equal counts can come from different appointments. A stale device
+;; answer must not take ownership and break the next incremental batch.
+(let [initial {:join (m/start "slots" 1) :totals (t/start [1 2])}
+      v (m/advance-view initial (m/batch (:join initial) [[1 3 2]] [[1 5 3]]) :cpu)
+      tail (m/batch (:join v) [] [[1 5 -3] [1 6 3]])
+      active (m/advance-view v tail :cpu)
+      checkpoint (m/freeze active)
+      shadow (m/thaw (:frame checkpoint) (:pin checkpoint) 2)
+      slot (atom active)
+      stale (assoc shadow :totals (:totals v))]
+  (assert (= [6 0] (get-in v [:totals :totals]) (get-in shadow [:totals :totals])))
+  (doseq [bad [stale
+               (assoc-in shadow [:totals :basis] 1)
+               (assoc-in shadow [:totals :origin] ["other" :join])
+               (assoc-in shadow [:totals :query] :other)
+               (assoc-in shadow [:totals :receipt] "old")
+               (assoc-in shadow [:totals :groups] [1 1])
+               (assoc-in shadow [:totals :totals] [6 0 0])
+               (assoc-in shadow [:totals :totals] [6 1])
+               (assoc-in shadow [:join :workers] 33)
+               (assoc-in shadow [:join :workers] 1)]]
+    (assert (rejects #(m/switch! slot active bad)))
+    (assert (= active @slot))
+    (assert (rejects #(m/freeze bad))))
+  (assert (rejects #(m/advance-view stale tail :cpu)))
+  ;; Even agreement by two caches is insufficient if both are wrong.
+  (let [wrong (assoc-in active [:totals :totals] [5 0])]
+    (assert (rejects #(m/switch! (atom wrong) wrong wrong))))
+  (with-redefs [m/product (fn [& _] (throw (ex-info "Unexpected full join" {})))]
+    (m/switch! slot active shadow))
+  (let [result (m/advance-view @slot (m/batch (:join @slot) [[1 4 1]] []) :cpu)]
+    (assert (= [9 0] (get-in result [:totals :totals])))))

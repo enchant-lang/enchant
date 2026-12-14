@@ -15,6 +15,19 @@
          (= 2 (count (:delta a))) (= 4 (count (:delta b)))
          (= 3 (count (:delta c))) (= 1 (count (get-in c [:state :joined])))
          (= :busy (get-in c [:state :joined 0 1 :value]))))
+  ;; A calendar slot moves, but the visible group and count do not.
+  ;; Its position still advances. A delayed old reply cannot replace it.
+  (let [start (replica "appointments" 0 :slot {1 {:slot :am}} {:am {:value :free}})
+        b1 {:lineage "appointments" :position 1 :left {1 {:slot :pm}}
+            :right {:am nil :pm {:value :free}}}
+        next (advance start b1)
+        b2 {:lineage "appointments" :position 2 :left {2 {:slot :pm}} :right {}}
+        end (advance next b2)]
+    (and (= 1 (count (get-in next [:state :joined])))
+         (= 2 (count (:delta next)))
+         (= [] (:delta (advance next b1)))
+         (= :position-mismatch (:error (advance end b1)))
+         (= 2 (count (get-in end [:state :joined])))))
   (let [moved (group-step [2 "free"] [[-1 "free"] [1 "busy"] [1]] {})
         cancelled (group-step [3 "busy"] [[-1] [-1 "busy"] [1 "free"]] (second moved))]
     (and (= {:error :invalid-state} (group-step [-1 nil] [] {}))

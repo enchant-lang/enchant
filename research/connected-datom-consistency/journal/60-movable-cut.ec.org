@@ -1,0 +1,66 @@
+#+title: Same answer, different input history
+#+date: 2026-12-14
+
+* A stale result could win a handoff
+
+One appointment moved from slot eight to slot nine. There was still
+one appointment. In the live REPL a replacement with the new join
+state and the old aggregate passed switch! because the totals matched.
+The next edit failed with =:aggregate-gap=. That made the availability
+problem visible one transaction too late. The same probe after the fix
+returned =[:unsealed :ok]=. The old owner remained available.
+
+[[file:../../../packages/datom/src/datom/dbsp/movable.ec][Movable joins]] check a nonempty aggregate's receipt, input position,
+stream and query before advancing, including an exact retry. At genesis
+the aggregate must have zero totals and no previous receipt or basis.
+Freeze, thaw and switch also check the actual counts. Both sides of a
+switch must pass before the guarded publication swap. The host remains
+responsible for authenticating the checkpoint pin and choosing the owner.
+
+* Verification without materializing the join
+
+For a key k let L and R be the two bags. The independent count is
+
+  sum over i,j of L(i) R(j) = (sum over i of L(i)) (sum over j of R(j)).
+
+At transfer boundaries visit the two bags per key, checking shard
+placement and the count. Unique placement and distinct group labels
+let us compare the number of positive counts with the number of positive
+products. This also detects a spurious positive count at an absent key.
+A filter transducer counts positive slots without collecting them.
+No timing improvement is attributed to the transducer. Ordinary
+incremental updates do not rescan the bags.
+
+Tests include two agreeing but incorrect caches, swapped origins,
+stale positions and receipts, bad shard layouts, duplicate labels,
+a stray positive count and an extra array element. A successful
+handoff runs with full pair expansion set to throw.
+
+* Reproduce
+
+#+begin_src sh
+ec run examples/datom-live/move-query.ec
+DATOM_MOVE_GPU=1 ec run examples/datom-live/move-query.ec
+ec run test/ec/datom/targets_test.ec
+#+end_src
+
+The [[file:../../../examples/datom-live/move-query.ec][example]] requires a GPU result under the flag. One CPU worker produced a
+1197-byte checkpoint. Three partitions resumed from it, applied a signed
+tail with Vulkan and passed the CPU comparison. A subsequent move
+preserved the totals. The late result failed to take ownership. The
+next assignment increased the second count from one to two. The run
+took 4.30 s at 189864 KiB reported peak RSS.
+
+The target test reported =:gpu true :verified 4= and explicitly checked
+Vulkan before and after repartition. A real previous device result with
+unchanged totals [6 1] was refused. Chromium ran the Enchant join through
+WASM and verified an equal-count slot move, exact retry and delayed
+previous batch. The browser exercise tests its ordered join separately.
+It does not transfer the native checkpoint to a browser.
+
+Five focused files passed in 22.00 s elapsed at 263936 KiB reported peak
+RSS. Lint found no issues in five files. Local runs used half a CPU,
+tmpfs and no swap. The target suite used a 460 MiB process group cap.
+The driver listed two hardware devices and a software adapter. This
+evidence does not identify a specific physical adapter or establish
+a device speed advantage.

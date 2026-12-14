@@ -53,6 +53,13 @@
         active (m/advance-view before next :cpu)
         slot (atom active)]
     (assert (= :gpu (:target (:totals before)) (:target (:totals shadow))))
+    ;; The signed update moved matching rows but left counts at [6 1].
+    ;; A device reply from the previous cut must not become the owner.
+    (assert (= (t/values (:totals before)) (t/values (:totals shadow))))
+    (assert (= :unsealed
+               (try (m/switch! slot active (assoc shadow :totals (:totals before))) nil
+                    (catch e (:kind (ex-data e))))))
+    (assert (= active @slot))
     (m/switch! slot active shadow)
     (assert (= {1 6 2 1} (t/values (:totals @slot))))
     (println "Vulkan checked before and after repartition")))

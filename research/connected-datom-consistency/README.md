@@ -50,8 +50,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [replaying wide register edits](journal/55-register-replay.ec.org),
 [seeking over entity history](journal/56-entity-seeks.ec.org),
 [comparing synced updates with Fjall](journal/57-durable-mixed.ec.org),
-[following a query through a partition](journal/58-partitioned-query.ec.org) and
-[recovering a query across two process deaths](journal/59-query-crash.ec.org).
+[following a query through a partition](journal/58-partitioned-query.ec.org),
+[recovering a query across two process deaths](journal/59-query-crash.ec.org) and
+[rejecting stale device results with equal counts](journal/60-movable-cut.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
