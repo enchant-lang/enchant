@@ -100,6 +100,90 @@
     (decide! directory plan expected
       {:active active :floor (:floor expected) :pending {:next next :cut cut}})))
 
+(defn- pinned! [directory plan decision]
+  (a/check (and decision (= decision (status! directory plan))) :route-changed))
+
+(defn offer!
+  "Source host. Publish the exact prefix the destination must reserve.
+   Keep serving while the destination catches up."
+  [directory plan decision out destination]
+  (pinned! directory plan decision)
+  (let [active (:active decision)]
+    (a/check (nil? (:pending decision)) :route-changed)
+    (a/check (and (a/label? destination) (not= destination (:name active))) :invalid-member)
+    (a/check (= (location out) (:key active)) :wrong-store)
+    (a/check (< (:epoch (:token active)) 9223372036854775807) :epoch-exhausted)
+    (covers! out plan (:floor decision))
+    (let [cut (sub/mirror-cursor! out (:token active) plan)]
+      (decide! directory plan decision
+        {:active active :floor (:floor decision)
+         :pending {:destination destination :cut cut}}))))
+
+(defn- offered! [directory plan decision]
+  (pinned! directory plan decision)
+  (let [pending (:pending decision)]
+    (a/check (and (:destination pending) (nil? (:reserved pending))) :route-changed)
+    pending))
+
+(defn withdraw!
+  "Cancel only an open offer. Discard its candidate even if its importer
+   still appears live. A local reservation may already be in flight."
+  [directory plan offer]
+  (offered! directory plan offer)
+  (decide! directory plan offer {:active (:active offer) :floor (:floor offer)}))
+
+(defn reserve!
+  "Destination host. Verify the exact history and worker, then swap the
+   import fence for a reservation. Retain the original token for retries.
+   A reservation is never permission to publish."
+  [directory plan offer name out importer source view floor via]
+  (let [{:keys [destination cut]} (offered! directory plan offer)
+        _ (a/check (= destination name) :wrong-store)
+        candidate (endpoint directory name out importer)
+        _ (a/check (not= (:key candidate) (get-in offer [:active :key])) :duplicate-store)
+        n (:position cut)
+        owner (a/digest ["reservation.v1" (:id plan) (:group offer) (:revision offer) name (:key candidate)])
+        reserve (fn [] (log/handoff! out (:stream plan) n importer owner))
+        ;; After a lost reply only the exact same handoff can replay.
+        token (try (sub/mirror-cursor! out importer plan) importer
+                   (catch e (if (= :writer-fenced (:kind (ex-data e))) (reserve) (throw e))))]
+    (a/check (= cut (sub/mirror-cursor! out token plan)) :diverged)
+    (a/check (= n (sub/ready! out token plan source view floor via)) :position-changed)
+    (let [reserved (assoc candidate :token (reserve))]
+      (decide! directory plan offer
+        {:active (:active offer) :floor (:floor offer)
+         :pending (assoc (:pending offer) :reserved reserved)}))))
+
+(defn reserved-changes!
+  "Private reads on the destination while retirement is pending. The
+   source offer and destination reservation both witness this prefix.
+   Only use with independent trusted stores. Recheck disclosure separately."
+  [directory plan decision out after limit]
+  (pinned! directory plan decision)
+  (let [{:keys [reserved cut]} (:pending decision)]
+    (a/check reserved :unconfirmed)
+    (a/check (= (:key reserved) (location out)) :wrong-store)
+    (a/check (= cut (sub/mirror-cursor! out (:token reserved) plan)) :diverged)
+    (let [rows (sub/confirmed-changes! out plan after cut limit)]
+      (pinned! directory plan decision)
+      rows)))
+
+(defn retire!
+  "Source host. Retire at the reserved cut or keep the source if a
+   publication won the race. Retry this step after an unknown outcome."
+  [directory plan decision out]
+  (pinned! directory plan decision)
+  (let [{:keys [active pending]} decision
+        {:keys [reserved cut]} pending
+        owner (a/digest ["retirement.v1" (:id plan) (:group decision) (:revision decision) (:key reserved)])]
+    (a/check reserved :route-changed)
+    (a/check (= (location out) (:key active)) :wrong-store)
+    (covers! out plan cut)
+    (let [retired (try (log/handoff! out (:stream plan) (:position cut) (:token active)
+                                     (str "retired." owner))
+                       (catch e (when-not (= :position-changed (:kind (ex-data e))) (throw e))))]
+      (decide! directory plan decision {:active (if retired reserved active) :floor cut}))))
+
 (defn- rotate! [directory plan stores decision]
   (let [{:keys [active pending revision]} decision
         {:keys [next cut]} pending
@@ -130,6 +214,7 @@
   ([directory plan stores previous]
    (let [initial (status! directory plan previous)
          _ (a/check initial :not-enrolled)
+         _ (a/check (nil? (get-in initial [:pending :destination])) :handoff-pending)
          state (if (:pending initial) (rotate! directory plan stores initial) initial)
          active (:active state) out (resolve! stores active)]
      (covers! out plan (:floor state))
