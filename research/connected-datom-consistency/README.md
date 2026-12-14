@@ -70,8 +70,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [draining a live owner](journal/75-live-drain.ec.org),
 [sharing a projection across readers](journal/76-shared-readers.ec.org),
 [measuring lookup work against Fjall](journal/77-leaf-counts.ec.org),
-[measuring repeated maintenance](journal/78-maintenance.ec.org) and
-[allowing writes during compaction](journal/79-online-maintenance.ec.org).
+[measuring repeated maintenance](journal/78-maintenance.ec.org),
+[allowing writes during compaction](journal/79-online-maintenance.ec.org) and
+[limiting repeat writes after a checkpoint](journal/80-checkpoint-tail.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

@@ -35,6 +35,7 @@ DATOM_ROTATIONS=1 ec run examples/datom-live/compact-copy.ec
 ec run examples/datom-live/resume.ec
 ec run examples/datom-live/rolling.ec
 ec run examples/datom-live/grouped.ec
+ec run examples/datom-live/two-offices.ec
 ec run examples/datom-live/partitioned-query.ec
 ec run examples/datom-live/query-crash.ec
 ec run examples/datom-live/query-handoff.ec
@@ -88,6 +89,7 @@ ec run examples/datom-live/evidence.ec
 | [Mixed durable traffic](mixed.ec) | Sync two changes per transaction, time both reads, check a pinned view and verify every score after reopening. |
 | [Maintenance under updates](maintenance.ec) | Keep an old view through six checkpoints and two compactions. Check current and reopened scores and measure each foreground pause. Use `DATOM_ROUNDS=32` for 512 commits. |
 | [Writes during compaction](online-maintenance.ec) | Launch a synced transaction as the copy starts. Time both tasks, check a pinned view and recover the final score. |
+| [Log budget](budget.ec) | Force a synced write to drain a nearly full log. Compare bytes rewritten for one changed key with the original checkpoint. |
 | [Attributes](attributes.ec) | Deliver an edit twice. Its contribution should still count once. Use a different globally unique nonce for independent contributions. |
 | [Repair](repair.ec) | Leave one endpoint disconnected. Its own writes stay visible locally. The other peers can converge with each other. |
 | [Repair budget](repair-budget.ec) | Measure exact byte limits across uneven edits. Refuse an oversized note and resume from the same cursor. |
@@ -102,6 +104,7 @@ ec run examples/datom-live/evidence.ec
 | [Partitioned query](partitioned-query.ec) | Two offices edit assignments and a calendar offline. Restart a query, repair in different orders and move a live dashboard through conflict and resolution. |
 | [Kill and restart a query](query-crash.ec) | Python 3 supervises two Enchant processes on Unix. Kill West before commit and after sync. East keeps writing. Replay both output logs and compare the edit sets after reopening. |
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
+| [Two offices](two-offices.ec) | Change task owners in East and calendars in West. Watch private counts diverge, repair while compacting and resume after restart. Set `DATOM_ROUNDS=8` for eight exchanges. |
 | [Remember a read](remember.ec) | Reopen a reader on a different replica. Reject a stale answer and carry proof of the prior read to a compact copy. Reopen with both old replicas offline. |
 | [Query handoff](query-handoff.ec) | Confirm the same edit under two local IDs while only one query worker catches up. Carry a calendar update from another writer across the next move without showing the previous count. |
 | [Subscription](subscription.ec) | Switch a private calendar count between workers with different histories. Retry the handoff and see two tasks move together when the calendar changes. |
@@ -235,6 +238,7 @@ ec run examples/datom-live/throughput.ec
 ec run examples/datom-live/mixed.ec
 ec run examples/datom-live/maintenance.ec
 ec run examples/datom-live/online-maintenance.ec
+ec run examples/datom-live/budget.ec
 DATOM_COMMITS=128 DATOM_TRIALS=3 ec run examples/datom-live/mixed.ec
 # Warm up with eight rows and print medians in microseconds. Use 9 for a longer run.
 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec

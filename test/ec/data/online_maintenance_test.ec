@@ -1,5 +1,6 @@
 (ns ec.data.online-maintenance-test
-  (:require [ec.data.durable :as d] [ec.data.ranges :as ranges]))
+  (:require [ec.data.durable :as d] [ec.data.ranges :as ranges]
+            [ec.dev.check.verify.model :as model]))
 
 (defn fresh [] (str (ec.sys/tmp-dir) "/online-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 
@@ -69,3 +70,44 @@
     (assert (= 1 (:wal-records (d/stats h))))
     (assert (= large (d/get h "a")))
     (finally (d/close h) (ec.io.fs/rm-rf path))))
+
+;; Enumerate two successive cuts. Inject a failure after the tail is
+;; acknowledged, while the new pack is still unpublished.
+(defn check-cuts! [[first-value second-value fail?]]
+  (let [path (fresh) stage ranges/stage!
+        h (d/open path {:layout :paged-ranges})
+        expected (fn [v] (if v [["keep" "stable"] ["key" v]] [["keep" "stable"]]))
+        overlap (fn [v abort?]
+                  (with-redefs [ranges/stage!
+                                (fn [& args]
+                                  (let [result (apply stage args)]
+                                    (if v (d/put! h "key" v true) (d/delete! h "key" true))
+                                    (when abort? (throw (ex-info "abort" {:reason :abort})))
+                                    result))]
+                    (assert (= abort? (try (d/checkpoint! h) false
+                                          (catch e (if (= :abort (:reason (ex-data e))) true (throw e)))))))
+                  (assert (not (contains? @(:state h) :staged-tail)))
+                  (assert (= (expected v) (d/range h nil nil))))]
+    (try
+      (try
+        (d/commit! h [[:put "keep" "stable"] [:put "key" "a"]])
+        (overlap first-value fail?)
+        (overlap second-value false)
+        (assert (= 3 (:wal-records (d/stats h))))
+        ;; 'keep' was checkpointed, so it should no longer be in memory.
+        (assert (nil? (ec.data.sorted/lookup (:delta @(:state h)) "keep")))
+        (finally (d/close h)))
+      (let [r (d/open path)]
+        (try
+          (assert (= (expected second-value) (d/range r nil nil)))
+          (d/checkpoint! r)
+          (assert (= (expected second-value) (d/range r nil nil)))
+          (finally (d/close r))))
+      true
+      (finally (ec.io.fs/rm-rf path)))))
+
+(let [values [nil "a" "b"]
+      cases (vec (for [a values b values fail? [true false]] [a b fail?]))
+      proof (model/forall (model/gen-elements cases) check-cuts! {})]
+  (assert (= :proven-bounded (:modality proof)) (str proof))
+  (assert (= 18 (:tried proof))))

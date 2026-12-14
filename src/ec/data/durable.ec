@@ -523,8 +523,9 @@
   (let [st (live! h) dir (:dir h) root (path dir "ec.snap")
         generation (:generation (:snap cut))
         changed? (not= (:wal-bytes st) (:wal-bytes cut))]
+    (when (and changed? (nil? (:staged-tail st))) (corrupt! :missing-staged-tail))
     (try
-      ;; A racing append keeps the entire WAL and delta. Reapplying the
+      ;; A racing append keeps the entire WAL. Reapplying the
       ;; prefix is idempotent (absolute puts and deletes, including CAS).
       ;; Sync it before publishing so a torn prefix cannot mask the tail.
       (when (and changed? (not (:wal-synced? st))) (ec.io.fd/sync (:wal st)))
@@ -536,8 +537,9 @@
           (ec.io.fd/truncate (:wal st) 0)
           (ec.io.fd/sync (:wal st)))
         (reset! (:state h)
-                (cond-> (assoc st :snap snap :wal-synced? true)
-                  (not changed?) (assoc :delta EMPTY-TREE :wal-records 0 :wal-bytes 0))))
+                (cond-> (assoc (dissoc st :staged-tail) :snap snap :wal-synced? true
+                               :delta (if changed? (:staged-tail st) EMPTY-TREE))
+                  (not changed?) (assoc :wal-records 0 :wal-bytes 0))))
       (catch e (swap! (:state h) assoc :failed? true) (throw e)))
     (when (and generation (not= generation (:generation result)))
       ;; Open readers retain the old inode.
@@ -550,11 +552,23 @@
 (defn- maintain! [h compact?]
   (with-maintenance h
     (fn []
-      (let [cut (ec.runtime.process/with-lock (:lock h) #(live! h))]
+      (let [cut (ec.runtime.process/with-lock (:lock h)
+                  (fn []
+                    (let [st (live! h)]
+                      ;; The original delta remains visible until publication.
+                      ;; Mirror only subsequent edits for the next snapshot.
+                      (when (range-layout? h st)
+                        (swap! (:state h) assoc :staged-tail EMPTY-TREE))
+                      st)))]
         (cond
           (range-layout? h cut)
-          (let [result (stage-ranges! h cut compact?)]
-            (ec.runtime.process/with-lock (:lock h) #(publish-ranges! h cut result)))
+          (try
+            (let [result (stage-ranges! h cut compact?)]
+              (ec.runtime.process/with-lock (:lock h) #(publish-ranges! h cut result)))
+            (catch e
+              ;; Discard only the mirror. The full delta includes all appends.
+              (ec.runtime.process/with-lock (:lock h) #(swap! (:state h) dissoc :staged-tail))
+              (throw e)))
           compact? (throw (ex-info "Open with :layout :ranges to convert a legacy snapshot" {}))
           :else (ec.runtime.process/with-lock (:lock h) #(legacy-checkpoint! h)))))))
 
@@ -573,10 +587,11 @@
         fr (frame op payload)
         ;; Publish this flag only with the completed append below.
         ;; Every unsynced append invalidates the previous receipt.
-        next-state (-> st (assoc :wal-synced? (boolean sync?))
-                        (update :delta apply-fn)
-                        (update :wal-records inc)
-                        (update :wal-bytes + (size fr)))]
+        next-state (cond-> (-> st (assoc :wal-synced? (boolean sync?))
+                                (update :delta apply-fn)
+                                (update :wal-records inc)
+                                (update :wal-bytes + (size fr)))
+                     (:staged-tail st) (update :staged-tail apply-fn))]
     (try
       (ec.io.fd/append (:wal st) fr)
       (when sync? (ec.io.fd/sync (:wal st)))
