@@ -1,0 +1,64 @@
+#+title: Bringing connected Datom through the package cutover
+#+date: 2026-12-14
+
+* Owners
+
+Merged upstream through =0434472d7= in =1967128ee= and =5181fa6f2=.
+The package map in [[file:../../../docs/architecture/packages.ec.org][main]] determines where a change belongs.
+
+| Work | Owner |
+|------+-------|
+| Persist a refreshed grant | credential.connection through credential.session |
+| Sign in, bind accounts and call services | gateway.enrollment.google, gateway.client |
+| Inspect connection settings | dev.connections.accounts and dev.connections.view |
+| Describe an operation and its consent | integrations.operation and integrations.preview |
+| Observe and plan cross-provider reads | integrations.sync.connected and integrations.sync.planner |
+| Decide who may release a result | integrations.sync.ownership and integrations.sync.disclosure |
+| Incremental operators and subscriptions | datom.change.dbsp.* and datom.query.live |
+| Repair, placement and votes | datom.replica.* |
+| Durable batches and framing | ec.data.durable and ec.data.store.format |
+| Check contracts and evidence | dev.verify.* |
+
+The broker and integrations both use the auth package. Pulling the
+integrations facade into the broker would introduce a dependency cycle.
+Names used as stored identities and wire tags have a different lifetime
+from source namespace paths. The rolling fixture retains the old loader
+only when exercising an older runtime.
+
+* Three failures worth keeping
+
+The installed fixture initially copied a checkout manifest. Its search
+paths demanded optional source directories. Use the installed roots.
+The next run passed 128 of 131 files. A string lookup still asked the old
+transport for its private receive loop, and a parity check asked the old
+store for its batch encoder. Both now address their actual owners.
+
+The third file exercised proc.reconcile. The developer checkout assembles
+proc from compiler, datom, dev and ec library roots. The standard profile
+ships only part of that family. Run the integration in its own checkout,
+keeping those optional sources out of the installed tests. A symlinked
+manifest failed the upgrade check, so the fixture copies the manifest.
+
+* Evidence
+
+On the remote builder the installed 0.67.0 runtime passed 130 files in
+68.91 seconds with 182.1 MB peak memory. The queue integration passed
+separately in 1.29 seconds. The replay oracle checked 180 orders and
+1,260 restarts. Partitioned TLS peers converged after interruption and
+reopen. The bounded 32,768-row fixture occupied 1,079,304,140 bytes.
+Loading took 16,212 ms, updating took 23 ms and lookup took 61 ms.
+This measures one fixture, with no Fjall comparator.
+
+The first six normal handoffs alternated controls and prepared answers
+in ABBAAB order. First response after vote took 230, 231 and 230 ms
+for the controls versus 43, 45 and 42 ms for prepared answers. The
+prepared path moves the join before promotion. Both still recheck access
+at delivery. See [[file:101-revoked-successor.ec.org][revocation during that interval]].
+
+Both migration scans found zero changes. The generated man page matched.
+Smell reported ten similarity warnings and four wide APIs, with zero
+errors. On both the merged checkout and an archive of upstream at
+=0434472d7= under the same binary, two additional legacy tests failed.
+=tests/bl/proc/reconcile_test.bl= could not resolve =is= and
+=tests/bl/queue_test.bl= had no declaration for =empties-q=. These
+are outside the installed gate. Keep those failures visible.

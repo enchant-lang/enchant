@@ -1,0 +1,27 @@
+#+title: Can a promoted replica publish yesterday's permission?
+#+date: 2026-12-14
+
+West has won the vote and holds a ticket for a private join. A mock calendar
+grant is revoked locally before West answers. The ownership decision must
+remain identical across the revocation. This isolates the provider check
+from loss of ownership.
+
+#+begin_src sh
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=revoke ec run examples/datom-live/gateways.ec
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=move ec run examples/datom-live/gateways.ec
+#+end_src
+
+East died with a pending read. In the first run the reader saw an East
+snapshot, a West clear for the pending ticket, a second clear after a
+new assignment and a third on withdrawal. The job log reached four edits.
+West made four mock calls before revocation and still had four after the
+new write. Chromium rejected a replay after each clear. Restarting the
+worker did not recover the rows. Reopened East retained a stale local
+grant but could not serve. The control produced three snapshots and a
+clear. The reader gaps were 272 and 263 ms respectively on one host with
+a half-core quota. These are single observations.
+
+A vote grants responsibility to serve a stream. A grant permits use of
+the inputs. Neither can substitute for the other. A remote provider
+revocation that the host has yet to observe remains a separate problem.
+This exercise cannot retract a disclosure already seen by the reader.
