@@ -70,11 +70,65 @@
   (ec.system.process/send server-pid [:$stop :normal])
   :ok)
 
+(defn periodic
+  "Supervisor child for blocking work. Open a fresh tick function on each
+   start. Run immediately and then wait interval-ms after each completed
+   turn. Tick takes monotonic milliseconds. Bound IO in the transport."
+  [id interval-ms open-tick]
+  (when-not (and (keyword? id) (int? interval-ms) (<= 1 interval-ms 60000) (fn? open-tick))
+    (throw (ex-info "Invalid periodic worker" {:kind :invalid-worker})))
+  {:id id
+   :start
+   (fn []
+     (let [owner (ec.system.process/self)]
+       (ec.system.process/spawn
+         (fn []
+           (let [watch (ec.system.process/monitor owner)
+                 tick (open-tick)]
+             (loop [delay 0]
+               (when (and (ec.system.process/alive? owner)
+                          (receive
+                            [:$stop _] false
+                            [:DOWN ref :process _ _] :when (= ref watch) false
+                            (after delay true)))
+                 (tick (ec.core.time/monotonic-time :millisecond))
+                 (recur interval-ms))))))))})
+
+(defn- drain [st reason]
+  (if (empty? (:children st))
+    [:stop reason]
+    (do
+      (doseq [child (vals (:children st))] (stop! (:pid child)))
+      [:continue (assoc st :stopping reason)])))
+
+(defn- down [st msg boot-child]
+  (let [ref (nth msg 1) reason (nth msg 4) id (get-in st [:by-mon ref])]
+    (if (nil? id)
+      [:continue st]
+      (let [remaining (assoc st :children (dissoc (:children st) id)
+                                :by-mon (dissoc (:by-mon st) ref))]
+        (cond
+          (:stopping st) (if (empty? (:children remaining))
+                           [:stop (:stopping st)] [:continue remaining])
+          (= reason :normal) [:continue remaining]
+          (>= (:restarts st) (:max-restarts st)) (drain remaining :max-restarts-exceeded)
+          :else
+          (let [child (boot-child (get-in st [:children id :spec]))]
+            [:continue (-> remaining
+                           (update :restarts inc)
+                           (assoc-in [:children id] child)
+                           (assoc-in [:by-mon (:mon child)] id))]))))))
+
 (defn start-supervisor
   "Self-hosted `:one-for-one` OTP supervisor running on a stackless M:N fiber.
    `child-specs` is a vector of `{:id kw :start (fn [] pid)}`.
-   Automatically monitors every child and restarts crashed children up to `max-restarts`."
+   Restart abnormal exits up to max-restarts across the tree. Draining
+   requires children which honor stop!, such as periodic and start-server."
   [child-specs max-restarts]
+  (when-not (and (int? max-restarts) (<= 0 max-restarts)
+                 (every? #(and (some? (:id %)) (fn? (:start %))) child-specs)
+                 (= (count child-specs) (count (distinct (map :id child-specs)))))
+    (throw (ex-info "Invalid supervision tree" {:kind :invalid-supervisor})))
   (let [boot-child (fn [spec]
                      (let [pid ((:start spec))
                            mon (ec.system.process/monitor pid)]
@@ -84,7 +138,7 @@
                      (fn [msg st]
                        (let [tag (if (or (vector? msg) (tuple? msg)) (first msg) nil)]
                          (cond
-                           (= tag :$boot)
+                           (and (= tag :$boot) (not (:booted? st)))
                            (let [st2 (reduce
                                        (fn [acc spec]
                                          (let [c (boot-child spec)]
@@ -94,7 +148,7 @@
                                        st
                                        (nth msg 1))]
                              (ec.system.process/send (nth msg 2) [:$sup-ready (nth msg 3) :ok])
-                             [:continue st2])
+                             [:continue (assoc st2 :booted? true)])
 
                            (= tag :$whereis)
                            (let [cid (nth msg 1)
@@ -108,22 +162,8 @@
                                                                              :children (count (:children st))}])
                              [:continue st])
 
-                           (= tag :DOWN)
-                           (let [mon-ref (nth msg 1)
-                                 reason  (nth msg 4)
-                                 cid     (get-in st [:by-mon mon-ref])]
-                             (if (or (nil? cid) (= reason :normal))
-                               [:continue st]
-                               (if (>= (:restarts st) (:max-restarts st))
-                                 [:stop :max-restarts-exceeded]
-                                 (let [old-c (get-in st [:children cid])
-                                       new-c (boot-child (:spec old-c))
-                                       st2   (-> st
-                                                 (assoc :restarts (+ (:restarts st) 1))
-                                                 (assoc-in [:children cid] new-c)
-                                                 (assoc :by-mon (assoc (dissoc (:by-mon st) mon-ref)
-                                                                       (:mon new-c) cid)))]
-                                   [:continue st2]))))
+                           (= tag :$stop) (if (:stopping st) [:continue st] (drain st :normal))
+                           (= tag :DOWN) (down st msg boot-child)
 
                            :else
                            [:continue st]))))]
@@ -134,6 +174,16 @@
         [:$sup-ready r _] (when (not= r ref) (throw "sup boot ref mismatch"))
         (after 2000 (throw "supervisor boot timeout"))))
     sup-pid))
+
+(defn shutdown!
+  "Stop restarts and wait for every monitored child to finish. Return the
+   supervisor exit reason or :timeout. A timeout does not cancel running IO."
+  [sup-pid timeout-ms]
+  (let [watch (ec.system.process/monitor sup-pid)]
+    (stop! sup-pid)
+    (receive
+      [:DOWN ref :process _ reason] :when (= watch ref) reason
+      (after timeout-ms (do (ec.system.process/demonitor watch) :timeout)))))
 
 (defn supervisor-child [sup-pid child-id]
   (let [ref (ec.system.process/make-ref)]
