@@ -8439,6 +8439,10 @@ fn resolve_uid_name_cached(uid: u32, cache: &mut std::collections::HashMap<u32, 
     if let Some(v) = cache.get(&uid) {
         return v.clone();
     }
+    // BSD/macOS `struct passwd` includes `pw_change`, `pw_class`, and `pw_expire`
+    // (larger than Linux's 7-field struct); include tail padding so `getpwuid_r`
+    // never overflows `pwd` on any Unix target.
+    #[allow(dead_code)]
     #[repr(C)]
     struct Passwd {
         pw_name: *mut std::ffi::c_char,
@@ -8448,6 +8452,7 @@ fn resolve_uid_name_cached(uid: u32, cache: &mut std::collections::HashMap<u32, 
         pw_gecos: *mut std::ffi::c_char,
         pw_dir: *mut std::ffi::c_char,
         pw_shell: *mut std::ffi::c_char,
+        _platform_tail: [usize; 8],
     }
     extern "C" {
         fn getpwuid_r(
