@@ -72,48 +72,69 @@
     (validate-members nodes)
     m))
 
-(defn- unchanged? [current before]
-  (= (mapv #(select-keys % [:id :domain]) (:nodes current))
-     (mapv #(select-keys % [:id :domain]) (:nodes before))))
+(defn- identity-of [m]
+  [(:epoch m) (mapv (fn [node] [(:id node) (:domain node)]) (sort-by :id (:nodes m)))])
+
+(defn- observe!
+  "Pin the highest authenticated configuration even on a failed request.
+   A callback change that replaces an identity must also advance its epoch."
+  [{:keys [outbox session members]}]
+  (let [m (membership members) pin (identity-of m)]
+    (serial! outbox
+      (fn [db]
+        (let [s (state db session) old (:membership s)]
+          (when (not= old pin)
+            (a/check (or (nil? old) (> (:epoch m) (first old))) :membership-regression)
+            (d/transact! outbox [(save session (assoc s :membership pin))]))
+          (assoc m :pin pin :floor (:floor s)))))))
+
+(defn- current? [client m]
+  (= (:pin m) (identity-of (membership (:members client)))))
 
 (defn deliver!
   "One durable intent per turn. Retry identical bytes on timeout, stale
    membership or insufficient independent confirmations."
-  [{:keys [session outbox members copies]}]
-  (if-let [id (first (:pending (serial! outbox #(state % session))))]
-    (let [e (:route/edit (d/entity (d/db outbox) [:route/request id]))
-          before (membership members)
-          domains (reduce (fn [seen node]
-                            (try
-                              (if (= (:id e) ((:write node) e))
-                                (conj seen (:domain node)) seen)
-                              (catch _ seen))) #{} (:nodes before))
-          after (membership members)]
-      (if (and (= (:epoch before) (:epoch after)) (unchanged? after before) (>= (count domains) copies))
-        (serial! outbox
-          (fn [db]
-            (let [s (state db session)]
-              (a/check (= id (first (:pending s))) :concurrent-delivery)
-              (d/transact! outbox
-                [(save session (assoc s :pending (vec (rest (:pending s))) :floor (conj (:floor s) (:id e))))])
-              {:status :confirmed :id (:id e) :domains domains :epoch (:epoch before)})))
-        {:status :pending :id (:id e) :domains domains}))
-    {:status :idle}))
+  [client]
+  (let [{:keys [session outbox copies]} client]
+    (if-let [id (first (:pending (status client)))]
+      (let [e (:route/edit (d/entity (d/db outbox) [:route/request id]))
+            before (observe! client)
+            domains (reduce (fn [seen node]
+                              (try
+                                (if (and (current? client before) (= (:id e) ((:write node) e)))
+                                  (conj seen (:domain node)) seen)
+                                (catch _ seen))) #{} (:nodes before))
+            after (observe! client)]
+        (if (and (= (:pin before) (:pin after)) (>= (count domains) copies))
+          (serial! outbox
+            (fn [db]
+              (let [s (state db session)]
+                (a/check (= (:pin after) (:membership s)) :membership-changed)
+                (a/check (= id (first (:pending s))) :concurrent-delivery)
+                (d/transact! outbox
+                  [(save session (assoc s :pending (vec (rest (:pending s)))
+                                          :floor (conj (:floor s) (:id e))))])
+                {:status :confirmed :id (:id e) :domains domains :epoch (:epoch before)})))
+          {:status :pending :id (:id e) :domains domains}))
+      {:status :idle})))
 
 (defn read!
   "Serve a pinned private snapshot covering the client's confirmed writes
    plus extra caller observations. Application authorization is still required."
   [client extra]
   (a/check (and (vector? extra) (every? string? extra)) :bad-floor)
-  (let [members (:members client) before (membership members)
-        floor (vec (distinct (into (:floor (status client)) extra)))
+  (let [before (observe! client)
+        floor (vec (distinct (into (:floor before) extra)))
         answer (some (fn [node]
                        (try
-                         (let [db ((:read node) floor)]
-                           (when (and db (every? #(= (get-in client [:plan :version])
-                                                      (:version (a/event db %))) floor))
-                             {:node (:id node) :db db :floor floor}))
+                         (when (current? client before)
+                           (let [db ((:read node) floor)]
+                             (a/head db (:plan client))
+                             (when (and db (every? #(= (get-in client [:plan :version])
+                                                       (:version (a/event db %))) floor))
+                               {:node (:id node) :db db :floor floor})))
                          (catch _ nil))) (:nodes before))
-        after (membership members)]
-    (a/check (and answer (= (:epoch before) (:epoch after)) (unchanged? after before)) :unavailable)
+        after (observe! client)]
+    (a/check (and answer (= (:pin before) (:pin after))
+                  (= (:floor before) (:floor after))) :unavailable)
     answer))

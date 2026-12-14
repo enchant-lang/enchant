@@ -51,6 +51,25 @@
     (let [result (r/read! c []) hours (:value (a/inspect (:db result) p "task" :hours))]
       (println "After handoff" (:node result) hours "hours")
       (assert (= ["spare" 3] [(:node result) hours])))
+    ;; Reconstruct the client. An old or equivocating directory must never
+    ;; receive the floor even if its callbacks would return a complete view.
+    (let [seen (atom 0) stale (assoc live :read (fn [floor] (swap! seen inc) ((:read live) floor)))]
+      (doseq [epoch [3 4]]
+        (reset! pool {:epoch epoch :nodes [stale]})
+        (assert (try (r/read! (connect) []) false (catch err (= :membership-regression (:kind (ex-data err)))))))
+      (assert (zero? @seen)))
+    ;; Confirm while the first read is pinned. Require a retry on the new floor.
+    (let [next (r/client out p "desk-2" (fn [] @pool) 2)
+          edit (a/prepare (d/db y) p "r3" [["another" :hours :add 4]])
+          racing (assoc live :read (fn [floor]
+                                    (let [db ((:read live) floor)]
+                                      (assert (= :confirmed (:status (r/deliver! next))))
+                                      db)))]
+      (r/stage! next edit)
+      (reset! pool {:epoch 5 :nodes [racing old]})
+      (assert (try (r/read! next []) false (catch err (= :unavailable (:kind (ex-data err))))))
+      (reset! pool {:epoch 5 :nodes [old live]})
+      (assert (= 4 (:value (a/inspect (:db (r/read! next [(:id e)])) p "another" :hours)))))
     (finally
       (doseq [c stores] (d/close! c))
       (doseq [s ["x" "y" "z" "client"] ext ["" ".blobs"]] (ec.io.fs/rm-rf (str root s ext))))))

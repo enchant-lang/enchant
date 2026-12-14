@@ -249,3 +249,18 @@ revision. They cannot substitute for a fresh gate. Do not promote on this
 matrix. After the builder is available, rerun the two commands above.
 Retain the old deployment and its histories through qualification. Do
 not compact old scopes on the strength of an application receipt.
+
+* Membership and read races
+
+The initial router sampled the directory at entry and exit. A restarted
+client could accept a consistently old directory. Persist the greatest
+authenticated epoch with its sorted identity and failure-domain bindings
+in the outbox before sending. An older epoch or a changed binding at
+the same epoch is refused before the endpoint sees the read floor.
+Reordering the same peers remains legal. Callback identity replacement
+and revocation still require authoritative epoch changes at the host.
+
+A second test pinned a read, confirmed a different key inside its read
+callback and returned the old snapshot. The new exit check suppressed
+the stale success. The next read covered both keys. The routing example,
+the focused race test and the one-intent cross-process smoke passed.
