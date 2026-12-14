@@ -1,0 +1,109 @@
+#+title: Can a gateway lose its assignment store and still recover?
+#+date: 2026-12-14
+
+* The gap
+
+[[file:68-gateway-coverage.ec.org][Protecting the head]] establishes what a replacement must have.
+A quorum of witnesses can remember that requirement while the only
+copy of the edits disappears. A recoverable release needs evidence
+from data stores as well as votes from the directory.
+
+* Confirm an input before advancing the decision
+
+The optional routing client on [[file:../../../src/ec/io/api/gateway.ec][assign-through! and resolver]] selects
+the replicated mode. Before initial assignment, promotion or a newly
+observed head, [[file:../../../packages/datom/src/datom/replica/routing.ec][confirm-through!]] takes the following steps.
+
+1. Pin the trusted routing configuration in the session outbox. Bind
+   the local source path and its repair name and epoch to the owner.
+2. Count the local domain once. For other domains check synced local
+   snapshots against the source head or send a dedicated remote request.
+   Stop after enough independent replies. Reject duplicate source names,
+   repeated store paths and callbacks returning a different store.
+3. Recheck membership. If the view changed, retain the newer pin and
+   abandon the attempt. A fresh outbox also has to meet the membership
+   epoch and directory digest recorded in the majority decision.
+4. Include the copy requirement and configuration identity in the same
+   decision as the protected input. Refuse a lower copy requirement,
+   a return to the previous mode or a stale competing decision.
+
+The host configures physical placement. Store paths and node labels
+only catch some mistakes. This protocol assumes trusted durable nodes,
+authenticated routing, no rollback and one incarnation per identity.
+The quorum records the policy and directory identity, not a signed list
+of surviving disks. A previous confirmation permits unchanged reads
+during an outage. New history waits for enough copies. A withdrawal
+still proceeds without waiting for a data replica. Separate replication
+and health monitoring must restore redundancy after a failure.
+
+* Remote confirmation
+
+[[file:../../../packages/datom/src/datom/replica/repair.ec][serve-coverage]] has a separate attributes relay endpoint derived from
+the policy and both repair identities. A fresh request carries the
+position and prefix. Reply only after syncing and checking the same
+ordered prefix or a receipt covering it. The caller requires the exact
+expected frame. An Enchant probe measured 277 bytes for a reply at a
+synthetic position of 100 million. The request allows 512 response
+bytes. The reply carries no assignment values. It is valid only on the
+trusted exchange. Confirmation does not initiate repair.
+
+* Tests
+
+#+begin_src sh
+ec run examples/datom-live/disk-loss.ec
+ec run examples/datom-live/gateways.ec
+DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
+#+end_src
+
+The [[file:../../../examples/datom-live/disk-loss.ec][loss exercise]] first withheld a new assignment that had only one
+copy. After West caught up in a different order, East released two
+free tasks. The example removed East's disposable stores. A new voter
+pair recovered the decision. West reopened with a third task created
+offline. The spare initially lacked the required edits and closed its
+socket without confirming. After ordinary repair, the same promotion
+succeeded with three available tasks. The exercise took 3.77 seconds,
+peak 63,160 KiB. It simulates domains on one host with local temp files.
+
+The planned and forced gateway exercises added an explicit confirmation
+before the last East read. Local gaps were 539 and 557 ms respectively.
+They measure the interval after confirmation with a warm replacement.
+These exercises use the existing protected-prefix gateway plus a
+transfer check. The loss exercise uses the stricter continuous policy.
+
+Eleven focused files passed in 34.78 seconds, peak 64,880 KiB.
+[[file:../../../test/ec/api/gateway_copies_test.ec][The new tests]] include 16 combinations of domain, source epoch and
+snapshot identity, equal-height forks, directory changes inside a
+callback, replay against a different receiver or source epoch, upgrade
+to three copies, refused downgrade and withdrawal with no data routes.
+Six changed Enchant files passed lint.
+
+* Confirmation over the network
+
+The [[file:../../../nix/datom-peers.nix][three-guest fixture]] sends the confirmation request over a separate
+pinned TLS channel. East checks the source head against West before
+signalling that it has queued its last answer. West already accepted an
+offline edit, so it must establish coverage in a different order. The
+driver still transports the initial repair page. It cuts East's power
+only after the confirmation. West serves with East offline. Rebooted
+East refuses its stale local grant. All 16 subtests passed in 245.36 s,
+Nix result p10z1mvhhl002y3xf6l8ya99fzpjs8jx-vm-test-run-datom-peers.
+The three VMs share one physical builder. This tests one remote copy
+check, not survival of a physical site failure.
+
+* Headless regression and measurements
+
+The remote datom-live gate passed, Nix result
+53lwx7ivwag3pldr0jxj4ya764a10xhx-datom-live. The initial test command
+passed 124/124 in 66.00 s, peak 181.6 MB. Additional checks included
+180 replay orders, 1,260 restart cases, TLS repair, partition and
+crash drills and injected storage failures. The new loss and planned
+handoff examples ran again at the end. East served 16 snapshots and
+withheld the queued result. The last-to-first snapshot gap was 1,039 ms
+on the builder, higher than on the local test.
+
+The storage fixture loaded 32,768 synthetic 32 KiB values in 16.857 s
+with a 16 MiB WAL budget. Batches ran without individual sync, with a
+final checkpoint. After one synced update, the checkpoint alone took
+23 ms and wrote 8,869 bytes. Reopened lookups took 68 ms. Verifying
+all rows took 7.801 s. This is a 1 GiB storage check, separate from
+the matched durable Datom and Fjall workload.

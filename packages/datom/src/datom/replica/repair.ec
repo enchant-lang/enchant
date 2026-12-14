@@ -91,6 +91,39 @@
       (check-receipt! db p (first via) (second via) prior (:high through))))
   true)
 
+(defn coverage-endpoint
+  "Dedicated private --attributes channel. Pin both source incarnations."
+  [p via receiver]
+  (doseq [pair [via receiver]]
+    (a/check (and (vector? pair) (= 2 (count pair))) :invalid-member))
+  (a/check (not= (first via) (first receiver)) :invalid-member)
+  (a/digest [:coverage.v1 (endpoint p (first via) (second via))
+             (endpoint p (first receiver) (second receiver))]))
+
+(defn- proof-frame [key through]
+  (wire/encode-wire [:coverage.v1 key (:high through) (:prefix through)]))
+
+(defn serve-coverage
+  "Serve with exchange/serve-page! on a separate authenticated endpoint.
+   Reply only after syncing a replica that covers the requested cut."
+  [c p via receiver]
+  (let [key (coverage-endpoint p via receiver)]
+    (fn [[peer n hash limit budget]]
+      (a/check (and (= key peer) (= 1 limit) (= 512 budget)
+                    (int? n) (<= 0 n 100000000)
+                    (string? hash) (re-matches #"[a-f0-9]{64}" hash)) :bad-request)
+      (let [db (a/snapshot! c p) cut {:high n :prefix hash}]
+        (check-coverage! db p cut (a/head db p) via)
+        (proof-frame key cut)))))
+
+(defn confirmed?
+  "Use a fresh authenticated call to a trusted, non-rollback replica.
+   This reply is scoped to an exchange. It is not a portable certificate."
+  [p via receiver through fetch]
+  (let [key (coverage-endpoint p via receiver)]
+    (= (proof-frame key through)
+       (fetch [key (:high through) (:prefix through) 1 512]))))
+
 (defn carry-coverage!
   "Carry one reader's prior observation across a same-order replacement.
    Source is a trusted synced snapshot of the receiver with the receipt.

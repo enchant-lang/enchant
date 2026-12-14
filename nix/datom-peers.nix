@@ -80,7 +80,7 @@ in pkgs.testers.runNixOSTest {
     networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 ];
   };
   nodes.witness = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 ]; };
-  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 ]; };
+  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 4056 ]; };
   testScript = ''
     from datetime import timedelta
     # Stagger boot IO. All three guests run together for the quorum cases.
@@ -402,6 +402,23 @@ in pkgs.testers.runNixOSTest {
             follower.succeed(f"echo {edits} | base64 -d > {root}/gw-edits")
             follower.succeed("systemd-run --unit=gw-west $(which datom-fixture) gw-west")
             follower.wait_for_file(f"{root}/gw-warm", timeout=timedelta(seconds=45))
+            proof = follower.succeed(f"cat {root}/gw-coverage").strip()
+            assert len(proof) == 64 and proof.isalnum()
+            for machine, other in ((source, follower), (follower, source)):
+                peer_cert = other.succeed(f"base64 -w0 {root}/node.pem")
+                machine.succeed(f"echo {peer_cert} | base64 -d > {root}/gw-copy.pem")
+            follower.succeed(
+                f"systemd-run --unit=copy-reply $(which datom-relay) serve --attributes "
+                f"--stream {proof} --host 0.0.0.0 --port 4056 --socket {root}/gw-receive.sock "
+                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/gw-copy.pem"
+            )
+            follower.wait_for_open_port(4056)
+            source.succeed(
+                f"systemd-run --unit=copy-check $(which datom-relay) pull --attributes "
+                f"--stream {proof} --host follower --port 4056 --socket {root}/gw-proof.sock "
+                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/gw-copy.pem"
+            )
+            source.wait_for_file(f"{root}/gw-proof.sock", timeout=timedelta(seconds=30))
             source.succeed(f"touch {root}/gw-warm")
             source.wait_for_file(f"{root}/gw-queued", timeout=timedelta(seconds=45))
             source.succeed("systemctl is-active --quiet gw-east.service")

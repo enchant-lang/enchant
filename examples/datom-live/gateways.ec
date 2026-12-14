@@ -3,10 +3,11 @@
             [ec.io.api :as api] [ec.io.api.access :as access] [ec.io.api.relationship :as rel]
             [datom :as d] [datom.store-durable :as disk] [datom.dbsp.grouped :as g]
             [datom.replica.attributes :as a] [datom.replica.ballot :as ballot]
-            [datom.replica.repair :as repair]))
+            [datom.replica.repair :as repair] [datom.replica.routing :as route]
+            [datom.replica.exchange :as exchange]))
 
 ;; One voter per office and one independent witness. The witness only
-;; sees decisions and required edit IDs. Provider grants stay local.
+;; sees decisions and history digests. Provider grants stay local.
 (def group (ballot/group "desk" ["east" "west" "witness"]))
 (def phase (ec.sys/env "DATOM_QUERY_PHASE"))
 (def office (if (= phase "reopen") "east" phase))
@@ -38,6 +39,30 @@
     (assert (= ["snapshot" expected] [(:kind frame) (:edits frame)]))
     (now)))
 
+;; The gateway handoff uses a separate channel for the receiving store's
+;; coverage reply. Only acknowledge this cut after West confirms it.
+(defn confirm! [tasks]
+  (let [out (open "out" route/schema)
+        local (assoc (route/local tasks policy "east" "east") :repair-source ["east" 1])
+        peer (route/remote-copy "west" "west" 1 (exchange/page-client (path "proof.sock")))
+        client (route/client out policy "transfer" (fn [] {:epoch 1 :nodes [local peer]}) 2)]
+    (try
+      (let [proof (route/confirm-through! client "east" 1 (a/snapshot! tasks policy))]
+        (assert (= 2 (:copies proof)))
+        (println "West confirmed the East history in a different order."))
+      (finally (d/close! out)))))
+
+(defn confirm-west! [tasks]
+  (let [via ["east" 1] receiver ["west" 1]
+        [status socket] (ec.io.net/listen-unix (path (if vm? "receive.sock" "proof.sock")) :line)]
+    (assert (= :ok status))
+    (try
+      (ec.io.fs/write (path "coverage") (repair/coverage-endpoint policy via receiver))
+      (signal! "warm")
+      (let [serve (repair/serve-coverage tasks policy via receiver)]
+        (assert (= :sent (exchange/serve-page! serve socket))))
+      (finally (ec.io.net/close socket)))))
+
 (defn east! [dir tasks start]
   (desk/assign! tasks "call" "call" "Ada")
   (desk/assign! tasks "visit" "visit" "Lin")
@@ -51,7 +76,7 @@
       (signal! "active")
       (loop [n 1]
         (if (ready? "warm")
-          (let [last-at (read!) pending (queue)]
+          (let [_ (confirm! tasks) last-at (read!) pending (queue)]
             (ec.io.fs/write (path "last") (str last-at))
             (signal! "queued")
             (wait! "switched")
@@ -73,7 +98,7 @@
     ;; Warm the approved private cache before requesting ownership.
     (let [graph (rel/graph host desk/people desk/stages)]
       (assert (= 2 (count (:rows (rel/run-graph! ledger host graph nil 4 {}))))))
-    (signal! "warm")
+    (confirm-west! tasks)
     (wait! "queued")
     (when (= "1" (ec.sys/env "DATOM_GATEWAY_FAIL")) (wait! "down"))
     (let [decision (move)

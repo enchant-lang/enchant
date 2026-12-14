@@ -169,6 +169,61 @@
             (= pin (:membership (state db session)))))
       (do (pin! client m pin) false))))
 
+(defn- store-key [db]
+  (let [s (:store db)]
+    (when (store/durable? s)
+      (let [path (:path (store/identity-of s))]
+        (when (string? path) (a/digest path))))))
+
+(defn remote-copy
+  "A confirmation-only member. Supply a pinned coverage relay for this
+   receiver and the owner's repair identity. It cannot accept writes."
+  [id domain epoch fetch]
+  (a/check (fn? fetch) :bad-membership)
+  {:id id :domain domain :repair-source [id epoch] :coverage fetch
+   :read (fn [_] nil) :write (fn [_] nil)})
+
+(defn- covers-head? [node plan through via]
+  (try
+    (if-let [fetch (:coverage node)]
+      (and (nil? (:local-store-key node)) (= (:id node) (first (:repair-source node)))
+           (repair/confirmed? plan via (:repair-source node) through fetch))
+      (let [other ((:read node) [])
+            key (when other (store-key other))]
+        (and key (= key (:local-store-key node))
+             (repair/check-coverage! other plan through (a/head other plan) via))))
+    (catch _ false)))
+
+(defn confirm-through!
+  "Check the exact head of a synced local source against independently
+   placed durable snapshots. Use trusted synced local routes or dedicated
+   remote-copy members. Each replica may have a different edit order. The returned
+   evidence describes this check, not future availability."
+  [{:keys [plan copies] :as client} owner epoch db]
+  (a/check (and (int? copies) (<= 2 copies 64)) :invalid-client)
+  (let [before (observe! client)
+        home (some #(when (= owner (:id %)) %) (:nodes before))
+        key (store-key db)
+        via [owner epoch]
+        through (a/head db plan)]
+    (a/check (and key (= key (:local-store-key home)) (= via (:repair-source home))) :wrong-source)
+    (let [sources (keep :repair-source (:nodes before))]
+      (a/check (= (count sources) (count (distinct (map first sources)))) :duplicate-source))
+    (let [step (fn [domains node]
+                 (cond
+                   (contains? domains (:domain node)) domains
+                   (not (current? client before)) (reduced #{})
+                   :else
+                   (if (covers-head? node plan through via)
+                     (let [next (conj domains (:domain node))]
+                       (if (= copies (count next)) (reduced next) next))
+                     domains)))
+          found (reduce step #{(:domain home)} (:nodes before))
+          after (observe! client)]
+      (a/check (= (:pin before) (:pin after)) :membership-changed)
+      (a/check (>= (count found) copies) :insufficient-copies)
+      {:copies copies :epoch (:epoch before) :directory (a/digest (:pin before))})))
+
 (defn deliver!
   "One durable intent per turn. Retry identical bytes on timeout, stale
    membership or insufficient independent confirmations."

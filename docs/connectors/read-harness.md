@@ -437,3 +437,48 @@ commit `withdraw!` first, recover any uncertain decision with `current!`,
 then retire provider grants and browser streams. A closed directory
 stream cannot reopen. The demo uses synthetic grants, a fixed task
 population and trusted processes.
+
+## Require a second durable copy before releasing progress
+
+Run `ec run examples/datom-live/disk-loss.ec`. It removes only its
+temporary source stores. Each directory simulates one failure domain.
+In deployment the trusted host must place replicas on independently
+recoverable storage and verify that placement. Different names, paths
+or certificates alone cannot establish it.
+
+For a replicated stream, pass a routing client as the last argument of
+both `assign-through!` and `resolver`. Use a dedicated durable routing
+outbox. Set the copy count to at least two. For example, with a local
+West gateway and a remote spare, prepare the membership like this.
+
+```clojure
+(def home (assoc (route/local west policy "west" "zone-a")
+                 :repair-source ["west" 2]))
+(def peer (route/remote-copy "spare" "zone-b" 1
+                             (exchange/page-client private-socket)))
+(def copies (route/client outbox policy "dispatch" directory 2))
+```
+
+Here `directory` is a trusted function returning a current epoch and
+the vector `[home peer]` under `:nodes`. Use a higher epoch after any
+membership, endpoint identity or domain change. Do not silently
+replace a rolled-back receiver under the old repair epoch.
+
+On the spare, bind `repair/serve-coverage` for `["west" 2]` and
+`["spare" 1]` to a dedicated `exchange/serve-page!` listener.
+Pin both ends of the private attributes relay to the digest returned
+by `repair/coverage-endpoint` for those same arguments. The spare
+must first pull the edits through ordinary repair. Confirmation
+does not copy data. Use a fresh authenticated exchange for each
+request. The answer is specific to the source and receiver epochs,
+policy, position and prefix.
+
+Assignment and each new protected head require the requested number
+of domains. A pending copy or membership change prevents promotion
+or progress. After repair, reread the majority decision before retrying.
+An unchanged head relies on its previous confirmation, so it can
+remain readable during a peer outage. A withdrawal still needs the
+voters and does not wait for copies. The stricter mode cannot silently
+drop its copy requirement. Monitor replica health separately and
+replace lost copies promptly. The gate protects the assignment inputs.
+It does not back up the provider ledger or grant authority.
