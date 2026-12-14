@@ -21,20 +21,38 @@ use std::sync::{Mutex, OnceLock};
 use crate::host_ec::{value_bytes, value_to_string_loose};
 use crate::value::{HeapPayload, Value};
 
-// ── Linux libc FFI (zero external crates) ────────────────────────────────────
+// ── POSIX libc FFI (zero external crates; Linux/Android & macOS/BSD ABIs) ────
 
 const O_RDWR: c_int = 2;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const O_NOCTTY: c_int = 0x100;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const O_NOCTTY: c_int = 0x20000;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const O_NONBLOCK: c_int = 0x800;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const O_NONBLOCK: c_int = 0x0004;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const O_CLOEXEC: c_int = 0x80000;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const O_CLOEXEC: c_int = 0x100_0000;
 const F_GETFL: c_int = 3;
 const F_SETFL: c_int = 4;
 const F_SETFD: c_int = 2;
 const FD_CLOEXEC: c_int = 1;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const TIOCSCTTY: c_ulong = 0x540E;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const TIOCSCTTY: c_ulong = 0x2000_7461;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const TIOCGWINSZ: c_ulong = 0x5413;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const TIOCGWINSZ: c_ulong = 0x4008_7468;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const TIOCSWINSZ: c_ulong = 0x5414;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const TIOCSWINSZ: c_ulong = 0x8008_7467;
 
 const POLLIN: i16 = 0x0001;
 const POLLOUT: i16 = 0x0004;
@@ -48,16 +66,30 @@ const SIGHUP: c_int = 1;
 const SIGPIPE: c_int = 13;
 const SIG_IGN: usize = 1;
 const EINTR: c_int = 4;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const EAGAIN: c_int = 11;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const EAGAIN: c_int = 35;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const EINPROGRESS: c_int = 115;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const EINPROGRESS: c_int = 36;
 const EIO: c_int = 5;
 
 const AF_UNIX: c_int = 1;
 
 const AF_INET: c_int = 2;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const SOL_SOCKET: c_int = 1;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const SOL_SOCKET: c_int = 0xffff;
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const SO_REUSEADDR: c_int = 2;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const SO_REUSEADDR: c_int = 0x0004;
 const SCM_RIGHTS: c_int = 1;
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[repr(C)]
 struct SockAddrIn {
     sin_family: u16,
@@ -66,12 +98,56 @@ struct SockAddrIn {
     sin_zero: [u8; 8],
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[repr(C)]
+struct SockAddrIn {
+    sin_len: u8,
+    sin_family: u8,
+    sin_port: u16,
+    sin_addr: u32,
+    sin_zero: [u8; 8],
+}
+
+fn make_sockaddr_in(port: u16, addr: u32) -> SockAddrIn {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        SockAddrIn {
+            sin_family: AF_INET as u16,
+            sin_port: port.to_be(),
+            sin_addr: addr,
+            sin_zero: [0u8; 8],
+        }
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        SockAddrIn {
+            sin_len: std::mem::size_of::<SockAddrIn>() as u8,
+            sin_family: AF_INET as u8,
+            sin_port: port.to_be(),
+            sin_addr: addr,
+            sin_zero: [0u8; 8],
+        }
+    }
+}
+
+fn zero_sockaddr_in() -> SockAddrIn {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    { SockAddrIn { sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0u8; 8] } }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    { SockAddrIn { sin_len: 0, sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0u8; 8] } }
+}
+
+fn sockaddr_in_is_inet(sa: &SockAddrIn) -> bool {
+    sa.sin_family as c_int == AF_INET
+}
+
 #[repr(C)]
 struct IoVec {
     iov_base: *mut c_void,
     iov_len: usize,
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[repr(C)]
 struct MsgHdr {
     msg_name: *mut c_void,
@@ -83,9 +159,30 @@ struct MsgHdr {
     msg_flags: c_int,
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[repr(C)]
+struct MsgHdr {
+    msg_name: *mut c_void,
+    msg_namelen: u32,
+    msg_iov: *mut IoVec,
+    msg_iovlen: c_int,
+    msg_control: *mut c_void,
+    msg_controllen: u32,
+    msg_flags: c_int,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[repr(C)]
 struct CMsgHdr {
     cmsg_len: usize,
+    cmsg_level: c_int,
+    cmsg_type: c_int,
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[repr(C)]
+struct CMsgHdr {
+    cmsg_len: u32,
     cmsg_level: c_int,
     cmsg_type: c_int,
 }
@@ -115,6 +212,7 @@ struct PollFd {
     revents: i16,
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Termios {
@@ -128,19 +226,43 @@ struct Termios {
     c_ospeed: u32,
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Termios {
+    c_iflag: c_ulong,
+    c_oflag: c_ulong,
+    c_cflag: c_ulong,
+    c_lflag: c_ulong,
+    c_cc: [u8; 20],
+    c_ispeed: c_ulong,
+    c_ospeed: c_ulong,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
 #[repr(C)]
 struct SockAddrUn {
     sun_family: u16,
     sun_path: [u8; 108],
 }
 
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+#[repr(C)]
+struct SockAddrUn {
+    sun_len: u8,
+    sun_family: u8,
+    sun_path: [u8; 104],
+}
+
 extern "C" {
     fn getpeername(fd: c_int, addr: *mut c_void, len: *mut u32) -> c_int;
     fn getsockname(fd: c_int, addr: *mut c_void, len: *mut u32) -> c_int;
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "linux")]
     fn __errno_location() -> *mut c_int;
     #[cfg(target_os = "android")]
     fn __errno() -> *mut c_int;
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    fn __error() -> *mut c_int;
     fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
     fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
     fn dlclose(handle: *mut c_void) -> c_int;
@@ -174,7 +296,10 @@ extern "C" {
     fn socket(domain: c_int, ty: c_int, protocol: c_int) -> c_int;
     fn bind(sockfd: c_int, addr: *const c_void, addrlen: u32) -> c_int;
     fn listen(sockfd: c_int, backlog: c_int) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     fn accept4(sockfd: c_int, addr: *mut c_void, addrlen: *mut u32, flags: c_int) -> c_int;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    fn accept(sockfd: c_int, addr: *mut c_void, addrlen: *mut u32) -> c_int;
     fn connect(sockfd: c_int, addr: *const c_void, addrlen: u32) -> c_int;
     fn unlink(path: *const c_char) -> c_int;
     fn chmod(path: *const c_char, mode: c_uint) -> c_int;
@@ -184,10 +309,60 @@ extern "C" {
 }
 
 fn errno() -> c_int {
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "linux")]
     { unsafe { *__errno_location() } }
     #[cfg(target_os = "android")]
     { unsafe { *__errno() } }
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    { unsafe { *__error() } }
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios", target_os = "freebsd")))]
+    { 0 }
+}
+
+unsafe fn make_socket(domain: c_int, ty: c_int, nonblock: bool, cloexec: bool) -> c_int {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut flags = ty;
+        if nonblock { flags |= SOCK_NONBLOCK; }
+        if cloexec { flags |= SOCK_CLOEXEC; }
+        socket(domain, flags, 0)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let fd = socket(domain, ty, 0);
+        if fd >= 0 {
+            if cloexec {
+                let _ = fcntl(fd, F_SETFD, FD_CLOEXEC);
+            }
+            if nonblock {
+                set_nonblock(fd, true);
+            }
+        }
+        fd
+    }
+}
+
+unsafe fn accept_socket(lfd: c_int, nonblock: bool, cloexec: bool) -> c_int {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        let mut flags = 0;
+        if nonblock { flags |= SOCK_NONBLOCK; }
+        if cloexec { flags |= SOCK_CLOEXEC; }
+        accept4(lfd, ptr::null_mut(), ptr::null_mut(), flags)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        let cfd = accept(lfd, ptr::null_mut(), ptr::null_mut());
+        if cfd >= 0 {
+            if cloexec {
+                let _ = fcntl(cfd, F_SETFD, FD_CLOEXEC);
+            }
+            if nonblock {
+                set_nonblock(cfd, true);
+            }
+        }
+        cfd
+    }
 }
 
 fn set_nonblock(fd: c_int, nb: bool) {
@@ -1440,16 +1615,33 @@ fn val_to_items(v: &Value) -> Vec<Value> {
 
 fn make_sockaddr_un(path: &str) -> Result<(SockAddrUn, u32), String> {
     let bytes = std::ffi::OsStr::new(path).as_bytes();
-    if bytes.is_empty() || bytes.len() >= 108 || bytes.contains(&0) {
-        return Err(format!("invalid unix socket path: {}", path));
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        if bytes.is_empty() || bytes.len() >= 108 || bytes.contains(&0) {
+            return Err(format!("invalid unix socket path: {}", path));
+        }
+        let mut sa = SockAddrUn {
+            sun_family: AF_UNIX as u16,
+            sun_path: [0u8; 108],
+        };
+        sa.sun_path[..bytes.len()].copy_from_slice(bytes);
+        let len = (2 + bytes.len() + 1) as u32;
+        Ok((sa, len))
     }
-    let mut sa = SockAddrUn {
-        sun_family: AF_UNIX as u16,
-        sun_path: [0u8; 108],
-    };
-    sa.sun_path[..bytes.len()].copy_from_slice(bytes);
-    let len = (2 + bytes.len() + 1) as u32;
-    Ok((sa, len))
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        if bytes.is_empty() || bytes.len() >= 104 || bytes.contains(&0) {
+            return Err(format!("invalid unix socket path: {}", path));
+        }
+        let len = (2 + bytes.len() + 1) as u8;
+        let mut sa = SockAddrUn {
+            sun_len: len,
+            sun_family: AF_UNIX as u8,
+            sun_path: [0u8; 104],
+        };
+        sa.sun_path[..bytes.len()].copy_from_slice(bytes);
+        Ok((sa, len as u32))
+    }
 }
 
 
@@ -1459,7 +1651,7 @@ pub(crate) fn unix_listen(path: &str, mode: c_uint) -> Result<c_int, String> {
     let cpath = CString::new(path).map_err(|_| "invalid path")?;
     unsafe {
         let _ = unlink(cpath.as_ptr());
-        let fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+        let fd = make_socket(AF_UNIX, SOCK_STREAM, true, true);
         if fd < 0 {
             return Err(format!("unix socket failed: errno={}", errno()));
         }
@@ -1488,14 +1680,12 @@ fn connect_unix_addr(
     (addr, len): (SockAddrUn, u32),
     nonblocking: bool,
 ) -> Result<c_int, String> {
-    let flags = SOCK_STREAM | SOCK_CLOEXEC | if nonblocking { SOCK_NONBLOCK } else { 0 };
-    let fd = unsafe { socket(AF_UNIX, flags, 0) };
+    let fd = unsafe { make_socket(AF_UNIX, SOCK_STREAM, nonblocking, true) };
     if fd < 0 {
         return Err(format!("unix socket failed: errno={}", errno()));
     }
     if unsafe { connect(fd, &addr as *const SockAddrUn as *const c_void, len) } != 0 {
         let e = errno();
-        const EINPROGRESS: c_int = 115;
         if !(nonblocking && (e == EINPROGRESS || e == EAGAIN)) {
             unsafe { close(fd) };
             return Err(format!("unix connect({path}) failed: errno={e}"));
@@ -1508,7 +1698,11 @@ fn connect_unix_addr(
 }
 
 fn cmsg_align(len: usize) -> usize {
-    (len + std::mem::size_of::<usize>() - 1) & !(std::mem::size_of::<usize>() - 1)
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let align = std::mem::size_of::<usize>();
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let align = std::mem::size_of::<u32>();
+    (len + align - 1) & !(align - 1)
 }
 
 fn parse_ipv4(host: &str) -> u32 {
@@ -1532,7 +1726,10 @@ const MAX_RIGHTS: usize = 253;
 const RIGHTS_WORDS: usize = (std::mem::size_of::<CMsgHdr>()
     + MAX_RIGHTS * std::mem::size_of::<c_int>())
 .div_ceil(std::mem::size_of::<usize>());
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const MSG_CMSG_CLOEXEC: c_int = 0x40000000;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const MSG_CMSG_CLOEXEC: c_int = 0;
 
 pub(crate) fn send_rights(
     fd: c_int,
@@ -1558,14 +1755,14 @@ pub(crate) fn send_rights(
         let ptr = control.as_mut_ptr().cast::<u8>();
         unsafe {
             ptr.cast::<CMsgHdr>().write(CMsgHdr {
-                cmsg_len: size,
+                cmsg_len: size as _,
                 cmsg_level: SOL_SOCKET,
                 cmsg_type: SCM_RIGHTS,
             });
             ptr::copy_nonoverlapping(fds.as_ptr(), ptr.add(header).cast::<c_int>(), fds.len());
         }
         msg.msg_control = ptr.cast();
-        msg.msg_controllen = cmsg_align(size);
+        msg.msg_controllen = cmsg_align(size) as _;
     }
     let n = unsafe { sendmsg(fd, &msg as *const MsgHdr as *const c_void, flags) };
     if n < 0 {
@@ -1594,7 +1791,7 @@ pub(crate) fn recv_rights(
     msg.msg_iov = &mut iov;
     msg.msg_iovlen = 1;
     msg.msg_control = control.as_mut_ptr().cast();
-    msg.msg_controllen = std::mem::size_of_val(&control);
+    msg.msg_controllen = std::mem::size_of_val(&control) as _;
     let n = unsafe {
         recvmsg(
             fd,
@@ -1606,20 +1803,27 @@ pub(crate) fn recv_rights(
         return Err(errno());
     }
     let header = cmsg_align(std::mem::size_of::<CMsgHdr>());
+    let ctrl_len = msg.msg_controllen as usize;
     let mut offset = 0;
-    while offset + header <= msg.msg_controllen {
+    while offset + header <= ctrl_len {
         let ptr = unsafe { control.as_ptr().cast::<u8>().add(offset) };
         let cmsg = unsafe { &*ptr.cast::<CMsgHdr>() };
-        if cmsg.cmsg_len < header || cmsg.cmsg_len > msg.msg_controllen - offset {
+        let cmsg_len = cmsg.cmsg_len as usize;
+        if cmsg_len < header || cmsg_len > ctrl_len - offset {
             break;
         }
         if cmsg.cmsg_level == SOL_SOCKET && cmsg.cmsg_type == SCM_RIGHTS {
-            let count = (cmsg.cmsg_len - header) / std::mem::size_of::<c_int>();
-            fds.extend_from_slice(unsafe {
-                std::slice::from_raw_parts(ptr.add(header).cast(), count)
-            });
+            let count = (cmsg_len - header) / std::mem::size_of::<c_int>();
+            let recv_fds = unsafe {
+                std::slice::from_raw_parts(ptr.add(header).cast::<c_int>(), count)
+            };
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            for &rfd in recv_fds {
+                unsafe { let _ = fcntl(rfd, F_SETFD, FD_CLOEXEC); }
+            }
+            fds.extend_from_slice(recv_fds);
         }
-        offset += cmsg_align(cmsg.cmsg_len);
+        offset += cmsg_align(cmsg_len);
     }
     Ok(n as usize)
 }
@@ -1640,19 +1844,25 @@ fn sd_notify_fds(state: &[u8], fds: &[c_int]) -> Result<bool, String> {
         _ => return Ok(false),
     };
     let bytes = path.as_bytes();
-    if bytes.len() >= 107 {
-        return Err(format!("NOTIFY_SOCKET too long: {}", path));
-    }
-    let mut sa = SockAddrUn { sun_family: AF_UNIX as u16, sun_path: [0u8; 108] };
-    let len = if bytes[0] == b'@' {
-        // Abstract namespace: leading NUL, no trailing NUL counted.
-        sa.sun_path[1..bytes.len()].copy_from_slice(&bytes[1..]);
-        (2 + bytes.len()) as u32
-    } else {
-        sa.sun_path[..bytes.len()].copy_from_slice(bytes);
-        (2 + bytes.len() + 1) as u32
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let (sa, len) = {
+        if bytes.len() >= 107 {
+            return Err(format!("NOTIFY_SOCKET too long: {}", path));
+        }
+        let mut sa = SockAddrUn { sun_family: AF_UNIX as u16, sun_path: [0u8; 108] };
+        let len = if bytes[0] == b'@' {
+            // Abstract namespace: leading NUL, no trailing NUL counted.
+            sa.sun_path[1..bytes.len()].copy_from_slice(&bytes[1..]);
+            (2 + bytes.len()) as u32
+        } else {
+            sa.sun_path[..bytes.len()].copy_from_slice(bytes);
+            (2 + bytes.len() + 1) as u32
+        };
+        (sa, len)
     };
-    let fd = unsafe { socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0) };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let (sa, len) = make_sockaddr_un(&path)?;
+    let fd = unsafe { make_socket(AF_UNIX, SOCK_DGRAM, false, true) };
     if fd < 0 {
         return Err(format!("notify socket failed: errno={}", errno()));
     }
@@ -1668,7 +1878,7 @@ fn sd_notify_fds(state: &[u8], fds: &[c_int]) -> Result<bool, String> {
     if !fds.is_empty() {
         unsafe {
             let cmsg = ctrl.as_mut_ptr() as *mut CMsgHdr;
-            (*cmsg).cmsg_len = hdr_len + fds_bytes;
+            (*cmsg).cmsg_len = (hdr_len + fds_bytes) as _;
             (*cmsg).cmsg_level = SOL_SOCKET;
             (*cmsg).cmsg_type = SCM_RIGHTS;
             let data_ptr = ctrl.as_mut_ptr().cast::<u8>().add(hdr_len) as *mut c_int;
@@ -1682,7 +1892,7 @@ fn sd_notify_fds(state: &[u8], fds: &[c_int]) -> Result<bool, String> {
         msg_iov: &mut iov,
         msg_iovlen: 1,
         msg_control: if total_ctrl > 0 { ctrl.as_mut_ptr() as *mut c_void } else { ptr::null_mut() },
-        msg_controllen: total_ctrl,
+        msg_controllen: total_ctrl as _,
         msg_flags: 0,
     };
     let n = unsafe { sendmsg(fd, &msg as *const MsgHdr as *const c_void, 0) };
@@ -2020,7 +2230,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         }
         "ec.unix/accept" => {
             let lfd = args.first().and_then(|v| v.as_int()).ok_or("ec.unix/accept expects fd")? as c_int;
-            let cfd = unsafe { accept4(lfd, ptr::null_mut(), ptr::null_mut(), SOCK_NONBLOCK | SOCK_CLOEXEC) };
+            let cfd = unsafe { accept_socket(lfd, true, true) };
             if cfd >= 0 {
                 Value::int(cfd as i64)
             } else {
@@ -2142,7 +2352,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let pty_ids = args.get(1).map(val_to_items).unwrap_or_default();
             let meta = args.get(2).map(value_bytes).unwrap_or_default();
             let (sa, sa_len) = make_sockaddr_un(&sock_path)?;
-            let fd = unsafe { socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0) };
+            let fd = unsafe { make_socket(AF_UNIX, SOCK_STREAM, false, true) };
             if fd < 0 {
                 return Err(format!("handoff socket failed: errno={}", errno()));
             }
@@ -2189,7 +2399,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let pids_arg = args.get(1).map(val_to_items).unwrap_or_default();
             let mut cfd: c_int = -1;
             for _ in 0..200 {
-                cfd = unsafe { accept4(lfd, ptr::null_mut(), ptr::null_mut(), SOCK_CLOEXEC) };
+                cfd = unsafe { accept_socket(lfd, false, true) };
                 if cfd >= 0 { break; }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
@@ -2224,18 +2434,13 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let host = args.first().map(value_to_string_loose).unwrap_or_else(|| "127.0.0.1".into());
             let port = args.get(1).and_then(|v| v.as_int()).ok_or("ec.tcp/listen expects port")? as u16;
             unsafe {
-                let fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+                let fd = make_socket(AF_INET, SOCK_STREAM, true, true);
                 if fd < 0 {
                     return Err(format!("tcp socket failed: errno={}", errno()));
                 }
                 let opt: c_int = 1;
                 let _ = setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &opt as *const c_int as *const c_void, 4);
-                let sa = SockAddrIn {
-                    sin_family: AF_INET as u16,
-                    sin_port: port.to_be(),
-                    sin_addr: parse_ipv4(&host),
-                    sin_zero: [0u8; 8],
-                };
+                let sa = make_sockaddr_in(port, parse_ipv4(&host));
                 if bind(fd, &sa as *const SockAddrIn as *const c_void, std::mem::size_of::<SockAddrIn>() as u32) != 0 {
                     let e = errno();
                     close(fd);
@@ -2254,15 +2459,15 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             // /proc/net/tcp: the row whose local = our peer and remote = us, in
             // ESTABLISHED (01). Exactly one row or nil; never a guess.
             let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.tcp/peer-uid expects fd")? as c_int;
-            let mut me = SockAddrIn { sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8] };
-            let mut peer = SockAddrIn { sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0; 8] };
+            let mut me = zero_sockaddr_in();
+            let mut peer = zero_sockaddr_in();
             let mut l1 = std::mem::size_of::<SockAddrIn>() as u32;
             let mut l2 = l1;
             let ok = unsafe {
                 getsockname(fd, &mut me as *mut _ as *mut c_void, &mut l1) == 0
                     && getpeername(fd, &mut peer as *mut _ as *mut c_void, &mut l2) == 0
             };
-            if !ok || me.sin_family != AF_INET as u16 || peer.sin_family != AF_INET as u16 {
+            if !ok || !sockaddr_in_is_inet(&me) || !sockaddr_in_is_inet(&peer) {
                 Value::nil()
             } else {
                 // /proc prints addr as the raw u32 in host order, port as host-order hex.
@@ -2284,16 +2489,16 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         }
         "ec.tcp/accept" => {
             let lfd = args.first().and_then(|v| v.as_int()).ok_or("ec.tcp/accept expects fd")? as c_int;
-            let cfd = unsafe { accept4(lfd, ptr::null_mut(), ptr::null_mut(), SOCK_NONBLOCK | SOCK_CLOEXEC) };
+            let cfd = unsafe { accept_socket(lfd, true, true) };
             if cfd >= 0 { Value::int(cfd as i64) } else { Value::nil() }
         }
         "ec.tcp/peer" => {
             // (ec.tcp/peer fd) -> "a.b.c.d" of an accepted AF_INET connection, or nil
             let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.tcp/peer expects fd")? as c_int;
-            let mut sa = SockAddrIn { sin_family: 0, sin_port: 0, sin_addr: 0, sin_zero: [0u8; 8] };
+            let mut sa = zero_sockaddr_in();
             let mut len = std::mem::size_of::<SockAddrIn>() as u32;
             let r = unsafe { getpeername(fd, &mut sa as *mut SockAddrIn as *mut c_void, &mut len) };
-            if r != 0 || sa.sin_family != AF_INET as u16 {
+            if r != 0 || !sockaddr_in_is_inet(&sa) {
                 Value::nil()
             } else {
                 let b = sa.sin_addr.to_ne_bytes();
@@ -2305,16 +2510,11 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let host = args.first().map(value_to_string_loose).unwrap_or_else(|| "127.0.0.1".into());
             let port = args.get(1).and_then(|v| v.as_int()).ok_or("ec.tcp/connect expects port")? as u16;
             unsafe {
-                let fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+                let fd = make_socket(AF_INET, SOCK_STREAM, false, true);
                 if fd < 0 {
                     return Err(format!("tcp socket failed: errno={}", errno()));
                 }
-                let sa = SockAddrIn {
-                    sin_family: AF_INET as u16,
-                    sin_port: port.to_be(),
-                    sin_addr: parse_ipv4(&host),
-                    sin_zero: [0u8; 8],
-                };
+                let sa = make_sockaddr_in(port, parse_ipv4(&host));
                 if connect(fd, &sa as *const SockAddrIn as *const c_void, std::mem::size_of::<SockAddrIn>() as u32) != 0 {
                     let e = errno();
                     close(fd);
