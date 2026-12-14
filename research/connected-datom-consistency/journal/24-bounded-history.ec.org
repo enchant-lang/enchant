@@ -1,0 +1,206 @@
+#+title: When can a subscriber forget old outputs?
+#+date: 2026-12-14
+
+* A dashboard and an event consumer have different obligations
+
+A dashboard needs the counts it would have reached by replay. An event
+consumer may have to observe every transition. A late calendar change
+can cancel an earlier one in the totals. Replacing a dashboard answer
+is safe if the answer and cursor move together. A command processor
+cannot infer which actions were taken from that same answer.
+
+[[file:23-mirror-confirmation.ec.org][Confirmed delivery]] established a way to name a cursor on two stores.
+At 3c997335e that cursor can also authorize a particular starting state
+when supplied by an authenticated host. The store does not decide
+whether the host may disclose the data. The host still verifies the
+consumer's access to the selected counts and policy at release time.
+
+Run =ec run examples/datom-live/window.ec= for a two-output window.
+The last calendar edit is accepted by the source after the publisher
+fills its window. The replacement emits the next signed change at
+position three. An older reader cannot use its position one cursor
+on a store that begins at two. It must explicitly replace its state
+with two free appointments at position two. Applying the next change
+moves both appointments to busy.
+
+* What crosses the boundary
+
+The snapshot frame contains the subscription ID, position, parent
+digest, input height and prefix, the selected counts in canonical
+order and the output digest. It has the shape of one row plus its
+context. It omits group names, raw source facts and ownership tokens.
+Both the values and digests remain private.
+
+The host supplies a trusted expected position and digest separately.
+The receiver checks the plan, row bounds and recomputed digest, then
+compares the exact cursor. The hash chain commits to the parent and
+the vector at this input cut. It does not independently establish
+the position number. An untrusted frame cannot be its own authority.
+The first output must name the plan as its parent.
+
+=seed!= writes the verified base and input, position and append limit
+together on an enrolled empty store. The operation is serialized with
+ordinary appends and ownership changes. An identical retry re-syncs
+and returns the original base. A different seed cannot replace a live
+history. Zero is an explicit initial state when both seed inputs are
+nil. Existing unseeded streams retain their previous behavior.
+
+Assume a fresh store is seeded at b and the reference log has answer
+C(b). The next output stores C(b+1) minus C(b). Since the parent,
+through-cut and counts are identical on both stores, the next digest
+and change agree. Repeating this argument preserves every retained
+cursor. If the caller requests an older cursor, the store refuses with
+=:resnapshot-required=. There is no synthetic delta for the seed.
+
+The retained base is immutable. The append check in the serialized
+transaction enforces position minus base at most the configured limit.
+A mirror checks the end of a page before its first append. A new
+generation uses a new store and a distinct enrollment. Do not truncate
+a live store, silently reset a cursor, reuse an obsolete generation's
+identity or let an earlier writer ignore the new limit.
+
+* Checks and limits
+
+[[file:../../../test/ec/datom/subscription_window_test.ec][The bounded test]] tries all five suffixes of a four-output feed and
+all five reader positions for each. It compares pages, snapshots and
+confirmed changes with uninterrupted replay. It covers stale readers,
+a malformed frame, relabeled position, mismatched digest, lost seed
+receipt after sync, a repeated seed without another transaction,
+oversized page admission, explicit replacement, checkpoint, restart,
+promotion and an obsolete importer. The focused run passed in 3.49 s
+wall and 55172 KiB peak. The other four subscription and transfer
+tests passed in 14.12 s wall with 93108 KiB peak.
+
+The output count limit bounds the number of appended samples in one
+generation. It is not a byte quota on the host. Older generations,
+independent source histories, membership changes, WAL, indexes and
+backups need separate budgets. Compaction of a live history is outside
+this implementation. A trusted host has to route readers, acknowledge
+the new generation durably, drain older readers and decide which
+stores can be retired. The example only removes its own temporary
+files. Each subscription has one ordered history. Independent source
+writers keep their merge semantics.
+
+* Recovery cost
+
+#+begin_src sh
+ec run examples/datom-live/window-replay.ec
+DATOM_ROTATIONS=1 ec run examples/datom-live/window-replay.ec
+#+end_src
+
+The local non-network experiment builds 16 successive calendar answers
+and compares five alternating pairs of restorations on fresh, enrolled
+paged stores. Timing starts before gathering and encoding the snapshot
+and page. It ends after decoding, seeding, applying and syncing through
+the last receipt. Enrollment, checkpoint, assertions and cleanup are
+outside the measured interval. Each trial checks the final cursor,
+snapshot and every retained page against the source.
+
+The local native runtime was Enchant 0.61.10 with worktree sources.
+Each trial ran inside one process under 50% CPU with a 10 ms period,
+nice 15 and a 220 MiB ceiling. The second run repeated the default
+case after adding the rotation mode.
+
+| Revision | Full median ms | Base 14 median ms | Ratio |
+|----------+----------------+-------------------+-------|
+| f70af872e | 475.688 | 81.575 | 5.83 |
+| d2a8c0a9b | 380.116 | 68.131 | 5.58 |
+
+| Bytes reported | Full | Snapshot plus two |
+|----------------+------+-------------------|
+| Encoded frames | 5517 | 1534 |
+| Store WAL before checkpoint | 124330 | 33891 |
+| Checkpoint | 91891 | 27460 |
+
+The snapshot case won every pair in this small experiment. It traded
+away replay of the first 14 changes. This comparison cannot estimate
+Fjall performance, large-dataset latency or the cost of network RTTs.
+
+#+begin_example
+0 {:base 0, :us 412836, :wire 5517, :wal 124330, :checkpoint 91891}
+0 {:base 14, :us 68356, :wire 1534, :wal 33891, :checkpoint 27460}
+1 {:base 14, :us 81575, :wire 1534, :wal 33891, :checkpoint 27460}
+1 {:base 0, :us 493942, :wire 5517, :wal 124330, :checkpoint 91891}
+2 {:base 0, :us 478469, :wire 5517, :wal 124330, :checkpoint 91891}
+2 {:base 14, :us 73042, :wire 1534, :wal 33891, :checkpoint 27460}
+3 {:base 14, :us 86688, :wire 1534, :wal 33891, :checkpoint 27460}
+3 {:base 0, :us 475688, :wire 5517, :wal 124330, :checkpoint 91891}
+4 {:base 0, :us 469352, :wire 5517, :wal 124330, :checkpoint 91891}
+4 {:base 14, :us 86216, :wire 1534, :wal 33891, :checkpoint 27460}
+elapsed=7.48 peak_kib=51844
+0 {:base 0, :us 375408, :wire 5517, :wal 124330, :checkpoint 91891}
+0 {:base 14, :us 68131, :wire 1534, :wal 33891, :checkpoint 27460}
+1 {:base 14, :us 76559, :wire 1534, :wal 33891, :checkpoint 27460}
+1 {:base 0, :us 375156, :wire 5517, :wal 124330, :checkpoint 91891}
+2 {:base 0, :us 419502, :wire 5517, :wal 124330, :checkpoint 91891}
+2 {:base 14, :us 102548, :wire 1534, :wal 33891, :checkpoint 27460}
+3 {:base 14, :us 67389, :wire 1534, :wal 33891, :checkpoint 27460}
+3 {:base 0, :us 410062, :wire 5517, :wal 124330, :checkpoint 91891}
+4 {:base 0, :us 380116, :wire 5517, :wal 124330, :checkpoint 91891}
+4 {:base 14, :us 63775, :wire 1534, :wal 33891, :checkpoint 27460}
+elapsed=6.36 peak_kib=52076
+#+end_example
+
+In the second mode the next store starts from the preceding window's
+own snapshot. The original remains as an independent reference for
+testing and supplies two more rows. The trial checks that a third
+row cannot enter a full window. Each replacement retained 147 keys
+after the initial store. The slight size increase reflects the actual
+encoded data in these examples.
+
+#+begin_example
+:through 2 :checkpoint 25091 :keys 143
+:through 4 :checkpoint 27452 :keys 147
+:through 6 :checkpoint 27452 :keys 147
+:through 8 :checkpoint 27452 :keys 147
+:through 10 :checkpoint 27466 :keys 147
+:through 12 :checkpoint 27485 :keys 147
+:through 14 :checkpoint 27485 :keys 147
+:through 16 :checkpoint 27485 :keys 147
+elapsed=4.51 peak_kib=51740
+#+end_example
+
+* Remote checks
+
+Ran the non-sparse live qualification and the VM fixture serially
+on build at bf64732a6. The benchmark examples above were added later
+and run separately on work. The live output was
+=9qhncrxair20vfgfzwwq0sd9qcsf96wv-datom-live=.
+
+- 99 test files passed in 62.00 s with 181.6 MB reported peak. The
+  independent oracle checked 180 edit orders and 1260 restart cases.
+  The tour ran the example with a full window and verified the third
+  output from the replacement.
+- The ordinary same-version rolling scenario verified 24 two-copy
+  writes, 24 reads, six lost replies and 159 reads during recovery.
+  Foreground p99 was 54.46 ms. The maximum gap between foreground
+  completions including restart was 380.36 ms. This is not a service
+  availability bound.
+- The store recovered at 77 crash points, reported and recovered 32
+  injected I/O errors and reopened each of three layouts after sync
+  failure. The 1 GiB fixture loaded 32768 rows in 15.354 s, updated
+  in 55 ms with 8869 checkpoint bytes and verified all rows in 8.441 s.
+
+The two-guest KVM test passed in 152.93 s with output
+=ydfmbgrybv4qmyxp9kzd1c42rjvgki70-vm-test-run-datom-peers=. The receiver
+used the first confirmed cursor from its existing mirror and verified
+it against the controller's saved copy. It pulled a matching snapshot
+over a separate pinned TLS stream, installed it in a fresh store with
+capacity two and fetched the remaining two outputs over the normal
+feed. That subtest took 0.67 s.
+
+The recovery command checked the old mirror and the new window against
+the saved final digest and both expected changes. It confirmed that a
+reader below the new base must reset and verified the replacement
+counts at the retained base. It passed with the source offline (0.37 s)
+and after a separate follower power cut (0.47 s excluding reboot).
+The two stores on the follower share its disk. Two guests on one
+builder do not establish independent physical-host availability.
+
+* Remaining work
+
+Make the generation choice durable across host crashes. Exercise a
+routing change with outstanding reads and a concurrent confirmation.
+Test recovery after loss of the authoritative membership service and
+refuse rollback of retired identities. Extend retention beyond private
+count subscriptions only where a fresh state is equivalent to replay.
