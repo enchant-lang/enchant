@@ -4,6 +4,7 @@ import pathlib
 import signal
 import subprocess
 import tempfile
+import time
 
 command = ["./bin/ec", "run", "test/scripts/durable/fixture.ec"]
 
@@ -16,6 +17,28 @@ def run(root, phase, layout, injection=None, wal_only=False):
     expected = -signal.SIGKILL if injection else 0
     if result.returncode != expected:
         raise RuntimeError(f"{phase} {injection} exited {result.returncode}, expected {expected}")
+
+def fresh_recovery():
+    fixture = ["./bin/ec", "run", "test/scripts/durable/fresh_crash.ec"]
+    with tempfile.TemporaryDirectory() as tmp:
+        env = dict(os.environ, STORE_DIR=tmp)
+        ack = pathlib.Path(tmp) / "ack"
+        with subprocess.Popen(fixture, env=dict(env, PHASE="append")) as writer:
+            try:
+                deadline = time.monotonic() + 20
+                while not ack.exists() or ack.read_bytes() != b"ok":
+                    if writer.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError("fresh writer failed before acknowledgment")
+                    time.sleep(.01)
+            finally:
+                writer.kill()
+            if writer.wait(timeout=10) != -signal.SIGKILL:
+                raise RuntimeError("fresh writer was not killed")
+        subprocess.run(fixture, env=dict(env, PHASE="recover"), check=True, timeout=30)
+        print("fresh counter, indexes and projections survived SIGKILL after ack", flush=True)
+
+
+fresh_recovery()
 
 for layout, phase, renames, syncs, data_syncs, wal_only in [
     ("ranges", "compact", 1, 7, 3, True),
