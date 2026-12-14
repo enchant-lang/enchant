@@ -54,7 +54,12 @@
         (println "Replace dashboard totals at output 12" (:counts state))
         (step! 13)
         (pub/follow! replacement feed dashboard reader 2)
-        (let [rows (pub/changes! replacement feed dashboard reader (:cursor state) 2)]
+        (let [rows (pub/changes! replacement feed dashboard reader (:cursor state) 2)
+              target (if (= "1" (ec.sys/env "DATOM_GROUPED_GPU")) :gpu :cpu)
+              answer (pub/materialize! replacement feed dashboard reader state 2 target)]
+          (assert (= {"free" 0 "busy" 1} (:counts answer)))
+          (assert (= target (:target answer)))
+          (println "Verified dashboard totals on" target (:counts answer))
           (assert (= [{"free" -1 "busy" 1}] (mapv :changes rows)))
           (println "Apply only the next change" (:changes (first rows))))))
     (finally

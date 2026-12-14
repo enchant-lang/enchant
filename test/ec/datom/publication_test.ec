@@ -2,7 +2,7 @@
   (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
             [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [ec.dev.check.verify.model :as model] [datom.dbsp.publication :as pub] [datom.replica.ballot :as ballot]))
+            [ec.dev.check.verify.model :as model] [datom.dbsp.totals :as totals] [datom.dbsp.publication :as pub] [datom.replica.ballot :as ballot]))
 
 (def root (store/fresh-path ".hosts"))
 (defn open [name schema]
@@ -77,6 +77,16 @@
             (assert (= {:cursor cursor :pending 1} (pub/follow! old feed left blue 1)))
             (assert (= {:cursor end :pending 0} (pub/follow! old feed left blue 1)))
             (assert (= rows (pub/changes! old feed left blue nil 2)))
+            (let [step #(pub/materialize! old feed left blue % 1 :auto)
+                  first-page (step nil)
+                  answer (step first-page)]
+              (assert (= cursor (:cursor first-page)))
+              (assert (= end (:cursor answer)))
+              (assert (= (:counts answer) (:counts (g/read! view query (:groups feed) 0))))
+              (assert (= (dissoc answer :target) (step answer)))
+              (assert (= :diverged (attempt #(step (assoc first-page :counts {})))))
+              (with-redefs [totals/execute (fn [& _] {:groups (:groups feed) :totals [0 0] :target :cpu})]
+                (assert (= :incorrect-result (attempt #(step first-page))))))
             (assert (= end (publish! old)))
             (assert (= :wrong-subscription
                        (attempt #(pub/follow! old (sub/plan query "counts" ["free"]) left blue 1))))
@@ -94,3 +104,38 @@
 (let [proof (model/forall (model/gen-elements [:vote :cache :race]) check! {})]
   (assert (= :proven-bounded (:modality proof)))
   (assert (= 3 (:tried proof))))
+
+;; Synthetic transport boundary. Build the two legal count pages directly
+;; to check wide deltas without ingesting a hundred million source edits.
+(let [names ["a" "b" "c"] group (ballot/window-group "wide" names 2)
+      voters (mapv #(open % ballot/schema) names)
+      dir (ballot/directory group (mapv ballot/local voters names))
+      out (open "wide" sub/schema)
+      token (log/handoff! out "counts" 0 nil "copy")
+      page (fn [i parent high total]
+             (let [hash (a/digest [i high]) values [total 0]
+                   prefix (a/digest [parent high hash values])]
+               {:group (:id group) :publication :counts.v1 :revision i
+                :page {:subscription (:id feed) :parent parent :after (dec i)
+                       :rows [[high hash values prefix]]}}))]
+  (try
+    (doseq [i (range 3)] (ballot/enroll! (nth voters i) group (nth names i)))
+    (let [a (page 1 (:id feed) 99999999 6399999936)
+          b (page 2 (get-in a [:page :rows 0 3]) 100000000 0)]
+      (ballot/decide! dir "counts" nil a)
+      (ballot/decide! dir "counts" a b)
+      (pub/follow! dir feed out token 2)
+      (let [first-page (pub/materialize! dir feed out token nil 1 :auto)
+            second-page (pub/materialize! dir feed out token first-page 1 :cpu)
+            both (pub/materialize! dir feed out token nil 2 :auto)]
+        (assert (= :cpu (:target first-page)))
+        (assert (= 6399999936 (get-in first-page [:counts "busy"])))
+        (assert (= both second-page))
+        (assert (= {"busy" 0 "free" 0} (:counts both)))
+        (assert (= :invalid-totals
+                   (try (pub/materialize! dir feed out token nil 2 :gpu)
+                        (catch e (:reason (ex-data e))))))))
+    (finally
+      (doseq [c (conj voters out)] (d/close! c))
+      (doseq [n (conj names "wide") ext ["" ".blobs"]]
+        (ec.io.fs/rm-rf (str root n ext))))))
