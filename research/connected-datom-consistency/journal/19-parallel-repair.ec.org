@@ -1,0 +1,120 @@
+#+title: Repair around a slow peer
+#+date: 2026-12-14
+
+* Why concurrency belongs at the peer boundary
+
+When repair waits for north to send its first page, south can already
+have an edit we need. The streams have independent cursors. A page
+must match its own authenticated source, epoch, offset and prefix.
+The destination chooses the order in which accepted edits enter its
+log. No cross-peer order is needed before admission.
+
+The serial loop did useful work in each round, but a slow first fetch
+delayed all later commits. The new =datom.replica.repair/parallel-service=
+uses the same =round!= as serial repair. It changes which peer can run
+next. Both paths still have one atomic destination commit per accepted
+edit and source cursor. Neither holds the writer turn across network
+IO. The same edit arriving on several paths advances each peer's cursor
+while creating one local change.
+
+* What a turn guarantees
+
+At 7daf149f3 a tick samples at most 64 distinct =[name epoch]= vectors.
+A width from one to eight bounds the number of workers. Each claims a
+fresh index by atomic increment, visits the peer and stores a result
+under that index. The next free worker takes the next index. At most
+one page per peer is requested in a tick. With width two and a 65536
+byte response budget, at most two such responses can be in flight at a
+time. Decoding, local snapshots, changes and IO buffers need additional
+memory. This is a wire budget.
+
+Per-peer retry delay doubles from 50 ms to a 30 s base cap, plus a
+stable offset. The scheduler retains retry state only for current
+members. The caller cannot overlap two ticks on the same closure.
+Both service variants now check the exact shape of membership before
+work. This prevents two differently shaped entries from collapsing
+into the same pair on destructuring.
+
+The initial REPL experiment joined task replies. Inspection of
+[[file:../../../src/ec/compat.ec][the native Task compatibility implementation]] showed that an abrupt
+worker death can leave the owner without a result. The final code uses
+=ec.runtime.process/spawn= and =monitor=. The live realm returned
+=:normal= for a watched exit and =:noproc= for an already exited worker.
+The caller consumes its own DOWN references, including workers that
+died before monitor installation. A missing row becomes =:worker-lost=
+with retry and unknown lag. A killed worker in the REPL was able to
+claim additional peers after a caught error. The loop now checks its
+own liveness before publishing a row and taking another index.
+
+Each tick joins its workers. It still depends on bounded transport
+waits. A permanently stalled callback can hold the tick open. A dead
+owner stops new claims once observed. A call already in flight can
+still land, so restarts must always rely on cursor comparison, idempotent
+admission and current resolver authorization. Multiple independent
+services have separate worker budgets.
+
+* Two orders
+
+Results follow discovery order so the existing =progress= relation can
+emit signed changes in peer status. A parallel reply deliberately omits
+=:changes=. For a computation, read =attributes/changes!= on the
+destination and commit its through cursor with the materialized answer.
+Sorting peer results cannot reconstruct the local prefix when pages
+interleave. This distinction also matters when two peers carry the
+same event. Only the destination knows which one advanced the log.
+
+* Experiments
+
+#+begin_src sh
+ec run examples/datom-live/parallel-repair.ec
+ec test test/ec/datom/parallel_repair_test.ec
+#+end_src
+
+The example at ac115fd2f uses four independent local durable sources
+with contributions 1, 2, 4 and 8. Each destination starts empty.
+Injected waits are 240, 80, 80 and 80 ms. Each measured tick includes
+the fetch, local admission, sync and return. The following empty pull
+and verification run outside the timer. All six transfers used 3540
+response bytes and ended at 15 hours. Both empty replays produced
+zero further batches.
+
+| Run | Serial ms | Two workers ms | Whole example peak KiB |
+|-----+-----------+----------------+------------------------|
+|   1 |       693 |            361 |                  51940 |
+|   2 |       664 |            377 |                  51692 |
+|   3 |       635 |            412 |                  51924 |
+
+The ratio of medians was 1.76, a 43.2 percent reduction in elapsed
+time. Every run visited north first in serial order. With two workers
+the observed commit order was south, east, north, west. These were
+short simulated delays with serial measured first, on work at half a
+core and a 220 MiB cap. They do not measure physical network or Fjall
+performance.
+
+The focused run passed 7/7 files in 21.10 s, peak 61796 KiB. The new
+test holds one peer behind a gate, fails the next and requires both
+remaining peers to durably advance before opening that gate. It checks
+the peak number of active callbacks, refusal of overlapping ticks,
+backoff, restartable cursors, one logical change from multiple copies,
+a killed worker, the retry after its loss and monitor mailbox cleanup.
+The original serial example converged from [1 2 3] to [6 6 6].
+
+* A shared prefix followed by two independent edits
+
+The additional check in [[file:../../../test/ec/datom/parallel_repair_test.ec][parallel_repair_test.ec]] puts one identical +1
+at the head of two source logs. One writer adds 2 and the other adds 4,
+both naming the shared root as predecessor. Two workers transfer four
+envelopes into three destination slots. We check the shared root is
+first, validate every withdrawal and insertion against the current
+answer, and compare the result after each slot with =audit/project=
+on the corresponding prefix. The independent full-cut audit returned
+7 and the next pull produced no further batches. This exercises the
+actual schedule observed in the test. It does not exhaust interleavings.
+
+Remote qualification was attempted serially with local builds disabled
+before and after the implementation. Nix could not establish SSH to the
+configured builder. No VM or full live result is claimed for this change.
+The local runs used the checkout sources and a 0.61.10 native binary.
+
+After extending the prefix check, all seven focused files passed again
+in 22.64 s with 58304 KiB peak RSS.
