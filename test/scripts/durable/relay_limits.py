@@ -123,6 +123,20 @@ def page(body):
 
 
 prefix = b"a" * 64 + b"/"
+
+
+def counts(body):
+    with incoming(body) as sock:
+        return relay["request"](sock, b"a" * 64, time.monotonic() + 1, relay["COUNTS"])
+
+
+snapshot = prefix + b"snapshot\n"
+check.assertEqual(counts(snapshot), snapshot)
+check.assertRaises(ValueError, parse, snapshot)
+for bad in (b"b" + snapshot[1:], prefix + b"snapshot\r\n", prefix + b"heads\n",
+            prefix + b"snapshot", prefix + b"0/1\n", snapshot + b"x"):
+    check.assertRaises(ValueError, counts, bad)
+
 chain = b"b" * 64
 valid = prefix + b"0/" + chain + b"/1/512\n"
 check.assertEqual(page(valid), valid)

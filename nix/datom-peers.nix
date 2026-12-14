@@ -25,7 +25,7 @@ let
     fi
     if [[ "$PHASE" = gw-* ]]; then
       export DATOM_QUERY_PHASE="''${PHASE#gw-}" DATOM_QUERY_DIR="$RELAY_DIR"
-      export DATOM_GATEWAY_VM=1 DATOM_GATEWAY_FAIL=1
+      export DATOM_GATEWAY_VM=1 DATOM_GATEWAY_FAIL=move DATOM_BROWSER_TEST=1
       exec ./bin/ec run examples/datom-live/gateways.ec
     fi
     if [[ "$PHASE" = pub-* ]]; then
@@ -67,6 +67,10 @@ let
     cp ${../examples/datom-live/sealed-wal.ec} examples/datom-live/sealed-wal.ec
     cp ${../examples/datom-live/group-commit.ec} examples/datom-live/group-commit.ec
     cp ${../examples/datom-live/gateways.ec} examples/datom-live/gateways.ec
+    mkdir -p test/browser packages/datom/src/browser
+    cp ${../test/browser/chromium.cjs} test/browser/chromium.cjs
+    cp ${../examples/datom-live/counts.cjs} examples/datom-live/counts.cjs
+    cp ${../packages/datom/src/browser/projection-worker.js} packages/datom/src/browser/projection-worker.js
     cp ${../examples/datom-live/office.ec} examples/datom-live/office.ec
     cp ${../examples/datom-live/office-peer.ec} examples/datom-live/office-peer.ec
     cp ${../examples/datom-live/desk.ec} examples/datom-live/desk.ec
@@ -98,10 +102,15 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 4058 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 4058 4059 ];
   };
-  nodes.witness = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 ]; };
-  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 4056 4058 ]; };
+  nodes.witness = { ... }: {
+    imports = [ node ];
+    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 ];
+    environment.systemPackages = [ pkgs.nodejs pkgs.chromium ];
+    virtualisation.memorySize = pkgs.lib.mkForce 1792;
+  };
+  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 4056 4058 4059 ]; };
   testScript = ''
     from datetime import timedelta
     # Stagger boot IO. All three guests run together for the quorum cases.
@@ -506,7 +515,37 @@ in pkgs.testers.runNixOSTest {
                 f"--cert {root}/node.pem --key {root}/node.key --peer {root}/gw-copy.pem"
             )
             source.wait_for_file(f"{root}/gw-proof.sock", timeout=timedelta(seconds=30))
+            # A reader on the third guest sees only the public count protocol.
+            for site, name, host, budget in ((source, "east", "source", 2000),
+                                             (follower, "west", "follower", 10000)):
+                endpoint = site.succeed(f"cat {root}/gw-count-id").strip()
+                assert len(endpoint) == 64 and endpoint.isalnum()
+                site.succeed(
+                    f"systemd-run --unit=count-serve $(which datom-relay) serve --counts "
+                    f"--stream {endpoint} --host 0.0.0.0 --port 4059 --socket {root}/gw-{name}.sock "
+                    f"--cert {root}/node.pem --key {root}/node.key --peer {root}/gw-witness.pem"
+                )
+                site.wait_for_open_port(4059)
+                public = site.succeed(f"base64 -w0 {root}/node.pem")
+                witness.succeed(
+                    f"echo {public} | base64 -d > {root}/count-{name}.pem && "
+                    f"systemd-run --unit=count-{name} $(which datom-relay) pull --counts "
+                    f"--stream {endpoint} --host {host} --port 4059 --socket {root}/gw-{name}.sock "
+                    f"--exchange-ms {budget} --cert {root}/node.pem --key {root}/node.key "
+                    f"--peer {root}/count-{name}.pem"
+                )
+                witness.wait_for_file(f"{root}/gw-{name}.sock", timeout=timedelta(seconds=30))
+            witness.succeed("systemd-run --unit=gw-reader $(which datom-fixture) gw-reader")
+            witness.wait_for_file(f"{root}/gw-browser.sock", timeout=timedelta(seconds=30))
+            witness.succeed(
+                "systemd-run --unit=gw-browser --working-directory=/var/lib/project "
+                "--setenv=DATOM_GATEWAY_FAIL=move --setenv=HOME=/tmp "
+                "--setenv=CHROME_BIN=$(which chromium) "
+                f"$(which node) examples/datom-live/counts.cjs --live {root}/gw-browser.sock"
+            )
+            witness.wait_for_file(f"{root}/gw-browser-ready", timeout=timedelta(seconds=45))
             source.succeed(f"touch {root}/gw-warm")
+            witness.succeed(f"touch {root}/gw-go")
             source.wait_for_file(f"{root}/gw-queued", timeout=timedelta(seconds=45))
             source.succeed("systemctl is-active --quiet gw-east.service")
             source.crash()
@@ -516,6 +555,14 @@ in pkgs.testers.runNixOSTest {
             detection, promotion, delivery = map(int, phases)
             print(f"West recovery ms: detection={detection} promotion={promotion} delivery={delivery}")
             assert 0 <= detection < 10000 and promotion >= 0 and delivery >= 0
+
+        with subtest("Chromium follows both gateways over TLS through power loss and withdrawal"):
+            witness.wait_for_file(f"{root}/gw-reader-done", timeout=timedelta(seconds=30))
+            witness.wait_until_succeeds("! systemctl is-active gw-browser", timeout=timedelta(seconds=30))
+            witness.succeed("journalctl -u gw-browser | grep 'Chromium followed the handoff'")
+            reader_gap = int(witness.succeed(f"cat {root}/gw-reader-ms"))
+            print(f"Reader gap over pinned TLS in ms: {reader_gap}")
+            assert 0 < reader_gap < 30000
 
         with subtest("reject stale local calendar approval after reboot and majority withdrawal"):
             source.start()

@@ -88,8 +88,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [sharing durable publication across callers](journal/93-group-commit.ec.org),
 [preparing a standby's private join before ownership changes](journal/94-prepared-handoff.ec.org),
 [sharing a probe deadline across peer addresses](journal/95-peer-deadline.ec.org),
-[following a confirmed gateway exit in Chromium](journal/96-confirmed-exit.ec.org) and
-[following the next quorum decision without a supervisor signal](journal/97-successor.ec.org).
+[following a confirmed gateway exit in Chromium](journal/96-confirmed-exit.ec.org),
+[following the next quorum decision without a supervisor signal](journal/97-successor.ec.org) and
+[following a guest power cut over TLS in Chromium](journal/98-network-reader.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

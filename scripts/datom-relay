@@ -12,6 +12,7 @@ import sys
 import time
 
 PROTOCOL = "datom-projection/1"
+COUNTS = "datom-counts/1"
 CONCURRENT = "datom-concurrent/1"
 ATTRIBUTES = "datom-attributes/1"
 EDITS = "datom-edits/1"
@@ -64,6 +65,11 @@ def receive(sock, cap, deadline):
 
 
 def request(sock, stream, deadline, protocol=PROTOCOL):
+    if protocol == COUNTS:
+        data = receive(sock, 75, deadline)
+        if data != stream + b"/snapshot\n":
+            raise ValueError("count request refused")
+        return data
     if protocol == EDITS:
         data = receive(sock, 262144, deadline)
         match = EDIT.fullmatch(data)
@@ -133,7 +139,7 @@ def relay(client, args):
     deadline = time.monotonic() + args.exchange_ms / 1000
     server = args.role == "serve"
     ctx, pin = credentials(args)
-    cap = 512 if args.protocol == EDITS else FRAME
+    cap = {EDITS: 512, COUNTS: 16384}.get(args.protocol, FRAME)
     if server:
         remote = client
     else:
@@ -182,6 +188,7 @@ def main():
     for name in ("socket", "cert", "key", "peer"):
         parser.add_argument("--" + name, type=Path, required=True)
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--counts", action="store_true", help="one approved count snapshot endpoint")
     mode.add_argument("--attributes", action="store_true", help="repair one scoped source and epoch")
     mode.add_argument("--edits", action="store_true", help="accept writes for one pinned destination and epoch")
     mode.add_argument("--concurrent", action="store_true", help="exchange concurrent facts for this key only")
@@ -189,9 +196,9 @@ def main():
     args = parser.parse_args()
     if not 1 <= args.exchange_ms <= 10000:
         parser.error("exchange budget must be in 1..10000 ms")
-    if (args.attributes or args.edits or args.ballots) and not re.fullmatch(rb"[a-f0-9]{64}", args.stream):
+    if (args.counts or args.attributes or args.edits or args.ballots) and not re.fullmatch(rb"[a-f0-9]{64}", args.stream):
         parser.error("expected an endpoint digest")
-    args.protocol = (EDITS if args.edits else BALLOTS if args.ballots else ATTRIBUTES if args.attributes
+    args.protocol = (COUNTS if args.counts else EDITS if args.edits else BALLOTS if args.ballots else ATTRIBUTES if args.attributes
                      else CONCURRENT if args.concurrent else PROTOCOL)
     if not STREAM.fullmatch(args.stream) or not 1 <= args.port <= 65535:
         parser.error("invalid stream or port")

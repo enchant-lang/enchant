@@ -469,8 +469,12 @@ Never accept the preceding decision from an untrusted reader.
 Keep the transition internal to one read callback. Return a clear for
 an invalid response or failed replacement. Honor explicit clears from
 East immediately. Keep enforcing expiry while waiting for West.
-The example uses private Unix sockets. A remote client needs an
-authenticated transport with the same endpoint and grant binding.
+The local example uses private Unix sockets. The three-guest
+`nix build -j0 -L .#datom-peers` rehearsal puts the reader and
+Chromium on the witness guest. The reader connects to the two
+gateway guests via [pinned TLS](projection-relay.md#read-a-public-count-snapshot).
+The test powers off East with the second request pending and checks
+that West can replace the original snapshot and withdraw the view.
 
 Omit `DATOM_GATEWAY_FAIL` for a planned drain. Set it to `stall` to hold
 the repair connection open without replying while both offices can

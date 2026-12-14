@@ -30,6 +30,25 @@ resolution can itself overrun the deadline. In that case the relay
 skips the connection. Measure recovery from the first missed probe
 through quorum approval and first delivery.
 
+## Read a public count snapshot
+
+For the [gateway example](../../examples/datom-live/gateways.ec), use
+`--counts` on both relays and pin each gateway separately. The ALPN
+identifier is `datom-counts/1`. Set `--stream` to the 64 lowercase hex
+digits produced by the example's `count-id` for that office. Each
+connection carries precisely one request, the digest followed by
+`/snapshot` and a newline. The reply is a single base64 Enchant frame
+of at most 16 KiB including its newline. The gateway checks the same
+request before evaluating the release callback. The reader validates
+the public slots and expiration. A clear is always authoritative.
+
+Reserve a fresh endpoint and pin for each reviewed client, grant
+lifetime and handoff. The digest identifies a route and conveys no
+authorization. The fixture has one client and one transition per run.
+Only use the [successor path](read-harness.md#follow-a-specific-handoff-without-process-information)
+with a trusted replacement bound in advance. Keep ballots and private
+provider data outside the browser.
+
 The commands below use `appointments.1`, port 4043 and a runtime directory
 named `/run/datom-relay`. Substitute your addresses and credential paths.
 

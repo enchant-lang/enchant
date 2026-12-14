@@ -40,17 +40,22 @@
     (loop [] (ballot/serve! c group office "dispatch" socket) (recur))))
 
 (defn now [] (ec.lang.time/system-time :millisecond))
+(defn count-id [name]
+  (a/digest [:counts.v1 (:id group) "dispatch" (:version policy) scope name]))
+(defn request [name] (str (count-id name) "/snapshot\n"))
 ;; A warm standby can queue connections before it wins a vote. It
 ;; can prepare counts privately. Only the chosen owner may release them.
 ;; Each accepted request gets one full replacement on its own socket.
 (defn with-reader! [run]
-  (if vm? (run (fn [release] (release)))
-    (let [file (path (str office ".sock"))
+  (let [file (path (str office ".sock"))
           [ok server] (ec.io.net/listen-unix file :line)
           publish! (fn [release]
                      (let [[status socket] (ec.io.net/accept server)]
                        (assert (= :ok status))
                        (try
+                         (let [[status raw] (ec.io.net/recv socket 0 5000)]
+                           (assert (= :ok status))
+                           (assert (= (request office) (if (string? raw) raw (ec.str/from-unicode raw)))))
                          ;; On a planned drain stop admitting East connections
                          ;; before returning its final authorized snapshot.
                          (when (and (= office "east") (not crash?))
@@ -60,8 +65,9 @@
                            frame)
                          (finally (ec.io.net/close socket)))))]
       (assert (= :ok ok))
+      (when vm? (ec.io.fs/write (path "count-id") (count-id office)))
       (try (run publish!)
-        (finally (ec.io.net/close server))))))
+        (finally (ec.io.net/close server)))))
 
 (defn browser! []
   (when (= "1" (ec.sys/env "DATOM_BROWSER_TEST"))
@@ -85,12 +91,14 @@
 
 (defn reader! []
   (let [browser (browser!)
+        _ (when vm? (signal! "browser-ready") (wait! "go"))
         received (atom []) interrupted (atom false)
         fetch (fn [name]
                 (let [[status socket] (ec.io.net/connect-unix (path (str name ".sock")) :line)]
                   (if (not= :ok status) :offline
                     (try
-                      (let [[ok raw] (ec.io.net/recv socket 0 5000)]
+                      (assert (= :ok (ec.io.net/send socket (request name))))
+                      (let [[ok raw] (ec.io.net/recv socket 0 (if vm? 12000 5000))]
                         (if (not= :ok ok)
                           (do (assert (and crash? (= name "east") (= 1 (count @received))))
                               (reset! interrupted true)
@@ -127,7 +135,9 @@
           (assert (= ["clear" []] [(:kind frame) (:edits frame)]))
           (do
             (assert (= (nth expected seen) (:edits frame)))
-            (when (= n 2) (println "Reader resumed on West after ms" (- at last-at)))))
+            (when (= n 2)
+              (when vm? (ec.io.fs/write (path "reader-ms") (str (- at last-at))))
+              (println "Reader resumed on West after ms" (- at last-at)))))
         (if (= n 4)
           (do
             (assert (= [["east" "snapshot"] ["west" "snapshot"] ["west" "snapshot"] ["west" "clear"]]
@@ -332,7 +342,7 @@
       (finally (doseq [c [voter tasks ledger facts view]] (d/close! c))))))
 
 (cond
-  (= phase "reader") (reader!)
+  (= phase "reader") (do (reader!) (when vm? (signal! "reader-done")))
   (= phase "witness") (witness!)
   phase (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)})
                       api/call desk/reply] (gateway!) (when vm? (signal! (str phase "-done"))))
