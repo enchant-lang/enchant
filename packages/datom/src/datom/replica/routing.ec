@@ -58,7 +58,7 @@
       (let [s (state db session) id (a/digest [session nonce])
             prior (request db id)
             after (when (:causal plan) (if prior (:after prior) (tail-id db s)))
-            e (build prior after)]
+            e (build prior after id)]
         (a/validate! plan e)
         (if prior
           (a/check (= e prior) :request-conflict)
@@ -74,21 +74,23 @@
 (defn stage!
   "Persist before sending. Match the complete original envelope on retry."
   [client e]
-  (enqueue! client (:nonce e) (fn [_ _] e)))
+  (enqueue! client (:nonce e) (fn [_ _ _] e)))
 
 (defn stage-next!
   "Persist a causal intent behind the last staged request. The supplied
    source snapshot determines observed cell tags. Retry the same nonce
-   and edits to reuse the original observations even after a restart."
+   and edits to reuse the original observations even after a restart.
+   The wire nonce is the session-scoped request key. Independent sessions
+   may both number their first request one."
   [{:keys [plan] :as client} db nonce edits]
   (a/check (:causal plan) :causal-plan-required)
   (a/check (and (vector? edits) (every? vector? edits)) :invalid-batch)
   (enqueue! client nonce
-    (fn [prior after]
+    (fn [prior after key]
       (if prior
         (do (a/check (= edits (mapv #(subvec % 0 4) (:ops prior))) :request-conflict)
             prior)
-        (a/prepare db plan nonce edits after)))))
+        (a/prepare db plan key edits after)))))
 
 (defn status [{:keys [outbox session]}]
   (serial! outbox (fn [db] (state db session))))
@@ -133,9 +135,12 @@
     (if-let [id (first (:pending (status client)))]
       (let [e (request (d/db outbox) id)
             _ (a/validate! (:plan client) e)
-            _ (a/check (= id (a/digest [session (:nonce e)])) :request-conflict)
-            before (observe! client)
             causal? (get-in client [:plan :causal])
+            ;; stage-next! binds a local nonce to this session before
+            ;; hashing the edit. stage! preserves an externally supplied edit.
+            _ (a/check (or (and causal? (= id (:nonce e)))
+                           (= id (a/digest [session (:nonce e)]))) :request-conflict)
+            before (observe! client)
             _ (when causal?
                 (a/check (= (:floor before) (if-let [parent (:after e)] [parent] [])) :invalid-chain))
             domains (reduce (fn [seen node]

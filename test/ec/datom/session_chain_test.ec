@@ -103,3 +103,23 @@
     (finally
       (doseq [c [east west view copy]] (d/close! c))
       (doseq [name ["east" "west" "copy" "view" "session"]] (clear! name)))))
+
+;; Two independent writers can both start their local sequence at 1.
+;; Each retry must reuse its own receipt even though the two payloads match.
+(let [source (open "ledger" repair/schema) out (open "clients" r/schema)
+      node (r/local source p "only" "one")
+      client (fn [session] (r/client out p session (fn [] {:epoch 1 :nodes [node]}) 1))
+      write! (fn [c]
+               (let [id (r/stage-next! c (d/db source) "1" hours)]
+                 (assert (= id (:id (r/deliver! c))))
+                 (assert (= id (r/stage-next! c (d/db source) "1" hours)))
+                 (assert (= :idle (:status (r/deliver! c))))
+                 id))]
+  (try
+    (let [a-id (write! (client "a")) b-id (write! (client "b"))]
+      (assert (not= a-id b-id))
+      (assert (= 6 (:value (a/inspect (d/db source) p "job" :hours))))
+      (assert (= 2 (:high (a/head (d/db source) p)))))
+    (finally
+      (d/close! source) (d/close! out)
+      (clear! "ledger") (clear! "clients"))))
