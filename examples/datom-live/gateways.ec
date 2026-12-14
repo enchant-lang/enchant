@@ -72,6 +72,16 @@
           socket)
         (finally (ec.io.net/close listener))))))
 
+(defn confirmed-exit? []
+  ;; Wait briefly for the local supervisor to reap this exact process.
+  ;; This evidence permits a fresh read only. It grants no ownership.
+  (let [limit (+ (ec.lang.time/monotonic-time :millisecond) 100)]
+    (loop []
+      (cond
+        (ready? "down") true
+        (>= (ec.lang.time/monotonic-time :millisecond) limit) false
+        :else (do (ec.runtime.process/sleep 2) (recur))))))
+
 (defn reader! []
   (let [browser (browser!)
         received (atom []) interrupted (atom false)
@@ -82,7 +92,9 @@
                       (let [[ok raw] (ec.io.net/recv socket 0 5000)]
                         (if (not= :ok ok)
                           (do (assert (and crash? (= name "east") (= 1 (count @received))))
-                              (reset! interrupted true) nil)
+                              (reset! interrupted true)
+                              (when (and (= :error ok) (= :closed raw) (confirmed-exit?))
+                                :offline))
                           (let [frame (wire/decode-wire (if (string? raw) raw (ec.str/from-unicode raw)))]
                             (swap! received conj [name (:kind frame)])
                             frame)))
@@ -110,7 +122,8 @@
                        @received))
             (when browser (ec.io.net/close browser))
             (assert (= crash? @interrupted))
-            (assert (= (if crash? 5 4) (inc i)))
+            (assert (= (if (and crash? (= "1" (ec.sys/env "DATOM_GATEWAY_UNCONFIRMED"))) 5 4)
+                       (inc i)))
             (when @interrupted (println "Recovered from an interrupted East request."))
             (println "One reader applied three snapshots and withdrawal in" (inc i) "polls."))
           (do (ec.runtime.process/sleep 25) (recur (inc i) n (if (= n seen) last-at at))))))))

@@ -433,6 +433,17 @@ The reader sends each public result to the worker and waits for its
 IndexedDB transaction. The fixture replays a delayed East snapshot after
 West serves and checks that withdrawal survives a worker restart.
 
+In the Unix example, East dies while a response is pending. On a
+closed socket the reader waits up to 100 ms for its own supervisor
+to confirm that exact process exited. The marker lives in a fresh
+private directory for one run. Confirmation lets the reader try
+West in the same poll. West must independently win ownership and
+authorize a full replacement. Chromium checks the old position,
+counts and original deadline before applying that replacement.
+Set `DATOM_GATEWAY_UNCONFIRMED=1` alongside `DATOM_GATEWAY_FAIL=1`
+to withhold confirmation. The reader clears before polling again.
+Never infer process exit from a network timeout alone.
+
 Omit `DATOM_GATEWAY_FAIL` for a planned drain. Set it to `stall` to hold
 the repair connection open without replying while both offices can
 still contact the witness. West can queue a connection while warming
