@@ -45,6 +45,20 @@ cargo build --release --locked --manifest-path runtime/Cargo.toml --bin enchant-
 Type `:help` in the REPL. Run `./bin/ec task list` for project tasks.
 The project manifest is `env.ec`. The standard library lives in `packages/ec`. Read the [package guide](docs/architecture/packages.ec.org) for namespace lookup, dependencies and migration.
 
+## Executable scripts
+
+With `ec` on your `PATH`, save this as `hello.ec`.
+
+```clojure
+#!/usr/bin/env ec
+(println "Hello" (first (ec.sys/argv)))
+```
+
+Run `chmod +x hello.ec` once, then `./hello.ec Ada`. You can also use
+`#!/absolute/path/to/ec` or run `ec hello.ec Ada` directly. For a script
+without an extension, use an explicit path like `./hello`. All arguments
+after the script name, including `--help`, go to the script.
+
 ## Compile to Nix
 
 `ec nix compile` translates a single declarative Enchant value into a Nix
