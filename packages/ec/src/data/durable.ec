@@ -22,7 +22,9 @@
 
    Keys order by bytes. Strings and byte buffers compare by their bytes, so a
    caller may use either."
-  (:require [ec.data.sorted] [ec.data.store.format :as wal] [ec.data.sorted.batch :as batch] [ec.data.ranges :as ranges]))
+  (:require [ec.data.sorted] [ec.data.store.format :as wal]
+            [ec.data.store.read :as reads] [ec.data.sorted.batch :as batch]
+            [ec.data.ranges :as ranges]))
 
 ;; ── formats ─────────────────────────────────────────────────────────────────
 
@@ -47,13 +49,6 @@
 (defn- same? [a b]
   (if (or (nil? a) (nil? b)) (and (nil? a) (nil? b)) (= 0 (cmp a b))))
 
-(defn- out-bytes
-  "A stored value as callers have always received it: text when the bytes
-   are valid UTF-8, a byte buffer otherwise. (`string?` cannot tell the two
-   apart, and `=` does not equate them, so the check is on the bytes.)"
-  [b]
-  (if (ec.data.bytes/valid-utf8? b) (ec.data.bytes/to-string b) b))
-
 (defn- ok! [result what]
   (if (and (vector? result) (= :error (first result)))
     (throw (ex-info (str "ec.data.durable: " what ": " (second result))
@@ -67,7 +62,6 @@
 (defn- below-hi? [k hi] (ec.data.sorted/below-hi? k hi))
 (defn- empty-range? [lo hi] (ec.data.sorted/empty-range? lo hi))
 (defn- tree-put [t k v] (ec.data.sorted/put t k v))
-(defn- tree-get [t k] (ec.data.sorted/lookup t k))
 (defn- tcur-seek [t bound fwd?] (ec.data.sorted/seek t bound fwd?))
 (defn- tcur-key [c] (ec.data.sorted/cursor-key c))
 (defn- tcur-val [c] (ec.data.sorted/cursor-val c))
@@ -593,9 +587,7 @@
   [h]
   (maintain! h true))
 
-(defn- raw-get [st k]
-  (let [dv (tree-get (:delta st) k)]
-    (cond (= dv TOMB) nil (some? dv) dv :else (snap-get (:snap st) k))))
+(defn- raw-get [st k] (reads/raw-get st k TOMB snap-get))
 
 (defn- append-locked! [h op payload sync? apply-fn]
   (let [st (live! h)
@@ -761,12 +753,7 @@
   :ok)
 
 (defn- lookup [h k default]
-  (let [st (live! h)
-        dv (tree-get (:delta st) k)]
-    (cond
-      (= dv TOMB) default
-      (some? dv) (out-bytes dv)
-      :else (let [sv (snap-get (:snap st) k)] (if (some? sv) (out-bytes sv) default)))))
+  (reads/value-or (raw-get (live! h) k) default))
 
 ;; `get` and `range` shadow core names. Each arity calls a private helper
 ;; rather than itself, so no call goes through the core intrinsic.
@@ -775,25 +762,22 @@
   ([h k] (lookup h k nil))
   ([h k default] (lookup h k default)))
 
-(defn- batch-point [st page k]
-  (let [dv (tree-get (:delta st) k) snap (:snap st)]
-    (cond
-      (= dv TOMB) nil
-      (some? dv) dv
-      (not (:generation snap)) (snap-get snap k)
-      (zero? (:blocks snap)) nil
-      :else
-      (let [prior @page
-            rows (if (and (seq prior) (<= (cmp (ffirst prior) k) 0)
-                          (<= (cmp k (first (peek prior))) 0))
-                   prior
-                   (let [view (lookup-view snap)
-                         n (block-count-below view k true)]
-                     (when (pos? n)
-                       (vreset! page (ranges/rows view (dec n))))))
-            i (row-index rows k false)]
-        (when (and (< i (count rows)) (zero? (cmp k (first (nth rows i)))))
-          (ranges/value (nth rows i)))))))
+(defn- batch-snap-get [page snap k]
+  (cond
+    (not (:generation snap)) (snap-get snap k)
+    (zero? (:blocks snap)) nil
+    :else
+    (let [prior @page
+          rows (if (and (seq prior) (<= (cmp (ffirst prior) k) 0)
+                        (<= (cmp k (first (peek prior))) 0))
+                 prior
+                 (let [view (lookup-view snap)
+                       n (block-count-below view k true)]
+                   (when (pos? n)
+                     (vreset! page (ranges/rows view (dec n))))))
+          i (row-index rows k false)]
+      (when (and (< i (count rows)) (zero? (cmp k (first (nth rows i)))))
+        (ranges/value (nth rows i))))))
 
 (defn get-many
   "Read up to 64 keys from one captured state in order. Missing keys
@@ -802,13 +786,13 @@
   [h ks]
   (when-not (and (vector? ks) (<= (count ks) 64))
     (throw (ex-info "Expected at most 64 point keys" {:reason :invalid-batch})))
-  (let [st (live! h) page (volatile! nil)]
+  (let [st (live! h) lookup-page (partial batch-snap-get (volatile! nil))]
     (loop [i 0 left 1048576 out []]
       (if (= i (count ks)) out
-        (let [v (batch-point st page (nth ks i))
+        (let [v (reads/raw-get st (nth ks i) TOMB lookup-page)
               remaining (if (nil? v) left (- left (size v)))]
           (when (<= 0 remaining)
-            (recur (inc i) remaining (conj out (when-not (nil? v) (out-bytes v))))))))))
+            (recur (inc i) remaining (conj out (reads/value-or v nil)))))))))
 
 (defn put!
   "Write `v` at `k`; with `sync?`, fsync the WAL before returning."
@@ -922,14 +906,10 @@
             (fn [_ _] (if (and limit (>= @n limit)) false (do (vswap! n inc) true))))
      @n)))
 
-(defn- range-entries [h lo hi limit]
-  (mapv (fn [e] [(out-bytes (nth e 0)) (out-bytes (nth e 1))])
-        (:entries (scan h {:lo (incl-bound lo) :hi (excl-bound hi) :limit limit}))))
-
 (defn range
   "Entries [k v] with lo <= k < hi, at most `limit`."
-  ([h lo hi] (range-entries h lo hi nil))
-  ([h lo hi limit] (range-entries h lo hi limit)))
+  ([h lo hi] (reads/range-entries scan h lo hi nil))
+  ([h lo hi limit] (reads/range-entries scan h lo hi limit)))
 
 (defn- prefix-of? [k pfx]
   (let [n (size pfx)]
@@ -945,7 +925,7 @@
             (fn [k v]
               (if (or (not (prefix-of? k pfx)) (and limit (>= @n limit)))
                 false
-                (do (vswap! out conj! [(out-bytes k) (out-bytes v)]) (vswap! n inc) true))))
+                (do (vswap! out conj! [(reads/out-bytes k) (reads/out-bytes v)]) (vswap! n inc) true))))
      (persistent! @out))))
 
 (defn- page-bounds
@@ -963,18 +943,13 @@
    entries stop at `max-bytes`. Returns
    {:entries [[k v]..] :last k :done? b :byte-limited? b :bytes n}."
   [h start after stop limit rev? max-bytes]
-  (let [b (page-bounds start after stop rev?)
-        r (scan h {:lo (nth b 0) :hi (nth b 1) :reverse? rev? :limit limit :max-bytes max-bytes})]
-    {:entries (:entries r) :last (:last r) :done? (not (:more? r))
-     :byte-limited? (:byte-limited? r) :bytes (:bytes r)}))
+  (reads/page scan h (page-bounds start after stop rev?) limit rev? max-bytes false))
 
 (defn page
   "A cursor page under a strict byte budget (the first entry included), as
    the Datom page protocols require. Same arguments as `range-page`."
   [h start after stop limit rev? max-bytes]
-  (let [b (page-bounds start after stop rev?)]
-    (scan h {:lo (nth b 0) :hi (nth b 1) :reverse? rev? :limit limit
-             :max-bytes max-bytes :strict-bytes? true})))
+  (reads/page scan h (page-bounds start after stop rev?) limit rev? max-bytes true))
 
 (defn synced?
   "True only when the currently published state has completed sync.
@@ -1010,7 +985,7 @@
   "{:keys :wal-records :wal-bytes :dir}"
   [h]
   (let [st (live! h)]
-    (cond-> {:keys (live-count st) :wal-records (:wal-records st) :wal-bytes (:wal-bytes st) :dir (:dir h)}
+    (cond-> (reads/stats st live-count (:dir h))
       (:sealed? st) (assoc :wal-mode :sealed)
       (get-in st [:snap :generation])
       (assoc :layout (if (get-in st [:snap :dir-root]) :paged-ranges :ranges) :pages (get-in st [:snap :blocks])

@@ -131,3 +131,28 @@
     (assert (= expected (mapv vec (old/range reader nil nil))))
     (old/close reader))
   (ec.io.files/rm-rf dir))
+
+;; The cursor outside the interval is intentionally engine-specific.
+(let [a (tmp) b (tmp) x (old/open a) y (d/open b)
+      batch [[:put "a" "one"] [:put "b" "two"] [:put "c" "three"] [:put "d" "four"]]]
+  (try
+    (old/commit! x batch)
+    (d/commit! y batch)
+    (old/checkpoint! x)
+    (d/checkpoint! y)
+    (old/commit! x [[:delete "d"] [:put "b" "new"]])
+    (d/commit! y [[:delete "d"] [:put "b" "new"]])
+    (assert (= :missing (old/get x "d" :missing) (d/get y "d" :missing)))
+    (assert (= "new" (old/get x "b") (d/get y "b")))
+    (assert (= 3 (:keys (old/stats x)) (:keys (d/stats y))))
+    (doseq [reverse? [false true]]
+      (assert (empty? (:entries (d/page y nil nil nil 2 reverse? 1))))
+      (assert (empty? (:entries (old/page x nil nil nil 2 reverse? 1))))
+      (assert (= 1 (count (:entries (d/range-page y nil nil nil 2 reverse? 1)))
+                   (count (:entries (old/range-page x nil nil nil 2 reverse? 1)))))
+      (let [expected (if reverse? "a" "c")]
+        (assert (= expected (ec.data.bytes/to-string (:last (old/page x "a" "b" "c" 1 reverse? 64)))
+                            (ec.data.bytes/to-string (:last (d/page y "a" "b" "c" 1 reverse? 64)))))))
+    (assert (= "a" (ec.data.bytes/to-string (:last (old/page x "b" "0" "c" 1 false 64)))))
+    (assert (= "b" (ec.data.bytes/to-string (:last (d/page y "b" "0" "c" 1 false 64)))))
+    (finally (old/close x) (d/close y) (ec.io.files/rm-rf a) (ec.io.files/rm-rf b))))

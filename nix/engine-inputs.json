@@ -3,12 +3,20 @@
   "roots": [
     "bin",
     "nix",
-    "priv",
-    "native",
+    "runtime",
+    "packages",
+    "apps",
     "tools/drop",
-    "packages/dev/src/build",
-    "env.bl",
-    "bl.lock",
+    "tools/mcp/src",
+    "tools/smell",
+    "env.ec",
+    "default.nix",
+    "scripts/package-enchant",
+    "scripts/distribution.ec",
+    "scripts/qualify-enchant",
+    "tests/ec/runtime/package_boundaries_test.ec",
+    "docs/man/man1/ec.1",
+    "LICENSE",
     "flake.nix",
     "flake.lock",
     "scripts/prepare-checkout-platform",
@@ -31,12 +39,6 @@
     "scripts/retain-producer.bl"
   ],
   "excluded": [
-    "priv/native",
-    "priv/z3",
-    "priv/formal",
-    "priv/codegen.sources",
-    "priv/precompiled.term",
-    "priv/sdk-code.term",
     "nix/ci-check.nix",
     "nix/ci-release-runtime.nix",
     "nix/ci-sdk-gates.nix",
@@ -45,10 +47,14 @@
   "reserved": [
     ".git",
     ".bl",
+    ".enchant",
+    ".enchant-cache",
     "__pycache__"
   ],
   "targetRoots": [
-    "native",
+    "runtime",
+    "packages",
+    "apps",
     "tools/drop"
   ],
   "limits": {

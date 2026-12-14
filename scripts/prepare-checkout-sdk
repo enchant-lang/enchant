@@ -189,7 +189,6 @@ overlay_selection() {
   if [ "$base_tree" != "$base_sdk" ]; then
     # Say which edits under the reload roots are held back from reloading.
     while IFS= read -r path; do
-      case "$path" in runtime/support/*|runtime/library/*) ;; *) continue ;; esac
       held=$(python3 - "$root/nix/dev-reload.json" "$path" <<'PYHELD'
 import json, sys
 policy, path = json.load(open(sys.argv[1])), sys.argv[2]
