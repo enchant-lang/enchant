@@ -34,6 +34,9 @@ ec run examples/datom-live/mirror.ec
 # Optional 16 paired reads of the same two changes over local sockets
 DATOM_MIRROR_BENCH=1 ec run examples/datom-live/mirror.ec
 ec run examples/datom-live/takeover.ec
+ec run examples/datom-live/confirmed-device.ec
+# Optional, requires Vulkan
+DATOM_GROUPED_GPU=1 ec run examples/datom-live/confirmed-device.ec
 ec run examples/datom-live/session-chain.ec
 ec run examples/datom-live/session-history.ec
 ec run examples/datom-live/move-query.ec
@@ -54,6 +57,7 @@ ec run examples/datom-live/evidence.ec
 | [Subscription](subscription.ec) | Switch a private calendar count between workers with different histories. Retry the handoff and see two tasks move together when the calendar changes. |
 | [Mirror](mirror.ec) | Poll a second disk for its synced cursor. Watch the publisher withhold two changes, then resume from the mirror after shutdown. |
 | [Takeover](takeover.ec) | Keep both publishers running. Reject the old publisher’s conflicting sample and recover its late appointment edit. |
+| [Confirmed device replay](confirmed-device.ec) | Keep the first result on CPU. Replay the rest of the confirmed batch on Vulkan and check the totals against the live query. |
 | [Session chain](session-chain.ec) | Send the calendar change before the assignment. Watch the replacement reject it, repair one edit at a time, and wait for its query worker. |
 | [Session history](session-history.ec) | Confirm seven increments, reopen both stores, confirm the eighth, and retry the first. Compare the serialized session record before and after. |
 | [Move query](move-query.ec) | Skip the tail on the destination. The switch should refuse the stale cut. |
