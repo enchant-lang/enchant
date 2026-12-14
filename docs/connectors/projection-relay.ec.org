@@ -227,6 +227,53 @@ channel checks combined totals against the complete provider graph and
 sampled assignments. Delivery rechecks local state, grants and expiry.
 Never send private pins, checkpoint bytes or worker replies to a browser.
 
+** Publish one complete result across ranges
+:PROPERTIES:
+:CUSTOM_ID: publish-private-cut
+:END:
+Use this path when readers must see both sides of a move together.
+Give the output three independent durable voters with =ballot/schema=,
+enrolled once with =ballot/cut-group=. Use separate stores from the
+input voters. Keep their membership fixed and authenticate each relay
+for the output plan's =:stream=. All voters and hosts must be trusted
+for the private totals.
+
+#+begin_src enchant
+(require '[datom.replica.ballot :as ballot])
+(def board (ballot/cut-group "desk-output" ["east" "west" "witness"]))
+;; Here peers are endpoints for the already enrolled output voters.
+(def results (ballot/directory board peers))
+(def dashboard (pub/cut-plan ranges [1 2 7]))
+(let [before (pub/published-cut! results dashboard)
+      parts (complete-authorized-sample!)]
+  (pub/publish-cut! results dashboard before directory-for route parts))
+#+end_src
+
+Use a unique layout scope per input authority, tenant and query
+definition. The sorted selection of 1 to 512 distinct keys determines
+one output stream within that layout. A different selection reads a
+separate stream. For subsets of one atomic dashboard, read the same
+plan and select keys locally. The scope and selection must remain
+stable to bound the number of retained streams.
+
+=published-cut!= needs only an output majority. It returns nil before
+the first publication and otherwise a revision, group, stream, basis
+digest and totals. Read it before sampling the inputs. If the writer
+stops between ranges the reader can still obtain the prior result.
+After successful staging, the publisher proposes one complete vector
+against the previous revision. A changed basis advances the revision
+even if totals are equal. An unchanged basis adds no decision.
+No partial vector can be published. Underlying range reads can still
+see intermediate work.
+
+On contention or lost replies, reread the output and resample the
+authoritative sources. A lost reply may conceal a successful vote.
+The revision orders publications only. It cannot prove upstream
+freshness or grant access. Preserve the disclosure checks even when
+serving a previous result would otherwise be convenient. With no
+output majority fail closed. The [[../../examples/datom-live/partitioned-desk.ec][dispatcher]] demonstrates the
+full path locally, with a separate read halfway through a transfer.
+
 ** Read a public count snapshot
 :PROPERTIES:
 :CUSTOM_ID: read-a-public-count-snapshot

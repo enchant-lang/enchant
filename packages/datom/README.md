@@ -61,6 +61,13 @@ Use `publication/worker-router` to place ranges across eligible sites
 and `publication/replace-partitions!` to reconcile complete inputs.
 The combined result is checked against every chosen head. Individual
 range writes can become visible separately.
+For atomic visibility across ranges, give a fixed selection of up to
+512 keys a separate `ballot/cut-group`. Publish it with
+`publication/publish-cut!` and serve private readers through
+[`publication/published-cut!`](../../docs/connectors/projection-relay.ec.org#publish-private-cut).
+The previous complete result stays readable during range recovery
+whenever an output majority is available. Recheck grants and freshness
+before releasing any result.
 Run [partitioned dispatch](../../examples/datom-live/partitioned-desk.ec)
 with `ec run examples/datom-live/partitioned-desk.ec` to see the
 [range and disclosure contracts](../../docs/connectors/projection-relay.ec.org#partition-private-counts)
