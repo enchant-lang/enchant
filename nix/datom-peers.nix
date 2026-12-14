@@ -1,4 +1,4 @@
-# Two isolated disks, two TLS identities and real Enchant wire frames.
+# Three isolated guests with pinned TLS identities and real Enchant frames.
 { pkgs, enchant }:
 let
   run = pkgs.writeShellScriptBin "datom-fixture" ''
@@ -59,13 +59,14 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 ];
   };
+  nodes.witness = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4049 ]; };
   nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 ]; };
   testScript = ''
     from datetime import timedelta
     start_all()
-    for machine in (source, follower):
+    for machine in (source, follower, witness):
         machine.wait_for_unit("multi-user.target")
         machine.succeed("prepare-datom " + machine.name)
     for sender, receiver in ((source, follower), (follower, source)):
@@ -242,6 +243,36 @@ in pkgs.testers.runNixOSTest {
                 quiet = replies == ["0", "0"]
             raise AssertionError("attribute repair never settled")
 
+        def start_voter(machine: QemuMachine, member: str) -> str:
+            public = follower.succeed(f"base64 -w0 {root}/node.pem")
+            machine.succeed(f"echo {public} | base64 -d > {root}/coordinator.pem")
+            machine.succeed(f"systemd-run --unit=voter $(which datom-fixture) generation-{member}")
+            machine.wait_for_file(f"{root}/switch-id", timeout=timedelta(seconds=45))
+            key = machine.succeed(f"cat {root}/switch-id").strip()
+            assert len(key) == 64 and key.isalnum()
+            machine.succeed(
+                f"systemd-run --unit=vote-serve $(which datom-relay) serve --ballots "
+                f"--stream {key} --host 0.0.0.0 --port 4049 --socket {root}/switch-out.sock "
+                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/coordinator.pem"
+            )
+            machine.wait_for_open_port(4049)
+            return key
+
+        def connect_voter(machine: QemuMachine, member: str, key: str) -> None:
+            public = machine.succeed(f"base64 -w0 {root}/node.pem")
+            path = f"{root}/switch-{member}.sock"
+            follower.succeed(f"echo {public} | base64 -d > {root}/{member}.pem && rm -f {path}")
+            follower.succeed(
+                f"systemd-run --unit=vote-{member} $(which datom-relay) pull --ballots "
+                f"--stream {key} --host {machine.name} --port 4049 --socket {path} "
+                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/{member}.pem"
+            )
+            follower.wait_for_file(path, timeout=timedelta(seconds=30))
+
+        central = start_voter(witness, "central")
+        east = start_voter(source, "east")
+        assert central != east
+        connect_voter(witness, "central", central)
         a = attributes(source, "A")
         b = attributes(follower, "B")
         route(source, "serve", "0.0.0.0", "A", a)
@@ -266,7 +297,9 @@ in pkgs.testers.runNixOSTest {
         assert follower.succeed(f"cat {root}/saved-prefix").strip() == saved
         assert follower.succeed(f"cat {root}/mirror-prefix").strip() == tip_hash
         follower.succeed("datom-fixture mirror-recover")
-        with subtest("recover the pending route and reject the old publisher"):
+        with subtest("recover with a different voting pair and reject the old publisher"):
+            connect_voter(witness, "central", central)
+            connect_voter(source, "east", east)
             follower.succeed("datom-fixture generation-resume")
         assert attributes(follower, "B") == b
         assert cmd(follower, "read") == "2"
@@ -289,6 +322,8 @@ in pkgs.testers.runNixOSTest {
         assert len(tip) == 64
         source.crash()
         assert cmd(follower, "read") == "63"
+        with subtest("recover the selected publisher after losing the east voter"):
+            follower.succeed("datom-fixture generation-check")
         source.start()
         source.wait_for_unit("multi-user.target")
         assert attributes(source, "A") == a

@@ -92,3 +92,16 @@ for bad in (b"c" + valid[1:], valid.replace(b"/0/", b"/00/"), valid.replace(chai
             valid.replace(b"/0/", b"/100000001/"), valid.replace(b"/1/", b"/65/"),
             valid.replace(b"512", b"511"), valid.replace(b"512", b"1048577"), valid + b"x"):
     check.assertRaises(ValueError, page, bad)
+
+
+def vote(body):
+    with incoming(body) as sock:
+        return relay["request"](sock, b"a" * 64, time.monotonic() + 1, relay["BALLOTS"])
+
+
+ballot = prefix + b"YWJj\n"
+check.assertEqual(vote(ballot), ballot)
+check.assertRaises(ValueError, parse, ballot)
+for bad in (b"c" + ballot[1:], prefix + b"\n", ballot + ballot, prefix + b"_\n",
+            prefix + b"a" * 16384 + b"\n"):
+    check.assertRaises(ValueError, vote, bad)

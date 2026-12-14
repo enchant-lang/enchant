@@ -2,9 +2,10 @@
   (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
             [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]
-            [datom.dbsp.generation :as route]))
+            [datom.dbsp.generation :as route] [datom.replica.ballot :as ballot]))
 
-;; Keep a small directory separate from the rotating output stores.
+;; Three directory voters. Start with west and central, recover with
+;; central and east. The local demo uses three stores on one host.
 ;; The VM fixture cuts power after the old token has been retired.
 (def phase (ec.sys/env "DATOM_GENERATION_DEMO"))
 (def root (if phase (str (ec.sys/env "RELAY_DIR") "/switch-") (store/fresh-path ".switch")))
@@ -14,12 +15,42 @@
 (def query (g/plan policy "availability" :owner :status))
 (def feed (sub/plan query "counts" ["busy" "free"]))
 
-(defn run! [work]
+(def voters (ballot/group "schedule" ["west" "central" "east"]))
+
+(defn remote-voter! [member]
+  (let [v (open member ballot/schema)
+        [status listener] (ec.io.net/listen-unix (str root "out.sock") :line)]
+    (assert (= :ok status))
+    (ballot/enroll! v voters member)
+    (ec.io.fs/write (str root "id") (ballot/endpoint voters member "counts"))
+    (loop [] (ballot/serve! v voters member "counts" listener) (recur))))
+
+(defn run! [member work]
   (let [src (open "events" a/schema) view (open "view" g/schema)
-        directory (open "directory" route/schema)
+        local (when (or (nil? phase) (= member "west")) (open member ballot/schema))
+        central (when-not phase (open "central" ballot/schema))
         stores {"a" (open "a" sub/schema) "b" (open "b" sub/schema)}]
-    (try (work src view directory stores)
-         (finally (doseq [c [src view directory (get stores "a") (get stores "b")]] (d/close! c))))))
+    (try
+      (when (and (= member "west") (not= phase "generation-check"))
+        (ballot/enroll! local voters "west")
+        (when central
+          (ballot/enroll! central voters "central")
+          (let [east (open "east" ballot/schema)]
+            (try (ballot/enroll! east voters "east") (finally (d/close! east))))))
+      (let [one (if local (ballot/local local member)
+                    (ballot/remote voters member "counts" (str root "east.sock")))
+            other (if central (ballot/local central "central")
+                      (ballot/remote voters "central" "counts" (str root "central.sock")))
+            directory (ballot/directory voters [one other])]
+        (assert (= :no-quorum
+                   (try (route/status! (ballot/directory voters [one]) feed)
+                        (catch e (:kind (ex-data e))))))
+        (println member "alone refused. Joining central.")
+        (work src view directory stores))
+      (finally
+        (when central (d/close! central))
+        (when local (d/close! local))
+        (doseq [c [src view (get stores "a") (get stores "b")]] (d/close! c))))))
 
 (defn stage! [src view directory stores]
   (let [old (get stores "a") fresh (get stores "b")
@@ -72,11 +103,20 @@
 
 (case phase
   nil (try
-        (run! stage!)
+        (run! "west" stage!)
         (println "Reopening after losing the retirement reply.")
-        (run! resume!)
+        (run! "east" resume!)
         (finally
-          (doseq [name ["events" "view" "directory" "a" "b"] ext ["" ".blobs"]]
+          (doseq [name ["events" "view" "west" "central" "east" "a" "b"] ext ["" ".blobs"]]
             (ec.io.fs/rm-rf (str root name ext)))))
-  "generation-start" (run! stage!)
-  "generation-resume" (run! resume!))
+  "generation-central" (remote-voter! "central")
+  "generation-east" (remote-voter! "east")
+  "generation-check"
+  (run! "west"
+    (fn [_ _ directory stores]
+      (let [decision (route/recover! directory feed stores)]
+        (assert (= 3 (:revision decision)))
+        (assert (= "b" (get-in decision [:active :name])))
+        (assert (= 2 (log/position (d/db (get stores "b")) "counts"))))))
+  "generation-start" (run! "west" stage!)
+  "generation-resume" (run! "east" resume!))
