@@ -116,3 +116,38 @@
       (d/close! src) (d/close! dst)
       (doseq [name ["many" "many-view"] ext ["" ".blobs"]]
         (ec.io.fs/rm-rf (str root name ext))))))
+
+;; The grouping order may change across independent repair pages. Preserve
+;; each key's operation order and the exact grouped.v1 payload on replay.
+(let [history [{:delta [[1 ["Ada" :status] "free"] [1 ["task" :owner] "Ada"]]}
+               {:delta [[-1 ["task" :owner] "Ada"] [1 ["task" :owner] "Lin"]
+                        [1 ["Ada" :noise] 8]]}
+               {:delta [[-1 ["Ada" :status] "free"] [1 ["Ada" :status] "busy"]
+                        [1 ["task2" :owner] "Ada"]]}]
+      digest a/digest calls (atom 0)
+      expected {(digest [(:id q) :join "Ada"]) [[1 "free"] [1] [-1] [-1 "free"] [1 "busy"] [1]]
+                (digest [(:id q) :join "Lin"]) [[1]]}]
+  (with-redefs [a/digest (fn [v] (swap! calls inc) (digest v))]
+    (assert (= expected (g/patches q history)))
+    (assert (= 2 @calls)))
+  (assert (= expected (g/patches q [{:delta (into [] (mapcat :delta) history)}]))))
+
+;; A task can move away and return inside one page. Neither side needs
+;; a state write. A previously unseen person should leave no empty row.
+(let [src (open "cancel" a/schema) dst (open "cancel-view" g/schema)]
+  (try
+    (a/accept! src p (prepare src "base" [["job" :owner :put "Ada"] ["Ada" :status :put "free"]]))
+    (update! src dst nil 1)
+    (let [old (g/next-change! dst q nil)]
+      (doseq [person ["Lin" "Ada"]]
+        (a/accept! src p (prepare src person [["job" :owner :put person]])))
+      (with-redefs [g/write-state (fn [& _] (throw (ex-info "Redundant join write" {})))]
+        (assert (= 2 (:visited (update! src dst nil 2)))))
+      (let [out (g/next-change! dst q (:cursor old))]
+        (assert (= {} (:changes out)))
+        (assert (= 3 (get-in out [:cursor :through :high])))
+        (assert (= (oracle 1 "free") (read-counts dst 3) (replay dst)))))
+    (finally
+      (d/close! src) (d/close! dst)
+      (doseq [name ["cancel" "cancel-view"] ext ["" ".blobs"]]
+        (ec.io.fs/rm-rf (str root name ext))))))

@@ -36,17 +36,15 @@
       (get-in entry [:input :through]))))
 
 (defn- patches [q batches]
-  ;; Each signed link contributes to the multiplicity of one join key.
-  ;; A conflict retracts the visible register until it has one winner.
-  (reduce
-    (fn [changes [sign [subject attr] value]]
-      (cond
-        (= attr (:link q))
-          (update changes (key-for q :join value) (fn [ops] (conj (or ops []) [sign])))
-        (= attr (:group q))
-          (update changes (key-for q :join subject) (fn [ops] (conj (or ops []) [sign value])))
-        :else changes))
-    {} (mapcat :delta batches)))
+  ;; Group before hashing. Each touched person needs one persistent key,
+  ;; even when the page reassigns hundreds of tasks to that person.
+  (let [emit (fn [m [sign [subject attr] value]]
+              (cond
+                (= attr (:link q)) (assoc m value (conj (get m value []) [sign]))
+                (= attr (:group q)) (assoc m subject (conj (get m subject []) [sign value]))
+                :else m))
+        ops (reduce (fn [m batch] (reduce emit m (:delta batch))) {} batches)]
+    (reduce (fn [m [person changes]] (assoc m (key-for q :join person) changes)) {} ops)))
 
 (defn- write-state [tx key value]
   (conj tx {:db/id (- -1 (count tx)) :grouped/key key :grouped/state value}))
@@ -61,8 +59,9 @@
   ;; move costs one join-key lookup regardless of the number of links.
   (let [[pairs changes]
         (reduce (fn [[tx delta] [key ops]]
-                  (let [[next changes] (step (state db key [0 nil]) ops delta)]
-                    [(write-state tx key next) changes]))
+                  (let [before (state db key [0 nil])
+                        [next changes] (step before ops delta)]
+                    [(if (= before next) tx (write-state tx key next)) changes]))
                 [[] {}] edits)
         tx (reduce (fn [out [group weight]]
                      (let [key (key-for q :total group)

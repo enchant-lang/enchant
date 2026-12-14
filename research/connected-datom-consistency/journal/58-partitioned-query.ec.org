@@ -1,0 +1,77 @@
+#+title: Two writable offices, one moving query subscription
+#+date: 2026-12-14
+
+* Follow one calendar through a partition
+
+#+begin_src sh
+ec run examples/datom-live/partitioned-query.ec
+#+end_src
+
+[[file:../../../examples/datom-live/partitioned-query.ec][The example]] uses five private durable stores in one process. East and
+West each own a writable fact history and a grouped query. One output
+store serializes the selected dashboard observations. A partition means
+neither office pulls from the other. Both still accept writes and read
+local answers. Their query pages consume one and up to eight edits
+respectively. A separate join over task assignments and calendar registers
+checks every caught-up result with a keep transducer and a counting fold.
+
+| Step | Busy | Away | Free | Explanation |
+|------+-------+------+------+-------------|
+| East offline | 3 | 0 | 0 | Ada is busy. Lin owns task two. |
+| West offline | 1 | 2 | 0 | Ada is away. Lin owns task one. |
+| Both repaired | 2 | 0 | 0 | Lin owns both original tasks. Ada's two assignments have no unambiguous calendar value. |
+| Decision | 2 | 0 | 2 | One new edit supersedes both versions of Ada's calendar. |
+
+Stop West's query by closing its store, exchange two-edit repair pages,
+then reopen the query. West has both facts but readiness refuses the
+lagging materialization. After replay its counts agree with East despite
+different history hashes. Check the previous East cut via repair receipts,
+transfer the publisher fence and reject the previous token. Reapply the
+decision on East to exercise duplicate suppression. The feed's signed
+changes are +3 busy, −1 busy, +2 free. Folding them reconstructs the final
+answer without summing overlapping replicas.
+
+This is a local simulation. It checks independent ordering and restart
+from storage. It does not establish cross-host availability, isolation
+from a failed disk or external disclosure authorization.
+
+* Hash one join key per person
+
+[[file:../../../packages/datom/src/datom/dbsp/grouped.ec][Grouped maintenance]] previously hashed the plan, join tag and person
+on every signed row. Accumulate operation vectors by person in source
+order and hash once per distinct person at the page boundary. The stored
+grouped.v1 input stays compatible. Apply every operation, including
+intermediate retraction checks. If the resulting join state equals its
+starting state, omit the redundant state write. Still commit the receipt
+and cursor, even when a task moves away and returns on the same page.
+
+The live REPL comparison used eight batches of 64 assignments each.
+Assignment i points to the string representation of i modulo the number
+of people. Check equality of the four patch maps before timing. Each
+observation includes four calls. Report median elapsed µs of three
+observations in orders ABCD, DCBA, CADB. A is the original mapcat and
+reduce. B uses a mapcat transducer with the same per-row hashes. C
+transduces into groups then transduces to hashed keys. D uses nested
+reductions into groups and one final reduction.
+
+| People | A | B | C | D |
+|--------+-------+-------+-------+-------|
+| 1 | 59150 | 69450 | 31749 | 21110 |
+| 16 | 47725 | 53155 | 26034 | 10989 |
+| 512 | 50188 | 68586 | 69814 | 47360 |
+
+D was fastest in this probe. B alone added cost. Grouping helped most
+with repeated owners. The small difference with unique owners may be
+noise. This measures preparation only. It excludes commits and recovery.
+
+* Checks
+
+The grouped regression verifies exact operation order, two digest calls
+for two people, a different page split and omission of both redundant
+writes when a task moves away and returns. Existing bounded checks cover
+144 combinations of multiplicities and groups. Eight focused test files
+passed in 28.02 s with 62780 KiB peak RSS. The new example ran in 1.66 s
+with 52312 KiB peak RSS. The existing grouped example also passed. Lint
+was clean across four Enchant files. Local tmpfs, half a CPU, 220 MiB
+cap, no swap. The tour now includes this example. Only the relevant
+examples were run here.

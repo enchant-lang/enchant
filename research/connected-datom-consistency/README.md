@@ -48,8 +48,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [checking queued results at delivery](journal/53-queued-disclosure.ec.org),
 [shrinking rebuild pages automatically](journal/54-adaptive-rebuild.ec.org),
 [replaying wide register edits](journal/55-register-replay.ec.org),
-[seeking over entity history](journal/56-entity-seeks.ec.org) and
-[comparing synced updates with Fjall](journal/57-durable-mixed.ec.org).
+[seeking over entity history](journal/56-entity-seeks.ec.org),
+[comparing synced updates with Fjall](journal/57-durable-mixed.ec.org) and
+[following a query through a partition](journal/58-partitioned-query.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
