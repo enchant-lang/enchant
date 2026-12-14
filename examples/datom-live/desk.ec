@@ -77,11 +77,15 @@
   {:mode :personal :user "tester" :app "demo" :space "local" :catalog catalog
    :accounts (into {} (map (partial account ledger)) (vals catalog))})
 
-(defn authorized [ledger host east compute authority]
+(defn workload [ledger host source compute authority warm?]
   (let [graph (rel/graph host people stages)
-        box (public/queued-workload ledger host graph authority last
-                                    compute {"free" 1 "busy" 2} 60000
-                                    (fn [] (sample east)))
+        aliases {"free" 1 "busy" 2} local #(sample source)]
+    (if warm?
+      (public/warm-workload! ledger host graph authority last compute aliases 60000 local 4 {})
+      (public/queued-workload ledger host graph authority last compute aliases 60000 local))))
+
+(defn authorized [ledger host east compute authority]
+  (let [box (workload ledger host east compute authority false)
         queue (fn [] ((:stage! box) 4 {}))
         send! (:deliver! box)]
     [host queue send!]))

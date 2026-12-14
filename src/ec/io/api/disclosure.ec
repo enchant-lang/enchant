@@ -17,17 +17,22 @@
             (reset! retired true))
           current)))))
 
+(defn- project-tick [q tick project cap]
+  (require! (and (= q (:graph tick)) (= (set (:roots q)) (set (keys (:rows tick))))))
+  (let [[rows current?] (project (:rows tick))
+        at (cc/now)]
+    (require! (and (<= (:at tick) at) (< at (:valid-until tick))))
+    {:tick tick :rows rows :current? current? :at at :until (min (+ at cap) (:valid-until tick))}))
+
 (defn- stage [ledger host q prior budget limits authority expected project cap]
   (let [tick (try (when (= expected (authority))
                     (rel/run-graph! ledger host q prior budget limits))
                   (catch _ nil))]
     (try
-      (require! (and (= q (:graph tick)) (= (set (:roots q)) (set (keys (:rows tick))))
-                     (= expected (authority))))
-      (let [[rows current?] (project (:rows tick))
-            at (cc/now)]
-        (require! (and (= expected (authority)) (<= (:at tick) at) (< at (:valid-until tick))))
-        {:tick tick :rows rows :current? current? :at at :until (min (+ at cap) (:valid-until tick))})
+      (require! (= expected (authority)))
+      (let [result (project-tick q tick project cap)]
+        (require! (= expected (authority)))
+        result)
       (catch _ {:tick tick}))))
 
 (defn- release [ledger host q authority expected {:keys [tick rows current? at until]}]
@@ -48,12 +53,13 @@
       {:rows rows :until (min until (:valid-until fresh))})
     (catch _ {:rows #{} :until 0})))
 
-(defn- channel [ledger host query resolve project cap emit]
+(defn- channel [ledger host query resolve project cap emit initial]
   (let [expected (resolve)
         authority (pin-authority resolve expected)
         q (rel/graph host (:roots query) (:stages query))
-        pending (atom nil)
-        prior (atom nil)
+        ticket (when initial (ec.runtime.process/make-ref))
+        pending (atom (when initial [#{ticket} initial nil]))
+        prior (atom (:tick initial))
         lock (ec.runtime.process/lock)
         prepare! (fn [budget limits readers]
                    (require! (or (nil? readers) (and (int? readers) (<= 1 readers 64))))
@@ -67,7 +73,7 @@
                          tickets))))]
     (require! (and (string? expected) (seq expected) (= q query)
                    (int? cap) (<= 1 cap 60000)))
-    {:stage! (fn [budget limits] (first (prepare! budget limits nil)))
+    (cond-> {:stage! (fn [budget limits] (first (prepare! budget limits nil)))
      :stage-readers! (fn [budget limits readers]
                        (require! (some? readers))
                        (prepare! budget limits readers))
@@ -82,7 +88,8 @@
                  ;; Sharing a computation never shares a delivery decision
                  ;; or a delta base. Transport happens outside this lock.
                  (emit (release ledger host q authority expected result)
-                       (when-not readers applied))))))))}))
+                       (when-not readers applied))))))))}
+      initial (assoc :ticket ticket))))
 
 (defn queued-selection
   "Keep one private result at the host. Call :stage! with budget and limits.
@@ -98,7 +105,7 @@
                  (reset! state {:rows after :position pos})
                  (assoc result :position pos
                         :added (set (remove before after)) :removed (set (remove after before)))))
-        box (channel ledger host query authority project cap emit)]
+        box (channel ledger host query authority project cap emit nil)]
     (assoc (dissoc box :stage-readers!) :deliver! (fn [ticket] ((:deliver! box) ticket nil)))))
 
 (defn subscribe
@@ -135,7 +142,23 @@
        :edits (mapv (fn [root] [(get aliases root) (when (and live? (contains? rows root)) "ready")])
                     (sort (keys aliases)))})))
 
-(defn- count-stream [ledger host query authority classify materialize aliases cap sample]
+(defn- standby [ledger host query resolve project cap emit budget limits]
+  ;; This trusted host is approved for private work before it owns
+  ;; disclosure. No authority token or transport ticket exists yet.
+  (require! (and (= query (rel/graph host (:roots query) (:stages query)))
+                 (int? cap) (<= 1 cap 60000)))
+  (let [tick (rel/run-graph! ledger host query nil budget limits)
+        initial (project-tick query tick project cap)
+        lock (ec.runtime.process/lock)
+        used (atom false)]
+    (fn []
+      (ec.runtime.process/with-lock lock
+        (fn []
+          (require! (not @used))
+          (reset! used true)
+          (channel ledger host query resolve project cap emit initial))))))
+
+(defn- count-stream [ledger host query authority classify materialize aliases cap sample warm]
   (let [_ (browser-frame {:position 1 :until 0 :rows #{}} aliases)
         labels (vec (sort (keys aliases)))
         state (atom {:position 0 :until 0})
@@ -168,7 +191,9 @@
                  {:op "counts" :position pos :until (if valid until 0)
                   :kind (cond (not valid) "clear" delta "delta" :else "snapshot")
                   :edits edits}))]
-    (channel ledger host query authority project cap emit)))
+    (if warm
+      (standby ledger host query authority project cap emit (first warm) (second warm))
+      (channel ledger host query authority project cap emit nil))))
 
 (defn queued-counts
   "Stage with budget and limits. Deliver once with the local ticket and
@@ -178,7 +203,7 @@
    exact grant. It returns single-use snapshot tickets. Recheck each
    at send time and use a separate count-reader per client sequence."
   [ledger host query authority classify materialize aliases cap]
-  (count-stream ledger host query authority classify materialize aliases cap nil))
+  (count-stream ledger host query authority classify materialize aliases cap nil nil))
 
 (defn queued-workload
   "Join up to 64 private assignments to authorized provider roots. The
@@ -189,7 +214,18 @@
    :stage-readers! has the same contract as queued-counts."
   [ledger host query authority classify materialize aliases cap sample]
   (require! (fn? sample))
-  (count-stream ledger host query authority classify materialize aliases cap sample))
+  (count-stream ledger host query authority classify materialize aliases cap sample nil))
+
+(defn warm-workload!
+  "Trusted standby only. Resolve the private graph under the host's own
+   provider grants and materialize the first counts before taking ownership.
+   Returns a single-use function. Call it after winning the vote to open
+   a queued-workload channel with :ticket for its first snapshot. Delivery
+   rechecks ownership, provider proofs, local sample and the original expiry.
+   A stale candidate clears the display. Stage again for fresh results."
+  [ledger host query authority classify materialize aliases cap sample budget limits]
+  (require! (fn? sample))
+  (count-stream ledger host query authority classify materialize aliases cap sample [budget limits]))
 
 (defn count-channel
   "Host-owned channel for a reviewed aggregate. Classify each graph path

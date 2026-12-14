@@ -15,6 +15,7 @@
 (def scope "tester.dispatch.v1")
 (def policy desk/assignments)
 (def fault (ec.sys/env "DATOM_GATEWAY_FAIL"))
+(def control? (= "1" (ec.sys/env "DATOM_GATEWAY_CONTROL")))
 (def crash? (= "1" fault))
 (def stalled? (= "stall" fault))
 (def vm? (= "1" (ec.sys/env "DATOM_GATEWAY_VM")))
@@ -39,7 +40,7 @@
 
 (defn now [] (ec.lang.time/system-time :millisecond))
 ;; A warm standby can queue connections before it wins a vote. It
-;; authorizes and computes the answer only after the vote, at delivery.
+;; can prepare counts privately. Only the chosen owner may release them.
 ;; Each accepted request gets one full replacement on its own socket.
 (defn with-reader! [run]
   (if vm? (run (fn [release] (release)))
@@ -159,14 +160,18 @@
     (assert (= :ok status))
     (gate/assign-through! dir "dispatch" policy scope nil office tasks 1)
     (ec.io.fs/write (path "source-id") key)
-    (let [[_ queue send!] (start)
+    (let [box (start) queue #((:stage! box) 4 {}) send! (:deliver! box)
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 1]])]
       (read!)
       (signal! "active")
       (assert (= :sent (exchange/serve-page! send-page listener)))
       (loop [n 1]
         (if (ready? "warm")
-          (let [_ (confirm! tasks) last-at (serve! publish! queue send! [[2 1] [1 1]]) pending (queue)]
+          (let [_ (confirm! tasks)
+                ;; One preparation, two independent authorization checks.
+                pair (when-not control? ((:stage-readers! box) 4 {} 2))
+                last-at (serve! publish! (if pair #(first pair) queue) send! [[2 1] [1 1]])
+                pending (if pair (second pair) (queue))]
             (ec.io.fs/write (path "last") (str last-at))
             (cond
               ;; Monitor repair while the reader awaits a pending ticket.
@@ -191,7 +196,7 @@
 
 (defn clock-ms [] (ec.lang.time/monotonic-time :millisecond))
 
-(defn west! [dir tasks ledger host start publish!]
+(defn west! [dir tasks ledger host start prepare! publish!]
   (let [old (gate/current! dir "dispatch" policy scope)
         _ (desk/assign! tasks "mail" "mail" "Ada")
         fetch (exchange/page-client (path "repair.sock") (if vm? 1500 15000))
@@ -215,27 +220,32 @@
     ;; Reject the new owner until it has the assignments East served.
     (assert (= :behind (try (move) (catch e (:kind (ex-data e))))))
     (assert (zero? (:pending (sync! fetch))))
-    ;; Warm the approved private cache before requesting ownership.
-    (let [graph (rel/graph host desk/people desk/stages)]
-      (assert (= 2 (count (:rows (rel/run-graph! ledger host graph nil 4 {}))))))
-    (confirm-west! tasks)
-    ;; In the stall drill start the short budget only after a good poll.
-    (when stalled? (sync! fetch))
-    (let [decision (if (or crash? stalled?)
+    ;; The control primes only the provider cache. The standby also
+    ;; prepares the private join. Neither path can issue a ticket yet.
+    (let [activate (if control?
+                     (let [graph (rel/graph host desk/people desk/stages)]
+                       (assert (= 2 (count (:rows (rel/run-graph! ledger host graph nil 4 {})))))
+                       start)
+                     (prepare!))
+          _ (confirm-west! tasks)
+          ;; Start the short stall budget only after a good poll.
+          _ (when stalled? (sync! fetch))
+          decision (if (or crash? stalled?)
                      (loop []
                        (if-let [chosen (step!)]
                          chosen
                          (do (ec.runtime.process/sleep 50) (recur))))
                      (do (wait! "queued") (move)))
           voted-at (clock-ms)
-          [_ queue send!] (start)
+          box (activate) queue #((:stage! box) 4 {}) send! (:deliver! box)
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 2]])
-          first-response (serve! publish! queue send! [[2 1] [1 2]])]
+          first-response (serve! publish! (if control? queue #(:ticket box)) send! [[2 1] [1 2]])
+          delivery (- (clock-ms) voted-at)]
+      (println "West first delivery after vote in ms" delivery (if control? :control :prepared))
       (when (or crash? stalled?)
         ;; The start of the first failed round is observable on West.
         ;; It need not coincide with the instant East lost power.
-        (let [delivery (- (clock-ms) voted-at)
-              detection (- @detected-at @missed-at)
+        (let [detection (- @detected-at @missed-at)
               promotion (- voted-at @detected-at)]
           (println "West promoted by quorum. Detection, vote and first snapshot in ms"
                    detection promotion delivery)
@@ -275,7 +285,8 @@
             dir (ballot/directory group [(ballot/local voter office) witness])
             resolve (gate/resolver dir "dispatch" policy scope office tasks)
             host (desk/bind-host ledger)
-            start #(desk/authorized ledger host tasks (partial desk/project! facts view) resolve)]
+            channel (partial desk/workload ledger host tasks (partial desk/project! facts view) resolve)
+            start #(channel false)]
         (if (= phase "reopen")
           (do
             ;; East never received the provider revocation. Its ledger alone
@@ -290,7 +301,7 @@
             (desk/approve! ledger host)
             (with-reader! (fn [publish!]
               (if (= office "east") (east! dir tasks start publish!)
-                  (west! dir tasks ledger host start publish!)))))))
+                  (west! dir tasks ledger host start #(channel true) publish!)))))))
       (finally (doseq [c [voter tasks ledger facts view]] (d/close! c))))))
 
 (cond

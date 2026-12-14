@@ -472,6 +472,29 @@ trusted grant revision. Require both that token and the existing
 principal and policy checks. Missing evidence or quorum must deny
 disclosure. A local provider approval alone cannot authorize a move.
 
+If West already has permission to read and process the private inputs,
+it can finish the join while East continues serving. Keep the activator
+on that trusted host. Bind `west-authority` to West's own resolver for
+the reviewed scope, including principal and policy checks.
+
+```clojure
+(def activate!
+  (ec.io.api.disclosure/warm-workload! ledger host query west-authority
+    last materialize {"free" 1 "busy" 2} 10000 sample 4 {"calendar" 2}))
+;; After West wins the majority decision
+(def channel (activate!))
+((:deliver! channel) (:ticket channel) nil)
+```
+
+Preparation can call providers under the local broker grants. It produces
+no client frame. Activation consumes the handle even if ownership is
+missing. Delivery uses the original expiry, checks the provider evidence
+without new provider calls, samples the tasks again and checks current
+ownership. If the candidate is stale the first frame clears the display.
+Use `:stage!` on that channel for subsequent requests. Discard an unused
+activator when the principal or policy changes. A long standby needs a
+fresh preparation before handoff.
+
 The example uses `assign-through!` to protect an entire assignment
 history. For a new stream, provision all three voters with
 `(datom.replica.ballot/gateway-group "desk" ["east" "west" "witness"])`.

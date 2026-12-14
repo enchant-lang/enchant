@@ -35,8 +35,12 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   ./bin/ec run examples/datom-live/group-commit.ec | tee -a "$out/report"
   SPARSE=${if sparse then "1" else "0"} MIB=1024 bash test/scripts/durable/engine.sh | tee -a "$out/report"
   ./bin/ec run examples/datom-live/disk-loss.ec | tee -a "$out/report"
-  ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
+  for control in 1 0 0 1 1 0; do
+    DATOM_GATEWAY_CONTROL="$control" ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
+  done
+  DATOM_GATEWAY_CONTROL=1 DATOM_GATEWAY_FAIL=stall ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
   DATOM_GATEWAY_FAIL=stall ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
+  DATOM_GATEWAY_FAIL=1 ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/readers.ec | tee -a "$out/report"
   DATOM_ROUNDS=32 ./bin/ec run examples/datom-live/maintenance.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/online-maintenance.ec | tee -a "$out/report"

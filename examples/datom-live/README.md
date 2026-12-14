@@ -80,6 +80,7 @@ ec run examples/datom-live/dispatch.ec
 DATOM_DISPATCH_CRASH=1 ec run examples/datom-live/dispatch.ec
 DATOM_DISPATCH_ROLLING=1 ec run examples/datom-live/dispatch.ec
 ec run examples/datom-live/gateways.ec
+DATOM_GATEWAY_CONTROL=1 ec run examples/datom-live/gateways.ec
 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
 DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=stall ec run examples/datom-live/gateways.ec
@@ -222,6 +223,12 @@ Run the suite on a KVM builder with
 `nix build -j0 -L --no-link --print-out-paths .#datom-peers`.
 
 ## Use the APIs
+
+The [gateway handoff](gateways.ec) prepares West's private availability
+join before the vote. East can still serve during preparation. Compare
+the same rehearsal with `DATOM_GATEWAY_CONTROL=1` to warm only the
+provider cache and stage East's pending request separately.
+See [the handoff measurements](../../research/connected-datom-consistency/journal/94-prepared-handoff.ec.org).
 
 For a fresh durable database, pass `{:layout :paged-ranges :wal-mode :sealed}`
 to `datom.store-durable/open` to publish an explicit recovery boundary.

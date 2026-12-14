@@ -1,0 +1,102 @@
+#+title: Preparing a standby's private join before a gateway handoff
+#+date: 2026-12-14
+
+* The gap
+
+[[file:75-live-drain.ec.org][The live drain]] queues West's first reader connection while East
+continues to serve. West previously warmed its provider cache before
+the vote but first populated the private facts and incremental
+availability join after taking ownership. East also prepared another
+result after returning its last authorized snapshot. Both operations
+extended the interval between responses.
+
+#+begin_src sh
+DATOM_GATEWAY_CONTROL=1 ec run examples/datom-live/gateways.ec
+ec run examples/datom-live/gateways.ec
+DATOM_GATEWAY_FAIL=stall ec run examples/datom-live/gateways.ec
+DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec
+ec test test/ec/api/standby_test.ec
+#+end_src
+
+* What can safely happen early
+
+A standby trusted to read the private data under its own provider
+grants can ask [[file:../../../src/ec/io/api/disclosure.ec][warm-workload!]] to resolve the graph, capture one
+local assignment cut and update its private DBSP join. The existing
+count transducer independently classifies each task against the
+approved provider paths. The materialization must match. West holds
+the resulting counts, proof, initial deadline and sample in memory.
+No transport ticket exists yet. Provider access on the standby is
+an explicit assumption. Deployments where only the current owner
+may process inputs should keep using queued-workload.
+
+A single-use function opens the channel after promotion. Its lock
+prevents competing callers from consuming the same activation. An
+unsuccessful attempt consumes it as well. Opening still resolves
+the current authority and pins the new channel. Delivery uses the
+existing path for all tickets. It checks authority before and after
+refreshing evidence, verifies the full provider proof and rows under
+a zero-dispatch budget, rereads the local cut and links, and checks
+the ledger basis and time. The deadline is never extended for time
+spent waiting for the vote. Stale data clears the view. Explicitly
+prepare again when a standby is kept warm for longer than that cap.
+
+East stages its last authorized result and one delayed result in a
+single stage-readers! call. The two tickets share computation and
+require separate release checks. The delayed ticket must clear once
+West owns the stream. The control uses separate stages on East and
+warms just the graph on West. This comparison measures the combined
+change. It does not isolate the benefit of either change alone.
+
+* Checks
+
+The [[file:../../../test/ec/api/standby_test.ec][standby tests]] cover absent provider grants, missing ownership,
+activation reuse including concurrent attempts, a changed local cut,
+expiry, supersession, revocation before activation and ownership
+changing during the last provider check. The mock provider call count
+stayed at four. Gateway, copy protection and standby files passed in
+12.08 seconds on work at 60.6 MB peak.
+
+On work, capped at half of one core, a planned move had a 119 ms
+reader gap and an interrupted request had a 268 ms gap. The latter
+required five polls including a clear. Planned handoff used four
+polls including the final withdrawal. These use one synthetic reader
+and Unix sockets, without a browser.
+
+* Remote measurements
+
+The three-guest gate passed 21 subtests in 374.61 seconds. Result
+=/nix/store/9jlvzlqhilzxx3jngwk80ri9q32g25x4-vm-test-run-datom-peers=.
+After a real guest power cut West spent 3132 ms on failure detection,
+253 ms on promotion and 75 ms delivering its first snapshot. The
+previous run measured 2565, 129 and 390 ms respectively. Preparation
+shortened the last phase in these two runs. Full recovery was slower.
+The timer begins on the first missed probe. The VM case does not
+include a browser or transport to a client.
+
+The remote live gate also ran control and prepared variants on the
+same builder, with one polling process. Three planned pairs alternate
+which one runs first. Times below are milliseconds. The gap spans
+East's last response and West's first response. The last column is
+measured by the reader. It can differ slightly from the server gap.
+
+| Mode     | Preparation | First delivery after vote | Server gap  | Reader gap  |
+|----------+-------------+---------------------------+-------------+-------------|
+| Planned  | Control     | 226 227 238               | 381 393 351 | 381 393 351 |
+| Planned  | Prepared    | 42 42 43                  | 157 164 123 | 157 164 123 |
+| Stall    | Control     | 232                       | 813         | 812         |
+| Stall    | Prepared    | 109                       | 722         | 722         |
+| SIGKILL  | Prepared    | 40                        | 256         | 257         |
+
+The planned median gap fell 58.8% and median delivery after the
+vote fell 81.5%. The two stall trials took 462 and 471 ms just for
+detection. The planned and stalled moves preserved three snapshots
+and the final withdrawal without interim clears. A broken in-flight
+request still cleared before the next successful poll. These results
+say nothing about the availability of a client whose last result
+expires before the transfer completes.
+
+Live result =/nix/store/zfqs2j9p2nwwhdzlqx65ljybmcp0sl5s-datom-live=.
+All 131 files passed along with 180 orders, 1260 restart cases,
+32 injected storage failures and a full read of 32768 rows in 7598 ms.
+The Chromium worker was not exercised in this run.
