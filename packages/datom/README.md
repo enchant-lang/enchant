@@ -14,6 +14,24 @@ from the next batch onward. Use `rows` for a complete current result.
 The host owns membership, authentication and delivery.
 Keep grants and provider credentials out of these stores.
 
+For a restartable private count, use [datom.change.dbsp.counts](src/change/dbsp/counts.ec)
+with a durable connection and `datom.replica.apply/schema`. Enroll one local
+writer per copy with `handoff!`. Give `resume!` the token, ordered groups,
+worker count and the last acknowledged pin. Use nil only for bootstrap.
+Call `(:commit! replica)` with an ordered batch and target. Save the returned
+pin outside this replica to detect rollback. Repeating the latest batch
+after an uncertain reply is safe. Read `(:view replica)` for the local
+private state or `(:pin replica)` for its current prefix.
+
+Pass the follower's pin to `page!` on the trusted source. Transfer the
+batches over an authenticated channel, apply them in order and compare
+the resulting pin with the expected source prefix. Each copy can choose
+its own worker count. Separate writable input replicas must resolve their
+edits into a common batch order before using this projection. A local
+writer token conveys no cross-host publishing rights. Run the
+[lost acknowledgement example](../../examples/datom-live/recover-counts.ec)
+with `ec run examples/datom-live/recover-counts.ec`.
+
 For automatic catch-up run [supervised repair](../../examples/datom-live/supervised.ec)
 with `ec run examples/datom-live/supervised.ec`. A lost worker starts again
 from the committed cursor while the other office keeps serving. See

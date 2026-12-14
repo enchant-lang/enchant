@@ -55,6 +55,7 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   DATOM_GATEWAY_FAIL=revoke ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
   DATOM_GATEWAY_FAIL=recover-grant ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/supervised.ec | tee -a "$out/report"
+  ./bin/ec run examples/datom-live/recover-counts.ec | tee -a "$out/report"
   DATOM_GATEWAY_FAIL=approved ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
   DATOM_GATEWAY_FAIL=slow ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
   DATOM_GATEWAY_UNCONFIRMED=1 DATOM_GATEWAY_FAIL=1 ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
