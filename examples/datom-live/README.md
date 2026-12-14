@@ -128,6 +128,7 @@ use `./bin/ec run` without changing your shell path.
 | [connections](connections.ec) | Two tasks share an owner and a calendar. A one-call limit pauses the graph. Resume, reuse four receipts, invalidate one result, trace the old answer and revoke access. Watch eight hours of schedulable work appear and disappear from a local query. |
 | [restart](restart.ec) | Close the durable store after an edit. Reopen the saved query and recover the missing retraction. |
 | [handoff](handoff.ec) | Two writable stores disagree about a task. The replacement refuses an early read, keeps both edits, then publishes an explicit resolution. |
+| [Hot key](hot-key.ec) | Change one task 192 times. Compare verified reads with full entity reads across deletion and recreation. Run `ec run examples/datom-live/hot-key.ec`. |
 | [paths](paths.ec) | Remove one of two paths, introduce a cycle and break it. Compare each edit with recursive Datalog. |
 | [workers](workers.ec) | Lose a partition, retry it and duplicate a reply. Compare three CPU workers with Vulkan when available. Reuse a lookup table across two batches. |
 | [browser](browser.ec) | Restart a Web Worker offline. Observe conflict resolution, gap rejection and revocation in Chromium. Requires Node and Chromium. |

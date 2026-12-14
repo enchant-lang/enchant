@@ -1,5 +1,6 @@
 (ns datom.concurrent-test
-  (:require [datom :as d] [datom.replica.concurrent :as p]
+  (:require [datom :as d] [datom.db :as db] [datom.store :as store]
+            [datom.derived :as derived] [datom.replica.concurrent :as p]
             [datom.store-durable :as disk] [ec.runtime.cluster :as wire]))
 (def path (str (ec.sys/tmp-dir) "/concurrent-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (defn open [] (d/connect-with (disk/open path {:layout :paged-ranges}) p/schema))
@@ -36,9 +37,37 @@
       (assert (= t (d/basis-t (d/db c)))))
     (assert (= :deleted (:status (p/snapshot! c key))))))
 
+(defn check-hot-key [c]
+  (let [k "busy" ref [:concurrent/key k]
+        a (p/edit (after k) "first" "open")
+        b (p/edit (after k a) "second" "closed")
+        gone (p/edit (after k b) "delete" nil)
+        entity d/entity]
+    (p/accept! c k a)
+    (let [eid (:db/id (entity (d/db c) ref))
+          source (p/fetcher! c k)]
+      ;; Reject both whole-key and per-field history scans while covered.
+      ;; Immutable edit entities are still read and checked by hash.
+      (with-redefs [d/entity (fn [basis id]
+                               (assert (and (not= ref id) (not= eid id)))
+                               (entity basis id))
+                    db/attr-value (fn [& _] (throw (ex-info "history scan" {})))]
+        (p/accept! c k b)
+        (assert (= ["closed"] (:values (p/snapshot! c k [(:id a)]))))
+        (assert (= [(:id b)] (:heads (p/fetcher! c k))))
+        (p/accept! c k gone)
+        (assert (= :deleted (:status (p/snapshot! c k)))))
+      (assert (= [(:id a)] (:heads source)))
+      (assert (= a ((:fetch source) (:id a))))
+      (assert (refused? :behind #((:fetch source) (:id b))))
+      ;; Older stores can lack projected fields. Keep their history usable.
+      (store/-delete (:store c) (derived/record-key [:datom.current/pair eid :concurrent/heads]))
+      (assert (= [(:id gone)] (:heads (p/snapshot! c k [(:id b)])))))))
+
 (try
   (let [c (open)]
     (try
+      (check-hot-key c)
       (doseq [order [[0 1 2] [1 0 2] [2 0 1] [2 1 0] [1 2 0] [0 2 1]]]
         (exercise c (apply str order) order))
       (let [k "stream" a (p/edit (after k) "first" "a")

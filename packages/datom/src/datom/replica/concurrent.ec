@@ -2,7 +2,8 @@
   "Multi-writer registers for private, mergeable string facts. Each peer owns
    its own durable store. The host authenticates peers and authorizes every
    read and edit. Use one qualified key per authorization lifetime."
-  (:require [datom :as d] [datom.conn :as conn] [datom.store :as store]))
+  (:require [datom :as d] [datom.conn :as conn]
+            [datom.current :as current] [datom.store :as store]))
 
 (def schema
   [{:db/ident :concurrent/key :db/valueType :db.type/string :db/unique :db.unique/identity}
@@ -36,7 +37,11 @@
   e)
 
 (defn- lookup [db id] (:concurrent/edit (d/entity db [:concurrent/hash id])))
-(defn- row [db key] (d/entity db [:concurrent/key key]))
+;; The key entity changes with every edit. Read just the projected fields
+;; at this basis, falling back to history if another commit overtook us.
+(defn- heads-at [db key]
+  (get (current/lookup-fields db [:concurrent/key key] [:concurrent/heads])
+       :concurrent/heads []))
 (defn- committed! [c f]
   (check (store/durable? (:store c)) :durability-unavailable)
   (conn/serialized! c
@@ -59,7 +64,7 @@
    (check (and (name? key) (heads? floor)) :invalid-frontier)
    (let [db (committed! c identity)
          _ (versions db key floor)
-         heads (get (row db key) :concurrent/heads [])
+         heads (heads-at db key)
          values (mapv :value (versions db key heads))]
      {:key key :heads heads :values values
       :status (cond (empty? heads) :absent (> (count heads) 1) :conflict
@@ -75,7 +80,8 @@
       (if-let [old (lookup db id)]
         (check (= e old) :history-conflict)
         (let [_ (versions db key parents)
-              r (row db key)
+              r (current/lookup-fields db [:concurrent/key key]
+                                       [:concurrent/heads :concurrent/value])
               heads (vec (sort (conj (reduce disj (set (:concurrent/heads r)) parents) id)))
               visible (and (= 1 (count heads)) (some? value))
               current (cond-> {:db/id -1 :concurrent/key key :concurrent/heads heads}
@@ -92,7 +98,7 @@
   [c key]
   (check (name? key) :invalid-key)
   (let [db (committed! c identity)]
-    {:heads (get (row db key) :concurrent/heads [])
+    {:heads (heads-at db key)
      :fetch (fn [id]
               (check (hash? id) :invalid-id)
               (first (versions db key [id])))}))
