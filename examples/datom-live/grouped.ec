@@ -1,6 +1,7 @@
 (ns example.grouped
   (:require [datom :as d] [datom.store-durable :as disk]
-            [datom.replica.attributes :as a] [datom.dbsp.grouped :as g]))
+            [datom.replica.attributes :as a] [datom.dbsp.grouped :as g]
+            [datom.dbsp.totals :as totals]))
 
 ;; Local mock records. A task points at a person. Their calendar tells
 ;; us whether that person's tasks can be scheduled right now.
@@ -12,6 +13,20 @@
 (defn change! [nonce edits] (a/accept! source policy (a/prepare (d/db source) policy nonce edits)))
 (defn update! [view] (g/advance! source view query 16 32768 nil))
 (defn counts [view n] (:counts (g/read! view query ["free" "busy"] n)))
+
+;; The query worker sends only the changed counts. Give the device
+;; dense numeric slots, leaving names, source edits and credentials here.
+(defn follow [state output target]
+  (let [{:keys [changes cursor]} output
+        basis (:position cursor)
+        _ (assert (= basis (inc (or (:basis state) 0))))
+        plan (totals/split state
+               {:basis basis :previous (:basis state) :query (:query cursor)
+                :view ["desk" "workload"] :removed []
+                :added (mapv (fn [i label] [i label (get changes label)])
+                             (range (count changes)) (keys changes))}
+               1)]
+    (totals/execute plan target)))
 
 (try
   (let [view (open "-counts" g/schema)]
@@ -28,13 +43,17 @@
     (try
       (let [tick (update! view)
             first-output (g/next-change! view query nil)
-            move (g/next-change! view query (:cursor first-output))]
+            move (g/next-change! view query (:cursor first-output))
+            start (follow (totals/start ["free" "busy"]) first-output :cpu)
+            target (if (= "1" (ec.sys/env "DATOM_GROUPED_GPU")) :gpu :auto)
+            result (follow start move target)]
         (println "One calendar changed" (:visited tick) "join key, signed counts" (:changes move))
         (assert (= 1 (:visited tick)))
         (assert (= {"free" -2 "busy" 2} (:changes move)))
         (assert (= 0 (:visited (update! view))))
         (assert (nil? (g/next-change! view query (:cursor move))))
-        (println "Recovered" (counts view 2))
+        (assert (= (counts view 2) (totals/values result)))
+        (println "Recovered" (totals/values result) "using" (:target result))
         (assert (= {"free" 0 "busy" 2} (counts view 2))))
       (finally (d/close! view))))
   (finally

@@ -493,3 +493,32 @@ This is bounded evidence. It assumes an authenticated handler that
 checks the supplied prefix against its store. It cannot detect a
 malicious peer inventing a continuation, repair an old unbound prefix
 retroactively, or make an expired authorization valid again.
+
+* Sharing the grouped count rule across targets
+
+The durable grouped view and Chromium now use the same
+=datom.dbsp.join/group-step= definition. It only sees the link
+multiplicity, the current right-side value and signed changes for one
+join key. The host keeps history, policy and membership decisions.
+The browser exercised adding a link while moving two earlier links,
+the inverse update, zero cancellation, invalid support, invalid weights,
+duplicate group and mismatched retraction. It ran Enchant in Chromium
+WASM. No provider data was disclosed in this synthetic test.
+
+Run =ec run examples/datom-live/grouped.ec= with DATOM_GROUPED_GPU=1
+to require Vulkan for the second update. Consume the first committed
+output on CPU, then the signed changes at the next cursor with two
+dense slots. Verify the result against the reopened durable view.
+Free went from 2 to 0 and busy went from 0 to 2. The default CPU
+path and separate forced NVIDIA and Intel driver runs all agreed.
+Device selection used VK_DRIVER_FILES with the NVIDIA and Intel ICDs
+individually. These two tiny updates establish correctness. They do
+not justify placing small work on a GPU by default.
+
+Six focused tests passed on the new shared function, including 144
+bounded native transitions, 512 join ticks, movable computation,
+totals, disclosure and interrupted history checks. The query handoff
+example served west then east. The Chromium and Vulkan gate verified
+four mirror steps and checked device repartition. The browser test
+covers the pure update function with synthetic inputs. It does not
+enroll the browser as an authenticated private source replica.

@@ -3,7 +3,7 @@
    A source subject links to a target subject. Group by the target's value.
    The destination owns a dedicated local stream per query and source history."
   (:require [datom :as d] [datom.replica.attributes :as a]
-            [datom.replica.apply :as log]))
+            [datom.replica.apply :as log] [datom.dbsp.join :as join]))
 
 (def schema
   (into log/schema
@@ -48,24 +48,13 @@
         :else changes))
     {} (mapcat :delta batches)))
 
-(defn- integrate [[n group] [sign value]]
-  (a/check (#{-1 1} sign) :invalid-weight)
-  (cond
-    (nil? value) (do (a/check (<= 0 (+ n sign)) :negative-support) [(+ n sign) group])
-    (= sign -1) (do (a/check (= value group) :wrong-retraction) [n nil])
-    :else (do (a/check (nil? group) :duplicate-group) [n value])))
-
-(defn- contribute [changes group weight]
-  (if (or (nil? group) (zero? weight)) changes
-    (let [v (+ weight (get changes group 0))]
-      (if (zero? v) (dissoc changes group) (assoc changes group v)))))
-
 (defn- write-state [tx key value]
   (conj tx {:db/id (- -1 (count tx)) :grouped/key key :grouped/state value}))
 
-(defn- step [[n old] ops delta]
-  (let [[m new] (reduce integrate [n old] ops)]
-    [[m new] (-> delta (contribute old (- n)) (contribute new m))]))
+(defn- step [state ops delta]
+  (let [result (join/group-step state ops delta)]
+    (when (map? result) (a/check false (:error result)))
+    result))
 
 (defn- maintain [db q edits]
   ;; Difference the two products at the complete page boundary. A group

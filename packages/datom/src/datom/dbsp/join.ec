@@ -65,3 +65,36 @@
   (reduce (fn [m id]
             (if (= (get old id) (get new id)) m (assoc m id (get new id))))
           {} (into (set (keys old)) (keys new))))
+
+(defn- apply-group-change [state op]
+  (cond
+    (map? state) state
+    (not (vector? op)) {:error :invalid-group}
+    :else
+    (let [[n group] state [sign value] op]
+      (cond
+        (not (or (= sign 1) (= sign -1))) {:error :invalid-weight}
+        (= (count op) 1) (if (< (+ n sign) 0) {:error :negative-support}
+                            [(+ n sign) group])
+        (or (not= (count op) 2) (nil? value)) {:error :invalid-group}
+        (= sign -1) (if (= value group) [n nil] {:error :wrong-retraction})
+        (nil? group) [n value]
+        :else {:error :duplicate-group}))))
+
+(defn- contribute [changes group weight]
+  (if (or (nil? group) (= 0 weight)) changes
+    (let [v (+ weight (get changes group 0))]
+      (if (= 0 v) (dissoc changes group) (assoc changes group v)))))
+
+(defn group-step
+  "Count a join at one key without enumerating its left rows.
+   [sign] changes link count and [sign group] changes the right value.
+   Return [next-state signed-counts] or an error for an inconsistent edit."
+  [state ops delta]
+  (if (and (vector? state) (= 2 (count state)) (int? (first state))
+           (<= 0 (first state)) (vector? ops) (map? delta))
+    (let [[n old] state result (reduce apply-group-change state ops)]
+      (if (map? result) result
+        (let [[m new] result]
+          [result (contribute (contribute delta old (- 0 n)) new m)])))
+    {:error :invalid-state}))

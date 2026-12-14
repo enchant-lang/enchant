@@ -142,7 +142,15 @@ ec run examples/datom-live/throughput.ec
 # Warm up with eight rows and print three-trial medians in microseconds.
 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
 ec run examples/datom-live/placement.ec
+# Require Vulkan to apply the second grouped count change.
+DATOM_GROUPED_GPU=1 ec run examples/datom-live/grouped.ec
 ```
+
+Grouped starts the count on the CPU. Its second step uses the signed
+changes from the reopened query. The Vulkan option requires a device
+and compares the result against the durable query. The device receives
+numeric slots and weights. This tiny move tests correctness across
+targets. Automatic placement keeps it on the CPU.
 
 Throughput writes the same 96 entities in one or six durable commits,
 reopens the store and verifies the data. The fresh path assumes validated

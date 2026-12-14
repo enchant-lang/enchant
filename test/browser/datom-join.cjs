@@ -11,5 +11,5 @@ chromium(async ({send, evaluate, errs}) => {
   const program = '(do ' + source.replace(/^\(ns datom\.dbsp\.join\)/, '') + '\n' + probe + ')';
   const answer = await evaluate('window.__EC_WASM__.evalEc(' + JSON.stringify(program) + ')');
   if (answer !== 'true' || errs.length) throw new Error(JSON.stringify({answer, errs}));
-  console.log('Chromium WASM join, fan-out, move and retraction passed');
+  console.log('Chromium WASM join, fan-out, grouped counts and retractions passed');
 }).catch(e => { console.log(String(e)); process.exitCode = 1; });
