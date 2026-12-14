@@ -60,7 +60,8 @@
       next (r/local out p "next" "east")
       newer (r/client out p "reader" (fn [] {:epoch 2 :nodes [next]}) 1)
       first-node (assoc next :read (fn [_] (r/read! newer []) nil))
-      stale (assoc next :id "retired" :read (fn [_] (reset! touched true) nil))
+      stale {:id "retired" :domain "west" :read (fn [_] (reset! touched true) nil)
+             :write (fn [_] nil)}
       older (r/client out p "reader" (fn [] {:epoch 1 :nodes [first-node stale]}) 1)]
   (try
     (assert (= :membership-regression (refused #(r/read! older []))))
@@ -82,4 +83,18 @@
       (assert (empty? (:floor (r/status c))))
       (assert (= {:status :confirmed :id id :domains #{"east" "west"} :epoch 2}
                  (r/deliver! c))))
+    (finally (d/close! out) (clear! path))))
+
+;; Misconfigured local aliases must fail before either callback sees
+;; the request, even if the operator gave them distinct domain labels.
+(let [path (store/fresh-path ".alias") out (open path)
+      nodes [(r/local out p "a" "east") (r/local out p "b" "west")]
+      c (r/client out p "writer" (fn [] {:epoch 1 :nodes nodes}) 2)]
+  (try
+    (r/stage-next! c (d/db out) "1" edits)
+    (assert (= :duplicate-store (refused #(r/deliver! c))))
+    (assert (= :duplicate-store (refused #(r/read! c []))))
+    (assert (zero? (:high (a/head (d/db out) p))))
+    (assert (empty? (:floor (r/status c))))
+    (assert (= 1 (count (:pending (r/status c)))))
     (finally (d/close! out) (clear! path))))

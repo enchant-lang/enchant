@@ -27,12 +27,18 @@
                 (= (count m) (count (set (map :id m))))
                 (every? #(and (a/label? (:id %)) (a/label? (:domain %))
                               (fn? (:read %)) (fn? (:write %))) m)) :bad-membership)
+  (let [stores (keep :local-store-key m)]
+    (a/check (= (count stores) (count (distinct stores))) :duplicate-store))
   m)
 
 (defn local [c p id domain]
-  {:id id :domain domain
-   :read (fn [floor] (a/snapshot! c p floor))
-   :write (fn [e] (:id (a/accept! c p e)))})
+  ;; Local paths are a negative check only. Distinct directories can
+  ;; still live on the same disk. Keep this key out of wire identities.
+  (let [path (:path (store/identity-of (:store c)))]
+    (cond-> {:id id :domain domain
+             :read (fn [floor] (a/snapshot! c p floor))
+             :write (fn [e] (:id (a/accept! c p e)))}
+      (string? path) (assoc :local-store-key (a/digest path)))))
 
 (defn client [outbox p session members copies]
   (a/check (and (a/label? session) (int? copies) (<= 1 copies 64)) :invalid-client)
