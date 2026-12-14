@@ -7,6 +7,10 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = shard-* ]]; then
+      export DATOM_SHARD_PHASE="''${PHASE#shard-}"
+      exec ./bin/ec run examples/datom-live/shard-count.ec
+    fi
     if [[ "$PHASE" = chosen-* ]]; then
       export DATOM_CHOSEN_PHASE="''${PHASE#chosen-}"
       exec ./bin/ec run examples/datom-live/quorum-counts.ec
@@ -75,6 +79,7 @@ let
     cp ${../examples/datom-live/group-commit.ec} examples/datom-live/group-commit.ec
     cp ${../examples/datom-live/recover-counts.ec} examples/datom-live/recover-counts.ec
     cp ${../examples/datom-live/quorum-counts.ec} examples/datom-live/quorum-counts.ec
+    cp ${../examples/datom-live/shard-count.ec} examples/datom-live/shard-count.ec
     cp ${../examples/datom-live/gateways.ec} examples/datom-live/gateways.ec
     mkdir -p tests/browser packages/datom/src/browser
     cp ${../tests/browser/chromium.cjs} tests/browser/chromium.cjs
@@ -116,7 +121,7 @@ in pkgs.testers.runNixOSTest {
   };
   nodes.witness = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 4062 4063 4064 4065 4066 ];
+    networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 4062 4063 4064 4065 4066 4067 4068 ];
     environment.systemPackages = [ pkgs.nodejs pkgs.chromium ];
     virtualisation.memorySize = pkgs.lib.mkForce 1792;
   };
@@ -762,6 +767,11 @@ in pkgs.testers.runNixOSTest {
         )
         source.wait_for_file(f"{root}/window-peer.sock", timeout=edit_timeout)
         assert "East remains fenced" in source.succeed("datom-fixture window-retry")
+    with subtest("choose independent count factors before losing the east publisher"):
+        start_witness("shard", 4067)
+        follower.succeed("datom-fixture shard-west")
+        source.succeed("systemd-run --unit=shard-east $(which datom-fixture) shard-east")
+        source.wait_for_file(f"{root}/shard-cut", timeout=edit_timeout)
     with subtest("lose a count publisher permanently after a quorum vote before cache sync"):
         start_witness("chosen", 4064)
         witness.wait_for_file(f"{root}/chosen-next-id", timeout=edit_timeout)
@@ -785,6 +795,7 @@ in pkgs.testers.runNixOSTest {
         source.succeed("systemd-run --unit=chosen-east $(which datom-fixture) chosen-east")
         source.wait_for_file(f"{root}/chosen-cut", timeout=timedelta(seconds=45))
         source.succeed("systemctl is-active --quiet chosen-east")
+        source.succeed("systemctl is-active --quiet shard-east")
         source.crash()
         follower.succeed(f"test ! -e {root}/chosen-east && test ! -e {root}/chosen-east-cache && touch {root}/chosen-down")
         follower.wait_until_succeeds("test $(systemctl show chosen-west --property=SubState --value) = exited", timeout=edit_timeout)
@@ -795,6 +806,10 @@ in pkgs.testers.runNixOSTest {
         follower.succeed("test $(systemctl show chosen-west --property=Result --value) = success")
         assert "West restored checkpoint 1 from voters" in recovered
         assert "West recovered four matches and published two without East. Desk two gained 96." in recovered
+    with subtest("resume a count product after losing a source and both query caches"):
+        answer = follower.succeed(f"test ! -e {root}/shard-east && datom-fixture shard-recover")
+        print(answer)
+        assert "West recovered 262144 matches without East and added 512" in answer
     with subtest("resume the retired count window without its former host"):
         result = follower.succeed(f"test ! -e {counts_dir}/east && datom-fixture window-finish")
         print(result)

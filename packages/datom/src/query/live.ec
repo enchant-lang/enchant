@@ -102,13 +102,17 @@
             [(if (idx/-op tail) (inc n) n) visited (inc pages)]
             (recur cursor next visited (inc pages))))))))
 
+(defn product-rows
+  "Datalog count rows for two independent cardinalities."
+  [[l r]]
+  (check (and (int? l) (int? r) (<= 0 l) (<= 0 r)
+              (or (zero? r) (<= l (quot 9223372036854775807 r)))) :count-overflow)
+  (if (or (zero? l) (zero? r)) #{} #{[(* l r)]}))
+
 (defn- product-view [view factors visited pages]
-  (let [[l r] factors old (:rows view)]
-    (check (and (int? l) (int? r) (<= 0 l) (<= 0 r)
-                (or (zero? r) (<= l (quot 9223372036854775807 r)))) :count-overflow)
-    (let [rows (if (or (zero? l) (zero? r)) #{} #{[(* l r)]})]
-      (assoc view :rows rows :factors factors :visited visited :pages pages
-             :added (if (= old rows) #{} rows) :removed (if (= old rows) #{} old)))))
+  (let [old (:rows view) rows (product-rows factors)]
+    (assoc view :rows rows :factors factors :visited visited :pages pages
+           :added (if (= old rows) #{} rows) :removed (if (= old rows) #{} old))))
 
 (defn- scan-product [database view]
   (let [[x y] (get-in view [:plan :patterns])
@@ -242,6 +246,22 @@
             changes (mapcat (fn [a] (filter #(> (nth % 3) basis) (d/datoms history :aevt a)))
                             (get-in view [:plan :attrs]))]
         (advance view {:db-before before :db-after db :tx t :tx-datoms changes})))))
+
+(defn resume-product
+  "Resume from a trusted [basis left right] for this exact source
+   incarnation and query, or build from scratch on nil. Retain history."
+  [db query checkpoint]
+  (let [plan (explain db query)
+        t (d/basis-t db)
+        initial {:plan plan :query query :basis t :view (db/view-key db) :rows #{}}]
+    (check (= :count-product (:strategy plan)) :unsupported-query)
+    (if (nil? checkpoint)
+      (scan-product db initial)
+      (let [[prior l r] checkpoint]
+        (check (and (vector? checkpoint) (= 3 (count checkpoint))
+                    (int? prior) (<= 1 prior t)) :rebuild-required)
+        (catch-up (assoc initial :basis prior :view (db/view-key (d/as-of db prior))
+                         :rows (product-rows [l r]) :factors [l r]) db)))))
 
 (def schema
   [{:db/ident :live/key :db/valueType :db.type/string :db/unique :db.unique/identity}
