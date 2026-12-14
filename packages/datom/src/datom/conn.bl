@@ -2407,6 +2407,23 @@
 (defn- run-tx-pipeline [store blobs schema db-before tx-data]
  (run-expanded-tx-pipeline store blobs schema db-before (datom.tx/expand-tx-fns db-before tx-data (native-closed-tx? (:store db-before)))))
 
+(defn- commit-datoms! [store schema db-before datoms tx before checked?]
+  ;; Both writers maintain the same projections in the index commit.
+  ;; Only the checked writer derives tuples and can retract old values.
+  (let [grouped (datom.current/by-pair datoms)
+        attrs (second grouped)
+        retracted (if checked?
+                    (reduce (fn [acc d]
+                              (if (datom.index/retraction? d)
+                                (conj acc (datom.index/-a d)) acc)) #{} datoms)
+                    #{})
+        ops (-> (datom.attr-basis/record-ops store (disj attrs :db/txInstant) tx retracted)
+                (into (datom.current/grouped-ops store schema grouped tx before))
+                (into (datom.text/commit-ops store schema datoms attrs tx))
+                (into (datom.index-coverage/coverage-ops store schema attrs tx checked?))
+                (into (datom.query.rank-build/transaction-ops db-before datoms tx checked?)))]
+    (datom.index/write-datoms store schema datoms ops)))
+
 (defn- run-expanded-tx-pipeline
   "The pure transaction pipeline over a store: expand, resolve tempids,
    expand store-ops, validate, allocate a tx id, realize and WRITE the
@@ -2475,31 +2492,11 @@
                             ; and indexed is the descriptor alone.
                             (stage-files! blobs schema expanded))
             before (datom.current/transaction-reader store)
-            datoms (datom.tx/realize-with-reader before schema tx (conj with-self instant))
-        ; The attributes this transaction wrote: a derived column of ONE
-        ; attribute is invalidated by writes to THAT attribute, not by every
-        ; write in the store. Computed here because the writer already holds
-        ; `datoms`, and `changed-attrs` is the same set the attribute-filtered
-        ; subscriptions use — one answer, two readers.
-        attrs (datom.broadcast/changed-attrs datoms)]
-        ; One atomic commit for every index of every datom: a transaction
-        ; visible in EAVT but not AEVT would be a corrupt database. The
-        ; per-attribute marks ride in the SAME commit — see `write-datoms`.
+            datoms (datom.tx/realize-with-reader before schema tx (conj with-self instant))]
         (datom.tx/check-identity-owners! store schema datoms)
         (native-schema-journal-datoms! store schema datoms)
         (migration-policy-datoms! store schema datoms)
-        (datom.index/write-datoms store schema datoms
-          (into (datom.attr-basis/record-ops store attrs tx
-                  (reduce (fn [acc d]
-                            (if (datom.index/retraction? d)
-                              (conj acc (datom.index/-a d))
-                              acc))
-                          #{}
-                          datoms))
-                (concat (datom.current/projection-ops store schema datoms tx before)
-                        (datom.text/commit-ops store schema datoms)
-                        (datom.index-coverage/transaction-ops store schema datoms tx true)
-                        (datom.query.rank-build/transaction-ops db-before datoms tx true))))
+        (commit-datoms! store schema db-before datoms tx before true)
         {:tx tx :tempids (get resolved 1) :tx-datoms datoms}))))
 
 (defn- transact-in-writer
@@ -2587,14 +2584,8 @@
     ; general path does it: a transaction visible in EAVT but not AEVT is a
     ; corrupt database, not a fast one.
     (native-schema-journal-datoms! store schema datoms)
-        (migration-policy-datoms! store schema datoms)
-    (datom.index/write-datoms store schema datoms
-                              (into (datom.attr-basis/record-ops
-                                      store (datom.broadcast/changed-attrs datoms) tx #{})
-                                    (concat (datom.current/transaction-ops store schema datoms tx true)
-                                            (datom.text/commit-ops store schema datoms)
-                                            (datom.index-coverage/transaction-ops store schema datoms tx false)
-                                            (datom.query.rank-build/transaction-ops db-before datoms tx false))))
+    (migration-policy-datoms! store schema datoms)
+    (commit-datoms! store schema db-before datoms tx (fn [_ _] []) false)
     ; A HIGH-WATER MARK like `transact-in-writer`'s, and NOT a `reset!`: two
     ; writers racing can apply theirs in either order for the same result,
     ; while a rewind filters committed datoms out of every later read

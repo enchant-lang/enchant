@@ -31,24 +31,30 @@
          ;; maintenance: every source write must be covered by the checkpoint.
          (writes-covered? c (marks/committed-marks s)))))
 
-(defn transaction-ops
+(defn coverage-ops
   "Advance or invalidate coverage IN the source commit. A gap is permanent
    until full repair; a later good write must never hide an earlier missed one.
    Bulk loading has no tuple derivation proof and invalidates affected tuples."
-  [s sch datoms tx trusted-tuples?]
-  (let [changed (set (mapv index/-a datoms)) deps (schema/tuple-attrs-index sch)
-        affected (into changed (mapcat (fn [a] (get deps a [])) changed))
+  [s sch changed tx trusted-tuples?]
+  (let [deps (schema/tuple-attrs-index sch)
+        affected (reduce (fn [attrs a] (into attrs (get deps a []))) changed changed)
         committed (marks/committed-marks s)]
-    (into [] (mapcat
-      (fn [a]
-        (let [c (certificate s a) tuple? (seq (schema/tuple-attrs sch a))]
-          (when (= :complete (:status c))
-            (if (or (not= (definition sch a) (:definition c))
-                    (not (writes-covered? c committed))
-                    (and tuple? (not trusted-tuples?)))
-              [[:delete (derived/record-key (ident a))]]
-              (when (contains? changed a)
-                (derived/put-ops (ident a) (assoc c :through tx))))))) affected))))
+    (reduce
+      (fn [ops a]
+        (let [c (certificate s a)]
+          (cond
+            (not= :complete (:status c)) ops
+            (or (not= (definition sch a) (:definition c))
+                (not (writes-covered? c committed))
+                (and (not trusted-tuples?) (seq (schema/tuple-attrs sch a))))
+              (conj ops [:delete (derived/record-key (ident a))])
+            (contains? changed a)
+              (into ops (derived/put-ops (ident a) (assoc c :through tx)))
+            :else ops)))
+      [] affected)))
+
+(defn transaction-ops [s sch datoms tx trusted-tuples?]
+  (coverage-ops s sch (set (mapv index/-a datoms)) tx trusted-tuples?))
 
 (defn complete? [s sch attr basis]
   (and (schema/indexed? sch attr) (derived-complete? s sch attr basis)))

@@ -6,10 +6,12 @@
   (:require [datom.index :as index] [datom.derived :as derived]
             [datom.store :as store] [datom.codec :as codec] [datom.schema :as schema]))
 
-(defn- marker [store a]
-  (let [m (derived/get-record store [:datom.current/attribute a])
-        basis (get (derived/get-record store [:datom.attr-basis]) a)]
-    (when (and m (some? basis) (= basis (:basis m))) m)))
+(defn- marker
+  ([store a] (marker store a (derived/get-record store [:datom.attr-basis])))
+  ([store a marks]
+   (when-let [basis (get marks a)]
+     (let [m (derived/get-record store [:datom.current/attribute a])]
+       (when (= basis (:basis m)) m)))))
 
 (defn apply-pending
   "Apply one pair's realized datoms in operation order, including intra-tx changes."
@@ -49,12 +51,13 @@
   "Single writer turn only. Read each pair at its pre-commit basis once.
    Pending edits are applied by callers and never enter these caches."
   [store]
-  (let [markers (volatile! {}) pairs (volatile! {})]
+  (let [marks (derived/get-record store [:datom.attr-basis])
+        markers (volatile! {}) pairs (volatile! {})]
     (fn [e a]
       (let [k [e a]]
         (or (get @pairs k)
             (let [m (if (contains? @markers a) (get @markers a)
-                      (get (vswap! markers assoc a (marker store a)) a))
+                      (get (vswap! markers assoc a (marker store a marks)) a))
                   vs (read-pair store e a m)]
               (vswap! pairs assoc k vs)
               vs))))))
@@ -64,7 +67,9 @@
 
 (declare reverse-ops)
 
-(defn- by-pair [datoms]
+(defn by-pair
+  "Group once for the whole commit. Includes transaction metadata."
+  [datoms]
   (let [pairs (group-by (fn [d] [(get d 0) (get d 1)]) datoms)]
     [pairs (set (mapv second (keys pairs)))]))
 
@@ -78,7 +83,8 @@
    ;; 0.27 ms per datom, 3 s for a 2 500-datom transaction. `reduce` builds the
    ;; same op vector with no cells.
    (let [[pairs attrs] grouped
-         epochs (reduce (fn [m a] (assoc m a (or (:epoch (marker store a)) tx))) {} attrs)
+         marks (derived/get-record store [:datom.attr-basis])
+         epochs (reduce (fn [m a] (assoc m a (or (:epoch (marker store a marks)) tx))) {} attrs)
          headers (reduce (fn [acc a]
                            (into acc (derived/put-ops [:datom.current/attribute a]
                                        {:basis tx :epoch (get epochs a)}))) [] attrs)]
@@ -88,10 +94,12 @@
                             :values (apply-pending (before e a) ds)}]))
              headers pairs)))
 
+(defn grouped-ops [store schema grouped tx before]
+  (into (forward-ops store grouped tx before)
+        (reverse-ops store schema grouped tx before)))
+
 (defn projection-ops [store schema datoms tx before]
-  (let [grouped (by-pair datoms)]
-    (into (forward-ops store grouped tx before)
-          (reverse-ops store schema grouped tx before))))
+  (grouped-ops store schema (by-pair datoms) tx before))
 
 (defn transaction-ops
   ([store datoms tx] (transaction-ops store datoms tx false))
