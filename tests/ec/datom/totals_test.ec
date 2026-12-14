@@ -84,3 +84,19 @@
       proof (model/forall (model/gen-elements cases) law {})]
   (assert (= :proven-bounded (:modality proof)))
   (assert (= 45 (:tried proof))))
+
+;; A wide signed edit is a single CPU update. Never truncate for upload.
+(let [state (totals/start [:a])
+      tick {:basis 1 :view [:db :count] :query :count :added [[1 :a 6553600000000]]}
+      large (totals/wide-cpu state tick 2)
+      undo (assoc tick :basis 2 :previous 1 :added [] :removed (:added tick))
+      bound 4611686018427387903]
+  (assert (= [6553600000000] (:totals large)))
+  (assert (= [0] (:totals (totals/wide-cpu large undo 1))))
+  (assert (refused #(totals/split state tick 1)))
+  (assert (refused #(totals/wide-cpu large tick 1)))
+  (assert (refused #(totals/wide-cpu state (assoc tick :added [[1 :a bound] [2 :a (- bound)]]) 2)))
+  (assert (refused #(totals/wide-cpu (assoc state :totals [(inc bound)]) tick 1)))
+  (assert (= [9223372036854775806]
+             (:totals (totals/wide-cpu (assoc state :totals [bound])
+                        (assoc tick :added [[1 :a bound]]) 1)))))

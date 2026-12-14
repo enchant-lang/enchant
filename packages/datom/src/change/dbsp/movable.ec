@@ -100,26 +100,32 @@
                 (= (cells active) (cells shadow))) :divergent)
   (assoc shadow :delta {} :prior :duplicate :generation (inc (:generation active))))
 
-(defn- aggregate-edits [totals s target edits]
+(defn- checked-totals [plan target]
+  ;; Automatic placement runs the CPU reference once. Explicit device
+  ;; placement has to agree with that reference before publication.
+  (let [out (try (t/execute plan (if (= target :auto) :cpu target))
+                 (catch _ (assoc (t/execute plan :cpu) :fallback true)))]
+    (if (= :gpu (:target out))
+      (let [cpu (t/execute plan :cpu)]
+        (if (= (:totals cpu) (:totals out)) out (assoc cpu :fallback true)))
+      out)))
+
+(defn- aggregate-edits [totals s target edits wide?]
   (let [view {:view [(:stream s) :join] :query :multiplicity :added edits :removed []
               :basis (:position s) :previous (:basis totals)}]
     (a/check (and (#{:cpu :gpu :auto} target)
                   (= (:position s) (inc (or (:basis totals) 0)))
                   (= (:prior s) (:receipt totals))) :aggregate-gap)
-    (let [p (t/split totals view (:workers s))]
-      ;; This path verifies every device result by full CPU replay. Automatic
-      ;; placement can run that reference once without a redundant dispatch.
-      (let [out (try (t/execute p (if (= target :auto) :cpu target))
-                     (catch _ (assoc (t/execute p :cpu) :fallback true)))
-            checked (if (= :gpu (:target out))
-                      (let [cpu (t/execute p :cpu)]
-                        (if (= (:totals cpu) (:totals out)) out (assoc cpu :fallback true))) out)]
-        (assoc checked :receipt (:receipt s))))))
+    (let [out (if wide?
+                (cond-> (t/wide-cpu totals view (:workers s))
+                  (= :gpu target) (assoc :fallback true))
+                (checked-totals (t/split totals view (:workers s)) target))]
+      (assoc out :receipt (:receipt s)))))
 
 (defn aggregate
   "Maintain joined multiplicity per key from a full pair delta."
   [totals s target]
-  (aggregate-edits totals s target (mapv (fn [[[k l r] w]] [l k w]) (:delta s))))
+  (aggregate-edits totals s target (mapv (fn [[[k l r] w]] [l k w]) (:delta s)) false))
 
 (defn- check-cut! [s totals]
   (a/check (if (zero? (:position s))
@@ -162,14 +168,6 @@
       {:join next :totals totals}
       {:join next :totals (aggregate totals next target)})))
 
-(defn- count-edits [[k delta]]
-  ;; A bag can weigh 256 * 10000 on each side. Keep the shared device
-  ;; protocol signed-i32. An unsafe accumulation falls back to the CPU.
-  (loop [remaining delta out []]
-    (let [n (max -2147483647 (min 2147483647 remaining))
-          edits (conj out [k k n])]
-      (if (= n remaining) edits (recur (- remaining n) edits)))))
-
 (defn advance-counts
   "Count matches without producing pair deltas. Declare every touched
    key in totals. Retain both bags so later batches can request pairs
@@ -179,9 +177,10 @@
   (let [next (apply-batch join b true)]
     (if (= (:position next) (:position join))
       {:join next :totals totals}
-      (let [edits (into [] (mapcat count-edits) (:delta next))]
+      (let [edits (mapv (fn [[k n]] [k k n]) (:delta next))
+            wide? (some #(not (<= -2147483647 % 2147483647)) (vals (:delta next)))]
         {:join (assoc next :delta {} :prior :duplicate)
-         :totals (aggregate-edits totals next target edits)}))))
+         :totals (aggregate-edits totals next target edits wide?)}))))
 
 (defn freeze [{:keys [join totals]}]
   (verify-totals! join totals)

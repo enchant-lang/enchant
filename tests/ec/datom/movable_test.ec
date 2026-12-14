@@ -1,5 +1,6 @@
 (ns datom.movable-test
-  (:require [datom.change.dbsp.movable :as m] [datom.change.dbsp.totals :as t]))
+  (:require [datom.change.dbsp.movable :as m] [datom.change.dbsp.totals :as t]
+            [dev.verify.model :as model]))
 (def s (m/start "join" 3))
 (def b (m/batch s [[1 10 2] [2 1 1]] [[1 11 3]]))
 (def one (m/advance s b))
@@ -92,6 +93,19 @@
   (with-redefs [t/execute (fn [p target] (swap! calls conj target) (run p target))]
     (assert (= [6 0] (:totals (m/aggregate (t/start [1 2]) one :auto))))
     (assert (= [:cpu] @calls))))
+
+;; Exhaust all 81 one-key transitions, including simultaneous removals.
+(doseq [l [0 1 2]]
+  (let [start {:join (m/start "finite" 1) :totals (t/start [1])}
+        domain (vec (for [r (range 3) x (range 3) y (range 3)] [r x y]))
+        check (fn [[r x y]]
+                (let [before (m/advance-counts start (m/batch (:join start) [[1 0 l]] [[1 1 r]]) :cpu)
+                      b (m/batch (:join before) [[1 0 (- x l)]] [[1 1 (- y r)]])
+                      after (m/advance-counts before b :cpu)]
+                  (and (= [(* l r)] (get-in before [:totals :totals]))
+                       (= [(* x y)] (get-in after [:totals :totals])))))
+        proof (model/forall (model/gen-elements domain) check {})]
+    (assert (= [:proven-bounded 27] [(:modality proof) (:tried proof)]))))
 
 ;; Count-only and pair-producing replicas consume identical batches.
 ;; Repartition the count replica during catch-up and then exchange roles.

@@ -6,7 +6,12 @@ For private replicated data, start with [the runnable examples](../../examples/d
 Use `datom.replica.attributes` for opt-in merge rules, `datom.replica.repair`
 for bounded catch-up and `datom.replica.routing` for a durable session
 outbox. Use `datom.change.dbsp.movable` for sealed integer joins and grouped
-multiplicity. The host owns membership, authentication and delivery.
+multiplicity. Use `advance-counts` when only the number of matches matters
+and declare every touched key in the initial totals. Use `advance-view` to
+receive each signed pair change. Both consume the same ordered batches and
+retain both input bags across checkpoints. Switching to pairs gives changes
+from the next batch onward. Use `rows` for a complete current result.
+The host owns membership, authentication and delivery.
 Keep grants and provider credentials out of these stores.
 
 For automatic catch-up run [supervised repair](../../examples/datom-live/supervised.ec)

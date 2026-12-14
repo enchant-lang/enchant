@@ -14,9 +14,7 @@
 (defn- digest [x]
   (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (ec.data.bytes/term-encode x)) :lower))
 
-(defn split
-  "Prepare retryable work. Partition by entity, including both sides of moves."
-  [state view workers]
+(defn- prepare [state view workers limit]
   (require! (and (int? workers) (<= 1 workers 32) (int? (:basis view))
                  (= (:basis state) (:previous view))
                  (= (count (:totals state)) (count (:groups state)))
@@ -30,13 +28,18 @@
         pack (fn [sign row]
                (let [[id group amount] row]
                  (require! (and (= 3 (count row)) (int? id) (contains? index group)
-                                (int? amount) (<= -2147483647 amount 2147483647)))
+                                (int? amount) (<= (- limit) amount limit)))
                  [id (get index group) (* sign amount)]))
         edits (into (mapv #(pack -1 %) (:removed view)) (mapv #(pack 1 %) (:added view)))
         parts (if (= workers 1) {0 edits} (group-by #(mod (first %) workers) edits))
         token (digest [(:query view) (:basis state) (:basis view) (:groups state) edits workers])]
     {:basis (:basis view) :origin (vec (take 2 (:view view))) :query (:query view) :token token :state state
      :jobs (mapv (fn [i] {:token token :id i :edits (get parts i [])}) (range workers))}))
+
+(defn split
+  "Prepare retryable work. Partition by entity, including both sides of moves."
+  [state view workers]
+  (prepare state view workers 2147483647))
 
 (defn work [{:keys [token id edits]}]
   {:token token :id id
@@ -113,6 +116,18 @@
                   (let [tasks (mapv (fn [job] (Task/async (fn [] (work job)))) jobs)]
                     (mapv #(Task/await % 30000) tasks)))]
     (assoc (finish plan replies) :target :cpu)))
+
+(defn wide-cpu
+  "Apply signed edits too wide for device buffers on trusted CPU workers.
+   Reserve half the signed range for prior totals and half for all changes,
+   even if every edit hits the same group in adversarial order."
+  [state view workers]
+  (let [room 4611686018427387903
+        n (+ (count (:added view)) (count (:removed view)))
+        limit (quot room (max 1 n))]
+    (require! (every? #(and (int? %) (<= (- room) % room)) (:totals state)))
+    (let [plan (prepare state view workers limit)]
+      (on-cpu plan (:jobs plan)))))
 
 (defn- on-device [plan totals jobs]
   (let [edits (if (= 1 (count jobs)) (:edits (first jobs))
