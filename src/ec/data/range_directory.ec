@@ -89,6 +89,10 @@
                 (let [mid (quot (+ lo hi) 2)]
                   (if (below? (part b (+ skip (* mid step)) page-stride))
                     (recur (inc mid) hi) (recur lo mid)))))]
+      ;; A seek usually reads the page it just located. Keep the checked
+      ;; leaf in the cursor's own window for that descriptor lookup.
+      (when (and (zero? level) (:dir-window snap))
+        (vreset! (:dir-window snap) [base (+ base (pages ref)) b]))
       (if (or (zero? level) (zero? n))
         (+ base n)
         (recur (child b (dec n)) (dec level) (+ base (boundary b (dec n))) (u64 ref 0))))))

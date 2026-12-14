@@ -1,0 +1,82 @@
+#+title: Following one pinned view through repeated maintenance
+#+date: 2026-12-14
+
+* Experiment
+
+#+begin_src sh
+ec run examples/datom-live/maintenance.ec
+DATOM_ROUNDS=32 ec run examples/datom-live/maintenance.ec
+#+end_src
+
+Start with a checkpoint of 32 scores. Pin that view. In each round
+sync 16 transactions, updating a shared score and a rotating score in
+each transaction. Read both entities immediately. Every fourth round
+compact the ranges. Otherwise checkpoint. Verify the pinned and current
+scores after maintenance and compare both complete query results with
+separately computed expectations at the end. Scrub the current ranges,
+close and reopen, then check every score again.
+
+The clock around maintenance measures the foreground call. There is no
+concurrent writer in this experiment. A pause is an estimate of work
+that a synchronous caller has to budget for. A separate contention test
+would be needed to measure another writer's queueing time.
+
+* A cheaper lookup
+
+Search the decoded rows directly using binary search. This removes a
+temporary vector of keys per seek. Keep the checked directory leaf in
+a private window shared by the fence search and descriptor lookup for
+that operation. A new point lookup or cursor starts with an empty window.
+No global cache, new invalidation rule or file format change is needed.
+
+The paged test counts node reads. Each point query must read exactly
+height + 1 nodes, including a repeated query for the same key. It also
+exercises both scan directions with all four combinations of inclusive
+and exclusive endpoints. Lint flags the test accumulator inside that
+loop. Each of the eight visits retains at most four keys and releases
+the accumulator on return.
+
+* Small paired runs
+
+Native Enchant 0.61.10 on work, half a CPU, memory cap 220 MiB, tmpfs,
+eight rounds. The first pair ran in the checkout. Two further pairs
+ran in a temporary copy with just the two storage files switched between
+versions. The order was old, new, new, old, old, new. All six completed.
+The table gives medians across three runs per version.
+
+| Version | Median write µs | Median pair µs | Total maintenance µs |
+|---------+-----------------+----------------+----------------------|
+| ba6c37a75 | 9266 | 1794 | 304310 |
+| Direct seek | 8967 | 1743 | 323043 |
+
+The differences are small compared with run variation. Maintenance
+ranged from 301129 to 331112 µs overall. Every run reported 734563
+bytes written by maintenance and 247856 bytes of WAL across 128 commits.
+These are engine counters. They exclude the initial load and do not
+measure physical disk traffic. Compactions left zero reclaimable bytes.
+The example uses a mapcat transducer to flatten the samples and mapping
+transducers to total counters outside the timed sections. They avoid
+intermediate collections. No speedup is attributed to them.
+
+* Remote qualification
+
+The remote nix build -j0 .#datom-live passed with result
+nsj3761b6bms2757wp7lfpjr4zdbb9vs-datom-live. All 124 tests passed
+in 66.31 s with 181.3 MB peak. The gate also passed the independent
+directory checks, 180 orders and 1260 restart cases, partition repair,
+storage fault injection and verification of 32768 rows in the 1 GiB
+fixture. Gateway reader gaps were 341 ms planned and 865 ms stalled.
+
+In 512 synced transactions the median, p99 and maximum write times
+were 7919, 10796 and 75597 µs. Read pairs took 2194, 3690 and 5370 µs.
+Those timings exclude maintenance. The 24 checkpoints and eight
+compactions took 3391628 µs total and reported 7087172 bytes written
+versus 991667 WAL bytes. Compaction rose from 27068 µs at round four
+to 217266 µs at round 32 while the compacted size grew from 85838 to
+580465 bytes. All pinned, current and reopened comparisons passed.
+
+This is one small history with an intentionally frequent maintenance
+schedule. The next useful measurement is concurrent writer latency
+during compaction and handoff on independent hosts. Include maintenance
+in end-to-end timings for both engines before drawing a sustained
+throughput conclusion.

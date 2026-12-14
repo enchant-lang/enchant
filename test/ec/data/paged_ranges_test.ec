@@ -1,4 +1,5 @@
-(ns ec.data.paged-ranges-test (:require [ec.data.durable :as d]))
+(ns ec.data.paged-ranges-test (:require [ec.data.durable :as d]
+                                       [ec.data.range-directory :as directory]))
 
 (defn fresh [] (str (ec.sys/tmp-dir) "/paged-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (defn k [i] (str "shared-prefix-longer-than-twenty/" (+ i 10000)))
@@ -16,6 +17,25 @@
           (swap! pos inc)
           true)))
     (assert (= (count expected) @pos))))
+
+(defn check-seeks! [h]
+  ;; Each point lookup checks the complete path once, even on repeat.
+  (let [depth (inc (:dir-height (:snap @(:state h))))
+        reads (atom 0)
+        read-node directory/node]
+    (with-redefs [directory/node (fn [snap ref level limit]
+                                   (swap! reads inc)
+                                   (read-node snap ref level limit))]
+      (doseq [id [1000 1650 1650 10999]]
+        (reset! reads 0)
+        (assert (= (v id) (d/get h (k id))))
+        (assert (= depth @reads)))))
+  (doseq [back? [true false] left? [true false] right? [true false]]
+    (let [ids (range (if left? 1649 1650) (if right? 1653 1652))
+          found (atom [])]
+      (d/visit h [(k 1649) left?] [(k 1652) right?] back?
+        (fn [key _] (swap! found conj (ec.data.bytes/to-string key)) true))
+      (assert (= (mapv k (if back? (reverse ids) ids)) @found)))))
 
 ;; Start from a flat ECR1 directory. Upgrade it without rewriting its values.
 ;; Then force multiple directory splits, front inserts, interior gaps and
@@ -37,6 +57,7 @@
         (assert (= :paged-ranges (:layout (d/stats h))))
         (assert (zero? (:reclaimable-bytes (d/stats h))))
         (assert (= 10000 (:entries (d/verify-ranges! h))))
+        (check-seeks! h)
         (doseq [turn (range 10)]
           (let [front (range (- 900 (* turn 100)) (- 1000 (* turn 100)))
                 touched (mapv #(mod (+ (* turn 97) (* 811 %)) 11000) (range 21))

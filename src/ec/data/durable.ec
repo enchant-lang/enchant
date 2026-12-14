@@ -66,8 +66,6 @@
 (defn- above-lo? [k lo] (ec.data.sorted/above-lo? k lo))
 (defn- below-hi? [k hi] (ec.data.sorted/below-hi? k hi))
 (defn- empty-range? [lo hi] (ec.data.sorted/empty-range? lo hi))
-(defn- lbound [ks k] (ec.data.sorted/lower-index ks k))
-(defn- ubound [ks k] (ec.data.sorted/upper-index ks k))
 (defn- tree-put [t k v] (ec.data.sorted/put t k v))
 (defn- tree-get [t k] (ec.data.sorted/lookup t k))
 (defn- tcur-seek [t bound fwd?] (ec.data.sorted/seek t bound fwd?))
@@ -140,12 +138,27 @@
             (recur lo mid)))
         lo))))
 
+(defn- row-index
+  "First key at least k, or strictly greater for an upper bound."
+  [rows k upper?]
+  (loop [lo 0 hi (count rows)]
+    (if (= lo hi) lo
+      (let [mid (quot (+ lo hi) 2)
+            c (cmp (first (nth rows mid)) k)]
+        (if (or (neg? c) (and upper? (zero? c)))
+          (recur (inc mid) hi)
+          (recur lo mid))))))
+
+(defn- lookup-view [snap]
+  ;; Reuse one verified directory leaf within this access only.
+  (cond-> snap (:dir-root snap) (assoc :dir-window (volatile! nil))))
+
 (defn- snap-row [snap k]
   (when (and snap (pos? (:blocks snap)))
-    (let [n (block-count-below snap k true)]
+    (let [snap (lookup-view snap) n (block-count-below snap k true)]
       (when (pos? n)
         (if (:generation snap)
-          (let [rows (ranges/rows snap (dec n)) i (lbound (mapv first rows) k)]
+          (let [rows (ranges/rows snap (dec n)) i (row-index rows k false)]
             (when (and (< i (count rows)) (zero? (cmp k (first (nth rows i))))) (nth rows i)))
           (let [blk (dec n) end (block-end snap blk)]
           (loop [pos (offset-at snap blk)]
@@ -257,10 +270,10 @@
           rows (read-block snap blk)
           i (if (nil? bound)
               (if fwd? 0 (dec (count rows)))
-              (let [ks (mapv first rows) k (nth bound 0) incl? (nth bound 1)]
+              (let [[k incl?] bound]
                 (if fwd?
-                  (if incl? (lbound ks k) (ubound ks k))
-                  (dec (if incl? (ubound ks k) (lbound ks k))))))]
+                  (row-index rows k (not incl?))
+                  (dec (row-index rows k incl?)))))]
       (scur-fix snap {:blk blk :rows rows :i i} fwd?))))
 
 (defn- scur-entry [c] (nth (:rows c) (:i c)))
@@ -274,7 +287,7 @@
   [st lo hi rev? f]
   (when-not (empty-range? lo hi)
     (let [fwd? (not rev?)
-          snap (cond-> (:snap st) (get-in st [:snap :dir-root]) (assoc :dir-window (volatile! nil)))
+          snap (lookup-view (:snap st))
           tree (:delta st)
           start (if fwd? lo hi)
           inside? (if fwd? (fn [k] (below-hi? k hi)) (fn [k] (above-lo? k lo)))
