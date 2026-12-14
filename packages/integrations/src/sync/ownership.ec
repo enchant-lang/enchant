@@ -140,12 +140,19 @@
                (:owner state) (:epoch state) (:tenure state)])))
 
 (defn withdraw!
-  "Close the shared disclosure gate. On a lost reply recover current!
-   before acknowledging withdrawal. Retire the local grants separately."
-  [dir stream policy scope prior]
-  (check-state dir stream policy scope prior)
-  (a/check (:owner prior) :withdrawn)
-  (commit! dir stream policy scope prior nil prior))
+  "Close a dedicated stream on the trusted host. Pass prior to withdraw
+   only that observed assignment. Omit it for permanent withdrawal across
+   owners, e.g. after grant revocation. The latter form recovers a lost
+   reply and returns an existing closure unchanged. An absent stream is
+   not a closure. On error do not acknowledge. Retire grants separately."
+  ([dir stream policy scope]
+   (let [state (current! dir stream policy scope)]
+     (a/check (some? state) :unassigned)
+     (if (:owner state) (withdraw! dir stream policy scope state) state)))
+  ([dir stream policy scope prior]
+   (check-state dir stream policy scope prior)
+   (a/check (:owner prior) :withdrawn)
+   (commit! dir stream policy scope prior nil prior)))
 
 (defn- authority [dir stream policy scope owner source client tenure]
   (a/check (a/label? owner) :invalid-assignment)

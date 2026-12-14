@@ -304,3 +304,34 @@
       proof (model/forall (model/gen-elements cases) confirms? {})]
   (assert (= :proven-bounded (:modality proof)))
   (assert (= 16 (:tried proof))))
+
+;; East can retire a dedicated stream after West takes over. A timeout
+;; after acceptance is ambiguous. Recovery must not close another slot.
+(let [voters (mapv #(open (str % "-withdraw") b/schema) names)
+      peers (mapv b/local voters names)
+      left (b/directory group (subvec peers 0 2))
+      right (b/directory group (subvec peers 1 3))
+      tasks (open "withdraw-source" repair/schema)
+      retire (fn [directory] (gate/withdraw! directory "cards" p "review"))]
+  (try
+    (doseq [i (range 3)] (b/enroll! (nth voters i) group (nth names i)))
+    (assert (= :unassigned (refused #(retire left))))
+    (let [east (gate/assign-through! left "cards" p "review" nil "east" tasks 1)
+          west (gate/assign-through! right "cards" p "review" east "west" tasks 1)
+          decide b/decide!]
+      (assert (= :route-changed (refused #(gate/withdraw! left "cards" p "review" east))))
+      (assert (= :wrong-gateway (refused #(gate/withdraw! left "cards" p "elsewhere"))))
+      (assert (= :no-quorum (refused #(retire (assoc left :peers [(first peers)])))))
+      (assert (= west (gate/current! right "cards" p "review")))
+      (with-redefs [b/decide! (fn [& args]
+                                (apply decide args)
+                                (throw (ex-info "Dropped receipt" {:kind :lost-reply})))]
+        (assert (= :lost-reply (refused #(retire left)))))
+      (let [closed (retire right)]
+        (assert (= (assoc west :owner nil :revision 3) closed))
+        (assert (= closed (retire left)))
+        (assert (= :withdrawn (refused #(gate/assign-through! right "cards" p "review" closed "west" tasks 1))))))
+    (finally
+      (doseq [c (conj voters tasks)] (d/close! c))
+      (doseq [name (conj (mapv #(str % "-withdraw") names) "withdraw-source") ext ["" ".blobs"]]
+        (ec.io.files/rm-rf (str root name ext))))))
