@@ -381,6 +381,39 @@ and the query log needed for replay. Counts must fit signed 64-bit
 integers. Choose =:auto= to use ordered CPU replay for wide updates.
 Explicit GPU execution refuses unsafe integer ranges.
 
+*** Observe a private result without voting
+:PROPERTIES:
+:CUSTOM_ID: passive-count-reader
+:END:
+Use a state reader for a trusted dashboard process that needs a
+complete count vector and can skip intermediate changes. Create
+one reader for a group and subscription. Keep it across polls.
+
+#+begin_src enchant
+(def poll! (pub/state-reader directory feed))
+(def sample (poll! directory))
+[(get-in sample [:cursor :position]) (:counts sample)]
+#+end_src
+
+Each call asks for voter heads. Two different members must report
+the same revision, accepted ballot number and value. When the first
+pair disagrees the reader tries a third route if available. Offer
+all three routes when possible. A returning host can cause the same
+value to be accepted again under a different ballot number.
+
+On =:no-quorum= or =:unconfirmed= there is no sample. Retry later.
+The reader never completes a proposal and never returns a cached
+answer on failure. A coordinator can use =follow!= to recover the
+chosen history. Treat =:directory-regressed= as an error. The reader
+remembers its cursor for its own lifetime only. Use a durable
+subscription for restart continuity or for every intermediate change.
+
+A matching pair confirms a decision. It gives no bound on input age
+or publication lag. The time since a reader first saw a revision
+does not tell you when an API was last refreshed. Use the existing
+gateway checks before disclosure. The reader requires trusted access
+to private voter channels and must stay off public clients.
+
 ** Count jobs and slots across independent offices
 :PROPERTIES:
 :CUSTOM_ID: sharded-products
