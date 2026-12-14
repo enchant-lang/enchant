@@ -45,6 +45,7 @@ ec run examples/datom-live/point-reads.ec
 ec run examples/datom-live/partitioned-query.ec
 ec run examples/datom-live/count-product.ec
 ec run examples/datom-live/shard-count.ec
+ec run examples/datom-live/shared-desk.ec
 ec run examples/datom-live/query-crash.ec
 ec run examples/datom-live/query-handoff.ec
 ec run examples/datom-live/remember.ec
@@ -170,6 +171,7 @@ ec run examples/datom-live/evidence.ec
 | [[file:partitioned-desk.ec][Partitioned dispatch]] | Join assignments to mock People and Calendar results. Read the last complete dashboard halfway through a transfer. Remove West, restore Ada's range on East, then bring West back. A stale assignment and a revoked grant both clear queued reads. |
 | [[file:count-product.ec][Count a busy desk]] | Count over a million combinations, retract both sides, reopen a saved query and recover a missed change by paging just one side. |
 | [[file:shard-count.ec][Count across offices]] | Work offline, merge in different orders, retry old summaries and resume from two voters. A new job matches 512 slots across offices. |
+| [[file:shared-desk.ec][Edit a shared desk]] | Edit the same job offline in two offices. Repair, withhold the disputed assignment, switch publishers and count one resolution delivered twice. |
 | [[file:quorum-retention.ec][Quorum retention]] | Compare full replay with a four-batch window after 16 edits. Set =DATOM_TIMINGS=1= for 128 edits and timings. Each run checks identical final receipts. |
 | [[file:count-window.ec][Bounded count history]] | Twenty batches and three publisher changes. Keep serving the old prefix during preparation and verify that only three receipts remain in the new store after each switch. |
 | [[file:move-query.ec][Move query]]                       | Repartition a live join, reject an old result with identical counts and apply the next edit. Set =DATOM_MOVE_GPU=1= to require Vulkan on the replacement.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |

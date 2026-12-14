@@ -28,6 +28,16 @@ each disjoint shard. Never register a mirror as an additional shard.
 See [offline updates and recovery](../../docs/connectors/projection-relay.ec.org#sharded-products)
 for membership, freshness and publication requirements.
 
+When the same job can be edited in both offices, run
+`ec run examples/datom-live/shared-desk.ec`. Use the same stable subject
+IDs and causal register policy on both replicas. The
+[`grouped/product-plan`](src/change/dbsp/grouped.ec) query consumes
+repaired register changes. Each visible job contributes once, and a
+conflicted assignment contributes nowhere until resolved. Each office
+can keep writing while disconnected. See
+[shared desks and publication](../../docs/connectors/projection-relay.ec.org#shared-desks)
+for the read and handoff rules.
+
 For private replicated data, start with [the runnable examples](../../examples/datom-live/README.ec.org#follow-a-write-all-the-way-to-an-answer).
 Use `datom.replica.attributes` for opt-in merge rules, `datom.replica.repair`
 for bounded catch-up and `datom.replica.routing` for a durable session

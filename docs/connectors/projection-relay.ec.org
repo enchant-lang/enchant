@@ -274,6 +274,56 @@ serving a previous result would otherwise be convenient. With no
 output majority fail closed. The [[../../examples/datom-live/partitioned-desk.ec][dispatcher]] demonstrates the
 full path locally, with a separate read halfway through a transfer.
 
+** Count shared desks on overlapping replicas
+:PROPERTIES:
+:CUSTOM_ID: shared-desks
+:END:
+Run =ec run examples/datom-live/shared-desk.ec= when the same job or
+slot can be present on several writable replicas. If every job and slot
+belongs to exactly one source, [[#sharded-products][disjoint shards]] can exchange smaller
+summaries instead. Two cardinalities alone cannot determine overlap.
+
+#+begin_src enchant
+(require '[datom.replica.attributes :as a]
+         '[datom.change.dbsp.grouped :as g]
+         '[datom.change.dbsp.subscription :as sub])
+(def policy (a/causal-plan "dispatch" {:job :register :slot :register}))
+(def query (g/product-plan policy "matching" :job :slot))
+(def desks ["North" "South" "Remote"])
+(def feed (sub/plan query "availability" desks))
+#+end_src
+
+Give the same logical record the same stable subject ID everywhere.
+Use =:job= on jobs and =:slot= on slots. Each register holds its
+current desk as a string. A move replaces that value in one edit.
+Set it to nil to remove the assignment. For coordinated moves, place
+both register writes in one edit. Reuse the original edit envelope
+on retry. Concurrent independent assignments can conflict even if
+they name the same desk. Use =a/inspect= to distinguish a conflict
+from a deletion. After seeing both versions, resolve them with a
+new edit. The count excludes a conflicted register until resolution.
+
+Each source uses =datom.replica.repair/schema= and each local query
+uses its own durable =g/schema= destination. Use =g/advance!= in
+bounded pages and =g/read-after!= with the required edit IDs. An
+unseen edit fails the read. With no required IDs an isolated office
+can return its local answer. After repair, replicas that incorporated
+the same edits agree even when their local positions differ. Never
+sum their counts. Never treat another office's position as a local
+read floor.
+
+The [[file:../../examples/datom-live/shared-desk.ec][example]] changes the publishing office using two overlapping voter
+majorities. First follow the chosen subscription into the replacement
+cache. Then prove the new source covers the previous publisher's edit
+prefix using its repair receipt. A successful vote selects a private
+count vector. It conveys no permission to serve that result to an app.
+Apply the usual grant, freshness and local assignment checks.
+
+This plan keeps two counts per desk. It retains the source edit history
+and the query log needed for replay. Counts must fit signed 64-bit
+integers. Choose =:auto= to use ordered CPU replay for wide updates.
+Explicit GPU execution refuses unsafe integer ranges.
+
 ** Count jobs and slots across independent offices
 :PROPERTIES:
 :CUSTOM_ID: sharded-products
