@@ -17,6 +17,7 @@
    "wide-api" ["warning" "Large public namespace" "Review callers with ec ask modules and group related operations behind a smaller entry point."]
    "deep-name" ["warning" "Deeply nested namespace" "Check whether each name segment helps callers find this operation."]
    "native" ["review" "New native code needs a rationale" "Explain the host constraint in a Native rationale comment or implement it in Enchant."]
+   "compatibility" ["review" "Compatibility namespace with no local callers" "Check downstream programs and SDK compatibility before changing this API."]
    "unused" ["review" "No incoming static imports" "Search external callers, native bindings and dynamic loads before removal."]})
 
 (defn- finding [[code file line evidence]]
@@ -47,7 +48,9 @@
          ["deep-name" file line name])
        (when (and (not referenced?) (not application?) (> (count parts) 1)
                   (not (= "main" (last parts))))
-         ["unused" file line (str name " has no static callers in the scanned roots.")])])))
+         [(if (or (= "clojure" (first parts)) (some #(= % "compat") parts))
+            "compatibility" "unused")
+          file line (str name " has no static callers in the scanned roots.")])])))
 
 (defn report
   "Render all findings in JSON and a compact preview in a terminal."

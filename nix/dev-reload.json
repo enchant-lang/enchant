@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "roots": ["runtime/support", "runtime/library"],
-  "extensions": [".bl", ".bl.md"],
+  "roots": ["packages/dev/lib", "packages/compiler/lib", "packages/ec/lib"],
+  "extensions": [".ec", ".ec.org", ".bl", ".bl.md", ".bl.org"],
   "compiler": [
     "packages/ec/lib/multi.ec",
     "packages/compiler/lib/bl/env.ec.org",
@@ -12,7 +12,7 @@
     "packages/compiler/lib/vm/native.ec"
   ],
   "restart": [
-    "runtime/library/vm",
+    "packages/dev/lib/vm",
     "packages/dev/lib/bl/daemon.ec",
     "packages/dev/lib/bl/cli.ec",
     "packages/dev/lib/bl/dev-overlay.ec"
