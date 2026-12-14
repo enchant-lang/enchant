@@ -22,10 +22,16 @@
 (defn unavailable? [f] (try (f) false (catch e (= :unavailable (:kind (ex-data e))))))
 
 (try
+  ;; A local note means the two stores allocate different entity IDs.
+  (d/transact! west [{:db/id -1 :db/doc "West only"}])
   (let [edit (a/prepare (d/db east) p "appointment"
                [["task" :owner :put "Ada"] ["Ada" :calendar :put "free"]])]
     (r/stage! client edit)
     (assert (= :confirmed (:status (r/deliver! client))))
+    (let [local-ids (mapv (fn [c] (:db/id (d/entity (d/db c) [:sync/id (:id edit)]))) [east west])]
+      (assert (every? int? local-ids))
+      (assert (apply not= local-ids))
+      (println "The same edit has local IDs" local-ids "and one shared edit hash" (:id edit)))
     (assert (= "east" (:node (r/read! client []))))
     (assert (unavailable? route))
     (println "Both stores have the write. Neither query can answer yet.")

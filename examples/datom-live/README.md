@@ -39,7 +39,7 @@ ec run examples/datom-live/evidence.ec
 | [Resume](resume.ec) | Interrupt a page after one edit. A different history claiming the same identity must be refused after restart. |
 | [Rolling](rolling.ec) | Give both surviving stores the same failure domain. The write should stay pending. |
 | [Grouped join](grouped.ec) | Stop the query worker, change one calendar and replay the two signed counts after reopening. Add more tasks for the same person and compare the number of join keys visited. |
-| [Query handoff](query-handoff.ec) | Let both stores confirm a write while only one query worker catches up. See which replica can answer, then change the membership while reading. |
+| [Query handoff](query-handoff.ec) | Confirm the same edit under two local IDs while only one query worker catches up. See which replica can answer, then change the membership while reading. |
 | [Move query](move-query.ec) | Skip the tail on the destination. The switch should refuse the stale cut. |
 | [Authorized work](authorized-work.ec) | Revoke one calendar grant during projection. Two tasks disappear together. |
 | [Evidence](evidence.ec) | Remove a policy binding. Even a valid integer proof cannot fill that gap. |
