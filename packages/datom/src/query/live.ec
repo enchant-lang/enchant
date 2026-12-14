@@ -3,6 +3,7 @@
    Re-evaluate only bindings reached by an edit. The caller owns the
    immutable view and can discard it at any time."
   (:require [datom :as d] [datom.db :as db] [datom.store :as store] [compiler.datalog.parse :as parse]
+            [datom.index :as idx] [datom.schema :as schema] [datom.schema.basis :as basis]
             [compiler.datalog.agg :as agg] [datom.query.engine :as engine]
             [datom.query.plan :as planner] [compiler.datalog.relation :as rel]))
 
@@ -62,18 +63,89 @@
         (recur (filterv #(not= p (:pattern %)) remaining)
                (into known (variables p)) (conj out p))))))
 
+(defn- count-product? [database {:keys [patterns filters excluded find with]}]
+  ;; :with must retain both independent entity ids through deduplication.
+  (let [[[x a k] [y b v]] patterns expr (first find) schema (db/schema-of database)]
+    (and (= 2 (count patterns)) (empty? filters) (empty? excluded)
+         (parse/variable? x) (parse/variable? y) (not= x y)
+         (int? k) (= k v) (int? v)
+         (= 1 (count find)) (agg/aggregate-form? expr) (= 'count (first expr))
+         (= 1 (count with)) (= #{x y} (set [(second expr) (first with)]))
+         (every? #(and (schema/indexed? schema %) (= :db.type/long (schema/value-type schema %))) [a b])
+         (store/ordered-page-capable? (db/store-of database)))))
+
+(defn- scan-factor [database [_ attr value]]
+  ;; AVET groups every version of one entity together. Carry only
+  ;; its latest visible assertion across physical page boundaries.
+  (let [lo (idx/key-prefix :avet attr value) hi (idx/prefix-end lo)
+        t (db/basis-t database) s (db/store-of database)
+        step (fn [[total last-fact] fact]
+               (cond
+                 (not= (idx/-e last-fact) (idx/-e fact))
+                 [(if (idx/-op last-fact) (inc total) total) fact]
+                 (or (> (idx/-tx fact) (idx/-tx last-fact))
+                     (and (= (idx/-tx fact) (idx/-tx last-fact)) (not (idx/-op fact))))
+                 [total fact]
+                 :else [total last-fact]))
+        visible (filter #(<= (idx/-tx %) t))]
+    (loop [after nil acc [0 nil] seen 0 pages 0]
+      (let [page (store/ordered-page s lo after hi 128 :asc 131072)
+            facts (:datoms page) cursor (:last page)]
+        (check (and (not (:refused page)) (vector? facts)
+                    (or (:end? page) (and (seq facts) cursor (not= after cursor)))) :incomplete-page)
+        (let [[n tail :as next] (transduce visible (completing step) acc facts)
+              visited (+ seen (count facts))]
+          (if (:end? page)
+            [(if (idx/-op tail) (inc n) n) visited (inc pages)]
+            (recur cursor next visited (inc pages))))))))
+
+(defn- product-view [view factors visited pages]
+  (let [[l r] factors old (:rows view)]
+    (check (and (int? l) (int? r) (<= 0 l) (<= 0 r)
+                (or (zero? r) (<= l (quot 9223372036854775807 r)))) :count-overflow)
+    (let [rows (if (or (zero? l) (zero? r)) #{} #{[(* l r)]})]
+      (assoc view :rows rows :factors factors :visited visited :pages pages
+             :added (if (= old rows) #{} rows) :removed (if (= old rows) #{} old)))))
+
+(defn- scan-product [database view]
+  (let [[x y] (get-in view [:plan :patterns])
+        ;; Only a committed attribute marker can certify reuse after
+        ;; missed reports. Unknown coverage forces a bounded rescan.
+        read-side (fn [pattern side]
+                    (let [through (basis/write-basis-t-for (db/store-of database) (second pattern) nil)]
+                      (if (and (:factors view) through (<= through (:basis view)))
+                        [(nth (:factors view) side) 0 0]
+                        (scan-factor database pattern))))
+        [l nl pl] (read-side x 0)
+        [r nr pr] (if (= (second x) (second y)) [l 0 0] (read-side y 1))]
+    (product-view view [l r] (+ nl nr) (+ pl pr))))
+
+(defn- advance-product [view facts]
+  ;; Trusted transaction reports contain net facts. Updating both
+  ;; factors before multiplying includes the simultaneous dL*dR term.
+  (let [[[_ a k] [_ b]] (get-in view [:plan :patterns])
+        step (fn [[l r n] fact]
+               (let [w (if (idx/-op fact) 1 -1) attr (idx/-a fact)]
+                 [(if (= attr a) (+ l w) l) (if (= attr b) (+ r w) r) (inc n)]))
+        [l r n] (transduce (filter #(and (= k (idx/-v %))
+                                         (or (= a (idx/-a %)) (= b (idx/-a %)))))
+                           (completing step) (conj (:factors view) 0) facts)]
+    (assoc (product-view view [l r] n 0) :seeds n)))
+
 (defn explain [db query]
   (let [plan (compile-query query)
         stamp (rel/stored-attributes-stamp (:attrs plan))]
     (check (and stamp (nil? (:since-t db)) (= :current (:filter-mode db)) (nil? (:valid-at db))
                 (nil? (:valid-between db))) :unsupported-view)
-    (let [samples (mapv #(sample db %) (:patterns plan))
-          steps (order (db/schema-of db) samples #{})
-          paths (reduce (fn [[indexes known] p]
-                          [(conj indexes (access-path (db/schema-of db) known p))
-                           (into known (variables p))]) [[] #{}] steps)]
-      (assoc plan :strategy :indexed-delta :samples samples :order steps
-             :indexes (first paths) :first-index (first (first paths))))))
+    (if (count-product? db plan)
+      (assoc plan :strategy :count-product :indexes [:avet :avet] :first-index :avet)
+      (let [samples (mapv #(sample db %) (:patterns plan))
+            steps (order (db/schema-of db) samples #{})
+            paths (reduce (fn [[indexes known] p]
+                            [(conj indexes (access-path (db/schema-of db) known p))
+                             (into known (variables p))]) [[] #{}] steps)]
+        (assoc plan :strategy :indexed-delta :samples samples :order steps
+               :indexes (first paths) :first-index (first (first paths)))))))
 
 (defn- bindings [db plan seeds]
   (reduce
@@ -115,9 +187,11 @@
       (into (set (keys lost)) (keys gained)))))
 
 (defn materialize [db query]
-  (let [plan (explain db query)]
-    (change {:query query :plan plan :basis (d/basis-t db) :view (db/view-key db)
-             :groups {} :rows #{}} #{} (bindings db plan [{}]))))
+  (let [plan (explain db query)
+        view {:query query :plan plan :basis (d/basis-t db) :view (db/view-key db) :rows #{}}]
+    (if (= :count-product (:strategy plan))
+      (scan-product db view)
+      (change (assoc view :groups {}) #{} (bindings db plan [{}])))))
 
 (defn advance
   "Apply exactly one trusted report from the same connection. A missed
@@ -129,26 +203,38 @@
                 (= tx (d/basis-t db-after)) (> tx (:basis view))
                 (= (db/schema-of db-before) (db/schema-of db-after))
                 (rel/stored-attributes-stamp (:attrs plan))) :rebuild-required)
-    (let [patterns (concat (:patterns plan) (:excluded plan))
-          seeds (set (for [fact tx-datoms pattern patterns
-                           :when (= (second fact) (second pattern))
-                           :let [b (engine/unify-pattern {} pattern fact)] :when (some? b)] b))]
-      (assoc (change view (bindings db-before plan seeds) (bindings db-after plan seeds))
-             :previous (:basis view) :basis tx :view (db/view-key db-after) :seeds (count seeds)))))
+    (let [next (if (= :count-product (:strategy plan))
+                 (advance-product view tx-datoms)
+                 (let [patterns (concat (:patterns plan) (:excluded plan))
+                       seeds (set (for [fact tx-datoms pattern patterns
+                                        :when (= (second fact) (second pattern))
+                                        :let [b (engine/unify-pattern {} pattern fact)] :when (some? b)] b))]
+                   (assoc (change view (bindings db-before plan seeds) (bindings db-after plan seeds))
+                          :seeds (count seeds))))]
+      (assoc next :previous (:basis view) :basis tx :view (db/view-key db-after)))))
 
-(defn verify! [view db]
+(defn verify!
+  "Cross-check against an ordinary query on a small fixture. The reference
+   query may enumerate every pair even when the live plan uses two counts."
+  [view db]
   (check (and (= (:view view) (db/view-key db)) (= (:rows view) (d/q (:query view) db)))
          :answer-mismatch)
   true)
 
 (defn catch-up
   "Pull commits up to one immutable snapshot, including missed retractions.
-   Requires retained history. For a hot stream prefer advance with the report."
+   Count products rescan changed sides in bounded pages. Requires retained
+   history. For a hot stream prefer advance with the report."
   [view db]
   (let [basis (:basis view) t (d/basis-t db) before (d/as-of db basis)]
     (check (and (<= basis t) (= (:view view) (db/view-key before))) :rebuild-required)
-    (if (= basis t)
-      (assoc view :previous basis :added #{} :removed #{} :visited 0 :seeds 0)
+    (cond
+      (= basis t) (assoc view :previous basis :added #{} :removed #{} :visited 0 :seeds 0 :pages 0)
+      (= :count-product (get-in view [:plan :strategy]))
+      (do
+        (check (rel/stored-attributes-stamp (get-in view [:plan :attrs])) :rebuild-required)
+        (assoc (scan-product db view) :previous basis :basis t :view (db/view-key db) :seeds 0))
+      :else
       (let [history (d/history (d/since db basis))
             changes (mapcat (fn [a] (filter #(> (nth % 3) basis) (d/datoms history :aevt a)))
                             (get-in view [:plan :attrs]))]
@@ -160,14 +246,15 @@
 
 (defn save!
   "Save a small private materialization alongside its source. The database
-   must include live/schema. Checkpoints contain full bindings."
+   must include live/schema. Count products retain just two cardinalities
+   instead of binding groups. Other checkpoints contain full bindings."
   [conn key view]
   (let [db (d/db conn)]
     (check (store/durable? (:store conn)) :durable-store-required)
     (check (and (= (:view view) (db/view-key db))
                 (not-any? #{:live/key :live/checkpoint} (get-in view [:plan :attrs]))) :stale-view)
     (d/transact! conn [{:db/id -1 :live/key key
-                        :live/checkpoint (assoc (select-keys view [:query :basis :groups :rows])
+                        :live/checkpoint (assoc (select-keys view [:query :basis :groups :rows :factors])
                                                 :schema (db/schema-of db))}])
     (store/sync! (:store conn))
     :saved))
@@ -176,8 +263,10 @@
   (let [saved (:live/checkpoint (d/entity db [:live/key key]))]
     (check (= query (:query saved)) :wrong-query)
     (check (= (:schema saved) (db/schema-of db)) :rebuild-required)
-    (let [before (d/as-of db (:basis saved))]
-      (catch-up (assoc (dissoc saved :schema) :view (db/view-key before) :plan (explain before query)) db))))
+    (let [before (d/as-of db (:basis saved)) plan (explain before query)]
+      (if (not= (some? (:factors saved)) (= :count-product (:strategy plan)))
+        (materialize db query)
+        (catch-up (assoc (dissoc saved :schema) :view (db/view-key before) :plan plan) db)))))
 
 (defn subscribe!
   "Use a dedicated consumer process and one connection. Call d/unlisten!
@@ -210,7 +299,8 @@
         (let [reuse? (and old (= (:view old) (db/view-key (d/as-of db (:basis old))))
                           (rel/stored-attributes-stamp (get-in old [:plan :attrs])))
               v (if reuse? (catch-up old db) (materialize db query))
-              method (cond (not reuse?) :build (zero? (:seeds v)) :reuse :else :delta)
+              method (cond (not reuse?) :build (pos? (get v :pages 0)) :rescan
+                           (zero? (:seeds v)) :reuse :else :delta)
               entry {:view v :access (ec.core.time/monotonic-time :microsecond)}]
           (when (and (nil? cached) (>= (count @entries) capacity))
             (swap! entries dissoc (first (first (sort-by #(get-in % [1 :access]) @entries)))))

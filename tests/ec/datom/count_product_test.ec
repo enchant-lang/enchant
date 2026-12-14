@@ -1,0 +1,76 @@
+(ns datom.count-product-test
+  (:require [datom :as d] [datom.store :as store] [datom.store.durable :as disk]
+            [datom.query.live :as live] [dev.verify.model :as model]))
+
+(def schema (into live/schema
+              [{:db/ident :desk/job :db/valueType :db.type/long :db/index true}
+               {:db/ident :desk/slot :db/valueType :db.type/long :db/index true
+                :db/cardinality :db.cardinality/many}
+               {:db/ident :desk/plain :db/valueType :db.type/long}]))
+(def q '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/slot 7]])
+(def queries [q
+              '[:find (count ?s) :with ?j :where [?j :desk/job 7] [?s :desk/slot 7]]
+              '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/job 7]]])
+(def excluded
+  ['[:find (count ?j) :where [?j :desk/job 7] [?s :desk/slot 7]]
+   '[:find (count ?j) :with ?j :where [?j :desk/job 7] [?j :desk/slot 7]]
+   '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/slot 8]]
+   '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/slot 7] [(< ?j ?s)]]
+   '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/plain 7]]])
+(def path (store/fresh-path ".count-product"))
+(defn open [] (d/connect-with (disk/open path {:layout :paged-ranges}) schema))
+(defn proof [before report]
+  (let [after (:db-after report)
+        agrees? (fn [q]
+                  (let [old (live/materialize before q)
+                        v (live/advance old report)
+                        scan (live/materialize after q)
+                        gap (live/catch-up old after)]
+                    (and (= :count-product (get-in v [:plan :strategy]))
+                         (zero? (:pages v)) (nil? (:groups v))
+                         (= (:factors v) (:factors scan) (:factors gap))
+                         (= (:rows v) (:rows scan) (:rows gap) (d/q q after)
+                            (into (reduce disj (:rows old) (:removed v)) (:added v))))))
+        result (model/forall (model/gen-elements queries) agrees? {})]
+    (assert (= [:proven-bounded 3] [(:modality result) (:tried result)]))))
+(try
+  (let [c (open)]
+    (try
+      (doseq [query excluded]
+        (assert (= :indexed-delta (:strategy (live/explain (d/db c) query)))))
+      (doseq [ops [[[:db/add 10 :desk/job 7] [:db/add 20 :desk/slot 7] [:db/add 21 :desk/slot 7]]
+                   [[:db/add 11 :desk/job 7] [:db/retract 20 :desk/slot 7] [:db/add 21 :desk/slot 8]]
+                   [[:db/retract 11 :desk/job 7] [:db/add 11 :desk/job 7] [:db/add 21 :desk/slot 7]]
+                   [[:db/add 10 :desk/job 8] [:db/retractEntity 21]]
+                   [[:db/retractEntity 11] [:db/add 20 :desk/slot 7]]]]
+        (let [before (d/db c) report (d/transact! c ops)] (proof before report)))
+      ;; A retraction and assertion for the same eid straddle a physical page.
+      (d/load-facts! c (mapv #(vector :db/add % :desk/job 7) (range 100 370)))
+      (let [snapshot (d/db c) v (live/materialize snapshot q)]
+        (assert (= [270 1] (:factors v)))
+        (assert (= 4 (:pages v)))
+        (live/save! c "desk" v)
+        (assert (zero? (:pages (live/restore (d/db c) "desk" q))))
+        (d/transact! c [[:db/retract 223 :desk/job 7]])
+        (assert (= [270 1] (:factors (live/materialize snapshot q))))
+        (assert (= [269 1] (:factors (live/catch-up v (d/db c)))))
+        (assert (try (live/advance v (d/transact! c [[:db/add 20 :desk/plain 1]])) false
+                     (catch e (= :rebuild-required (:reason (ex-data e)))))))
+      (finally (d/close! c))))
+  (let [c (open)]
+    (try
+      (let [v (live/restore (d/db c) "desk" q)]
+        (assert (= [269 1] (:factors v)))
+        (assert (= 3 (:pages v)))
+        (assert (live/verify! v (d/db c))))
+      (let [read! (live/reader c 1)]
+        (assert (= :build (:method (read! q 0))))
+        (d/transact! c [[:db/add 25 :desk/plain 7]])
+        (assert (= :reuse (:method (read! q 0))))
+        (d/transact! c [[:db/add 25 :desk/slot 7]])
+        ;; Four slot assertions at seven and two retractions.
+        (assert (= {:method :rescan :rows #{[538]} :visited 6}
+                   (select-keys (read! q 0) [:method :rows :visited])))
+        (assert (= :reuse (:method (read! q 0)))))
+      (finally (d/close! c))))
+  (finally (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs"))))
