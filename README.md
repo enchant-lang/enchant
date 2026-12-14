@@ -4,6 +4,33 @@ Enchant runs on a native Rust runtime. Use `.ec` for source or `.ec.org`
 for an Org document with Enchant cells. The reader also accepts legacy
 `.bl` source. The native CLI has no VM fallback.
 
+## Install with Nix
+
+<!-- nix-install:start -->
+The source package is available now. Tagged releases with qualified binaries enable `#enchant-bin`.
+<!-- nix-install:end -->
+
+```sh
+nix profile install github:enchant-lang/enchant
+nix run github:enchant-lang/enchant -- --help
+```
+
+Add Enchant as a flake input (NixOS, Home Manager, or project `devShell`):
+
+```nix
+{
+  inputs.enchant.url = "github:enchant-lang/enchant";
+  # Optional overlay: nixpkgs.overlays = [ inputs.enchant.overlays.default ];
+  # Package: inputs.enchant.packages.${system}.enchant
+}
+```
+
+Without flakes (from a local checkout):
+
+```sh
+nix-env -if default.nix -A enchant
+```
+
 ## Start here
 
 Build the CLI once from this checkout. Run these commands from the repository root.

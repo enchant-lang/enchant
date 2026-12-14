@@ -118,6 +118,7 @@ jobs:
           ./bin/ec migrate --check --json examples tests/ec tests/bl
           ./bin/ec gate --json packages/ec/src
           ./bin/ec verify --deep packages/ec/src
+          ./bin/ec run scripts/update-nix-install.ec -- --check
           ./bin/ec test all --json
       - name: Check native version accounting
         run: /usr/bin/python3 tests/scripts/test_bump_version.py
