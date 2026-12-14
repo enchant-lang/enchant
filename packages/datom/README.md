@@ -138,6 +138,51 @@ mirror. Never pick a different confirmation peer during a partition
 on the strength of a timeout alone. A lost reply is safe to retry,
 and an unconfirmed output can be lost.
 
+### Bound a subscription's history
+
+Run `ec run examples/datom-live/window.ec`. For five paired recovery
+trials run `ec run examples/datom-live/window-replay.ec`.
+
+A state consumer can replace its entire answer at a verified cursor.
+An event consumer needs every intervening change. Keep the older store
+available for those readers or archive their history before retirement.
+
+1. Open a dedicated **fresh** durable store with `subscription/schema`
+   and enroll its local token with `log/handoff!`. Call
+   `(subscription/seed! out token plan nil nil limit)` before serving.
+   This persists a limit of 1 to 100,000,000 appended outputs. A store
+   opened without seeding keeps the existing unbounded behavior.
+2. Stage another store before the limit. Choose a base cursor backed
+   by an independent mirror. Enroll the replacement under a distinct
+   identity. At that cursor obtain
+   `(subscription/snapshot! out plan (:position base))`. Install with
+   `(subscription/seed! fresh new-token plan base snapshot limit)`.
+   For remote bootstrap pin a separate relay to
+   `(transfer/snapshot-stream plan)`, run `transfer/serve-snapshot!`
+   and call `(transfer/pull-snapshot! fresh new-token plan base socket limit)`.
+   The receiving host must know the expected cursor independently.
+3. Copy the tail with ordinary subscription pages. Check agreement
+   through the last published cursor, worker coverage and authority
+   before switching routes. Keep the prior generation until the new
+   route is durably established and old readers have drained. Use
+   window-aware writers only. Old software cannot enforce the bound.
+4. A read or pull before the retained base raises `:resnapshot-required`.
+   A state consumer can explicitly request
+   `(transfer/confirmed-replacement! out plan cursor owner epoch socket)`
+   through the acknowledgement channel. Reauthorize disclosure, then
+   replace all selected counts and the cursor atomically. Below the
+   base, continuity depends on the trusted host's choice of generation.
+   Never add the replacement as a delta or replay effects from it.
+
+At `:window-full` the publisher must rotate. A page that would cross
+the limit is refused before importing any row. Request a smaller page
+or switch stores. Input edits can continue independently. Exact seed
+retries return the original base even after the store has advanced.
+Use `mirror-cursor!` for the current tip. The bound applies per store to
+output positions. Budget disk space separately for overlapping stores,
+indexes, backups, WAL and source history. Routing and deletion remain
+host responsibilities.
+
 ### What a confirmation covers
 
 Run `ec run examples/datom-live/rolling.ec` to exercise a lost reply,
