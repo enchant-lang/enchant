@@ -2,11 +2,11 @@
 ; events per step/drain, pruned; a snapshot for an app; a summary for any store.
 
 (ns connector.console-test
-  (:require [datom] [datom.store.fjall] [files] [datom.change.projection :as pj]
-            [apis.sync.keep :as keep] [apis.sync.console :as console]
-            [apis.provider.google.gdrive :as gdrive] [apis.provider.google.fake-drive :as fd]))
+  (:require [datom] [datom.store.fjall] [integrations.domains.files] [datom.change.projection :as pj]
+            [integrations.sync.keep :as keep] [integrations.sync.console :as console]
+            [integrations.providers.google.drive :as gdrive] [integrations.providers.google.fake-drive :as fd]))
 
-(files/register-under!)
+(integrations.domains.files/register-under!)
 
 (def DOC
   (pj/projection :tests/doc

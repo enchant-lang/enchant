@@ -5,7 +5,7 @@ const { resolve } = require('node:path');
 test('the compositor viewer renders accessible Loom controls and returns their Enchant actions', async ({ page }) => {
   const root = resolve(__dirname, '../..');
   const { html, css, frame, flat } = JSON.parse(execFileSync('./bin/ec',
-    ['-p', 'apps/system', 'run', 'tests/browser/compositor_fixture.ec'], { cwd: root, encoding: 'utf8' }));
+    ['-p', 'apps/enchantos/ecwm/src', '-p', 'apps/enchantos/ecinit/src', 'run', 'tests/browser/compositor_fixture.ec'], { cwd: root, encoding: 'utf8' }));
   const sent = [];
   await page.route('http://bridge.test/**', route => {
     const path = new URL(route.request().url()).pathname;

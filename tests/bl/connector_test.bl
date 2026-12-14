@@ -1,16 +1,16 @@
 (ns connector.test
   (:require [datom]
             [compiler.datalog.parse :as parse]
-            [apis :as conn]
-            [apis.provider.google.gmail :as gmail]
-            [apis.provider.google.gdrive :as gdrive]
-            [msg]
-            [files]))
+            [integrations :as conn]
+            [integrations.providers.google.gmail :as gmail]
+            [integrations.providers.google.drive :as gdrive]
+            [integrations.domains.mail]
+            [integrations.domains.files]))
 
-;; Registration is explicit — see `msg/register!` for why an AOT-compiled
+;; Registration is explicit — see `integrations.domains.mail/register!` for why an AOT-compiled
 ;; namespace cannot do this at load.
-(msg/register!)
-(files/register!)
+(integrations.domains.mail/register!)
+(integrations.domains.files/register!)
 
 ;; ── building a URL ───────────────────────────────────────────────────
 

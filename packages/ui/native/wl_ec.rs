@@ -3,7 +3,7 @@
 //!
 //! Zero external crates. All compositor policy, Wayland protocol state machines,
 //! scrolling WM physics, Noctalia shell UI, and Datalog workspace rules live in
-//! pure Enchant (`apps/system/ecwm*.ec`).
+//! pure Enchant (`apps/enchantos/ecwm/src/ecwm.ec`).
 
 use crate::host_ec::value_to_string_loose;
 use crate::value::{HeapPayload, Value};

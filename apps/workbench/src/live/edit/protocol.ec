@@ -168,7 +168,7 @@
                         left (m/find-block before (m/previous-sibling before right)) joined (when left (m/find-block after (:id left)))]
                     (when (and joined (= (:text joined) (str (:text left) (:text right))))
                       {:kind "join" :left (:id left) :right (:id right) :at (m/length (:text left))})))]
-       (cond split [split] join [join]
+       (cond split [ui.internal.split] join [join]
          :else (vec (concat (when (seq removed) [{:kind "delete" :ids removed}])
                     (keep (fn [id] (let [x (m/find-block before id) y (m/find-block after id)]
                             (when (and x y (not= (:text x) (:text y))) (text-change (:text x) (:text y) id)))) ids))))))))

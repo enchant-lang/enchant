@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn the_checked_in_policy_reloads_library_sources_only() {
         let policy = Policy::read(&repository()).expect("nix/dev-reload.json");
-        assert!(policy.reloadable("packages/ui/src/split/wire.ec"));
+        assert!(policy.reloadable("runtime/support/split/protocol.bl"));
         assert!(policy.reloadable("packages/dev/src/test.ec"));
         assert!(policy.reloadable("packages/compiler/src/reload/runtime.ec"));
         assert!(policy.reloadable("runtime/support/code/notes.bl.md"));
@@ -128,7 +128,7 @@ mod tests {
             "excluded":["priv/generated"],"reserved":[".git"],"targetRoots":["priv"],
             "limits":{"entries":100,"fileBytes":65536,"totalBytes":131072,"depth":10}}"#).unwrap();
         std::fs::copy(repository().join("nix/dev-reload.json"), root.join("nix/dev-reload.json")).unwrap();
-        for (name, text) in [("packages/ui/src/split/wire.ec", "w"), ("runtime/support/split/c.mjs", "c"),
+        for (name, text) in [("runtime/support/split/protocol.bl", "w"), ("runtime/support/split/c.mjs", "c"),
                              ("packages/ec/src/multi.ec", "m"), ("packages/dev/src/vm/session.ec", "s"), ("runtime/library/t.bl", "t")] {
             std::fs::write(root.join(name), text).unwrap();
         }

@@ -1,5 +1,5 @@
 (ns compiler-lexical-consumers-test
- (:require [apis.provider.google.gdrive :as drive] [apis.provider.microsoft.graph :as graph] [bl.cli :as cli] [bl.profile :as profile]))
+ (:require [integrations.providers.google.drive :as drive] [integrations.providers.microsoft.graph :as graph] [bl.cli :as cli] [bl.profile :as profile]))
 
 (deftest drive-changes-separates-the-request-callback-from-map-lookup
  (let [requests (atom [])

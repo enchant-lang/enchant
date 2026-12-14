@@ -110,13 +110,18 @@ fn module_guide(name: &str) -> &'static str {
         "ecvm.network" => "Relay guest connections and enforce egress policy",
         "ecvm.control" => "Manage VM leases, gateways and fleets",
         "ecvm.test" => "Exercise virtual devices with generated inputs",
-        "apis.broker" => "Run the credential broker and relay approved requests",
-        "apis.client" => "Call services through the local broker",
-        "apis.provider" => "Adapt provider-specific HTTP APIs",
-        "apis.sync" => "Project remote observations into local Datom facts",
-        "apis.access" => "Check service scopes and projection access",
-        "apis.service" => "Use shared calendar, event and identity operations",
-        "apis.catalog" => "Discover service capabilities",
+        "gateway" => "Run the credential broker and relay approved requests",
+        "integrations.gateway.client" => "Call services through the local broker",
+        "integrations.providers" => "Adapt provider-specific HTTP APIs",
+        "integrations.sync" => "Project remote observations into local Datom facts",
+        "integrations.preview" => "Preview a read-only integration with fixtures",
+        "integrations.domains" => "Shared schemas for files, mail and other domains",
+        "integrations.provider" => "Define and validate an integration provider",
+        "integrations.gateway" => "Call the gateway without loading the server",
+        "auth.access" => "Evaluate grants, group membership and resource access",
+        "gateway.policy" => "Configure allowed routes and operations",
+        "gateway.audit" => "Observe gateway decisions without recording credentials",
+        "integrations.catalog" => "Discover service capabilities",
         "auth.boundary" => "Validate incoming requests and isolate host operations",
         "auth.factor" => "Verify passwords and time-based codes",
         "auth.policy" => "Authorize resources, delegations and record access",
@@ -180,7 +185,7 @@ fn module_guide(name: &str) -> &'static str {
         "datom.wal" => "Open the independent bitemporal write-ahead log store",
         "auth" => "Manage identities, sessions and access",
         "compiler" => "Inspect lowering, compilation profiles and execution tiers",
-        "apis" => "Connect services with managed credentials",
+        "integrations" => "Connect services with managed credentials",
         "compute.model" => "Work with model services",
         "logic" => "Express relations, search for solutions and check proofs",
         "dev.migrate" => "Upgrade source code and fix smells",
@@ -206,7 +211,7 @@ fn module_guide(name: &str) -> &'static str {
 fn visibility(name: &str, file: &str) -> &'static str {
     let root = name.split('.').next().unwrap_or("");
     let path = Path::new(file);
-    if matches!(name, "workbench.commands.api" | "workbench.experiment" | "apis.broker.wire")
+    if matches!(name, "workbench.commands.api" | "workbench.experiment" | "integrations.gateway.protocol")
         || name.starts_with("workbench.mcp.") || name.starts_with("workbench.editor.")
         || name.starts_with("workbench.notebook.") || name.starts_with("workbench.workspace.") {
         return "internal";

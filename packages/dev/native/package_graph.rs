@@ -105,6 +105,9 @@ fn package_imports_are_acyclic() {
         &mut providers,
         &mut imports,
     );
+    for app in ["gateway", "enchantos/ecinit", "enchantos/ecwm", "enchantos/systools"] {
+        visit(&root.join("apps").join(app).join("src"), root, &mut providers, &mut imports);
+    }
     let (mut files, mut packages) = (Graph::new(), Graph::new());
     for (file, deps) in &imports {
         let owner = file.split('/').nth(1).unwrap();

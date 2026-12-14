@@ -2,11 +2,11 @@
 ; rights-as-relations.md §4.1): Graph GET /users and Admin SDK users.list against the fakes.
 
 (ns connector.directory-test
-  (:require [apis :as conn]
-            [apis.provider.microsoft.graph :as g]
-            [apis.provider.microsoft.fake-graph :as fg]
-            [apis.provider.google.gdrive :as gdrive]
-            [apis.provider.google.fake-drive :as fd]
+  (:require [integrations :as conn]
+            [integrations.providers.microsoft.graph :as g]
+            [integrations.providers.microsoft.fake-graph :as fg]
+            [integrations.providers.google.drive :as gdrive]
+            [integrations.providers.google.fake-drive :as fd]
             [credential.store :as store]))
 
 (defn- tmp-dir [] (str "/tmp/directory-test-" (ec.system/unique-id (list :positive))))

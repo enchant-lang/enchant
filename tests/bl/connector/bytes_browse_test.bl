@@ -2,8 +2,8 @@
 ; P5) and browsing that writes nothing (P4).
 
 (ns connector.bytes-browse-test
-  (:require [apis.provider.http :as http] [apis.provider.google.gdrive :as gdrive]
-            [apis.provider.google.fake-drive :as fd] [datom] [files]))
+  (:require [integrations.providers.http :as http] [integrations.providers.google.drive :as gdrive]
+            [integrations.providers.google.fake-drive :as fd] [datom] [integrations.domains.files]))
 
 ;; ── a one-shot local HTTP server: serves `responses` in order ───────────────
 
@@ -69,7 +69,7 @@
 
 (deftest browse-lists-folders-first-and-writes-nothing
   (let [d (fd/make {:page-size 2})
-        c (datom/connect files/schema)
+        c (datom/connect integrations.domains.files/schema)
         before (count (into [] (datom/datoms (datom/db c) :eavt)))]
     (fd/add! d "z" {:name "zeta.md" :parent "root" :content "z"})
     (fd/add! d "a" {:name "Alpha" :parent "root" :folder? true})

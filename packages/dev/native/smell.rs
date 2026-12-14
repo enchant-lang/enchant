@@ -168,7 +168,7 @@ fn destination(ns: &str) -> Option<String> {
     for _ in 0..package_rules().len() {
         let resolved = target.as_str();
         let next = package_rules().iter().find_map(|&(before, after)| {
-            if before == "model" && resolved != before {
+            if matches!(before, "model" | "files" | "msg" | "split") && resolved != before {
                 return None;
             }
             let rest = resolved.strip_prefix(before)?;
@@ -186,23 +186,23 @@ fn legacy_destination(ns: &str) -> Option<String> {
     let previous = previous_destination(ns);
     let current = previous.as_deref().unwrap_or(ns);
     let target = match current {
-        "ec.api" => "apis.client",
-        "ec.api.access" => "apis.access",
-        "ec.api.broker" => "apis.broker",
-        "ec.api.calendar" => "apis.service.calendar",
-        "ec.api.catalog" => "apis.catalog",
-        "ec.api.cli" => "apis.broker.cli",
-        "ec.api.demo" => "apis.broker.demo",
-        "ec.api.dlp" => "apis.broker.dlp",
-        "ec.api.events" => "apis.service.events",
-        "ec.api.http" => "apis.broker.http",
-        "ec.api.identity" => "apis.service.identity",
-        "ec.api.main" => "apis.broker.main",
-        "ec.api.policy" => "apis.access.policy",
-        "ec.api.relay" => "apis.broker.relay",
-        "ec.api.settings" => "apis.broker.settings",
-        "ec.api.station" => "apis.broker.station",
-        "ec.api.wire" => "apis.broker.wire",
+        "ec.api" => "integrations.gateway.client",
+        "ec.api.access" => "integrations.preview",
+        "ec.api.broker" => "gateway",
+        "ec.api.calendar" => "gateway.enrollment.google-calendar",
+        "ec.api.catalog" => "integrations.catalog",
+        "ec.api.cli" => "gateway.cli",
+        "ec.api.demo" => "gateway.demo",
+        "ec.api.dlp" => "gateway.dlp",
+        "ec.api.events" => "gateway.audit",
+        "ec.api.http" => "gateway.http",
+        "ec.api.identity" => "gateway.identity",
+        "ec.api.main" => "workbench.commands.api",
+        "ec.api.policy" => "gateway.policy",
+        "ec.api.relay" => "gateway.relay",
+        "ec.api.settings" => "workbench.settings",
+        "ec.api.station" => "gateway.station",
+        "ec.api.wire" => "integrations.gateway.protocol",
         "ec.code" => "ec.dev.source",
         "ec.code.change" => "ec.dev.source.change",
         "ec.code.deduce" => "ec.dev.source.deduce",
@@ -677,6 +677,20 @@ fn workbench_target(name: &str) -> Result<&'static str, String> {
         _ => return Err(format!("unresolved workbench member {name}")),
     })
 }
+// An old import can now supply members from several owners.
+fn divided_target(ns: &str, name: &str) -> Option<&'static str> {
+    match (ns, name) {
+        ("split", "" | "defapp") => Some("ui"),
+        ("split", _) => Some("ui.internal.split"),
+        ("apis.access.acl" | "apis.acl" | "connector.acl", member) => Some(match member {
+            "drive-role" => "integrations.providers.google.drive",
+            "graph-role" => "integrations.providers.microsoft.graph",
+            _ => "auth.access.acl",
+        }),
+        _ => None,
+    }
+}
+
 type Edits = BTreeMap<(usize, usize), String>;
 #[derive(Default)]
 struct Scope {
@@ -692,7 +706,8 @@ impl Scope {
     fn finish(&mut self, edits: &mut Edits) {
         for (alias, (span, mut targets)) in std::mem::take(&mut self.split) {
             if targets.is_empty() {
-                targets.insert("dev.test");
+                let old = self.aliases.get(&alias).unwrap_or(&alias);
+                targets.insert(divided_target(old, "").unwrap_or("dev.test"));
             }
             let quoted = self.quoted.remove(&alias);
             edits.insert(
@@ -721,13 +736,18 @@ impl Source {
             if let Some(&inner) = self.kids(id).get(1) {
                 self.spec(inner, scope, edits)?;
                 let parts = self.kids(inner);
-                if parts.len() == 3 && scope.split.contains_key(self.sym(parts[2])) {
+                let key = match parts.len() {
+                    3 => self.sym(parts[2]),
+                    1 => self.sym(parts[0]),
+                    _ => self.sym(inner),
+                };
+                if scope.split.contains_key(key) {
                     if self.text(id).contains(';') {
                         return Err("cannot split a commented quote".into());
                     }
                     scope
                         .quoted
-                        .insert(self.sym(parts[2]).to_owned(), self.span(id));
+                        .insert(key.to_owned(), self.span(id));
                 }
                 return Ok(());
             }
@@ -752,6 +772,26 @@ impl Source {
                     self.text(id)
                 ));
             }
+            return Ok(());
+        }
+        if divided_target(ns, "").is_some() {
+            let alias = match xs.len() {
+                0 | 1 => ns,
+                3 if self.text(xs[1]) == ":as" => self.sym(xs[2]),
+                _ if ns == "split" => {
+                    edits.insert(self.span(module), "ui.internal.split".to_owned());
+                    return Ok(());
+                }
+                _ => return Err(format!("review referred ACL bindings in {}", self.text(id))),
+            };
+            if self.text(id).contains(';') || self.code.contains(&format!("::{alias}/"))
+                || self.code.contains(&format!("#::{alias}/")) {
+                return Err(format!("review divided import {}", self.text(id)));
+            }
+            if scope.aliases.insert(alias.to_owned(), ns.to_owned()).is_some() {
+                return Err(format!("ambiguous alias {alias}"));
+            }
+            scope.split.insert(alias.to_owned(), (self.span(id), Default::default()));
             return Ok(());
         }
         if matches!(ns, "ec.workbench" | "ec.dev.workbench" | "dev.workbench") {
@@ -950,7 +990,12 @@ impl Source {
                     return Ok(());
                 }
                 let migrated = destination(ns);
-                let new_ns = if matches!(ns, "ec.workbench" | "ec.dev.workbench" | "dev.workbench") {
+                let new_ns = if let Some(to) = divided_target(ns, name) {
+                    if let Some((_, targets)) = scope.split.get_mut(prefix) {
+                        targets.insert(to);
+                    }
+                    to
+                } else if matches!(ns, "ec.workbench" | "ec.dev.workbench" | "dev.workbench") {
                     let to = workbench_target(name)?;
                     if let Some((_, targets)) = scope.split.get_mut(prefix) {
                         targets.insert(to);
@@ -1008,7 +1053,7 @@ pub fn package_path(old: &str) -> Option<&'static str> {
         "packages/loom/src" => Some("packages/ui/src"),
         "packages/model/src" => Some("packages/compute/src"),
         "packages/proof/src" => Some("packages/logic/src"),
-        "packages/connector/src" => Some("packages/apis/src"),
+        "packages/connector/src" | "packages/apis/src" => Some("packages/integrations/src"),
         _ => None,
     }
 }
@@ -1165,16 +1210,25 @@ mod tests {
     #[test]
     fn application_and_generation_moves_are_idempotent() {
         let src = "(ns demo (:require [dev.agent.harness :as harness] [enchant.editor :as editor] [harness.doc :as doc])) (harness/chat! p m) (ec.harness/chat! p m) (gen.llm/chat ms) (dev.agent/diagnose-source f) (enchant.broker.wire/encode x)";
-        let expected = "(ns demo (:require [gen.harness :as harness] [workbench.editor :as editor] [gen.harness.document :as doc])) (harness/chat! p m) (gen.harness/chat! p m) (gen.chat/chat ms) (dev.repair/diagnose-source f) (apis.broker.wire/encode x)";
+        let expected = "(ns demo (:require [gen.harness :as harness] [workbench.editor :as editor] [gen.harness.document :as doc])) (harness/chat! p m) (gen.harness/chat! p m) (gen.chat/chat ms) (dev.repair/diagnose-source f) (integrations.gateway.protocol/encode x)";
         assert_eq!(upgrade(src), expected);
         assert_eq!(upgrade(expected), expected);
         assert_eq!(upgrade("(ns a (:require [harness :as h])) (h/status id)"), "(ns a (:require [gen.harness.session :as h])) (h/status id)");
     }
 
     #[test]
+    fn provider_and_ui_ownership() {
+        let src = "(ns x (:require [apis.access.acl :as a] [split :as s])) (a/graph-role x) (a/role-max x y) (s/defapp demo {})";
+        let after = "(ns x (:require [auth.access.acl] [integrations.providers.microsoft.graph] [ui])) (integrations.providers.microsoft.graph/graph-role x) (auth.access.acl/role-max x y) (ui/defapp demo {})";
+        assert_eq!(upgrade(src), after);
+        assert_eq!(upgrade(after), after);
+        assert_eq!(upgrade("(require 'split) (split/defapp hello {})"), "(require '[ui]) (ui/defapp hello {})");
+    }
+
+    #[test]
     fn package_merges_preserve_local_aliases() {
         assert_eq!(upgrade("(ns a (:require [proof.proof :as proof] [connector.http :as c] [model.onnx :as m])) (proof/check x) (connector/get! x) (formal.temporal/instant x)"),
-                   "(ns a (:require [logic.proof :as proof] [apis.provider.http :as c] [compute.model.onnx :as m])) (proof/check x) (apis/get! x) (logic.proof.temporal/instant x)");
+                   "(ns a (:require [logic.proof :as proof] [integrations.providers.http :as c] [compute.model.onnx :as m])) (proof/check x) (integrations/get! x) (logic.proof.temporal/instant x)");
     }
 
     #[test]

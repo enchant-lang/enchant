@@ -1,8 +1,8 @@
 (ns dev-sdk-overlay-test)
 
 ;; U15: in a checkout VM a library unit compiled from the tree replaces the SDK
-;; unit of the same name VM-wide — a library caller (`split.web/decode` calls
-;; `split.wire/wire-text-length`) runs the edit — the runtime lease keeps
+;; unit of the same name VM-wide — a library caller (`ui.internal.split.web/decode` calls
+;; `ui.internal.split.protocol/wire-text-length`) runs the edit — the runtime lease keeps
 ;; working, and compiling the SDK's own bytes again withdraws the overlay.
 ;; Outside a checkout (no writable BL_CHECKOUT_ROOT) it refuses.
 ;;
@@ -16,7 +16,7 @@
         (maps/get :original error) error))))
 
 (defn- refused? [text]
-  (try (split.web/decode {} [:text 0 3] text 0) false
+  (try (ui.internal.split.web/decode {} [:text 0 3] text 0) false
     (catch _ true)))
 
 (defn- scratch-checkout []
@@ -40,10 +40,10 @@
         copy (str dev-priv "/lib/split/wire.bl")]
     (File/mkdir_p! (Path/dirname copy))
     (File/write! copy text)
-    (BeamLisp.Env/install_dev_sdk_unit! "split.wire" copy dev-priv)))
+    (BeamLisp.Env/install_dev_sdk_unit! "ui.internal.split.protocol" copy dev-priv)))
 
 (deftest a-library-edit-reaches-a-library-caller-and-a-revert-restores-the-sdk
-  (require 'split.web)
+  (require 'ui.internal.split.web)
   (let [sdk (File/read! (Path/join (BeamLisp.Tiers/priv_root) "lib/split/wire.bl"))
         edited (String/replace sdk "(erlang/length (unicode/characters_to_list s))" "0")
         root (scratch-checkout)
@@ -57,7 +57,7 @@
           (is (= false (:reverted? result)))
           (is (= "lib/split/wire.bl" (:source result)))
           (is (< (- (ec.core.time/monotonic-time :millisecond) started) 10000) "one unit compiles in seconds")
-          (is (= 0 (split.wire/wire-text-length "abcd")) "a direct call runs the edit")
+          (is (= 0 (ui.internal.split.protocol/wire-text-length "abcd")) "a direct call runs the edit")
           (is (not (refused? "abcd")) "a library-to-library call runs the edit")
           (is (some? (BeamLisp.Env/dev_sdk_row shim)))
           ;; the lease, the discovery cache and another SDK load still work
@@ -66,7 +66,7 @@
           (require 'decimal)
           ;; a second edit of the same unit replaces it again
           (install! root (String/replace sdk "(erlang/length (unicode/characters_to_list s))" "1"))
-          (is (= 1 (split.wire/wire-text-length "abcd")))
+          (is (= 1 (ui.internal.split.protocol/wire-text-length "abcd")))
           (is (= :sdk-runtime-retained (BeamLisp.Env/ensure_sdk_runtime!)))
           ;; the SDK's own source runs again. Recompiled here its BEAMs need not
           ;; be byte-identical to the image's (then the rows stay, bound to the
@@ -79,7 +79,7 @@
                 "the overlay is withdrawn or bound to the SDK's own source")
             (is (= digest (or (BeamLisp.Env/dev_sdk_source_digest "lib/split/wire.bl") digest)))
             (is (refused? "abcd") "the library caller runs the SDK's code again")
-            (is (= 4 (split.wire/wire-text-length "abcd")))
+            (is (= 4 (ui.internal.split.protocol/wire-text-length "abcd")))
             (is (= :sdk-runtime-retained (BeamLisp.Env/ensure_sdk_runtime!)))))))
     (File/rm_rf! root)))
 
@@ -88,7 +88,7 @@
   ;; discovery cache, so its retention walked the whole SDK closure again
   ;; (123-140 ms of every edit). Now only the unit's rows are proved again,
   ;; the lease takes the new code, and the result is the full walk's.
-  (require 'split.web)
+  (require 'ui.internal.split.web)
   (let [sdk (File/read! (Path/join (BeamLisp.Tiers/priv_root) "lib/split/wire.bl"))
         root (scratch-checkout)
         full (tuple :Elixir.BeamLisp.AOT :sdk_runtime_inventory! 1)
@@ -104,7 +104,7 @@
         (try
           (let [result (install! root (String/replace sdk "(erlang/length (unicode/characters_to_list s))" "2"))]
             (is (= false (:reverted? result)))
-            (is (= 2 (split.wire/wire-text-length "abcd")) "the edit runs")
+            (is (= 2 (ui.internal.split.protocol/wire-text-length "abcd")) "the edit runs")
             (is (= 1 (calls patch)) "the unit's rows were proved again")
             (is (= 0 (calls full)) "and the SDK closure was not walked")
             (is (= :sdk-runtime-retained (BeamLisp.Env/ensure_sdk_runtime!)))
@@ -113,7 +113,7 @@
             (is (= (BeamLisp.AOT/sdk_runtime_inventory! true) (cached)) "which is what the full walk proves"))
           (finally (doseq [mfa [full patch]] (erlang/trace_pattern mfa false (list :local :call_count)))))
         (install! root sdk)
-        (is (= 4 (split.wire/wire-text-length "abcd")) "the SDK's source runs again")
+        (is (= 4 (ui.internal.split.protocol/wire-text-length "abcd")) "the SDK's source runs again")
         (is (= :sdk-runtime-retained (BeamLisp.Env/ensure_sdk_runtime!)))
         (is (BeamLisp.Env/sdk_runtime_retained_modules? (list body)))))
     (File/rm_rf! root)))
@@ -160,7 +160,7 @@
 (deftest outside-a-checkout-the-sdk-is-never-replaced
   (let [root (scratch-checkout)]
     (is (= :dev_sdk_overlay_requires_a_checkout_vm
-           (native-error #(with-checkout "/nix/store/not-a-checkout" (fn [] (install! root "(ns split.wire)"))))))
+           (native-error #(with-checkout "/nix/store/not-a-checkout" (fn [] (install! root "(ns ui.internal.split.protocol)"))))))
     (File/chmod! root 320)
     (is (nil? (with-checkout root (fn [] (BeamLisp.Env/dev_sdk_overlay_root)))) "a read-only root is not a checkout")
     (File/chmod! root 448)

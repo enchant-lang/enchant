@@ -16,16 +16,16 @@
 ; is written to the store — the M1 law; `bl sync status --store PATH` shows it.
 
 (ns connectors.keep-folder
-  (:require [datom] [datom.store.fjall] [files]
+  (:require [datom] [datom.store.fjall] [integrations.domains.files]
             [datom.change.projection :as pj]
-            [apis :as conn]
-            [apis.sync.keep :as keep]
-            [apis.sync.console :as console]
-            [apis.provider.google.gdrive :as gdrive]
+            [integrations :as conn]
+            [integrations.sync.keep :as keep]
+            [integrations.sync.console :as console]
+            [integrations.providers.google.drive :as gdrive]
             [credential.store :as store]
             [credential.env :as env]))
 
-(files/register-under!)
+(integrations.domains.files/register-under!)
 
 (def env-map (env/read-file ".env"))
 (def client {:client-id (env/require! env-map "GOOGLE_OAUTH_CLIENT_ID")

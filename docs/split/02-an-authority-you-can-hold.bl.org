@@ -5,7 +5,7 @@
 
 A split app's server half is not a server you have to start to understand. It
 is an ordinary BL value — the app — and one pure function over it:
-=split.core/propose=. You can feed it proposals in a REPL and watch it decide.
+=ui.internal.split.authority/propose=. You can feed it proposals in a REPL and watch it decide.
 The HTTP transport, the log and the browser are all built on top of that one
 function; none of them decides anything.
 
@@ -19,7 +19,7 @@ declaration, its contract and digest, and every role resolved to its
 function.
 
 #+begin_src beam-lisp :id load
-(ns split-doc-2 (:require [split.core :as core] [split.wire :as wire]))
+(ns split-doc-2 (:require [ui.internal.split.authority :as core] [ui.internal.split.protocol :as wire]))
 (BeamLisp.Env/add_search_path "research/js-actors/apps")
 (BeamLisp.Loader/ensure_loaded "groceries")
 (def app (BeamLisp.Compiler/eval_string "groceries/groceries"))
@@ -146,9 +146,9 @@ and refuses to start if any of them no longer holds.
 
 * Where this goes next
 
-=split.web= wraps exactly this: it decodes a browser's JSON by the contract,
+=ui.internal.split.web= wraps exactly this: it decodes a browser's JSON by the contract,
 stamps the signed-in person, calls the authority, and streams each snapshot to
-every open tab. =split.log= is the =:commit!= hook: it writes the commit to
+every open tab. =ui.internal.split.persistence= is the =:commit!= hook: it writes the commit to
 datom on fjall and fsyncs before the authority answers. Serve all of it with
 
 #+begin_example

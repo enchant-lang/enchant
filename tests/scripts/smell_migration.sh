@@ -57,16 +57,21 @@ cat >src/groups.ec <<'EC'
   (:require [workbench.editor.view :as screen]
             [workbench.editor.views :as analysis]
             [apis.wire :as wire]
+            [split :as partition] [split.wire :as frames]
+            [files :as fs] [msg :as mail]
             [connector.google.gmail :as gmail]
             [ecvm.kvm :as kvm]
             [datom.store-fjall :as fjall]
             [auth.password :as password]
             [datom.query.parse :as parser]))
+(partition/defapp app {})
+(assert (= "app" (:name app)))
 (assert (= "apis.wire" "apis.wire"))
 EC
 "$ec" migrate --apply src/groups.ec
-for name in workbench.editor.screen workbench.editor.analysis apis.broker.wire \
-    apis.provider.google.gmail ecvm.hypervisor.kvm datom.store.fjall \
+grep -Fq "[ui]" src/groups.ec
+for name in ui.internal.split.protocol integrations.domains.files integrations.domains.mail workbench.editor.screen workbench.editor.analysis integrations.gateway.protocol \
+    integrations.providers.google.gmail ecvm.hypervisor.kvm datom.store.fjall \
     auth.factor.password compiler.datalog.parse; do
   grep -Fq "[$name :as " src/groups.ec
 done

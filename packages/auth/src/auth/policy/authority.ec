@@ -1,5 +1,5 @@
 ;; Private operator configuration, never a network decoder.
-(ns auth.policy.authority (:require [auth.boundary.wire :as world] [clojure.edn :as edn]))
+(ns auth.policy.authority (:require [auth.boundary.protocol :as world] [clojure.edn :as edn]))
 (defn private-data
  "Operator data only. Never use this EDN reader for a network body."
  [path]

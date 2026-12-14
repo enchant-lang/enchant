@@ -1,0 +1,1 @@
+{:name "ecinit" :paths ["src"]}

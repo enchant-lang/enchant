@@ -39,7 +39,9 @@ are needed in addition to validating those manifests.
 - =dev= provides development APIs. The CLI and MCP use these APIs.
 - =compiler= contains compiler libraries. The native implementation and the
   bootstrap remain necessary. See [[file:../../packages/compiler/ROADMAP.ec.org][the self-hosting roadmap]].
-- =apis= connects to services and manages projections.
+- [[file:../../packages/integrations/README.ec.org][integrations]] owns domain contracts, provider adapters and projections.
+- [[file:../../apps/gateway/README.ec.org][apps/gateway]] brokers requests under program grants.
+- [[file:../../apps/enchantos/README.ec.org][apps/enchantos]] owns the init system, compositor and system tools.
 - =logic= implements relational search and =logic.proof= checks evidence.
 - =compute= owns numerical kernels. =compute.model.onnx= runs ONNX sessions.
 - =datom= owns its storage engines. =datom.wal= has independent storage semantics.
@@ -84,9 +86,11 @@ inventory and does not guarantee that every provider can run natively.
 * Choose the entry point
 | Task | Start with | Details |
 |------+------------+---------|
-| Connect a provider | apis | Connections, credentials and service capabilities |
-| Request a broker operation | apis.client | The private apis.broker.wire framing stays inside the broker |
-| Synchronize data | apis.sync | Provider observations, projection and relationships |
+| Implement a provider | integrations.provider | Bind a versioned domain operation to a handler |
+| Declare a distributed UI | ui/defapp | UI binds the server and client roles and derives a shared contract |
+| Connect a provider | integrations | Connections, credentials and service capabilities |
+| Request a broker operation | integrations.gateway.client | The client and server share integrations.gateway.protocol |
+| Synchronize data | integrations.sync | Provider observations, projection and relationships |
 | Verify credentials | auth.factor | Password and TOTP checks |
 | Start a session | auth.session | Registration and login |
 | Authorize data | auth.policy | Delegation, revocation and row-level policy |
@@ -104,7 +108,7 @@ tasks. =workbench.editor.screen= paints the screen and
 =workbench.editor.analysis= incrementally maintains the outline, references
 and inferred facts. Use =ec ask modules workbench --tree --all= for internals.
 
-The Wayland compositor and window manager start at =apps/system/ecwm.ec=.
+The Wayland compositor and window manager start at =apps/enchantos/ecwm/src/ecwm.ec=.
 The shared UI library and the editor can run independently of ECWM.
 
 Android ABI selection lives in =compiler.targets.android=. Packaging scripts

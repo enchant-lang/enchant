@@ -25,11 +25,11 @@
 
 (ns connectors.index
   (:require [datom]
-            [msg]
-            [files]
-            [apis :as conn]
-            [apis.provider.google.gmail :as gmail]
-            [apis.provider.google.gdrive :as gdrive]
+            [integrations.domains.mail]
+            [integrations.domains.files]
+            [integrations :as conn]
+            [integrations.providers.google.gmail :as gmail]
+            [integrations.providers.google.drive :as gdrive]
             [credential.store :as store]
             [credential.env :as env]))
 
@@ -112,8 +112,8 @@
 ; Registration is an ACTION, not a load-time accident: an AOT-compiled
 ; namespace does not re-run its top-level effects, so a relation written as a
 ; bare call at the bottom of a file exists only in the VM that compiled it.
-(msg/register!)
-(files/register!)
+(integrations.domains.mail/register!)
+(integrations.domains.files/register!)
 
 (connect! gmail/spec :~msg/messages)
 (connect! gdrive/spec :~file/files)

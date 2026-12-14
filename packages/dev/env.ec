@@ -1,7 +1,7 @@
 {:name "dev"
  :paths ["src"]
  :deps {auth {:local/root "../auth"}
-        apis {:local/root "../apis"}
+        integrations {:local/root "../integrations"}
         ec {:local/root "../ec"}
         compute {:local/root "../compute"}
         compiler {:local/root "../compiler"}

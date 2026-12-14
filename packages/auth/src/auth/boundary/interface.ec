@@ -2,7 +2,7 @@
 ;; enter this exact dispatcher; neither receives the provider's implementation.
 (ns auth.boundary.interface
  (:require [auth] [auth.policy.logic :as logic] [auth.identity :as identity] [auth.policy.resource] [auth.boundary.contract :as contract]
-           [auth.boundary.wire :as wire] [data.first-order :as data] [effect] [env]))
+           [auth.boundary.protocol :as wire] [data.first-order :as data] [effect] [env]))
 
 (def PROTOCOL "enchant.namespaces")
 (def VERSION 2)

@@ -33,13 +33,14 @@ pub const PACKAGE_ROOTS: &[&str] = &[
     "packages/logic/src",
     "packages/datom/src",
     "packages/auth/src",
-    "packages/apis/src",
+    "packages/integrations/src",
     "packages/ui/src",
     "packages/ecvm/src",
     "packages/dev/src",
     "packages/gen/src",
     "packages/browser/src",
     "packages/scenario/src",
+    "apps/gateway/src",
     "apps/workbench/src",
 ];
 

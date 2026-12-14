@@ -1045,14 +1045,14 @@ mod generation_tests {
         std::fs::create_dir_all(f.root.join("runtime/support/split")).unwrap();
         std::fs::write(f.root.join("nix/dev-reload.json"), r#"{"version":1,"roots":["runtime/support"],
             "extensions":[".bl"],"compiler":[],"restart":[]}"#).unwrap();
-        let wire = f.root.join("packages/ui/src/split/wire.ec");
-        std::fs::write(&wire, "(ns split.wire) (defn n [] 1)\n").unwrap();
+        let wire = f.root.join("runtime/support/split/protocol.bl");
+        std::fs::write(&wire, "(ns ui.internal.split.protocol) (defn n [] 1)\n").unwrap();
         let Some(socket) = service(&f) else { return; };
         let first = ask_settled(&socket, &f);
         assert_eq!(first, tokens(&f));
         let patched = PATCHED.load(std::sync::atomic::Ordering::SeqCst);
         for k in 2..5 {
-            std::fs::write(&wire, format!("(ns split.wire) (defn n [] {k})\n")).unwrap();
+            std::fs::write(&wire, format!("(ns ui.internal.split.protocol) (defn n [] {k})\n")).unwrap();
             let after = ask_settled(&socket, &f);
             assert_eq!(after, tokens(&f), "the patched answer equals the local one");
             assert_ne!(after.engine, first.engine);

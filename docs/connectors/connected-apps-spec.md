@@ -20,7 +20,7 @@ This document defines the target contract. Only the [fixture subset](../../examp
 
 `need` inspects current readiness with zero provider traffic, charges or prompts. A host-owned UI action can open a review. `invoke!` repeats every authorization check. A readiness response or receipt grants no authority. A batch preflight resolves a manifest against one catalog and policy basis. Background jobs can return a pending result and signal the local inbox under rate limits.
 
-Use bounded versioned data across VMs. Follow [auth.boundary.wire](../../priv/lib/auth/boundary/wire.bl) for portable frame restrictions. The external representation uses closed string keys and registered enum values. Decode only known literals to keywords. Reject duplicate keys, unknown fields, excess depth or size and invalid UTF-8. The proposed metadata request limit is 64 KiB. Pass large payloads through a separately authorized bounded stream.
+Use bounded versioned data across VMs. Follow [auth.boundary.protocol](../../priv/lib/auth/boundary/wire.bl) for portable frame restrictions. The external representation uses closed string keys and registered enum values. Decode only known literals to keywords. Reject duplicate keys, unknown fields, excess depth or size and invalid UTF-8. The proposed metadata request limit is 64 KiB. Pass large payloads through a separately authorized bounded stream.
 
 | Field | Rule |
 | --- | --- |

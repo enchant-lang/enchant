@@ -3,21 +3,21 @@
 ;
 ; Run: bl test tests/bl/split/app_test.bl
 ;
-; Every research showcase is ONE file: `(ns app (:require [split]))`, pure
-; defns, one `split/defapp`. This file loads each of them natively and checks
+; Every research showcase is ONE file: `(ns app (:require [ui.internal.split]))`, pure
+; defns, one `ui.internal.split/defapp`. This file loads each of them natively and checks
 ; the two things the browser half depends on:
 ;
 ;   • THE DIGEST. The contract a browser carries was hashed by the JS build
 ;     (research/js-actors/out/<app>.contract.json). The BEAM app value must
 ;     hash its own declaration to the SAME digest, or no browser could talk
 ;     to it.
-;   • THE DECISIONS. The authority (split.core) answers a scripted run of
+;   • THE DECISIONS. The authority (ui.internal.split.authority) answers a scripted run of
 ;     proposals exactly as the JS authority did: commit, stale, refused,
 ;     duplicate, outdated, malformed — for groceries, whose rules are simple
 ;     enough to state here.
 
 (ns split.app-test
-  (:require [split] [split.core :as core] [split.wire :as wire] [bl.json]))
+  (:require [ui.internal.split] [ui.internal.split.authority :as core] [ui.internal.split.protocol :as wire] [bl.json]))
 
 (BeamLisp.Env/add_search_path "research/js-actors/apps")
 (BeamLisp.Env/add_search_path "research/js-actors")
@@ -30,11 +30,11 @@
 
 (defn app-value
   "Load app `stem` natively and answer its app value: the var the file's
-   `(split/defapp NAME …)` defines."
+   `(ui.internal.split/defapp NAME …)` defines."
   [stem]
   (BeamLisp.Loader/ensure_loaded stem)
   (let [src (source-of stem)
-        at (ec.core.collections.tuple/element-at-1 1 (binary/match src "(split/defapp "))
+        at (ec.core.collections.tuple/element-at-1 1 (binary/match src "(ui.internal.split/defapp "))
         rest-src (ec.str/binary-part src (+ at 14) 64)
         nm (first (String/split rest-src))]
     (BeamLisp.Compiler/eval_string (str stem "/" (String/trim nm)))))

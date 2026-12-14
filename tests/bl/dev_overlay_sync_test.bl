@@ -20,7 +20,7 @@
 
 (deftest a-broken-file-compiles-once-and-blocks-cheaply
   (let [root (checkout)
-        wire (str root "/packages/ui/src/split/wire.ec")
+        wire (str root "/packages/ui/src/ui/internal/split/protocol.ec")
         sdk (File/read! (Path/join (BeamLisp.Tiers/priv_root) "lib/split/wire.bl"))
         prior (System/get_env "BL_CHECKOUT_ROOT")
         trace (tuple :Elixir.BeamLisp.AOT :compile_file 2)]
@@ -35,7 +35,7 @@
             n2 (elem (erlang/trace_info trace :call_count) 1)]
         (println "dev-overlay-sync: first" (:us first) "us, same generation" (:us again) "us, new generation" (:us other) "us; compiles" n1 n2)
         (is (some? (:error first)) "the broken file blocks the command")
-        (is (String/contains? (str (:error first)) "packages/ui/src/split/wire.ec"))
+        (is (String/contains? (str (:error first)) "packages/ui/src/ui/internal/split/protocol.ec"))
         (is (= (:error first) (:error again)) "the same error, re-raised")
         (is (= (:error first) (:error other)) "a new generation with the same bytes: the same error")
         (is (= n1 n2) "an unchanged failed file is not compiled again")

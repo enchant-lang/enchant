@@ -17,7 +17,7 @@
 ;   • the durable log keeps commits as facts and gives them back in order.
 
 (ns split.web-test
-  (:require [split.web :as w] [split.log :as slog] [split]))
+  (:require [ui.internal.split.web :as w] [ui.internal.split.persistence :as slog] [ui.internal.split]))
 
 (def secret (crypto/strong_rand_bytes 32))
 (def other (crypto/strong_rand_bytes 32))
@@ -38,7 +38,7 @@
         (is (nil? (w/cookie-sid secret junk)))))))
 
 (def app
-  (split/app "tiny"
+  (ui.internal.split/app "tiny"
              '{:wire {:board [:record {:n [:int 0 99]}]
                       :item [:record {:name [:text 1 3] :kids [:list 2 :item]}]}
                :server {:snapshot :board}

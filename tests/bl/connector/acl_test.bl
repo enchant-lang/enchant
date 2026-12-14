@@ -3,13 +3,13 @@
 ; the served fakes and the model check are appended below.
 
 (ns connector.acl-test
-  (:require [datom] [files] [apis.access.acl :as acl] [apis.sync.keep :as keep]
+  (:require [datom] [integrations.domains.files] [auth.access.acl :as acl] [integrations.sync.keep :as keep]
             [compiler.datalog.relation :as rel]
-            [apis :as conn] [apis.provider.microsoft.graph :as g] [apis.provider.microsoft.fake-graph :as fg]
-            [apis.provider.google.gdrive :as gdrive] [apis.provider.google.fake-drive :as fd]
+            [integrations :as conn] [integrations.providers.microsoft.graph :as g] [integrations.providers.microsoft.fake-graph :as fg]
+            [integrations.providers.google.drive :as gdrive] [integrations.providers.google.fake-drive :as fd]
             [credential.store :as store] [veritas.model :as vm]))
 
-(files/register-under!)
+(integrations.domains.files/register-under!)
 
 ;; NO call to a registration fn: the relations must already be there. In an AOT
 ;; build a bare top-level register call is gone; `defrelation` is a value def.
@@ -23,19 +23,19 @@
   (is (= :derived (get (rel/relation :~acl/source-reads) :extension))))
 
 (deftest role-normalisation
-  (is (= :read (acl/graph-role "read")))
-  (is (= :write (acl/graph-role "write")))
-  (is (= :owner (acl/graph-role "owner")))
-  (is (= :owner (acl/graph-role "fullcontrol")))
-  (is (= :owner (acl/graph-role ["read" "owner"])) "strongest wins")
-  (is (nil? (acl/graph-role "weird")) "unmapped is nil, not read")
-  (is (= :read (acl/drive-role "reader")))
-  (is (= :read (acl/drive-role "commenter")))
-  (is (= :write (acl/drive-role "writer")))
-  (is (= :write (acl/drive-role "fileOrganizer")))
-  (is (= :owner (acl/drive-role "owner")))
-  (is (= :owner (acl/drive-role "organizer")))
-  (is (nil? (acl/drive-role "nope"))))
+  (is (= :read (g/graph-role "read")))
+  (is (= :write (g/graph-role "write")))
+  (is (= :owner (g/graph-role "owner")))
+  (is (= :owner (g/graph-role "fullcontrol")))
+  (is (= :owner (g/graph-role ["read" "owner"])) "strongest wins")
+  (is (nil? (g/graph-role "weird")) "unmapped is nil, not read")
+  (is (= :read (gdrive/drive-role "reader")))
+  (is (= :read (gdrive/drive-role "commenter")))
+  (is (= :write (gdrive/drive-role "writer")))
+  (is (= :write (gdrive/drive-role "fileOrganizer")))
+  (is (= :owner (gdrive/drive-role "owner")))
+  (is (= :owner (gdrive/drive-role "organizer")))
+  (is (nil? (gdrive/drive-role "nope"))))
 
 ;; ── a tiny hand-built world ─────────────────────────────────────────────────
 

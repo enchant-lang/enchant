@@ -9,7 +9,7 @@
  (throw (ex-info "Immutable executable declaration refused" (assoc details :kind kind))))
 (defn- preparation []
  (let [p (Process/get PREPARATION)]
-  (when (= (:scope p) (env/current)) p)))
+  (when (and p (= (:scope p) (env/current))) p)))
 
 (defn preparing?
  "Whether this environment is inside the compiler-owned declaration boundary.

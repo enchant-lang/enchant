@@ -1,6 +1,6 @@
 (ns ec.api.access-test
-  (:require [apis.access :as a] [apis.broker.demo :as demo]
-            [datom :as d] [apis.sync.observation :as obs]
+  (:require [integrations.preview :as a] [gateway.demo :as demo]
+            [datom :as d] [integrations.sync.observation :as obs]
             [veritas :as v] [veritas.model :as vm]))
 
 (def f (demo/fixture :personal (first demo/examples)))

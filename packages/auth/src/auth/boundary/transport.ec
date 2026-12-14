@@ -1,7 +1,7 @@
 ;; Transport is outside the imported application interface.
 (ns auth.boundary.transport
  (:require [auth] [auth.boundary.interface :as namespace] [auth.identity :as identity]
-           [auth.boundary.wire :as wire] [auth.policy.authority :as private] [data.first-order :as data]
+           [auth.boundary.protocol :as wire] [auth.policy.authority :as private] [data.first-order :as data]
            [ec.io.http :as transport] [auth.policy.revocation :as revocation] [web]))
 (def PATH "/realms/v1")
 (def KINDS

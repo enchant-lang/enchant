@@ -65,7 +65,7 @@ the optional `nix.native` codec for editing Nix source.
 
 | Goal | Namespace family |
 | --- | --- |
-| Connect services and query projections | `apis`, `apis.sync.connected` |
+| Connect services and query projections | `integrations`, `integrations.sync.connected` |
 | Search relations and check proofs | `logic`, `logic.proof` |
 | Work with time or handle conditions | `ec.core` |
 | Read files, use sockets or cryptography | `ec.io` |
@@ -144,7 +144,9 @@ Smell preserves local aliases when migrating component and display imports.
 | `loom.ui`, `loom.kit`, `ui.kit` | `ui.components.controls` |
 | `loom.motif.browse`, `ui.motif.entry` | `ui.patterns.navigation.browse`, `ui.patterns.input` |
 | `ec.ui`, `ec.ui.live`, `ec.ui.gui` | `ui.render`, `ui.render.session`, `ui.render.desktop` |
-| `connector`, `connector.http` | `apis`, `apis.provider.http` |
+| `connector`, `connector.http` | `integrations`, `integrations.providers.http` |
+| `apis`, `apis.wire`, `apis.broker` | `integrations`, `integrations.gateway.protocol`, `gateway` |
+| `split/defapp` | `ui/defapp` |
 | `proof.certificate`, `formal.temporal` | `logic.proof.certificate`, `logic.proof.temporal` |
 | `model.onnx`, `ec.compute.ml.onnx`, `onnx` | `compute.model.onnx` |
 

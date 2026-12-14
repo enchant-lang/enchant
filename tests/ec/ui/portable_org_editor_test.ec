@@ -754,12 +754,25 @@
                   (= (inc after-paint) (:root-count capture))
                   (= "pop" (:last-transition capture))))))
 
-(doseq [module ["shaders" "wayland" "wm" "loom" "shell" "gl_shell"]]
-  (ec.sys/load-file (str "apps/system/ecwm/" module ".ec")))
+(doseq [module ["render/shaders" "wayland" "layout" "protocol" "shell/sidebar" "shell" "render/gl"]]
+  (ec.sys/load-file (str "apps/enchantos/ecwm/src/ecwm/" module ".ec")))
+(let [snapshot {:protocol ecwm.protocol/version :ok true :rev "30"
+                :rows [{:k "item" :title "Preview" :action "show"}]}
+      decode (fn [m] (ecwm.protocol/decode (ec.data.json/encode m) nil))
+      fb (ec.gfx/create 900 700)
+      hits (ecwm.shell.sidebar/render! fb {:theme :night :width 900 :height 700
+                                           :sidebar {:width 320 :model (decode snapshot)}})]
+  (assert! "a provider can render a row with its own action"
+           (some #(= [:sidebar "show"] (:action %)) hits))
+  (assert! "reject incompatible desktop snapshots and malformed rows"
+           (and (nil? (decode (assoc snapshot :protocol "unknown")))
+                (nil? (decode (assoc snapshot :rows [{:k "item"}])))))
+  (assert! "clicks carry the displayed revision"
+           (= "30" (:rev (ecwm.protocol/action "30" "show")))))
 (let [st {:width 1440 :height 900 :theme :night :workspace :all :control? true :copilot? true
           :focused 7 :order [7] :windows {7 {:id 7 :title "Notes"}}}
-      gl (ecwm.gl-shell/render-bar-gl! st (:width st) (:height st))
-      flat (ecwm.gl-shell/render-bar-gl! (assoc-in st [:shader-cfg :glass?] false) (:width st) (:height st))
+      gl (ecwm.render.gl/render-bar-gl! st (:width st) (:height st))
+      flat (ecwm.render.gl/render-bar-gl! (assoc-in st [:shader-cfg :glass?] false) (:width st) (:height st))
       fb (ec.gfx/create (:width st) (:height st))
       native-hits (ecwm.shell/render-native! fb st)
       hits (ecwm.shell/render! fb st)]

@@ -1,7 +1,7 @@
 ;; Host-owned credential factory. A request gets one short-lived signed right;
 ;; application code never reads the issuer or handles bearer strings.
 (ns auth.policy.delegation
- (:require [auth] [auth.identity :as identity] [auth.policy.authority :as private] [auth.boundary.wire :as wire]))
+ (:require [auth] [auth.identity :as identity] [auth.policy.authority :as private] [auth.boundary.protocol :as wire]))
 (defn broker
  [{:keys [issuer-file authority-file application world namespace exports resource-arg ttl-ms]
    :or {resource-arg 0 ttl-ms 30000}}]

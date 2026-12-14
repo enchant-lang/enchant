@@ -3,13 +3,13 @@
 ; Only base URLs and credentials differ from a live run.
 
 (ns connector.graph-test
-  (:require [datom] [files] [apis :as conn] [apis.sync.keep :as keep]
-            [apis.provider.microsoft.graph :as g]
-            [apis.provider.microsoft.fake-graph :as fg]
+  (:require [datom] [integrations.domains.files] [integrations :as conn] [integrations.sync.keep :as keep]
+            [integrations.providers.microsoft.graph :as g]
+            [integrations.providers.microsoft.fake-graph :as fg]
             [credential :as cred] [credential.store :as store]
             [veritas.model :as vm]))
 
-(files/register-under!)
+(integrations.domains.files/register-under!)
 
 (defn- tmp-dir [] (str "/tmp/graph-test-" (ec.system/unique-id (list :positive))))
 
@@ -35,7 +35,7 @@
         ds (into [] (datom/datoms db :avet :conn/key (k root)))]
     (if (empty? ds) #{}
       (into #{} (map (fn [e] (nth (:conn/key (datom/pull db [:conn/key] e)) 2))
-                     (files/descendants db (nth (first ds) 0) true))))))
+                     (integrations.domains.files/descendants db (nth (first ds) 0) true))))))
 
 (defn- all-keys [kp]
   (into #{} (map (fn [r] (nth (first r) 2))

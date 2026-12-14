@@ -1,6 +1,6 @@
 (ns auth.native-data-test
  (:require [auth.boundary.interface :as namespace] [auth.identity :as identity]
-           [auth.boundary.imports :as imports] [auth.boundary.wire :as wire] [env]
+           [auth.boundary.imports :as imports] [auth.boundary.protocol :as wire] [env]
            [datom.conn :as conn] [datom.query.pull :as pull]))
 
 (def source (File/read! "research/service-world/test/fixtures/catalog.bl"))

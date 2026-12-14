@@ -7,7 +7,7 @@
 ; writes. On a live system the app's own console is the consistent view.
 
 (ns bl.sync
-  (:require [datom] [datom.store.fjall] [apis.sync.console :as console] [bl.util :as u]))
+  (:require [datom] [datom.store.fjall] [integrations.sync.console :as console] [bl.util :as u]))
 
 (defn run
   "`bl sync status --store PATH`"

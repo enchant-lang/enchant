@@ -6,8 +6,8 @@ VM running (`./bin/bl realm stop` after preparing):
 
     python3 tests/scripts/dev_overlay_scenario.py
 
-It edits `packages/ui/src/split/wire.ec` (`wire-text-length`, which the library
-namespace `split.web` calls in `decode`), runs a `bl test` that exercises the
+It edits `packages/ui/src/ui/internal/split/protocol.ec` (`wire-text-length`, which the library
+namespace `ui.internal.split.web` calls in `decode`), runs a `bl test` that exercises the
 library-to-library call, reverts the edit and runs the SDK expectation again.
 It edits `packages/ec/src/data/bounded-cache.ec` while a cache owner (its
 `defserver owner`) runs: the unit is held whole with a once-per-digest note and
@@ -31,7 +31,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 BL = ROOT / "bin/bl"
-WIRE = ROOT / "packages/ui/src/split/wire.ec"
+WIRE = ROOT / "packages/ui/src/ui/internal/split/protocol.ec"
 MULTI = ROOT / "packages/ec/src/multi.ec"
 CACHE = ROOT / "packages/ec/src/data/bounded-cache.ec"
 CACHE_PROBE = """(ns u15-probe-cache-test (:require [data.bounded-cache]))
@@ -41,9 +41,9 @@ CACHE_PROBE = """(ns u15-probe-cache-test (:require [data.bounded-cache]))
 NEEDLE = "(erlang/length (unicode/characters_to_list s))"
 EDIT = "(+ 0 0)"
 
-PROBE = """(ns u15-probe-{name}-test (:require [split.web]))
+PROBE = """(ns u15-probe-{name}-test (:require [ui.internal.split.web]))
 (deftest library-call-{name}
-  (is (= {expect} (try (split.web/decode {{}} [:text 0 3] "abcd" 0) (catch _ :refused)))))
+  (is (= {expect} (try (ui.internal.split.web/decode {{}} [:text 0 3] "abcd" 0) (catch _ :refused)))))
 """
 
 
@@ -106,15 +106,15 @@ def main():
     original_cache = CACHE.read_bytes()
     try:
         code, _, _ = bl_test(project, "sdk", "baseline (starts or reuses the VM)")
-        check(code == 0, "the SDK's split.wire refuses four codepoints in a [:text 0 3]")
+        check(code == 0, "the SDK's ui.internal.split.protocol refuses four codepoints in a [:text 0 3]")
         vms, units, sdks = checkout_vms(), preparation_units(), sdk_state()
         print(f"   VM pids {vms}; preparation units {units}")
         code, _, _ = bl_test(project, "sdk", "baseline, warm")
         check(code == 0, "warm baseline")
 
         WIRE.write_bytes(original_wire.replace(NEEDLE.encode(), EDIT.encode()))
-        code, elapsed, _ = bl_test(project, "edit", "after editing packages/ui/src/split/wire.ec")
-        check(code == 0, "split.web/decode (a library caller) runs the edited wire-text-length")
+        code, elapsed, _ = bl_test(project, "edit", "after editing packages/ui/src/ui/internal/split/protocol.ec")
+        check(code == 0, "ui.internal.split.web/decode (a library caller) runs the edited wire-text-length")
         check(elapsed < 10, f"the edit is seen in under 10 s ({elapsed:.2f} s)")
         check(checkout_vms() == vms, f"the same VM answered ({checkout_vms()} == {vms})")
         check(preparation_units() == units, "no SDK preparation unit started")

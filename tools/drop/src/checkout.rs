@@ -1006,16 +1006,16 @@ mod checkout_tests {
         std::fs::create_dir_all(root.join("runtime/support/split")).unwrap();
         std::fs::write(root.join("nix/dev-reload.json"), r#"{"version":1,"roots":["runtime/support"],
             "extensions":[".bl"],"compiler":[],"restart":[]}"#).unwrap();
-        let wire = root.join("packages/ui/src/split/wire.ec");
-        std::fs::write(&wire, "(ns split.wire) (defn n [] 1)\n").unwrap();
+        let wire = root.join("runtime/support/split/protocol.bl");
+        std::fs::write(&wire, "(ns ui.internal.split.protocol) (defn n [] 1)\n").unwrap();
         std::fs::write(root.join("runtime/support/split/c.mjs"), "c").unwrap();
         let canonical = std::fs::canonicalize(&root).unwrap();
         let mut snapshot = engine_inputs::Snapshot::capture(&root).unwrap();
         let runtime = checkout_runtime_generation(&root, Some(&snapshot)).unwrap();
         for k in 2..5 {
-            std::fs::write(&wire, format!("(ns split.wire) (defn n [] {k}) ; longer\n").repeat(k)).unwrap();
+            std::fs::write(&wire, format!("(ns ui.internal.split.protocol) (defn n [] {k}) ; longer\n").repeat(k)).unwrap();
             let before = snapshot.fingerprint.clone();
-            assert!(snapshot.refresh_reloadable(&[canonical.join("packages/ui/src/split/wire.ec")]).unwrap());
+            assert!(snapshot.refresh_reloadable(&[canonical.join("runtime/support/split/protocol.bl")]).unwrap());
             let fresh = engine_inputs::Snapshot::capture(&root).unwrap();
             assert_ne!(snapshot.fingerprint, before, "the edit moves the engine fingerprint");
             assert_eq!(snapshot.fingerprint, fresh.fingerprint, "refresh == capture");
@@ -1034,11 +1034,11 @@ mod checkout_tests {
         // A temporary that came and went (`sed -i`) is not an input.
         let restored = std::fs::read(&wire).unwrap();
         let temporary = root.join("runtime/support/split/sedX1");
-        std::fs::write(&temporary, b"(ns split.wire) (defn n [] 7)\n").unwrap();
+        std::fs::write(&temporary, b"(ns ui.internal.split.protocol) (defn n [] 7)\n").unwrap();
         std::fs::rename(&temporary, &wire).unwrap();
         let mut again = engine_inputs::Snapshot::capture(&root).unwrap();
         std::fs::write(&wire, &restored).unwrap();
-        assert!(again.refresh_reloadable(&[canonical.join("runtime/support/split/sedX1"), canonical.join("packages/ui/src/split/wire.ec")]).unwrap());
+        assert!(again.refresh_reloadable(&[canonical.join("runtime/support/split/sedX1"), canonical.join("runtime/support/split/protocol.bl")]).unwrap());
         assert_eq!(again.fingerprint, engine_inputs::Snapshot::capture(&root).unwrap().fingerprint);
         std::fs::write(root.join("runtime/support/split/new.bl"), "(ns split.new)").unwrap();
         assert!(!snapshot.refresh_reloadable(&[canonical.join("runtime/support/split/new.bl")]).unwrap());
@@ -1206,7 +1206,7 @@ mod checkout_tests {
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(root.join("nix/dev-reload.json"), r#"{"version":1,"roots":["runtime/support","runtime/library"],
             "extensions":[".bl",".bl.md"],"compiler":["packages/ec/src/multi.ec"],"restart":["runtime/library/vm"]}"#).unwrap();
-        for (name, text) in [("packages/ui/src/split/wire.ec", "wire 1"), ("packages/dev/src/test.ec", "test 1"),
+        for (name, text) in [("runtime/support/split/protocol.bl", "wire 1"), ("packages/dev/src/test.ec", "test 1"),
                              ("packages/ec/src/multi.ec", "multi 1"), ("packages/dev/src/vm/session.ec", "session 1"),
                              ("runtime/support/split/codec.mjs", "codec 1"), ("priv/host/env.bl", "env 1")] {
             std::fs::write(root.join(name), text).unwrap();
@@ -1219,7 +1219,7 @@ mod checkout_tests {
         };
         let first = tokens();
         assert_ne!(first.0, first.1, "a reloadable source is left out of the base");
-        for (name, edited) in [("packages/ui/src/split/wire.ec", "wire 2"), ("packages/dev/src/test.ec", "test 2")] {
+        for (name, edited) in [("runtime/support/split/protocol.bl", "wire 2"), ("packages/dev/src/test.ec", "test 2")] {
             let before = tokens();
             std::fs::write(root.join(name), edited).unwrap();
             let after = tokens();
@@ -1246,7 +1246,7 @@ mod checkout_tests {
         std::fs::remove_file(root.join("nix/dev-reload.json")).unwrap();
         let off = tokens();
         assert_eq!(off.1, off.0, "no base without a policy");
-        std::fs::write(root.join("packages/ui/src/split/wire.ec"), "wire 3").unwrap();
+        std::fs::write(root.join("runtime/support/split/protocol.bl"), "wire 3").unwrap();
         assert_ne!(tokens().2, off.2);
         std::fs::remove_dir_all(root).unwrap();
     }

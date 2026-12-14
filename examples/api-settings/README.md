@@ -38,7 +38,7 @@ The neutral working directory keeps the checkout's `examples/errors.ec` out of t
 In the native REPL, use the host-side prototype API. The application supplies only the three fields of `request`. The trusted test harness supplies the host, role and executor.
 
 ```clojure
-(require '[apis.access :as a] '[apis.broker.demo :as demo] '[datom :as d])
+(require '[integrations.preview :as a] '[gateway.demo :as demo] '[datom :as d])
 (def example (demo/fixture :personal (first demo/examples)))
 (def host (:host example))
 (def request (:request example))
@@ -62,8 +62,8 @@ See [the weather fixture](../../tests/ec/api/access_test.ec) for a service added
 export ENCHANT_CORE_BL="$PWD/runtime/bootstrap/core.ec"
 ./bin/ec test tests/ec/ui/portable_browse_test.ec
 ./bin/ec test tests/ec/api
-./bin/ec gate packages/apis/src/apis/access.ec packages/apis/src/apis/broker/demo.ec
-./bin/ec verify --deep packages/apis/src/apis/access.ec packages/apis/src/apis/broker/demo.ec
+./bin/ec gate packages/integrations/src/integrations/preview.ec apps/gateway/src/gateway/demo.ec
+./bin/ec verify --deep packages/integrations/src/integrations/preview.ec apps/gateway/src/gateway/demo.ec
 # Optional browser check with Playwright installed and Chromium on PATH
 CHROMIUM="$(command -v chromium)" node examples/api-settings/check.cjs
 ```

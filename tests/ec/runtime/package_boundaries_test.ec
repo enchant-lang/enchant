@@ -5,7 +5,7 @@
             [gen.chat :as chat] [gen.code]
             [gen.harness :as harness] [gen.harness.mcp] [gen.harness.repl]
             [dev.repair] [dev.build.jobs]
-            [ui.input.text] [workbench.editor] [apis.broker.wire]))
+            [ui.input.text] [workbench.editor] [integrations.gateway.protocol]))
 
 ;; Loading the libraries must not start a browser, a provider or a session.
 (assert (= "https://example.test"
@@ -22,7 +22,7 @@
          '[live.edit.document :as document] '[live.edit.model :as model]
          'ecvm.hypervisor.kvm 'ecvm.device.virtio 'ecvm.control.client
          'ecvm.guest.profile 'auth.policy.authorizer 'datom.store.fjall
-         'apis.provider.http 'workbench.editor.analysis 'workbench.editor.screen)
+         'integrations.providers.http 'workbench.editor.analysis 'workbench.editor.screen)
 (assert (= "aarch64-linux-android" (:triple (android/target "arm64-v8a"))))
 (assert (= "x86_64-linux-android" (:triple (android/target "x86_64"))))
 (assert (try (android/target "unknown") false (catch _ true)))
@@ -32,3 +32,41 @@
       mapping [{:kind "delete" :ids ["a"]}]]
   (assert (= p (model/map-point p mapping)))
   (assert (= (assoc p :deleted true) (document/map-point p mapping))))
+
+(require '[integrations.provider :as provider] '[integrations.domains.schema :as schema]
+         '[integrations.providers.google.drive :as drive]
+         '[integrations.providers.google.gmail :as gmail]
+         '[integrations.providers.microsoft.graph :as graph]
+         '[ec.io.framing.lines :as lines] '[ui])
+(defn change-count [state args] (+ state (:delta args)))
+(defn record-person [state args person] (assoc state :person person))
+(ui/defapp portable {:intents {:count {:apply change-count :params {}}
+                               :who {:apply record-person :params {}}}})
+(assert (= 5 (ui.internal.split.authority/apply-intent portable :count 3 {:delta 2} "Ada")))
+(assert (= {:person "Ada"} (ui.internal.split.authority/apply-intent portable :who {} {} "Ada")))
+(assert (= "portable" (get-in portable [:contract :app])))
+(assert (= 64 (count (:digest portable))))
+(assert (= "one" (lines/read-line! -1 10 "one\ntwo")))
+(assert (provider/supports? {:spec drive/spec} schema/files))
+(assert (provider/supports? {:spec gmail/spec} schema/messages))
+(assert (schema/message? (gmail/tuple "account" {"id" "1"})))
+(assert (schema/file? (drive/file-map "account" {"id" "1" "name" "hello"})))
+(assert (schema/file? (graph/item-map "drive" {"id" "2" "name" "hello"})))
+(let [file {:key [:disk "local" "1"] :name "hello" :folder? false}
+      c {:spec (provider/implement {:id :disk} schema/files (fn [_ opts] {:ok [(:item opts)]}))}]
+  (assert (= {:ok [file]} (provider/invoke c schema/files {:item file})))
+  (assert (= :invalid-result (:error (provider/invoke c schema/files {}))))
+  (assert (= :unsupported-operation (:error (provider/invoke c schema/messages {}))))
+  (assert (= :unsupported-operation (:error (provider/invoke c (assoc schema/files :key [:files 2 :list]) {})))))
+
+(assert (= :write (drive/drive-role "writer")))
+(assert (= :owner (graph/graph-role ["read" "Owner"])))
+(assert (nil? (graph/graph-role ["unknown"])))
+(let [calls (atom [])
+      http (fn [url] (swap! calls conj url)
+             {:ok {"value" [{"id" "1" "name" "Hello" "lastModifiedDateTime" "2023-01-01T00:00:00Z"}]
+                   "@odata.nextLink" "unused"}})
+      c (integrations/open graph/spec {:options {:drive-id "demo" :http-get http}})
+      r (provider/invoke c schema/files {:limit 1})]
+  (assert (= 1 (count @calls)))
+  (assert (= 1672531200000 (get-in r [:ok 0 :modified]))))

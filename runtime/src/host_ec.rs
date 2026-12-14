@@ -229,7 +229,7 @@ fn flatten_iolist(v: &Value, out: &mut Vec<u8>) {
 
 /// Which program a runtime is running, as the runtime itself knows it:
 /// `(tenant, entry)` per realm id, with a process-wide default for the
-/// single-program case (`ec run app.ec`). This is what `apis.client/rpc` states to
+/// single-program case (`ec run app.ec`). This is what `integrations.gateway.client/rpc` states to
 /// the API broker; Enchant code cannot set it.
 static REALM_PROGRAMS: std::sync::OnceLock<Mutex<HashMap<u64, (String, String)>>> = std::sync::OnceLock::new();
 

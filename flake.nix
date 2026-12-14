@@ -39,7 +39,7 @@
             ./runtime/Cargo.toml ./runtime/Cargo.lock
             ./runtime/build.rs ./runtime/src
             ./packages ./tools/smell/packages.ec ./tools/mcp/src/ec.ec
-            ./runtime/bootstrap ./apps/workbench ./apps/cli ./apps/mobile
+            ./runtime/bootstrap ./apps/workbench ./apps/gateway ./apps/cli ./apps/mobile
             ./env.ec ./tests/ec/runtime/package_boundaries_test.ec ./scripts/distribution.ec ./scripts/package-enchant ./scripts/qualify-enchant ./LICENSE ./docs/man/man1/ec.1
           ];
         };
