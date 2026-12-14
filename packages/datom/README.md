@@ -90,6 +90,29 @@ combine several worker updates into one output. It is private state.
 Authorize disclosure separately and keep the output store durable.
 Replacing its only disk would also lose its cursor history.
 
+### Resume on a second disk
+
+Run `ec run examples/datom-live/mirror.ec`. The demo uses separate local
+stores. Put the mirror in an independent failure domain to cover host loss.
+
+1. Enroll a dedicated mirror with the same plan and its own local
+   `handoff!` token. Connect `datom.dbsp.transfer/serve-subscription!`
+   and `pull-subscription!` over a private socket or authenticated relay
+   bound to the plan ID. Count vectors and history digests are private.
+2. Pull up to 64 outputs at a time. The mirror checks the entire page,
+   rebuilds the changes and syncs each output before returning its cursor.
+   A retry can resume from the last synced position.
+3. Return that cursor to the publisher over a trusted channel. Use
+   `(subscription/confirmed-change! out plan cursor ack)` to deliver
+   only through the mirrored position. The host must verify the mirror's
+   identity and storage independence. Anyone with a local cursor can
+   reproduce the acknowledgement data. Never accept it from a consumer.
+4. If the publisher disappears, resume from the consumer cursor on
+   the mirror. Before publishing there, externally fence the original
+   publisher, check worker coverage and rotate the mirror's importer
+   token. Local tokens alone cannot prevent concurrent promotion across
+   hosts. The unconfirmed tail can be lost.
+
 ### What a confirmation covers
 
 Run `ec run examples/datom-live/rolling.ec` to exercise a lost reply,

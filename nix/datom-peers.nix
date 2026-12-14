@@ -7,6 +7,10 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = mirror-* ]]; then
+      export DATOM_MIRROR_DEMO="$PHASE"
+      exec ./bin/ec run mirror.ec
+    fi
     if [[ "$PHASE" = attributes ]]; then
       export NODE="$2" PHASE=live DATOM_VM_SESSION=chain
       exec ./bin/ec run attribute_peer.ec
@@ -25,6 +29,7 @@ let
     cp ${../env.ec} env.ec
     cp ${../bin/ec} bin/ec
     chmod +x bin/ec
+    cp ${../examples/datom-live/mirror.ec} mirror.ec
     cp ${../test/scripts/durable/relay.ec} relay.ec
     cp ${../test/scripts/durable/concurrent_peer.ec} concurrent_peer.ec
     cp ${../test/scripts/durable/attribute_peer.ec} attribute_peer.ec
@@ -49,7 +54,7 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 ];
   };
   nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 ]; };
   testScript = ''
@@ -121,6 +126,27 @@ in pkgs.testers.runNixOSTest {
         bridge(follower, "pull", "source", local)
         follower.wait_for_file(local, timeout=timedelta(seconds=30))
         follower.succeed("datom-fixture live-finish && grep -qx ok /var/lib/relay/verified-live-finish")
+    with subtest("mirror a private subscription across the authenticated relay"):
+        source.succeed("systemd-run --unit=counts $(which datom-fixture) mirror-source")
+        source.wait_for_file(f"{root}/feed-id", timeout=timedelta(seconds=45))
+        stream = source.succeed(f"cat {root}/feed-id").strip()
+        saved = source.succeed(f"cat {root}/saved-prefix").strip()
+        tip_hash = source.succeed(f"cat {root}/feed-tip").strip()
+        assert all(len(s) == 64 and s.isalnum() for s in (stream, saved, tip_hash))
+        follower.succeed(f"printf %s {saved} > {root}/saved-prefix")
+        for machine, role, host, sock in (
+            (source, "serve", "0.0.0.0", "feed.sock"),
+            (follower, "pull", "source", "feed-in.sock"),
+        ):
+            machine.succeed(
+                f"systemd-run --unit=counts-{role} $(which datom-relay) {role} "
+                f"--stream {stream} --host {host} --port 4046 --socket {root}/{sock} "
+                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/allowed.pem"
+            )
+        source.wait_for_open_port(4046)
+        follower.wait_for_file(f"{root}/feed-in.sock", timeout=timedelta(seconds=30))
+        follower.succeed("datom-fixture mirror-copy")
+        assert follower.succeed(f"cat {root}/mirror-prefix").strip() == tip_hash
     with subtest("independent edits, two-way merge and process takeover"):
         for machine, remote_name in ((source, "follower"), (follower, "source")):
             for role, host, path in (("serve", "0.0.0.0", "out"), ("pull", remote_name, "in")):
@@ -147,6 +173,7 @@ in pkgs.testers.runNixOSTest {
         follower.succeed("datom-fixture multi-takeover && grep -qx ok /var/lib/relay/multi-takeover")
     with subtest("finish from verified frames after source loss"):
         source.crash()
+        follower.succeed("datom-fixture mirror-recover")
         follower.succeed("datom-fixture multi-alone && grep -qx ok /var/lib/relay/multi-alone")
         follower.succeed("datom-fixture finish && grep -qx ok /var/lib/relay/verified-finish")
 
@@ -206,6 +233,7 @@ in pkgs.testers.runNixOSTest {
         assert cmd(source, "4") == "5"
         follower.start()
         follower.wait_for_unit("multi-user.target")
+        follower.succeed("datom-fixture mirror-recover")
         assert attributes(follower, "B") == b
         assert cmd(follower, "read") == "2"
         assert cmd(follower, "pending") == "1"
