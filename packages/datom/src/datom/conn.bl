@@ -2407,11 +2407,10 @@
 (defn- run-tx-pipeline [store blobs schema db-before tx-data]
  (run-expanded-tx-pipeline store blobs schema db-before (datom.tx/expand-tx-fns db-before tx-data (native-closed-tx? (:store db-before)))))
 
-(defn- commit-datoms! [store schema db-before datoms tx before checked? counter]
+(defn- commit-datoms! [store schema db-before datoms grouped tx before checked? counter]
   ;; Both writers maintain the same projections in the index commit.
   ;; Only the checked writer derives tuples and can retract old values.
-  (let [grouped (datom.current/by-pair datoms)
-        attrs (second grouped)
+  (let [attrs (second grouped)
         retracted (if checked?
                     (reduce (fn [acc d]
                               (if (datom.index/retraction? d)
@@ -2501,7 +2500,7 @@
         (datom.tx/check-identity-owners! store schema datoms)
         (native-schema-journal-datoms! store schema datoms)
         (migration-policy-datoms! store schema datoms)
-        (commit-datoms! store schema db-before datoms tx before true nil)
+        (commit-datoms! store schema db-before datoms (datom.current/by-pair datoms) tx before true nil)
         {:tx tx :tempids (get resolved 1) :tx-datoms datoms}))))
 
 (defn- transact-in-writer
@@ -2593,13 +2592,13 @@
         tx (if batch? (if (nil? prior) FIRST-TX (inc prior)) (next-tx-id store basis))
         counter (when batch? [TX-COUNTER-KEY prior tx])
         instant [:db/add tx :db/txInstant (ec.lang.time/system-time :millisecond)]
-        datoms (datom.tx/realize-fresh tx (conj (datom.tx/expand schema tx-data) instant))]
+        [datoms grouped] (datom.tx/fresh-groups tx (conj (datom.tx/expand schema tx-data) instant))]
     ; One atomic commit for every index of every datom, exactly as the
     ; general path does it: a transaction visible in EAVT but not AEVT is a
     ; corrupt database, not a fast one.
     (native-schema-journal-datoms! store schema datoms)
     (migration-policy-datoms! store schema datoms)
-    (commit-datoms! store schema db-before datoms tx (fn [_ _] []) false counter)
+    (commit-datoms! store schema db-before datoms grouped tx (fn [_ _] []) false counter)
     ; A HIGH-WATER MARK like `transact-in-writer`'s, and NOT a `reset!`: two
     ; writers racing can apply theirs in either order for the same result,
     ; while a rewind filters committed datoms out of every later read

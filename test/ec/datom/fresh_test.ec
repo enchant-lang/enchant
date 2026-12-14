@@ -1,4 +1,4 @@
-(ns ec.datom.fresh-test (:require [datom.tx :as tx]))
+(ns ec.datom.fresh-test (:require [datom.tx :as tx] [datom.current :as cur] [datom.file :as file]))
 (let [a [:db/add 1001 :test/v 1]
       b [:db/add 1002 :test/v 1]
       c [:db/add 1001 :test/v 1.0]
@@ -7,3 +7,21 @@
   (assert (= 3 (count (realize [a b c]))))
   (assert (= (realize [b c a]) (realize [a b c a])))
   (assert (= (realize [c b a]) (realize [a b c b a]))))
+
+;; Resolve the transaction alias before grouping. The report keeps the
+;; last occurrence, and the projection sees only the surviving assertions.
+(let [ops [[:db/add :db/current-tx :test/a "x"]
+           [:db/add 1 :test/b [1 2]]
+           [:db/add 55 :test/a "y"]
+           [:db/add 55 :test/a "x"]
+           [:db/add 1 :test/b [1 2]]]
+      expected [[55 :test/a "y" 55 true] [55 :test/a "x" 55 true]
+                [1 :test/b [1 2] 55 true]]
+      [ds grouped] (tx/fresh-groups 55 ops)]
+  (assert (= expected ds))
+  (assert (= grouped (cur/by-pair expected))))
+
+;; No repeated pair is required to trigger input checks.
+(doseq [op [[:db/retract 8 :test/a 1] [:db/add -1 :test/a 1]
+            [:db/add "8" :test/a 1] [:db/add 8 :test/a (file/file "data")]]]
+  (assert (= op (try (tx/fresh-groups 55 [op]) nil (catch e (:op (ex-data e)))))))
