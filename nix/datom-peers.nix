@@ -7,6 +7,11 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = gw-* ]]; then
+      export DATOM_QUERY_PHASE="''${PHASE#gw-}" DATOM_QUERY_DIR="$RELAY_DIR"
+      export DATOM_GATEWAY_VM=1 DATOM_GATEWAY_FAIL=1
+      exec ./bin/ec run examples/datom-live/gateways.ec
+    fi
     if [[ "$PHASE" = pub-* ]]; then
       export DATOM_PUBLICATION_PHASE="''${PHASE#pub-}"
       exec ./bin/ec run publication.ec
@@ -41,6 +46,9 @@ let
     cp ${../env.ec} env.ec
     cp ${../bin/ec} bin/ec
     chmod +x bin/ec
+    mkdir -p examples/datom-live
+    cp ${../examples/datom-live/gateways.ec} examples/datom-live/gateways.ec
+    cp ${../examples/datom-live/desk.ec} examples/datom-live/desk.ec
     cp ${../examples/datom-live/mirror.ec} mirror.ec
     cp ${../examples/datom-live/publication.ec} publication.ec
     cp ${../examples/datom-live/separate-hosts.ec} separate-hosts.ec
@@ -71,7 +79,7 @@ in pkgs.testers.runNixOSTest {
     imports = [ node ];
     networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 ];
   };
-  nodes.witness = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 ]; };
+  nodes.witness = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 ]; };
   nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 ]; };
   testScript = ''
     from datetime import timedelta
@@ -382,5 +390,36 @@ in pkgs.testers.runNixOSTest {
         assert attributes(source, "A") == a
         assert cmd(source, "tip") == tip
         assert cmd(source, "verified") == expected
+
+        with subtest("power off the dispatch gateway before its replacement takes ownership"):
+            start_witness("gw", 4054)
+            # Persist only provisioning, before opening the assignment and grant stores.
+            source.succeed(f"sync {root}/gw-witness.pem {root}")
+            pin = witness.succeed(f"base64 -w0 {root}/node.pem")
+            source.succeed("systemd-run --unit=gw-east $(which datom-fixture) gw-east")
+            source.wait_for_file(f"{root}/gw-active", timeout=timedelta(seconds=45))
+            edits = source.succeed(f"base64 -w0 {root}/gw-edits")
+            follower.succeed(f"echo {edits} | base64 -d > {root}/gw-edits")
+            follower.succeed("systemd-run --unit=gw-west $(which datom-fixture) gw-west")
+            follower.wait_for_file(f"{root}/gw-warm", timeout=timedelta(seconds=45))
+            source.succeed(f"touch {root}/gw-warm")
+            source.wait_for_file(f"{root}/gw-queued", timeout=timedelta(seconds=45))
+            source.succeed("systemctl is-active --quiet gw-east.service")
+            source.crash()
+            follower.succeed(f"touch {root}/gw-queued {root}/gw-down")
+            follower.wait_for_file(f"{root}/gw-west-done", timeout=timedelta(seconds=60))
+
+        with subtest("reject stale local calendar approval after reboot and majority withdrawal"):
+            source.start()
+            source.wait_for_unit("multi-user.target")
+            assert source.succeed(f"base64 -w0 {root}/gw-witness.pem") == pin
+            endpoint = witness.succeed(f"cat {root}/gw-id").strip()
+            source.succeed(
+                f"rm -f {root}/gw-peer.sock && systemd-run --unit=gw-rejoin $(which datom-relay) pull --ballots "
+                f"--stream {endpoint} --host witness --port 4054 --socket {root}/gw-peer.sock "
+                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/gw-witness.pem"
+            )
+            source.wait_for_file(f"{root}/gw-peer.sock", timeout=timedelta(seconds=30))
+            source.succeed("datom-fixture gw-reopen")
   '';
 }

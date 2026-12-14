@@ -370,3 +370,45 @@ position and a live base. The read-only worker stores the position
 and numeric slots together. On an unavailable response clear the UI
 and request a snapshot. Reevaluate at the returned deadline, including
 offline. Clearing cannot retract information already disclosed.
+
+## Serve local assignments across a gateway change
+
+When many tasks share a provider path, use one reviewed root per person.
+The private sample must read the complete authorized task set from one
+immutable basis and return `{:cut version :links {task person}}`. Refuse
+unresolved assignments, unavailable inputs or more than 64 links.
+A task with no owner is omitted only if the reviewed query permits it.
+
+```clojure
+(def channel
+  (ec.io.api.disclosure/queued-workload ledger host query current-grant
+    last materialize {"free" 1 "busy" 2} 10000 sample))
+(def ticket ((:stage! channel) 4 {"calendar" 1}))
+((:deliver! channel) ticket nil)
+```
+
+Here the last path value is the approved label. The materializer gets
+both paths and the local sample. The host independently counts tasks
+and checks that the result agrees. Deliver once, immediately before
+sending. A superseded ticket returns nil. An expired or changed sample
+clears the view. Keep tickets and samples inside the host.
+
+Run `ec run examples/datom-live/gateways.ec` to see the additional
+[majority check](../../src/ec/io/api/gateway.ec) around two durable
+provider ledgers. Each office has a voter. A third process witnesses
+the decisions. Use a dedicated directory stream per reviewed scope
+and a trusted coordinator for changes. Use the same local task source
+for the resolver and the sample. Include the gateway token in the
+trusted grant revision. Require both that token and the existing
+principal and policy checks. Missing evidence or quorum must deny
+disclosure. A local provider approval alone cannot authorize a move.
+
+Carry all required edit IDs into `assign!`. This bounded example
+retains at most 32 distinct requirements across the handoff chain.
+The coordinator must cover writes acknowledged since the last decision.
+Start a fresh authenticated browser stream with a full snapshot after
+the move. Discard frames on the retired stream. For global withdrawal,
+commit `withdraw!` first, recover any uncertain decision with `current!`,
+then retire provider grants and browser streams. A closed directory
+stream cannot reopen. The demo uses synthetic grants, a fixed task
+population and trusted processes.
