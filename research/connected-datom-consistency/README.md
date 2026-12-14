@@ -11,6 +11,11 @@ and the [runnable examples](../../examples/datom-live/README.md).
 The [PR 73 journal](../formal-logic/pr73-admission.ec.org) records how
 the verifier decides which claims it can check.
 
+Follow the later work on [membership](journal/18-membership-fences.ec.org),
+[parallel repair](journal/19-parallel-repair.ec.org), [shared histories](journal/20-shared-prefix.ec.org),
+[worker handoff](journal/21-query-subscriptions.ec.org) and
+[output mirrors](journal/22-output-mirrors.ec.org).
+
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 
 [Cross-provider reads and DBSP](journal/02-dependent-reads.ec.org) follows a contact preference into Calendar, tests revocation and measures join fan-out.

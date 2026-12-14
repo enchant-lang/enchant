@@ -1,0 +1,174 @@
+#+title: Which subscription changes survive loss of a publisher?
+#+date: 2026-12-14
+
+* The failure to avoid
+
+Two writable replicas can converge on the same set of edits after a
+partition. A worker can compute the right answer from that set and
+still be unable to resume a customer's dashboard. If a visit moved
+twice between samples, the dashboard might have observed one move,
+both moves or neither. Its cursor names a history of observations.
+
+[[file:21-query-subscriptions.ec.org][Worker handoff]] retained one disk. In b1115918d the private observation
+history can move to another disk. Run =ec run examples/datom-live/mirror.ec=
+from 253356eda. The first observation counts a free visit. A second visit
+and a calendar change produce +1 free, then -2 free and +2 busy.
+Close the publisher. Only the mirror and the first cursor are needed
+to replay both changes.
+
+* Safety argument
+
+Let C(i) be the vector of selected counts at output i in canonical
+group order. C(0) is zero. The subscription identity binds the query,
+policy, output name and selected groups. The digest at i binds the
+previous digest, input height, input prefix and C(i). A receiver
+checks a complete page before it commits the first row. It stores
+C(i) - C(i-1) using the existing fenced command log.
+
+Both logs agree on the plan at zero. If two logs agree
+through i-1 and the next vector and cut match, the two differences
+and the two next digests agree. Replaying an identical command at its
+original position preserves this invariant. A crash can truncate
+progress to a synced prefix. Repeating the import checks the overlap.
+The consumer applies each difference once by saving its position
+with its result. Summing those differences through i yields C(i),
+even if a difference was empty.
+
+This argument assumes collision resistance, honest authenticated
+publishers, correct local durability and one ordered history per feed.
+A digest alone cannot attest that a worker queried the right data.
+The mirror checks structure and continuity. It cannot establish source
+coverage independently. A malicious publisher could rehash false totals.
+
+* Delivery and promotion
+
+=confirmed-change!= checks a host-supplied mirror position and digest
+against the publisher log and caps delivery there. Local reads remain
+available via =next-change!=. The host must obtain acknowledgements
+over a trusted return path and identify independent storage. The pull
+returns a cursor to its caller. The transport does not elect a leader
+or take a vote. Reusing a client cursor as evidence of another durable
+copy would defeat the guarantee.
+
+During a partition independent source edits can continue. Confirmed
+delivery stalls when the second copy falls behind. A surviving mirror
+can serve its saved history immediately. To append new results there,
+fence the previous publisher externally, ensure the replacement worker
+covers the last input cut, and rotate the local importer token. Two
+isolated owners that both promote could fork the feed.
+
+Each page covers at most 64 positions and each vector has at most 256
+entries. The relay has a 1 MiB frame cap. The protocol exports counts
+and digests, omitting raw events, labels and writer tokens. Counts can
+still disclose private facts. Authorize release separately. Persistent
+history grows with observations. Retention and resnapshot remain open.
+
+* Failure probes
+
+The three focused tests passed in 6.76 s reported test time, 18.55 s
+wall, 92584 KiB peak on work under half a CPU and a 220 MiB ceiling.
+They include a malformed final row, interrupted import immediately
+after sync, overlapping replay without another transaction, a stale
+mirror, promotion after publisher close and a fenced importer even on
+an empty page. The example took 1.31 s wall and 51764 KiB peak.
+These observations include startup and scheduling.
+
+The live realm returned =:matrix-passed= in 3.61 s wall with 51984 KiB
+peak. For all 16 pairs of positions in [0,3], six yielded the exact next
+output, four yielded nil and six refused a lagging mirror. Output two
+advances the cursor without changing any count. This bounded experiment
+checks the implementation for one history. The induction above explains
+the general property under its assumptions.
+
+#+begin_src enchant
+(require '[datom.dbsp.subscription :as sub] '[datom.replica.repair :as r] '[datom.replica.apply :as log] '[datom.replica.attributes :as a] '[datom.dbsp.grouped :as g] '[datom :as d] '[datom.store :as store] '[datom.store-durable :as disk])
+(def root (store/fresh-path ".mirror"))
+(defn open [name schema] (d/connect-with (disk/open (str root name) {:layout :paged-ranges}) schema))
+(def p (a/causal-plan "team" {:owner :register :status :register :hours :counter}))
+(def q (g/plan p "counts" :owner :status))
+(def feed (sub/plan q "inbox" ["busy" "free"]))
+(defn refused [f] (try (f) nil (catch e (:kind (ex-data e)))))
+(defn pages [c]
+  (loop [cursor nil rows []]
+    (if-let [row (sub/next-change! c feed cursor)]
+      (recur (:cursor row) (conj rows row)) rows)))
+
+(let [src (open "src" a/schema) view (open "view" g/schema)
+      out (open "out" sub/schema) mirror (open "backup" sub/schema)
+      owner (log/handoff! out "inbox" 0 nil "old")
+      token (log/handoff! mirror "inbox" 0 nil "copy")
+      observe (fn [id edits]
+        (a/accept! src p (a/prepare (d/db src) p id edits))
+        (g/advance! src view q 8 16384 nil))
+      write (fn [id edits] (observe id edits) (sub/advance! out owner feed src view [] nil))
+      accept (fn [page] (sub/accept-page! mirror token feed page))]
+  (try
+    (write "one" [["task" :owner :put "Ada"] ["Ada" :status :put "free"]])
+    (write "two" [["task" :hours :add 1]])
+    (write "three" [["Ada" :status :put "busy"]])
+    (let [original (pages out)]
+      (assert (= [{"free" 1} {} {"busy" 1 "free" -1}] (mapv :changes original)))
+      (let [zero {:position 0 :prefix (:id feed)}
+            acks (reduce (fn [xs i] (conj xs (accept (sub/page! out feed i 1))))
+                         [(accept {:after 0 :parent (:id feed) :subscription (:id feed) :rows []})] (range 3))]
+        (assert (= (into [zero] (mapv :cursor original)) acks))
+        (doseq [i (range 4) j (range 4)]
+          (let [read! (fn [] (sub/confirmed-change! out feed (nth acks i) (nth acks j)))]
+            (cond (> i j) (assert (= :mirror-behind (refused read!)))
+                  (= i j) (assert (nil? (read!)))
+                  :else (assert (= (nth original i) (read!))))))
+        :matrix-passed))
+      (finally (doseq [c [out mirror src view]] (d/close! c)) (doseq [name ["src" "view" "out" "backup"] ext ["" ".blobs"]] (ec.io.fs/rm-rf (str root name ext))))))
+#+end_src
+
+* Remote qualification
+
+Ran the live and VM derivations serially on build at 253356eda. Work
+used a 30% CPU limit for the local Nix client. Live output was
+=v4lxpfr4z6byffqa3vy77pddvxqci1kb-datom-live= on Enchant 0.61.10.
+
+- All 97 test files passed in 61.69 s with 181.8 MB reported peak.
+  The independent replay check passed 180 orders and 1260 restarts.
+  The examples tour replayed both changes from the closed publisher.
+- The rolling fixture verified 24 two-copy writes, 24 reads, six lost
+  replies and 172 reads during recovery. Foreground p99 was 54.17 ms.
+  Read median was 5.93 ms and read p99 was 9.89 ms. The maximum gap
+  between completions including restart was 495.08 ms. That interval
+  includes scheduling and workload pauses. It does not isolate downtime.
+- Recovered at 77 crash points and reported and recovered 32 injected
+  I/O errors. Each of three layouts fenced and reopened after failed sync.
+  The 1 GiB fixture loaded 32768 rows in 17.056 s, updated in 55 ms,
+  wrote 8869 checkpoint bytes and verified all rows in 8.290 s.
+
+These measurements cover the integrated suite. For paired comparisons
+with Fjall see [[file:15-performance.ec.org][the performance journal]]. No backend comparison was run
+for subscription replication.
+
+** A refused cursor after power loss
+
+The first VM run at 253356eda passed the TLS transfer and the read
+while the source was powered off. After cutting power to the mirror
+and rebooting it, =mirror-recover= refused the cursor with =:diverged=.
+The first fixture wrote the consumer prefix with shell printf and the
+receipt with an ordinary file write. Neither file had an explicit sync.
+We did not retain their post-crash contents, so we cannot attribute
+the mismatch conclusively.
+
+At f31eec486 the controller syncs those two reference files by name
+and compares each one to its original value before each recovery.
+It does not sync the Datom files or the whole filesystem. No change
+was made to log validation or durability. In an application the
+consumer must durably commit its cursor with the answer.
+
+The rerun passed in 150.90 s. Both reference checks matched before
+each replay. The TLS mirror subtest took 4.16 s including setup. The
+recovery commands took 0.38 s with the publisher offline and 0.37 s
+after the mirror's reboot, excluding boot time. The attribute power
+loss and repair phase took 67.69 s. Output was
+=w40gnj9yjdv5w76lw87hjcr92gdna4j8-vm-test-run-datom-peers=.
+
+Two guests on one physical builder exercise separate disks and process
+lifetimes. They do not establish survival across independent physical
+hosts. The controller checked agreement of the mirror receipt and
+publisher tip. A deployed system still needs an authenticated receipt
+path and enforced ownership transfer before automatic promotion.
