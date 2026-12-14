@@ -36,7 +36,9 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export ERL_FLAGS="+S 1:1 +A 1 +SDcpu 1:1 +SDio 1"
     echo "Native ${enchant} and SDK ${legacy}"
-    for entry in native/mixed legacy/mixed legacy/throughput native/throughput; do
+    # Reverse which stack goes first in each workload on the second pass.
+    for entry in native/mixed legacy/mixed legacy/throughput native/throughput \
+                 legacy/mixed native/mixed native/throughput legacy/throughput; do
       echo "Measuring $entry"
       cd "$root/''${entry%/*}"
       name="''${entry#*/}"
@@ -63,8 +65,8 @@ pkgs.testers.runNixOSTest {
     machine.wait_for_unit("multi-user.target")
     results = machine.succeed("set -o pipefail; compare-datom | tee /tmp/measurements", timeout=timedelta(seconds=900))
     print(results)
-    assert results.count(":commits 128") == 12, results
-    assert results.count(":median ") == 8, results
+    assert results.count(":commits 128") == 24, results
+    assert results.count(":median ") == 16, results
     machine.copy_from_machine("/tmp/measurements")
   '';
 }
