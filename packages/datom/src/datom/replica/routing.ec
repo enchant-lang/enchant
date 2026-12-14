@@ -22,11 +22,16 @@
   (get (current/lookup-fields db [:route/session session] [:route/state]) :route/state {:pending [] :floor [] :closed false}))
 (defn- save [session next]
   {:db/id -1 :route/session session :route/state next})
+(defn- valid-source? [source]
+  (or (nil? source)
+      (and (vector? source) (= 2 (count source)) (a/label? (first source))
+           (int? (second source)) (pos? (second source)))))
+
 (defn- validate-members [m]
   (a/check (and (vector? m) (<= 1 (count m) 64)
                 (= (count m) (count (set (map :id m))))
                 (every? #(and (a/label? (:id %)) (a/label? (:domain %))
-                              (fn? (:read %)) (fn? (:write %))) m)) :bad-membership)
+                              (valid-source? (:repair-source %)) (fn? (:read %)) (fn? (:write %))) m)) :bad-membership)
   (let [stores (keep :local-store-key m)]
     (a/check (= (count stores) (count (distinct stores))) :duplicate-store))
   m)
@@ -101,6 +106,19 @@
 (defn status [{:keys [outbox session]}]
   (serial! outbox (fn [db] (state db session))))
 
+(defn track-reads!
+  "Persistently enable monotonic reads for this session, starting with
+   the next successful read. Repeated calls preserve the last observation.
+   For independent orders attach :repair-source [name epoch] to each node."
+  [{:keys [outbox session plan]}]
+  (serial! outbox
+    (fn [db]
+      (let [s (state db session)]
+        (or (:observation s)
+            (let [initial {:through {:high 0 :prefix (:version plan)} :via nil}]
+              (d/transact! outbox [(save session (assoc s :observation initial))])
+              initial))))))
+
 (defn drain! [{:keys [session outbox]}]
   (serial! outbox
     (fn [db]
@@ -115,7 +133,10 @@
     m))
 
 (defn- identity-of [m]
-  [(:epoch m) (mapv (fn [node] [(:id node) (:domain node)]) (sort-by :id (:nodes m)))])
+  [(:epoch m) (mapv (fn [node]
+                     (cond-> [(:id node) (:domain node)]
+                       (:repair-source node) (conj (:repair-source node))))
+                   (sort-by :id (:nodes m)))])
 
 (defn- pin!
   "Pin the highest authenticated configuration even on a failed request.
@@ -128,7 +149,8 @@
           (when (not= old pin)
             (a/check (or (nil? old) (> epoch (first old))) :membership-regression)
             (d/transact! outbox [(save session (assoc s :membership pin))]))
-          (assoc m :pin pin :floor (:floor s) :outbox-basis (d/basis-t (d/db outbox))))))))
+          (assoc m :pin pin :floor (:floor s) :observation (:observation s)
+                 :outbox-basis (d/basis-t (d/db outbox))))))))
 
 (defn- observe! [client]
   (let [m (membership (:members client))]
@@ -184,7 +206,7 @@
           {:status :pending :id (:id e) :domains valid-domains}))
       {:status :idle})))
 
-(defn- answer! [client node floor project prior via]
+(defn- answer! [client node floor project prior via observed]
   (when-let [db ((:read node) floor)]
     (let [p (:plan client)
           view (when project (project (:id node)))
@@ -194,8 +216,23 @@
         (doseq [id floor]
           (a/check (= (:version p) (:version (a/event db id))) :behind)))
       (when prior (repair/check-coverage! db p prior through via))
-      (assoc {:node (:id node) :floor floor :through through}
-             (if project :view :db) (if project view db)))))
+      (when observed
+        (repair/check-coverage! db p (:through observed) through (:via observed)))
+      (cond-> (assoc {:node (:id node) :floor floor :through through}
+                     (if project :view :db) (if project view db))
+        observed (assoc :observation {:through (select-keys through [:high :prefix])
+                                      :via (:repair-source node)})))))
+
+(defn- remember! [{:keys [outbox session]} before next]
+  ;; The callback ran outside the writer. A concurrent read may have
+  ;; advanced the session even if neither membership nor writes changed.
+  (serial! outbox
+    (fn [db]
+      (let [s (state db session)]
+        (a/check (and (= (:pin before) (:membership s))
+                      (= (:floor before) (:floor s))
+                      (= (:observation before) (:observation s))) :unavailable)
+        (d/transact! outbox [(save session (assoc s :observation next))])))))
 
 (defn- select! [client extra project prior via]
   (a/check (and (vector? extra) (every? string? extra)) :bad-floor)
@@ -204,12 +241,15 @@
         answer (some (fn [node]
                        (if (current? client before)
                          (try
-                           (answer! client node floor project prior via)
+                           (answer! client node floor project prior via (:observation before))
                            (catch _ nil))
                          :changed)) (:nodes before))
         after (observe! client)]
     (a/check (and (map? answer) (= (:pin before) (:pin after))
-                  (= (:floor before) (:floor after))) :unavailable)
+                  (= (:floor before) (:floor after))
+                  (= (:observation before) (:observation after))) :unavailable)
+    (when (not= (:observation before) (:observation answer))
+      (remember! client before (:observation answer)))
     answer))
 
 (defn read!
