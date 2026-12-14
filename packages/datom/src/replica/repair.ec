@@ -124,13 +124,22 @@
   [c p via receiver]
   (coverage-handler c p via receiver nil))
 
+(defn coverage-status
+  "Ask once about this exact cut. Only :confirmed is evidence.
+   :pending identifies a repairing endpoint for retry ordering only."
+  [p via receiver through fetch]
+  (let [key (coverage-endpoint p via receiver)
+        reply (fetch [key (:high through) (:prefix through) 1 512])]
+    (cond
+      (= (proof-frame key through) reply) :confirmed
+      (= (wire/encode-wire [:pending.v1 key]) reply) :pending
+      :else :invalid)))
+
 (defn confirmed?
   "Use a fresh authenticated call to a trusted, non-rollback replica.
    This reply is scoped to an exchange. It is not a portable certificate."
   [p via receiver through fetch]
-  (let [key (coverage-endpoint p via receiver)]
-    (= (proof-frame key through)
-       (fetch [key (:high through) (:prefix through) 1 512]))))
+  (= :confirmed (coverage-status p via receiver through fetch)))
 
 (defn carry-coverage!
   "Carry one reader's prior observation across a same-order replacement.

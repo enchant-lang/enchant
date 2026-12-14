@@ -53,7 +53,7 @@
   (a/check (and (a/label? session) (int? copies) (<= 1 copies 64)) :invalid-client)
   (a/check (a/valid-plan? p) :schema-mismatch)
   {:outbox outbox :plan p :session (a/digest [(:version p) session copies])
-   :members members :copies copies})
+   :members members :copies copies :copy-order (atom nil)})
 
 (defn- request [db key]
   (:route/edit (d/entity db [:route/request key])))
@@ -185,16 +185,17 @@
   {:id id :domain domain :repair-source [id epoch] :coverage fetch
    :read (fn [_] nil) :write (fn [_] nil)})
 
-(defn- covers-head? [node plan through via]
+(defn- copy-status [node plan through via]
   (try
     (if-let [fetch (:coverage node)]
       (and (nil? (:local-store-key node)) (= (:id node) (first (:repair-source node)))
-           (repair/confirmed? plan via (:repair-source node) through fetch))
+           (repair/coverage-status plan via (:repair-source node) through fetch))
       (let [other ((:read node) [])
             key (when other (store-key other))]
         (and key (= key (:local-store-key node))
-             (repair/check-coverage! other plan through (a/head other plan) via))))
-    (catch _ false)))
+             (repair/check-coverage! other plan through (a/head other plan) via)
+             :confirmed)))
+    (catch _ nil)))
 
 (defn failure-detector
   "Call the returned function serially. True means threshold consecutive
@@ -216,8 +217,10 @@
 
 (defn confirm-cut!
   "Check an exact input prefix of a synced local source against the
-   current trusted placement. The source can have advanced past it."
-  [{:keys [plan copies] :as client} owner epoch db through]
+   current trusted placement. Prefer recent confirmations and active
+   repairs for the same source and membership. Probe every counted
+   backup on each invocation. The source can have advanced past it."
+  [{:keys [plan copies copy-order] :as client} owner epoch db through]
   (a/check-cut! db plan through [])
   (a/check (and (int? copies) (<= 2 copies 64)) :invalid-client)
   (let [before (observe! client)
@@ -227,18 +230,30 @@
     (a/check (and key (= key (:local-store-key home)) (= via (:repair-source home))) :wrong-source)
     (let [sources (keep :repair-source (:nodes before))]
       (a/check (= (count sources) (count (distinct (map first sources)))) :duplicate-source))
-    (let [step (fn [domains node]
-                 (cond
-                   (contains? domains (:domain node)) domains
-                   (not (current? client before)) (reduced #{})
-                   :else
-                   (if (covers-head? node plan through via)
-                     (let [next (conj domains (:domain node))]
-                       (if (= copies (count next)) (reduced next) next))
-                     domains)))
-          found (reduce step #{(:domain home)} (:nodes before))
+    (let [scope [via (:pin before)]
+          hint (when copy-order @copy-order)
+          ranks (when (= scope (:scope hint)) (:ranks hint))
+          nodes (:nodes before)
+          candidates (if (seq ranks) (sort-by #(get ranks (:id %) 2) nodes) nodes)
+          step (fn [acc node]
+                 (let [[domains order] acc]
+                   (cond
+                     (contains? domains (:domain node)) acc
+                     (not (current? client before)) (reduced [#{} {}])
+                     :else
+                     (case (copy-status node plan through via)
+                       :confirmed
+                       (let [next (conj domains (:domain node))
+                             result [next (assoc order (:id node) 0)]]
+                         (if (= copies (count next)) (reduced result) result))
+                       :pending [domains (assoc order (:id node) 1)]
+                       acc))))
+          [found order] (reduce step [#{(:domain home)} {}] candidates)
           after (observe! client)]
       (a/check (= (:pin before) (:pin after)) :membership-changed)
+      ;; Retain only member preferences, including partial repairs.
+      ;; A concurrent writer can change the order but never the evidence.
+      (when copy-order (reset! copy-order {:scope scope :ranks order}))
       (a/check (>= (count found) copies) :insufficient-copies)
       {:copies copies :epoch (:epoch before) :directory (a/digest (:pin before))})))
 

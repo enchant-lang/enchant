@@ -122,7 +122,8 @@
         primary (exchange/page-client (str root "/primary-peer.sock") 300)
         spare (exchange/page-client (str root "/replacement-peer.sock"))
         routes (desk/open "routes" route/schema)
-        client (desk/placement west routes primary spare)
+        attempts (atom [])
+        client (desk/placement west routes primary spare attempts)
         publish (fn [floor via]
                   (pub/publish-placed! dir desk/feed out token west view floor via receiver client))
         missed-at (wait-for-loss! west primary)]
@@ -149,6 +150,7 @@
           (assert (:duplicate (a/accept! west desk/policy (a/event (d/db west) decision))))
           (assert (= {"North" 4 "South" 4 "Remote" 0} (desk/refresh! west view [decision] 1)))
           (publish [decision] nil)
+          (desk/check-placement! attempts)
           (assert (= :done (Task/await serving 15000)))
           (let [result (pub/materialize! dir desk/feed out token old 4 :cpu)]
             (assert (= 3 (get-in result [:cursor :position])))

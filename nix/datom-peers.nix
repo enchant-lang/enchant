@@ -857,6 +857,7 @@ in pkgs.testers.runNixOSTest {
         answer = follower.succeed("journalctl -u shared-recover -o cat")
         print(answer)
         assert "West detected missed probes" in answer
+        assert "Backup requests across three publication attempts" in answer
         assert "West recovered the disputed job and resolved it once" in answer
         assert "Spare recomputed all counts" in witness.succeed("datom-fixture shared-check")
     with subtest("resume a count product after losing a source and both query caches"):

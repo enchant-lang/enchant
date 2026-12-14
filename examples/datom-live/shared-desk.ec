@@ -33,19 +33,27 @@
 (defn right! [db] (edit! db "right" [["j1" :job :put "Remote"] ["j4" :job :put "North"]]))
 (defn decision! [db] (edit! db "decision" [["j1" :job :put "South"] ["s2" :slot :put "South"]]))
 
-;; Try East first, then the spare. A local write counts as one domain.
-(defn placement [west routes east-fetch spare-fetch]
+;; Start with East, then the spare. Count only placement requests.
+(defn placement [west routes east-fetch spare-fetch attempts]
   (let [home (assoc (route/local west policy "west" "west") :repair-source ["west" 1])
-        east (route/remote-copy "east" "east" 1 east-fetch)
-        spare (route/remote-copy "spare" "spare" 1 spare-fetch)]
+        member (fn [id fetch]
+                 (route/remote-copy id id 1
+                   (fn [query] (swap! attempts conj id) (fetch query))))
+        east (member "east" east-fetch)
+        spare (member "spare" spare-fetch)]
     (route/client routes policy "availability" (fn [] {:epoch 1 :nodes [home east spare]}) 2)))
+
+(defn check-placement! [attempts]
+  (assert (= ["east" "spare" "spare" "spare"] @attempts))
+  (println "Backup requests across three publication attempts" @attempts))
 
 (when-not phase
  (let [east (open "east" repair/schema) west (open "west" repair/schema)
       spare (open "spare" repair/schema) routes (open "routes" route/schema)
       pages (repair/serve west policy "west" 1)
       backup (repair/serve-restoring spare policy ["west" 1] ["spare" 1] (fn [_ _] pages) 2 32768)
-      client (placement west routes (fn [_] nil) backup)
+      attempts (atom [])
+      client (placement west routes (fn [_] nil) backup attempts)
       x (open "x" g/schema) y (open "y" g/schema)
       from (open "from" sub/schema) to (open "to" sub/schema)
       blue (log/handoff! from "availability" 0 nil "east")
@@ -91,6 +99,7 @@
       (let [decision (decision! west)
             settled (refresh! west y [decision] 1)]
         (pub/publish-placed! next feed to green west y [decision] nil ["west" 1] client)
+        (check-placement! attempts)
         (pull! east west "west")
         (assert (:duplicate (a/accept! east policy (a/event (d/db west) decision))))
         (pub/follow! old feed from blue 4)
