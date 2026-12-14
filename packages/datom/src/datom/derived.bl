@@ -56,7 +56,7 @@
    ETF-encoded because the identity is structured and only ever read back whole:
    no ordering is required of it, so no ordering is imposed."
   [ident]
-  (ec.data.bytes/from-iolist (to-list [KEY-PREFIX (ec.data.bytes/term-encode ident)])))
+  (ec.data.bytes/from-iolist [KEY-PREFIX (ec.data.bytes/term-encode ident)]))
 
 ;; ── the pointer ──────────────────────────────────────────────────────
 

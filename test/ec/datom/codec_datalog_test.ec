@@ -52,3 +52,16 @@
   (assert (= [7 :item/code :k/v 9 true] (vc/decode-slot bare)) "bare spelling"))
 
 (println "codec + datalog: ok")
+
+;; Plain current-value rows must remain byte compatible with the original
+;; recursive map encoder, including values on either side of the probe limit.
+(doseq [n [0 1 7 8 9 32]
+        xs [(mapv identity (range n)) ["value" :db/doc 1]
+            [(->Pt 3 4)] [(sorted-map :k 3)] [(sorted-set 3 1)]]]
+  (let [row {:epoch 123 :basis 456 :values xs}
+        bytes (vc/term->bytes row)
+        decoded (:values (vc/bytes->term bytes))]
+    (assert (= (ec.data.bytes/term-encode (vc/wire-map row)) bytes))
+    (assert (= xs decoded))
+    (doseq [pred [record? sorted-map? sorted-set?]]
+      (assert (= (pred (first xs)) (pred (first decoded)))))))

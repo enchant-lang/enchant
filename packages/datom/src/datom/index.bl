@@ -269,12 +269,11 @@
   (let [yes (datom.codec/encode-value true) no (datom.codec/encode-value false)
         [backwards]
         (reduce (fn [[out by-attr last-e eb last-t tb] d]
-                  (let [a (-a d) cached (get by-attr a)
+                  (let [[e a value t op] d cached (get by-attr a)
                         spec (or cached [(indexes-for schema a) (datom.codec/encode-value a)])
-                        e (-e d) t (-tx d) op (-op d)
                         e-bytes (if (and eb (identical? e last-e)) eb (datom.codec/encode-value e))
                         t-bytes (if (and tb (identical? t last-t)) tb (datom.codec/encode-value t))
-                        fields [e-bytes (second spec) (datom.codec/encode-value (-v d)) t-bytes
+                        fields [e-bytes (second spec) (datom.codec/encode-value value) t-bytes
                                 (cond (= true op) yes (= false op) no :else (datom.codec/encode-value op))]]
                     [(reduce (fn [ops index] (conj ops [:put (encoded-key index fields) d]))
                              out (first spec))

@@ -118,6 +118,18 @@
 (declare ->wire)
 (defn- wire-map [m] (into {} (mapv (fn [[k v]] [(->wire k) (->wire v)]) m)))
 
+(defn- plain-fields? [m]
+  ;; Small metadata maps often contain only counters and scalar vectors.
+  ;; ETF already encodes these exactly. Bound the probe so a late nested
+  ;; record in a wide row does not force a second walk of the whole row.
+  (and (<= (count m) 8)
+       (every? (fn [[k v]]
+                 (and (keyword? k)
+                      (or (int? v)
+                          (and (vector? v) (<= (count v) 8)
+                               (every? (fn [x] (or (int? x) (string? x) (keyword? x))) v)))))
+               m)))
+
 (defn- ->wire [v]
   (cond
     (or (int? v) (keyword? v) (string? v)) v
@@ -125,7 +137,7 @@
                        :__ec_type (:__ec_type (ec.val/raw-meta v)))
     (sorted-map? v) {:__ec_sorted_map (mapv (fn [e] [(->wire (key e)) (->wire (val e))]) v)}
     (sorted-set? v) {:__ec_sorted_set (mapv ->wire v)}
-    (map? v) (wire-map v)
+    (map? v) (if (plain-fields? v) v (wire-map v))
     (vector? v) (mapv ->wire v)
     (set? v) (into #{} (map ->wire) v)
     (seq? v) (apply list (map ->wire v))
