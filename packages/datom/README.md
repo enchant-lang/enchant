@@ -100,6 +100,19 @@ Compacting physical storage preserves the logical history needed for repair.
 See [the session journal](../../research/connected-datom-consistency/journal/17-session-chains.ec.org)
 for the protocol, tests, rollout and limits.
 
+When only the current cells and the entire replicated feed are required,
+`audit/compact-copy!` builds a private replacement in a single transaction.
+It accepts at most 4096 rows including the head, slots and cells, and
+1 MiB summed over encoded input rows. The audit and indexes need
+additional memory. Run `ec run examples/datom-live/compact-copy.ec`.
+
+Keep the old generation for readers of local transaction history.
+Retain it for rollback until the replacement has caught up through
+repair, passed verification and been enrolled under a fresh identity.
+An identical copy retry verifies the destination without writing.
+Local transaction numbers, peer receipt proofs and routing state do
+not transfer. The edit log still grows with every accepted edit.
+
 ### Continue a private count subscription after handoff
 
 Run `ec run examples/datom-live/subscription.ec`. Two workers can have

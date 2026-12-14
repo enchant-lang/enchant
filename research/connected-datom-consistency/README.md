@@ -32,8 +32,9 @@ Follow the later work on [membership](journal/18-membership-fences.ec.org),
 [monotonic reads across a move](journal/37-monotonic-reads.ec.org),
 [durable observations and transducers](journal/38-tracked-reads-and-transducers.ec.org),
 [guarding physical index keys](journal/39-physical-keys.ec.org),
-[ordered scalar keys and a fresh Fjall comparison](journal/40-scalar-keys.ec.org) and
-[restoring an independent replica](journal/41-restore.ec.org).
+[ordered scalar keys and a fresh Fjall comparison](journal/40-scalar-keys.ec.org),
+[restoring an independent replica](journal/41-restore.ec.org) and
+[compacting replica state](journal/42-compact-copy.ec.org).
 
 **[Datom and Enchant Connections journal](journal/01-datom-and-connections.ec.org)** covers both tracks, the shared acceptance tests and a runnable observation history probe.
 

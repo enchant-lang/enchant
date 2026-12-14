@@ -1,6 +1,6 @@
 (ns datom.replica.audit
   "Independent reference for small copied histories. Never run in a writer turn."
-  (:require [datom :as d] [datom.current :as current] [datom.replica.attributes :as a]))
+  (:require [datom :as d] [datom.conn :as conn] [datom.db :as db] [datom.current :as current] [datom.replica.attributes :as a]))
 
 (defn relations
   "A tag names a contribution within one cell. An observed tag stays
@@ -147,3 +147,63 @@
               (a/check (= e (:sync/edit (a/entry snapshot to i))) :divergent-copy)
               (a/accept! destination to e))
             (recur (inc i) (assoc ids (:id original) (:id e)))))))))
+
+;; One unpublished replacement, one atomic commit. Leave the old store
+;; untouched for historical readers and rollback. Slot order, never the
+;; destination transaction time, defines the replicated change stream.
+(defn- append-row [[rows bytes] row]
+  (let [next (assoc row :db/id (- -1 (count rows)))
+        total (+ bytes (ec.data.bytes/size (ec.data.bytes/term-encode next)))]
+    (a/check (and (< (count rows) 4096) (<= total 1048576)) :copy-limit)
+    [(conj rows next) total]))
+
+(defn- append-entities [source acc ids fields]
+  (reduce (fn [out batch]
+            (let [entities (db/entities source batch)]
+              (a/check (= (count batch) (count entities)) :copy-mismatch)
+              (transduce (map #(select-keys % fields)) (completing append-row) out entities)))
+          acc (partition-all 16 ids)))
+
+(defn- copy-rows [source p cut]
+  (let [tip {:sync/scope (:scope p) :sync/version (:version p)
+             :sync/high (:high cut) :sync/prefix (:prefix cut)}
+        ids (db/datoms-many source :aevt [[:sync/slot] [:sync/cell]])
+        by-attr (group-by d/datom-a ids)
+        slots (mapv d/datom-e (get by-attr :sync/slot []))
+        cells (mapv d/datom-e (get by-attr :sync/cell []))]
+    (a/check (= (:high cut) (count slots)) :history-mismatch)
+    (a/check (<= (+ 1 (count slots) (count cells)) 4096) :copy-limit)
+    (let [log (append-entities source (append-row [[] 0] tip) slots
+                [:sync/id :sync/slot :sync/edit :sync/change :sync/prefix])]
+      (first (append-entities source log cells
+               [:sync/cell :sync/subject :sync/attr :sync/state :sync/value])))))
+
+(defn compact-copy!
+  "Copy one authenticated, synced replica snapshot to an empty private
+   store with the same policy. Keep every slot and signed delta, but only
+   the latest state per cell. The host supplies the trusted cut separately.
+   Use a new replica identity. No local transaction history, repair receipts
+   or session state are migrated. Exact retries verify the resulting cut.
+   Maximum 4096 rows and 1 MiB of term-encoded input rows per copy."
+  [source p cut destination]
+  (a/check (= cut (a/head source p)) :unexpected-cut)
+  (a/check (and (int? (:high cut)) (<= 0 (:high cut) 4096)) :audit-limit)
+  (let [before (a/snapshot! destination p)
+        existing (a/head before p)
+        fresh? (zero? (:high existing))]
+    (a/check (or fresh? (= cut existing)) :divergent-copy)
+    (a/check (empty? (d/datoms before :aevt :sync/source)) :used-destination)
+    (when fresh?
+      (a/check (empty? (db/datoms-many before :aevt (mapv #(vector (:db/ident %)) a/schema)))
+               :used-destination))
+    (let [rows (when (and fresh? (pos? (:high cut))) (copy-rows source p cut))
+          reference (compare-cut source p)]
+      (when (seq rows)
+        (conn/serialized! destination
+          (fn []
+            (a/check (= (d/basis-t before) (d/basis-t (d/db destination))) :destination-changed)
+            (d/transact! destination rows))))
+      (let [after (a/snapshot! destination p)]
+        (a/check (and (= cut (a/head after p))
+                      (= reference (compare-cut after p))) :copy-mismatch)
+        {:through cut :written (count rows)}))))
