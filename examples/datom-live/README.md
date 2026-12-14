@@ -35,6 +35,7 @@ ec run examples/datom-live/mirror.ec
 DATOM_MIRROR_BENCH=1 ec run examples/datom-live/mirror.ec
 ec run examples/datom-live/takeover.ec
 ec run examples/datom-live/window.ec
+ec run examples/datom-live/generation.ec
 ec run examples/datom-live/window-replay.ec
 DATOM_ROTATIONS=1 ec run examples/datom-live/window-replay.ec
 ec run examples/datom-live/confirmed-device.ec
@@ -61,6 +62,7 @@ ec run examples/datom-live/evidence.ec
 | [Mirror](mirror.ec) | Poll a second disk for its synced cursor. Watch the publisher withhold two changes, then resume from the mirror after shutdown. |
 | [Takeover](takeover.ec) | Keep both publishers running. Reject the old publisher’s conflicting sample and recover its late appointment edit. |
 | [Bounded history](window.ec) | Fill the output log while source edits continue. Replace a disconnected reader’s totals and continue from its new cursor. |
+| [Recover a switch](generation.ec) | Lose the retirement reply, reopen every store and finish the recorded switch. The old publisher cannot emit the waiting update. |
 | [Recovery cost](window-replay.ec) | Compare 16 synced outputs with a snapshot and two remaining changes, including encoded bytes, WAL and checkpoint size. |
 | [Confirmed device replay](confirmed-device.ec) | Keep the first result on CPU. Replay the rest of the confirmed batch on Vulkan and check the totals against the live query. |
 | [Session chain](session-chain.ec) | Send the calendar change before the assignment. Watch the replacement reject it, repair one edit at a time, and wait for its query worker. |

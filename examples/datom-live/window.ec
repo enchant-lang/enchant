@@ -1,7 +1,7 @@
 (ns example.window
   (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
             [datom.replica.attributes :as a] [datom.replica.apply :as log]
-            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub]))
+            [datom.dbsp.grouped :as g] [datom.dbsp.subscription :as sub] [datom.dbsp.generation :as route]))
 
 ;; Keep at most two new answers per publisher store in this tiny demo.
 ;; Rotate while reads continue. A disconnected dashboard can replace
@@ -17,6 +17,7 @@
 (let [source (open "events" a/schema) view (open "view" g/schema)
       old (open "old" sub/schema) mirror (open "mirror" sub/schema)
       fresh (open "fresh" sub/schema)
+      directory (open "directory" route/schema) stores {"old" old "fresh" fresh}
       owner (log/handoff! old "counts" 0 nil "first")
       copy (log/handoff! mirror "counts" 0 nil "copy")
       shadow (log/handoff! fresh "counts" 0 nil "shadow")
@@ -26,6 +27,7 @@
       publish! (fn [out token] (sub/advance! out token feed source view [] nil))]
   (try
     (sub/seed! old owner feed nil nil 2)
+    (route/start! directory feed "old" old owner)
     (edit! "morning" [["visit" :owner :put "Ada"] ["Ada" :status :put "free"]])
     (publish! old owner)
     (let [saved (sub/accept-page! mirror copy feed (sub/page! old feed 0 1))]
@@ -39,15 +41,17 @@
         (sub/seed! fresh shadow feed ack snapshot 2)
         (assert (= {"free" 1} (:changes (sub/confirmed-change! old feed saved ack))))
         (assert (= :resnapshot-required (refused #(sub/next-change! fresh feed saved))))
-        ;; Only this host chooses publishers. Retire the old token
-        ;; before allowing the staged replacement to publish.
-        (let [ready (sub/ready! fresh shadow feed source view [] nil)
-              _ (log/handoff! old "counts" ready owner "retired")
-              active (log/handoff! fresh "counts" ready shadow "next")
+        ;; Recovery finishes the durable intent even if this host stops.
+        (let [prior (route/status! directory feed)
+              intent (route/prepare! directory feed prior stores "fresh" shadow source view [] nil)
+              decision (route/recover! directory feed stores intent)
+              _ (assert (= "fresh" (get-in decision [:active :name])))
+              active (get-in decision [:active :token])
               _ (assert (= 3 (publish! fresh active)))
               tip (sub/accept-page! mirror copy feed (sub/page! fresh feed 2 1))
               reset (sub/replacement feed ack (sub/snapshot! fresh feed 2))
-              change (sub/confirmed-change! fresh feed (:cursor reset) tip)
+              change (route/read! directory feed stores decision
+                       #(sub/confirmed-change! % feed (:cursor reset) tip))
               result (merge-with + (:counts reset) (:changes change))]
           (assert (= :writer-fenced (refused #(publish! old owner))))
           (println "Replace the old answer with" (:counts reset) "at output 2.")
@@ -55,6 +59,6 @@
           (assert (= {"busy" 2 "free" 0} result (:counts (g/read! view query (:groups feed) 3))))
           (assert (= change (sub/next-change! mirror feed ack))))))
     (finally
-      (doseq [c [source view old mirror fresh]] (d/close! c))
-      (doseq [suffix ["events" "view" "old" "mirror" "fresh"] ext ["" ".blobs"]]
+      (doseq [c [source view old mirror fresh directory]] (d/close! c))
+      (doseq [suffix ["events" "view" "old" "mirror" "fresh" "directory"] ext ["" ".blobs"]]
         (ec.io.fs/rm-rf (str root suffix ext))))))

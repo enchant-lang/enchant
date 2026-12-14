@@ -7,6 +7,10 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = generation-* ]]; then
+      export DATOM_GENERATION_DEMO="$PHASE"
+      exec ./bin/ec run generation.ec
+    fi
     if [[ "$PHASE" = mirror-* ]]; then
       export DATOM_MIRROR_DEMO="$PHASE"
       exec ./bin/ec run mirror.ec
@@ -30,6 +34,7 @@ let
     cp ${../bin/ec} bin/ec
     chmod +x bin/ec
     cp ${../examples/datom-live/mirror.ec} mirror.ec
+    cp ${../examples/datom-live/generation.ec} generation.ec
     cp ${../test/scripts/durable/relay.ec} relay.ec
     cp ${../test/scripts/durable/concurrent_peer.ec} concurrent_peer.ec
     cp ${../test/scripts/durable/attribute_peer.ec} attribute_peer.ec
@@ -250,13 +255,19 @@ in pkgs.testers.runNixOSTest {
             cmd(machine, "branch")
         queued = cmd(follower, "queue")
         assert len(queued) == 64
-        follower.crash()
+        with subtest("cut power after retirement but before the route commits"):
+            follower.succeed("systemd-run --unit=rotate $(which datom-fixture) generation-start")
+            follower.wait_for_file(f"{root}/switch-cut", timeout=timedelta(seconds=45))
+            follower.succeed("systemctl is-active --quiet rotate.service")
+            follower.crash()
         assert cmd(source, "4") == "5"
         follower.start()
         follower.wait_for_unit("multi-user.target")
         assert follower.succeed(f"cat {root}/saved-prefix").strip() == saved
         assert follower.succeed(f"cat {root}/mirror-prefix").strip() == tip_hash
         follower.succeed("datom-fixture mirror-recover")
+        with subtest("recover the pending route and reject the old publisher"):
+            follower.succeed("datom-fixture generation-resume")
         assert attributes(follower, "B") == b
         assert cmd(follower, "read") == "2"
         assert cmd(follower, "pending") == "1"
