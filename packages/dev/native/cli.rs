@@ -204,20 +204,46 @@ pub fn stdout_is_tty() -> bool {
     }
 }
 
+fn append_update_json_field(cli: &str, json: String) -> String {
+    let Some(u) = crate::install::cached_update_info() else {
+        return json;
+    };
+    let trimmed = json.trim_end();
+    let Some(prefix) = trimmed.strip_suffix('}') else {
+        return json;
+    };
+    let cmd = format!("{cli} update");
+    format!(
+        "{prefix},\"update_available\":{{\"latest_tag\":\"{}\",\"latest_rev\":\"{}\",\"current_version\":\"{}\",\"release_url\":\"{}\",\"command\":\"{}\"}}}}",
+        json_escape(&u.latest_tag),
+        json_escape(&u.latest_rev),
+        json_escape(&u.current_version),
+        json_escape(&u.release_url),
+        json_escape(&cmd),
+    )
+}
+
 pub fn print_version(cli: &str, json_mode: bool) {
     use crate::value::Value;
     match call_cli_str(
         "dev.cli/render-version",
         &[Value::string(cli), Value::string(VERSION), Value::bool(json_mode)],
     ) {
-        Ok(s) => println!("{}", s),
+        Ok(s) => {
+            if json_mode {
+                println!("{}", append_update_json_field(cli, s));
+            } else {
+                println!("{}", s);
+            }
+        }
         Err(_) => {
             if json_mode {
-                println!(
+                let raw = format!(
                     "{{\"name\":\"enchant-native\",\"cli\":\"{}\",\"version\":\"{}\",\"schema_version\":1}}",
                     json_escape(cli),
                     json_escape(VERSION)
                 );
+                println!("{}", append_update_json_field(cli, raw));
             } else {
                 println!("{} {} (enchant-native)", cli, VERSION);
             }
@@ -251,7 +277,11 @@ pub fn print_help_json(cli: &str, target: Option<&str>) -> Result<(), String> {
         "dev.cli/render-help-json",
         &[Value::string(cli), Value::string(VERSION), tgt],
     )?;
-    println!("{}", text);
+    if target.is_none() {
+        println!("{}", append_update_json_field(cli, text));
+    } else {
+        println!("{}", text);
+    }
     Ok(())
 }
 

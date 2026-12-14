@@ -168,6 +168,7 @@ jobs:
           bash tests/scripts/public_namespaces.sh "$RUNNER_TEMP/enchant"
           bash tests/scripts/smell_migration.sh "$RUNNER_TEMP/enchant"
           python3 tests/scripts/smell_launch.py "$RUNNER_TEMP/enchant/bin/ec"
+          python3 tests/scripts/test_install_and_update.py
           cmp "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/enchant/bin/ec"
           mkdir dist
           tar -C "$RUNNER_TEMP" -czf dist/enchant-linux-x86_64.tar.gz enchant
@@ -217,6 +218,7 @@ jobs:
           fi
           ./bin/ec test \
             tests/ec/runtime/install_test.ec \
+            tests/ec/runtime/update_test.ec \
             tests/ec/runtime/distribution_test.ec \
             tests/ec/runtime/package_boundaries_test.ec \
             tests/ec/datom tests/ec/data tests/ec/code \
@@ -233,6 +235,7 @@ jobs:
           bash tests/scripts/public_namespaces.sh "$RUNNER_TEMP/installed"
           bash tests/scripts/smell_migration.sh "$RUNNER_TEMP/installed"
           python3 tests/scripts/smell_launch.py "$RUNNER_TEMP/installed/bin/ec"
+          python3 tests/scripts/test_install_and_update.py
           cmp "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/installed/bin/ec"
           cat > "$RUNNER_TEMP/arm_hello.ec" <<'EC'
           (ns arm-hello)
