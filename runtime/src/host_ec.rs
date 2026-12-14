@@ -4141,13 +4141,18 @@ pub fn dispatch_ec_native(
             let price_kw = args[2].as_atom().ok_or("bench-mono-shape-jit: arg 2 must be keyword")?;
             let iters = args[3].as_int().ok_or("bench-mono-shape-jit: arg 3 must be int")? as usize;
             #[cfg(target_arch = "x86_64")]
-            let (sum, ms) = crate::frontiers::bench_monomorphic_shape_jit(&args[0], active_kw, price_kw, iters)?;
+            {
+                let (sum, ms) = crate::frontiers::bench_monomorphic_shape_jit(&args[0], active_kw, price_kw, iters)?;
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("sum"), Value::int(sum));
+                m = m.map_assoc(Value::keyword("ms"), Value::float(ms));
+                m
+            }
             #[cfg(not(target_arch = "x86_64"))]
-            let (sum, ms): (i64, f64) = { let _ = (&args[0], active_kw, price_kw, iters); return Err("bench-mono-shape-jit: x86_64 only".into()); };
-            let mut m = Value::empty_map();
-            m = m.map_assoc(Value::keyword("sum"), Value::int(sum));
-            m = m.map_assoc(Value::keyword("ms"), Value::float(ms));
-            m
+            {
+                let _ = (&args[0], active_kw, price_kw, iters);
+                return Err("bench-mono-shape-jit: x86_64 only".into());
+            }
         }
         "ec.frontier/bench-arena" => {
             let reqs = args[0].as_int().ok_or("bench-arena: arg 0 must be int")? as usize;
@@ -4885,7 +4890,7 @@ pub fn dispatch_ec_native(
             #[cfg(target_os = "linux")]
             {
                 unsafe extern "C" {
-                    fn inotify_add_watch(fd: i32, pathname: *const i8, mask: u32) -> i32;
+                    fn inotify_add_watch(fd: i32, pathname: *const std::ffi::c_char, mask: u32) -> i32;
                 }
                 const IN_MODIFY_CREATE_DELETE_MOVE: u32 = 0x0000_0002 | 0x0000_0100 | 0x0000_0200 | 0x0000_0040 | 0x0000_0080 | 0x0000_0008;
                 let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.io.files/watch-add requires (fd path)")? as i32;

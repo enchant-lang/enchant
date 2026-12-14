@@ -113,10 +113,17 @@ unsafe fn load_ft_sym<T>(lib: *mut c_void, name: &str) -> Option<T> {
 
 fn open_freetype_lib() -> *mut c_void {
     let mut cands = vec![
+        #[cfg(target_os = "macos")]
+        "libfreetype.6.dylib".to_string(),
+        #[cfg(target_os = "macos")]
+        "/opt/homebrew/lib/libfreetype.6.dylib".to_string(),
+        #[cfg(target_os = "macos")]
+        "/usr/local/lib/libfreetype.6.dylib".to_string(),
         "libfreetype.so.6".to_string(),
         "/usr/lib/libfreetype.so.6".to_string(),
         "/usr/lib64/libfreetype.so.6".to_string(),
         "/usr/lib/x86_64-linux-gnu/libfreetype.so.6".to_string(),
+        "/usr/lib/aarch64-linux-gnu/libfreetype.so.6".to_string(),
     ];
     if let Ok(rd) = std::fs::read_dir("/nix/store") {
         for ent in rd.flatten() {

@@ -181,7 +181,14 @@ const MAP_SHARED: c_int = 1;
 const MAP_PRIVATE: c_int = 2;
 const MAP_NORESERVE: c_int = 0x4000;
 const MAP_FIXED: c_int = 0x10;
+#[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "aarch64"))]
+const SYS_MEMFD_CREATE: c_long = 279;
+#[cfg(not(all(any(target_os = "linux", target_os = "android"), target_arch = "aarch64")))]
 const SYS_MEMFD_CREATE: c_long = 319;
+#[cfg(all(any(target_os = "linux", target_os = "android"), target_arch = "aarch64"))]
+const SYS_SECCOMP: c_long = 277;
+#[cfg(not(all(any(target_os = "linux", target_os = "android"), target_arch = "aarch64")))]
+const SYS_SECCOMP: c_long = 317;
 const MFD_CLOEXEC: c_long = 1;
 
 fn errno() -> i64 {
@@ -662,7 +669,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                     return Err(format!("ec.kvm/seccomp!: no_new_privs failed (errno {})", errno()));
                 }
                 // seccomp(SECCOMP_SET_MODE_FILTER, SECCOMP_FILTER_FLAG_TSYNC, &prog)
-                let r = syscall(317, 1 as c_long, 1 as c_long, &fp as *const SockFprog);
+                let r = syscall(SYS_SECCOMP, 1 as c_long, 1 as c_long, &fp as *const SockFprog);
                 if r != 0 {
                     return Err(format!("ec.kvm/seccomp!: filter rejected ({} errno {})", r, errno()));
                 }

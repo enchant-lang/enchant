@@ -87,6 +87,7 @@ fn candidate_libssl_paths() -> Vec<String> {
         paths.push("/run/current-system/sw/lib/libssl.so.3".to_string());
         paths.push("/usr/lib/libssl.so.3".to_string());
         paths.push("/usr/lib/x86_64-linux-gnu/libssl.so.3".to_string());
+        paths.push("/usr/lib/aarch64-linux-gnu/libssl.so.3".to_string());
     }
     // NixOS store discovery (deterministic newest match)
     if let Ok(rd) = std::fs::read_dir("/nix/store") {

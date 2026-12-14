@@ -62,6 +62,7 @@ fn struct_pack_round_trips() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn guest_memory_is_bounds_checked() {
     let out = run("(let [m (ec.kvm/mem-new 4096)]\n\
                    (ec.kvm/mem-put-u32! m 8 0xdeadbeef)\n\
