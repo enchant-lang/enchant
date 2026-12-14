@@ -18,37 +18,45 @@
         slots (mapv (fn [name] [(+ (person name) (status (last (paths name)))) 0 1]) desk/people)]
     (counts/split-inputs ranges jobs slots)))
 
-(defn materialize [dir workers paths local]
+(defn materialize [dir route paths local]
   ;; Only use complete, approved graph results. A partial write can be
   ;; retried by reconciling each partition with the next complete sample.
-  (doseq [[start part] (inputs paths (:links local))]
-    (let [worker (workers start) prior ((:follow! worker))]
-      (assert (zero? (:pending prior)))
-      ((:replace! worker) (:pin prior) (:left part) (:right part))))
-  (let [cut (pub/read-partitions! ranges [0 1 2 3] (constantly dir)
-              (fn [_ plan] ((:follow! (workers (first (:groups plan)))))))
+  (let [cut (pub/replace-partitions! ranges [0 1 2 3] (constantly dir) route
+              (inputs paths (:links local)))
         n (:totals cut)]
     {:counts {"free" (+ (n 0) (n 2)) "busy" (+ (n 1) (n 3))}}))
 
 (def root (str (ec.sys/tmp-dir) "/dispatch-" (ec.sys/pid) "-" (ec.sys/unique-id)))
 (defn open [name schema] (d/connect-with (disk/open (str root "/" name) {:layout :paged-ranges}) schema))
-(defn worker [dir cache k]
-  (let [plan (counts/partition-plan ranges k)
-        token (log/handoff! cache (:stream plan) 0 nil "local")]
-    (pub/count-worker dir plan cache token 1 :cpu)))
+(defn locate [caches live bases]
+  ;; One serial dispatcher in this example. Each site provisions a
+  ;; fresh fenced stream once and keeps its own cache across requests.
+  (fn [site dir plan]
+    (let [key [site (first (:groups plan))]]
+      (or (get @live key)
+          (let [cache (caches site)
+                token (log/handoff! cache (:stream plan) 0 nil site)
+                base (pub/seed-counts! dir plan cache token 16)
+                worker (pub/count-worker dir plan cache token 1 :cpu)]
+            (swap! bases assoc key (:position base))
+            (swap! live assoc key worker)
+            worker)))))
 
 (let [names ["a" "b" "c"] group (b/count-group "assignments" names 2)
       stores (mapv #(open % b/schema) names)
       tasks (open "tasks" repair/schema) ledger (access/open-ledger)
-      ada (open "ada" counts/schema) lin (open "lin" counts/schema)]
+      west (open "west" counts/schema) east (open "east" counts/schema)]
   (try
     (doseq [i (range 3)] (b/enroll! (nth stores i) group (nth names i)))
     (with-redefs [api/read-scope (fn [service & _] {:scope (str "mock-" service)}) api/call desk/reply]
       (let [dir (b/directory group (mapv b/local stores names))
-            workers {0 (worker dir ada 0) 2 (worker dir lin 2)}
-            [host queue deliver!] (desk/channel ledger tasks (partial materialize dir workers))
+            live (atom {}) bases (atom {})
+            resolve! (locate {"west" west "east" east} live bases)
+            both (pub/worker-router ["west" "east"] resolve! 1)
+            route (atom both)
+            [host queue deliver!] (desk/channel ledger tasks (fn [paths local] (materialize dir @route paths local)))
             read! #(deliver! (queue) nil)
-            positions #(mapv (fn [k] (get-in ((:follow! (workers k))) [:pin :position])) [0 2])]
+            positions #(mapv (fn [k] (get-in (@route dir (counts/partition-plan ranges k)) [:pin :position])) [0 2])]
         (desk/approve! ledger host)
         (desk/assign! tasks "first" "call" "Ada")
         (desk/assign! tasks "second" "visit" "Lin")
@@ -65,6 +73,16 @@
           (assert (= "clear" (:kind (deliver! stale nil)))))
         (assert (= [[2 0] [1 3]] (:edits (read!))))
         (assert (= [3 2] (positions)))
+        (assert (= {["west" 0] 0 ["east" 2] 0} @bases))
+        (reset! route (pub/worker-router ["east"] resolve! 1))
+        (assert (= [[2 0] [1 3]] (:edits (read!))))
+        (assert (= 2 (get @bases ["east" 0])))
+        (desk/assign! tasks "return" "mail" "Lin")
+        (assert (= [[2 1] [1 2]] (:edits (read!))))
+        (reset! route both)
+        (assert (= [[2 1] [1 2]] (:edits (read!))))
+        (assert (= [4 3] (positions)))
+        (println "East recovered Ada from batch two. West returned and caught up without another write.")
         (let [waiting (queue)]
           (desk/decide! ledger host desk/calendar :revoke)
           (let [frame (deliver! waiting nil)]
@@ -72,5 +90,5 @@
         (assert (= 4 @desk/calls))
         (println "Both stale deliveries cleared. Mock People and Calendar calls" @desk/calls)))
     (finally
-      (doseq [db (into stores [tasks ledger ada lin])] (d/close! db))
+      (doseq [db (into stores [tasks ledger west east])] (d/close! db))
       (ec.io.files/rm-rf root))))

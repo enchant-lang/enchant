@@ -15,6 +15,41 @@
 (assert (= :invalid-group (refusal #(part -1))))
 (assert (= :bad-row (refusal #(c/split-inputs ranges [] [[2147483648 1 1]]))))
 
+;; Adding a site may move a range only to that site. Changing discovery
+;; order must never move a range. Keep voter identity independent of sites.
+(defn fake-worker [dir plan follow]
+  {:group (:ballot/group dir) :plan (:id plan) :follow! follow})
+(let [dir {:ballot/group "fixed"}
+      ready (fn [_ d p] (fake-worker d p (fn [] {:pending 0})))
+      pick (fn [sites] (pub/worker-router sites ready 1))
+      two (pick ["west" "east"]) swapped (pick ["east" "west"])
+      three (pick ["west" "north" "east"])
+      stable? (fn [k]
+                (let [p (part (* k 3)) winner (:site (two dir p))]
+                  (and (= winner (:site (swapped dir p)))
+                       (contains? #{winner "north"} (:site (three dir p))))))
+      proof (model/forall (model/gen-elements (vec (range 32))) stable? {})
+      p (part 0) preferred (:site (two dir p))
+      calls (atom 0)
+      lag (fn [site d spec]
+            (if (= preferred site)
+              (fake-worker d spec (fn [] (swap! calls inc) {:pending 1}))
+              (ready site d spec)))
+      route (fn [f] ((pub/worker-router ["east" "west"] f 2) dir p))]
+  (assert (= [:proven-bounded 32] [(:modality proof) (:tried proof)]))
+  (assert (= :invalid-route (refusal #(pick ["east" "east"]))))
+  (assert (= :invalid-route (refusal #(pub/worker-router ["east"] ready 0))))
+  (assert (not= preferred (:site (route lag))))
+  (assert (= 2 @calls))
+  (assert (= :no-ready-worker (refusal #(route (constantly nil)))))
+  (assert (= :wrong-subscription (refusal #(route (fn [s d spec] (ready s d (part 3)))))))
+  (assert (= :wrong-subscription (refusal #(route (fn [s d spec] (ready s {} spec))))))
+  (assert (= :no-quorum
+             (refusal #(route (fn [s d spec]
+                                (if (= preferred s)
+                                  (fake-worker d spec (fn [] (throw (ex-info "offline" {:kind :no-quorum}))))
+                                  (ready s d spec))))))))
+
 ;; The same weighted additions and removals must agree at every width.
 ;; An unmatched left key acquires a partner only in the second batch.
 (def changes [[[[1 7 2] [2 1 1] [5 9 3]] [[1 3 2] [5 1 1] [9 8 1]]]
@@ -65,6 +100,26 @@
           all #(pub/read-partitions! ranges [1 2 5] directory %)]
       (advance! (part 1))
       (advance! (part 5))
+      (let [empty-bags {:left [] :right []}
+            invalid (fn [parts]
+                      (refusal #(pub/replace-partitions! ranges [1 5] directory
+                                  (fn [_ _] (throw (ex-info "Reached worker" {:kind :unexpected}))) parts)))]
+        (assert (= :incomplete-snapshot (invalid {0 empty-bags})))
+        (assert (= :incomplete-snapshot (invalid {0 empty-bags 3 {:left []}})))
+        (assert (= :bad-row (invalid {0 empty-bags 3 {:left [[1 2 1]] :right []}})))
+        (assert (= :bad-row (invalid {0 empty-bags 3 {:left [[5 2 -1]] :right []}}))))
+      ;; A competing proposal after the first replacement invalidates
+      ;; the entire returned sample, even when that replacement was a no-op.
+      (let [seen (atom nil)
+            route (pub/worker-router ["one"] (fn [_ _ p]
+                                              (when @seen (advance! @seen))
+                                              (reset! seen p)
+                                              (workers p)) 1)
+            sample {0 {:left [[1 1 1]] :right [[1 2 1]]}
+                    3 {:left [[5 1 1]] :right [[5 2 1]]}}]
+        (assert (= :route-changed (refusal #(pub/replace-partitions! ranges [1 5] directory route sample))))
+        (let [stable (pub/worker-router ["one"] (fn [_ _ p] (workers p)) 1)]
+          (assert (= {1 1 5 1} (:totals (pub/replace-partitions! ranges [1 5] directory stable sample))))))
       (assert (= {1 1 2 0} (:totals (pub/read-partitions! ranges [2 1] directory read!))))
       (assert (= [(part 1)] @visits))
       (assert (= :invalid-groups (refusal #(pub/read-partitions! ranges [1 1] directory read!))))

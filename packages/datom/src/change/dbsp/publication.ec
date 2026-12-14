@@ -143,6 +143,33 @@
                       (= revision (second batch))) :wrong-subscription)
         {:stream stream :plan id :position revision :receipt (a/digest batch)}))))
 
+(defn worker-router
+  "Build a route for one trusted pool snapshot. Rank sites per stream by
+   rendezvous hashing. resolve! takes site, directory and plan and returns
+   a count-worker or nil for an unavailable site. Keep caches distinct
+   per site and stream. The route follows up to pages per candidate.
+   Only absence or lag permits fallback. Errors propagate. A route is a
+   preference, never a lease. Publish once using the returned worker and
+   pin. Use the route directly as read! in read-partitions!."
+  [sites resolve! pages]
+  (a/check (and (vector? sites) (<= 1 (count sites) 256)
+                (every? a/label? sites) (= (count sites) (count (set sites)))
+                (int? pages) (<= 1 pages 1024)) :invalid-route)
+  (fn [dir plan]
+    (let [score (fn [site] [(a/digest ["count-placement.v1" (:stream plan) site]) site])
+          ranked (map second (reverse (sort (mapv score sites))))
+          attempt (fn [site]
+                    (when-let [worker (resolve! site dir plan)]
+                      (a/check (and (= (:ballot/group dir) (:group worker))
+                                    (= (:id plan) (:plan worker))) :wrong-subscription)
+                      (loop [remaining pages]
+                        (let [view ((:follow! worker))]
+                          (cond
+                            (zero? (:pending view)) (assoc view :worker worker :site site)
+                            (> remaining 1) (recur (dec remaining))
+                            :else nil)))))]
+      (or (some attempt ranked) (a/check false :no-ready-worker)))))
+
 (defn read-partitions!
   "Return one private cut over requested keys. directory-for takes a
    partition plan. read! takes that directory and plan and must return
@@ -173,6 +200,28 @@
       (let [latest (ballot/latest! dir (:stream plan) nil)]
         (a/check (= pin (batch-pin dir plan latest)) :route-changed)))
     (select-keys result [:totals :pins])))
+
+(defn replace-partitions!
+  "Reconcile complete trusted bags per requested range. Every touched
+   range needs an explicit {:left [...] :right [...]} even when empty.
+   Returns read-partitions! results only if every replacement still
+   matches a common cut. Writes commit separately. Refresh the source
+   before retrying any failure. Never pass partial provider responses."
+  [ranges requested directory-for route parts]
+  (a/check (and (vector? requested) (<= 1 (count requested) 65536)
+                (map? parts) (= (set (keys parts)) (into #{} (map #(counts/range-start ranges %)) requested)))
+           :incomplete-snapshot)
+  (doseq [[start bags] parts side [:left :right]]
+    (let [rows (get bags side)]
+      (a/check (and (vector? rows) (<= (count rows) 4096)) :incomplete-snapshot)
+      (doseq [row rows]
+        (a/check (and (m/valid-row? row) (pos? (nth row 2))
+                      (= start (counts/range-start ranges (first row)))) :bad-row))))
+  (read-partitions! ranges requested directory-for
+    (fn [dir plan]
+      (let [{:keys [left right]} (get parts (first (:groups plan)))
+            {:keys [worker pin]} (route dir plan)]
+        ((:replace! worker) pin left right)))))
 
 (defn- checked-base [directory plan state]
   (let [width (:ballot/window directory)
@@ -258,7 +307,8 @@
                                         [prior chosen] (ballot/advance! directory stream build)]
                                     (= after (batch-pin directory plan (or chosen prior)))))]
                     (answer ((:commit-after! @live) batch target confirm) 0)))]
-    {:follow! (fn [] (ec.system.process/with-lock lock follow))
+    {:group (:ballot/group directory) :plan (:id plan)
+     :follow! (fn [] (ec.system.process/with-lock lock follow))
      :replace! (fn [expected left right]
                  (ec.system.process/with-lock lock
                    (fn []
