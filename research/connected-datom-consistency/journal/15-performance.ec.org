@@ -56,3 +56,45 @@ Fjall's three-run median write times for 96 entities were 82.82 and
 checked transactions. The whole reference process peaked at 542716 KiB.
 The shared machine was noisy, especially on reads. These samples inform
 optimization priorities rather than capacity estimates.
+
+* Transaction and placement results
+
+Group a transaction by entity and attribute once for both current
+projections. Reuse the first pass of fresh fact realization whenever
+the typed fact keys are distinct. Keep last-occurrence order on duplicates.
+Discarded experiments with adjacent value reuse and inline index encoding.
+They added branches without a convincing application-level improvement.
+
+Median milliseconds, three measured runs after warmup. Each row has
+96 entities. Reopen and read columns are for the final native run.
+
+| Path    | Batch | Native baseline | Native final | Fjall SDK | Reopen | 16 reads |
+|---------+-------+-----------------+--------------+-----------+--------+----------|
+| Fresh   |    16 |          150.01 |       153.12 |     82.82 |  31.61 |     3.92 |
+| Fresh   |    96 |          110.29 |        92.37 |     47.28 |  27.77 |     3.99 |
+| Checked |    16 |          206.59 |       201.86 |    450.83 |  31.72 |     4.22 |
+| Checked |    96 |          169.85 |       143.18 |    352.50 |  28.31 |     5.73 |
+
+Final native peak 51108 KiB. Checked transactions lead on both batch
+sizes. Fresh writes remain behind and the small-batch native result
+did not improve. In a separate instrumented 256-row fresh sample,
+the durable step cost 96 ms of 283 ms, including 40 ms in the tree.
+Improving only tree mutation cannot close the measured gap by itself.
+
+Run =ec run examples/datom-live/placement.ec=. The example alternates
+execution order and checks each result against an independent sum.
+For one worker reuse the packed edits and execute inline. Skip the
+i32 magnitude bound on CPU while retaining slot and input validation.
+Median microseconds per dispatch including transfer and readback.
+
+| Changes | CPU before | CPU after | Vulkan after |
+|---------+------------+-----------+--------------|
+|     256 |       2919 |       716 |         4190 |
+|    1024 |       8496 |      2529 |         9718 |
+|    4096 |      28926 |     12853 |        27718 |
+|   16384 |     113472 |     54842 |        99998 |
+
+Building the largest plan separately cost 99 ms. These are 32 groups
+with one worker and a shared desktop device. Auto now prefers CPU
+through 16384 edits. Larger GPU selection remains a heuristic. Measure
+resident batches separately before inferring a crossover for other hosts.

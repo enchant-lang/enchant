@@ -5,7 +5,8 @@
 Research monograph · 13 December 2026 · Enchant at `f393de101` · Design proposal and reproducible experiments
 
 Start with the [six milestones](journal/13-six-milestones.ec.org), the
-[implementation and measured limits](journal/14-implementation.ec.org)
+[implementation and measured limits](journal/14-implementation.ec.org),
+the [native, Fjall and device measurements](journal/15-performance.ec.org)
 and the [runnable examples](../../examples/datom-live/README.md).
 The [PR 73 journal](../formal-logic/pr73-admission.ec.org) records how
 the verifier decides which claims it can check.

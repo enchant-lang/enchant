@@ -128,3 +128,18 @@ for deployment limits.
 For release checks run `scripts/qualify-datom --live` with a remote KVM
 builder, a local GPU, Chromium and Node. This mode skips the terabyte
 fixtures. See the [experiment journal](../../research/connected-datom-consistency/journal/10-live-queries.ec.org).
+
+## Measure your own machine
+
+```sh
+ec run examples/datom-live/throughput.ec
+ec run examples/datom-live/placement.ec
+```
+
+Throughput writes the same 96 entities in one or six durable commits,
+reopens the store and verifies the data. The fresh path assumes validated
+new facts. Use the checked path for ordinary edits. Placement times the
+same signed changes on CPU and, where available, Vulkan. It prints
+microseconds and checks every answer against a separate calculation.
+See the [measurement journal](../../research/connected-datom-consistency/journal/15-performance.ec.org)
+for the workload, resource limits and comparison with the legacy SDK.

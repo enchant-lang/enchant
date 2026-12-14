@@ -32,8 +32,8 @@
                  (require! (and (= 3 (count row)) (int? id) (contains? index group)
                                 (int? amount) (<= -2147483647 amount 2147483647)))
                  [id (get index group) (* sign amount)]))
-        edits (vec (concat (map #(pack -1 %) (:removed view)) (map #(pack 1 %) (:added view))))
-        parts (group-by #(mod (first %) workers) edits)
+        edits (into (mapv #(pack -1 %) (:removed view)) (mapv #(pack 1 %) (:added view)))
+        parts (if (= workers 1) {0 edits} (group-by #(mod (first %) workers) edits))
         token (digest [(:query view) (:basis state) (:basis view) (:groups state) edits workers])]
     {:basis (:basis view) :origin (vec (take 2 (:view view))) :query (:query view) :token token :state state
      :jobs (mapv (fn [i] {:token token :id i :edits (get parts i [])}) (range workers))}))
@@ -88,11 +88,11 @@
 
 (defn execute
   "Explicit :gpu requires Vulkan and safe i32 accumulation. :auto is
-   conservative for small edits. A dispatch failure leaves state unchanged."
+   CPU through 16384 edits on the measured path. A dispatch failure leaves state unchanged."
   [plan target]
   (require! (contains? #{:cpu :gpu :auto} target))
   (let [jobs (:jobs plan) totals (get-in plan [:state :totals])
-        edits (vec (mapcat :edits jobs))
+        edits (if (= 1 (count jobs)) (:edits (first jobs)) (reduce into [] (mapv :edits jobs)))
         ;; A plan is ordinary data. Validate every address again at dispatch,
         ;; even if the caller edited a plan after split.
         _ (require! (and (<= 1 (count jobs) 32) (<= 1 (count totals) 65536)
@@ -100,15 +100,18 @@
                          (every? (fn [[_ slot n]]
                                    (and (int? slot) (<= 0 slot) (< slot (count totals))
                                         (int? n) (<= -2147483647 n 2147483647))) edits)))
-        safe? (safe-sum? totals edits)
-        gpu? (and safe? (or (= target :gpu) (and (= target :auto) (>= (count edits) 4096)))
+        gpu? (and (or (= target :gpu) (and (= target :auto) (> (count edits) 16384)))
+                  (safe-sum? totals edits)
                   (:available (ec.compute.gpu/info)))]
     (require! (or (not= target :gpu) gpu?))
     (if gpu?
       (assoc (:state plan) :origin (:origin plan) :target :gpu :query (:query plan) :basis (:basis plan)
              :totals (dispatch totals edits nil))
-      (let [tasks (mapv (fn [job] (Task/async (fn [] (work job)))) jobs)]
-        (assoc (finish plan (mapv #(Task/await % 30000) tasks)) :target :cpu)))))
+      (let [replies (if (= 1 (count jobs))
+                      [(work (first jobs))]
+                      (let [tasks (mapv (fn [job] (Task/async (fn [] (work job)))) jobs)]
+                        (mapv #(Task/await % 30000) tasks)))]
+        (assoc (finish plan replies) :target :cpu)))))
 
 (defn values [state] (zipmap (:groups state) (:totals state)))
 
