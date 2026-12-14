@@ -84,6 +84,26 @@
   (apply-batch s b false))
 
 (defn cells [s] (into {} (mapcat seq (vals (:shards s)))))
+
+(defn replacement-batch
+  "Diff a complete pair of private input bags against a sealed join.
+   Positive triples are absolute multiplicities. Omitted rows retract.
+   Returns nil for no change. Only use after validating completeness."
+  [join left right]
+  (let [prior (cells join)
+        difference
+        (fn [side rows]
+          (let [desired (index rows)
+                _ (a/check (every? #(pos? (nth % 2)) rows) :bad-row)
+                edits (reduce (fn [out [k bags]]
+                                (reduce (fn [acc [v n]] (update acc k #(add (or % {}) v (- n))))
+                                        out (nth bags side)))
+                              desired prior)]
+            (into [] (mapcat (fn [[k changes]]
+                               (map (fn [[v n]] [k v n]) changes))) edits)))
+        l (difference 0 left) r (difference 1 right)]
+    (when (or (seq l) (seq r)) (batch join l r))))
+
 (defn rows [s]
   (reduce (fn [out [k [l r]]] (product k out l r)) {} (cells s)))
 

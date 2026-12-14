@@ -214,6 +214,7 @@
   "Attach one fenced local count cache to a dedicated private ballot/group or ballot/count-group
    stream. All voters must be trusted with the inputs. Use follow! until
    pending is zero before proposing a batch and after an unknown outcome.
+   replace! takes a current pin and two complete positive input bags.
    Only results returned by these operations are confirmed. Check disclosure
    separately. Never use a direct local writer on this cache."
   [directory plan out token workers target]
@@ -258,4 +259,13 @@
                                     (= after (batch-pin directory plan (or chosen prior)))))]
                     (answer ((:commit-after! @live) batch target confirm) 0)))]
     {:follow! (fn [] (ec.system.process/with-lock lock follow))
+     :replace! (fn [expected left right]
+                 (ec.system.process/with-lock lock
+                   (fn []
+                     (a/check (= expected ((:pin @live))) :not-caught-up)
+                     (if-let [batch (m/replacement-batch (:join ((:view @live))) left right)]
+                       (publish batch)
+                       (let [current (follow)]
+                         (a/check (and (= expected (:pin current)) (zero? (:pending current))) :not-caught-up)
+                         current)))))
      :publish! (fn [batch] (ec.system.process/with-lock lock #(publish batch)))}))
