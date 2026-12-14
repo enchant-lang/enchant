@@ -1,0 +1,131 @@
+#+title: Recovering a replica that already has the edits
+#+date: 2026-12-14
+
+* Two distinct problems
+
+A replacement may have all the same edits in a different order. In
+that case a local position says nothing about the source's position.
+A restored copy can also share an ordered prefix with its source. In
+that case we can compare the two histories at a boundary without
+transferring every earlier edit. Both cases occur after an epoch
+rotation, since a new identity has no right to inherit an old cursor.
+
+** Exact receipts in any order
+
+At b36347ee9, repair groups consecutive exact receipts from the
+receiver's initial synced snapshot into a single cursor transaction.
+The source still sends the ordinary bounded page. Before applying it
+the receiver checks the frame, the final chain and every canonical
+envelope. The prefix calculation retains at most 65 digests for a
+64-edit page, including the initial one.
+
+Each receipt in a grouped run equals the entire incoming edit at its
+ID in an immutable local snapshot. Its effects are therefore already
+durable. A concurrent acceptance after the snapshot can only cause
+an unnecessary ordinary admission check. The optimization never uses
+the new edit's value, local ordinal or absence of an output delta as
+evidence of a duplicate. When the local tip already equals the
+starting source prefix, the ordinary admission path handles the
+expected new tail directly.
+
+The resolver is checked for each member of the proposed run outside
+the writer. The writer checks that its cursor still equals the expected
+start and refuses a lower source high-water mark. Then it advances
+the cursor and syncs. Revocation during preflight leaves the whole run
+uncommitted. A lost reply after the commit can leave the entire run
+recorded. A fresh edit always commits with its own cursor. Consumers
+still receive one empty delta per duplicate. A consumer recovering
+after an uncertain outcome reads the local durable change log.
+
+** Matching ordered histories
+
+At 227af1c73, =repair/align!= uses the existing authenticated page
+request, with a limit of one. Suppose a host has a trusted local
+snapshot through position n. Let H(0) be the policy version and
+H(j) the digest of the pair H(j-1) and edit ID j.
+
+1. Require a positive n within the local history and strictly beyond
+   the current source cursor. Check the old pinned hash against this
+   local log at its recorded position.
+2. Send n-1 and the local H(n-1) to the source. A conforming handler
+   checks that exact position in its own log. This request does not
+   supply the desired last edit.
+3. Validate the single returned envelope and reconstruct H(n). Require
+   the exact local boundary edit and the stored local H(n). Reject
+   missing rows, changed order, a regressed source or malformed frames.
+4. Recheck authorization, compare the durable prior cursor inside the
+   writer turn and save the new cursor with the observed source high.
+   Recheck authorization and position before reporting success.
+
+Under the digest collision assumption, honest handler and intact logs,
+the matching predecessor hash binds the prior sequence. The returned
+edit extends that match by one position. The operation writes no
+application facts. It does not establish trust in the source or audit
+every byte on the destination disk. If order differs, ordinary repair
+can proceed from the previously verified cursor. An explicitly pinned
+conflict must not be discarded to make progress.
+
+* Experiments
+
+The initial live REPL used 16 independent counter additions under a
+causal policy, without explicit parent edges. Each retry used a fresh
+authenticated source epoch on the same receiver. The measured number
+of destination transactions is the difference in =d/basis-t= around
+the call. These are transaction counts, not a syscall trace.
+
+| Implementation | Initial copy ms | Three retries ms | Transactions per retry | Response bytes |
+|----------------+-----------------+------------------+------------------------+----------------|
+| Before         |            1896 | 889, 878, 820    |                     16 |           7829 |
+| Group receipts |            1873 | 217, 189, 188    |                      1 |           7829 |
+| Boundary probe |            2076 | 100, 89, 87      |                      1 |            881 |
+
+These REPL prototypes preceded the final factoring of the end-of-round
+cursor check. The timings are small local samples. They do not isolate
+physical storage latency or measure a network.
+
+#+begin_src sh
+ec run examples/datom-live/shared-prefix.ec
+ec test test/ec/datom/repair_duplicates_test.ec test/ec/datom/repair_align_test.ec
+#+end_src
+
+The example at b1781ace4 explicitly chains the 16 additions and uses
+three source epochs. The first operation copied the initial history.
+The second replayed it. Before the third operation the source accepted
+a seventeenth edit. The receiver verified position 16 and discovered
+one pending edit. The final ordinary page moved the visible counter
+from 16 to 17 with exactly one withdrawal and insertion. Results from
+one capped run on work follow.
+
+| Operation      | Transactions | Response bytes | Elapsed ms |
+|----------------+--------------+----------------+------------|
+| Initial copy   |           16 |           9349 |        658 |
+| Full replay    |            1 |           9349 |         73 |
+| Check boundary |            1 |            985 |         37 |
+| New tail       |            1 |            985 |         56 |
+
+The boundary response was 89.5 percent smaller than the full replay.
+This excludes request bytes and transport overhead. It depends on
+the size of the boundary edit. It cannot predict performance at
+terabyte scale.
+
+* Regression evidence
+
+The bounded model covers all eight subsets of three edits already
+present in reverse order. It checks destination transaction counts
+against the number of fresh edits plus consecutive receipt runs. It
+also checks source chain identity, empty deltas, total, idempotent
+replay, and absence of extra commits on an empty page. Separate cases
+cover revocation before and after the group, close and reopen, stale
+workers, reordered histories, a different boundary, prior source
+pins, altered envelopes, a forged chain and a smaller advertised
+high-water mark after a prior probe.
+
+Nine focused test files passed in 32.51 s, 59896 KiB peak on work
+with a half-core quota and 220 MiB memory cap. The new example took
+2.19 s end to end, 50516 KiB peak.
+
+The remote builder was unavailable both at the initial check and at
+b1781ace4. Nix reported failure to start SSH, so the serial live and
+VM qualification sequence did not execute. Local checks used the
+checkout sources with the 0.61.10 native executable. This run does
+not qualify the transport or independent physical host loss.
