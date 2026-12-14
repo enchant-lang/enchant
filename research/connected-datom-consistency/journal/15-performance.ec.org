@@ -597,3 +597,73 @@ small indexed entity transactions. No terabyte trial was run.
 Outputs were i6167iysll4qklgrvsh9ma9x665b97cr-datom-live,
 2qaa2djvw72j8y3irr6ix9ilsnjrrgqw-datom-runtime and
 almra5ihds32bl468v9kb375ba3h3z5s-vm-test-run-datom-peers.
+
+* Reuse evidence of uniqueness
+
+At 362068dc5, fresh loads parse assertions before grouping them by
+entity and attribute. One assertion per pair proves there are no duplicate
+facts. The projection can reuse the groups. On repeated pairs scan in
+reverse order and keep the last assertion for each Datom fact key.
+Rebuild groups only if a duplicate was removed. An isolated comparison
+against the preceding implementation checked 1,728 inputs from twelve
+integer, floating, string, keyword, sequential, set, map, Boolean and nil
+values. Compare serialized report datoms and the groups used for current
+values. The 289-assertion probe ran six iterations per sample. Old times
+ranged from 3.78 to 5.03 ms for distinct pairs, new from 1.83 to 3.18 ms.
+
+Four additional legacy test files used an =is= assertion unavailable
+in the native runner. They did not pass. Added native durable-store
+regressions for the relevant bulk-load admission paths including guard
+refusal, counter corruption, redacted errors and format mismatch.
+The native commit metadata test also exercises text indexing. This
+does not qualify the old Fjall, ETS or map test combinations.
+
+** Nine trials
+
+#+begin_src sh
+DATOM_TRIALS=9 ec run examples/datom-live/throughput.ec
+#+end_src
+
+One eight-row warmup, then nine repetitions of the four cases above in
+the same order in both runtimes. The SDK uses nine iterations of the
+same four-case loop. Keep explicit sync after every batch, then close,
+reopen, verify the entity samples and check the full query cardinality.
+Keep the same single-process 75% CPU and 768 MiB cap.
+
+The first pair used the SDK first, followed by ic41b002 with 362068dc5.
+The second pair used the final ID checks at 6cabf5fe3 with 9kqximixa3nvckcx4d240f039r1fzl5y
+first, then the same SDK. These are separate comparisons on a shared
+workstation. They cannot isolate the cost of checking ID ownership.
+
+| Pair | Native RSS KiB | SDK RSS KiB | Native elapsed s | SDK elapsed s |
+|------+----------------+-------------+------------------+---------------|
+| First | 52340 | 543024 | 6.61 | 42.08 |
+| Second | 52408 | 541976 | 7.03 | 46.07 |
+
+The following raw writes and stage medians use microseconds.
+
+| Pair | Stack | Mode | Width | Raw writes | Write | Reopen | Read 16 |
+|------+-------+------+-------+------------+-------+--------+---------|
+| 1 | Fjall | Fresh | 16 | 78359, 103833, 105970, 75688, 85568, 84689, 83609, 94329, 77238 | 84689 | 184482 | 89772 |
+| 1 | Fjall | Fresh | 96 | 37934, 37796, 42175, 51522, 35912, 36439, 36476, 37626, 36828 | 37626 | 242412 | 147580 |
+| 1 | Fjall | Checked | 16 | 1045188, 426422, 456079, 445036, 475238, 405466, 561707, 409439, 396059 | 445036 | 321388 | 96813 |
+| 1 | Fjall | Checked | 96 | 315331, 330071, 339890, 267175, 289317, 425847, 334415, 285798, 288850 | 315331 | 223398 | 148394 |
+| 1 | Native | Fresh | 16 | 82600, 67985, 69856, 71897, 71366, 77849, 66224, 73855, 71401 | 71401 | 30901 | 3821 |
+| 1 | Native | Fresh | 96 | 41743, 39517, 30577, 34521, 34444, 43653, 33952, 36687, 35756 | 35756 | 25653 | 6427 |
+| 1 | Native | Checked | 16 | 146461, 140659, 144405, 149547, 147700, 164241, 141447, 170414, 170909 | 147700 | 30336 | 5087 |
+| 1 | Native | Checked | 96 | 85285, 85303, 86780, 86155, 88816, 104085, 87003, 88482, 94316 | 87003 | 25435 | 5941 |
+| 2 | Native | Fresh | 16 | 83289, 72647, 72438, 159174, 70776, 65241, 82215, 70595, 68521 | 72438 | 29273 | 5185 |
+| 2 | Native | Fresh | 96 | 38344, 36589, 41755, 37758, 34144, 40774, 40669, 37099, 38005 | 38005 | 25478 | 7013 |
+| 2 | Native | Checked | 16 | 149393, 161549, 146267, 161765, 156801, 158706, 145020, 144075, 142683 | 149393 | 30475 | 3816 |
+| 2 | Native | Checked | 96 | 92139, 95115, 94040, 99016, 93626, 121037, 93306, 105297, 87744 | 94040 | 27471 | 3550 |
+| 2 | Fjall | Fresh | 16 | 94343, 92767, 93697, 112671, 94466, 83644, 76969, 89059, 86212 | 92767 | 191788 | 252033 |
+| 2 | Fjall | Fresh | 96 | 48217, 41474, 37127, 41010, 36807, 36420, 48696, 41972, 37313 | 41010 | 222997 | 240253 |
+| 2 | Fjall | Checked | 16 | 1194926, 465530, 514912, 422898, 454259, 406522, 415939, 414098, 367622 | 422898 | 346381 | 236480 |
+| 2 | Fjall | Checked | 96 | 393930, 338694, 306146, 294238, 314168, 318767, 280307, 287820, 356870 | 314168 | 239256 | 233590 |
+
+The native write medians led in both comparisons. In the final pair,
+checked writes took 2.83 and 3.34 times as long on the SDK. The single
+fresh batch is still close, with a 3.005 ms lead and overlapping ranges.
+One six-batch native sample took 159 ms. These are workload medians,
+not latency guarantees or backend-only measurements. No large-scale
+comparison with Fjall was attempted.

@@ -109,3 +109,22 @@ own directory. For a two-copy acknowledgement, wait for both durable
 receipts before reporting success. See the
 [measurement journal](../../research/connected-datom-consistency/journal/15-performance.ec.org)
 for the tested failure cases and benchmark scope.
+
+## Local IDs at scale
+
+Prefer tempids and unique application attributes for new records. Entity
+IDs are local to each replica. Use the edit hash when carrying a session
+between replicas. Use `:db/current-tx` to annotate a transaction.
+
+An automatic entity reservation reaching 1,000,000 now moves the entire
+batch to the range starting at 2⁵². This keeps the transaction interval
+separate. Explicit IDs can still collide with later allocations. The
+writer checks for prior owners and rejects same-batch conflicts.
+
+**Before upgrading an existing large store**, check its allocation history
+on a copy. An entity counter in the transaction interval stops writes with
+`:overlapping-id-space`. An earlier writer may already have combined two
+entities. Preserve the original and investigate before resuming writes.
+Upgrade every writer before crossing the boundary. See the
+[ID allocation journal](../../research/connected-datom-consistency/journal/16-id-space.ec.org)
+for the reproduction and rollout limits.
