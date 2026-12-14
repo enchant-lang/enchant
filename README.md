@@ -4,6 +4,30 @@ Enchant runs on a native Rust runtime. Use `.ec` for source or `.ec.org`
 for an Org document with Enchant cells. The reader also accepts legacy
 `.bl` source. The native CLI has no VM fallback.
 
+## Install
+
+Install the latest release with `install.sh` (verifies `SHA256SUMS` and installs `ec`, its runtime libraries, and `ec(1)` into `~/.local` or `$XDG_BIN_HOME` / `$XDG_DATA_HOME`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/enchant-lang/enchant/main/install.sh | sh
+```
+
+Pass flags to choose a prefix, release tag, or rolling `nightly` build:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/enchant-lang/enchant/main/install.sh | sh -s -- --prefix "$HOME/.local"
+curl -fsSL https://raw.githubusercontent.com/enchant-lang/enchant/main/install.sh | sh -s -- --channel nightly
+```
+
+Check for new releases or self-update an existing installation in place:
+
+```sh
+ec update --check
+ec update
+```
+
+Interactive terminal sessions also check periodically in the background (once every 24 hours, without delaying startup) and print a notice when a newer release is available. Set `ENCHANT_NO_UPDATE_CHECK=1` to disable automatic checks.
+
 ## Install with Nix
 
 <!-- nix-install:start -->

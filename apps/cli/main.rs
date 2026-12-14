@@ -1413,6 +1413,9 @@ fn main() {
     if want_version {
         let j = global_json || cli::has_json_flag(&args[1..]);
         cli::print_version(&cli_name, j);
+        if !j {
+            install::maybe_notify_update(&cli_name);
+        }
         return;
     }
 
@@ -1426,6 +1429,7 @@ fn main() {
             cli::print_command_help(&cli_name, cmd)
         } else {
             cli::print_root_help(&cli_name);
+            install::maybe_notify_update(&cli_name);
             Ok(())
         };
         if let Err(e) = r {
@@ -1464,6 +1468,9 @@ fn main() {
     if cmd == "version" {
         let j = global_json || cli::has_json_flag(raw_sub_args);
         cli::print_version(&cli_name, j);
+        if !j {
+            install::maybe_notify_update(&cli_name);
+        }
         return;
     }
 
@@ -1622,6 +1629,10 @@ fn main() {
         }
         "repl" => {
             let core_p = discover_core_bl(core_override.as_deref());
+            let is_socket = raw_sub_args.iter().any(|a| a == "--socket");
+            if !is_socket {
+                install::maybe_notify_update(&cli_name);
+            }
             let use_classic = raw_sub_args.iter().any(|a| {
                 matches!(a.as_str(), "--classic" | "--socket" | "--image" | "--init" | "-i")
             });
@@ -1817,6 +1828,7 @@ fn main() {
         "drift" => ecidx::cmd_drift(&sub_args, Path::new(".")),
         "image" => cmd_image_group(&cli_name, raw_sub_args),
         "install" => install::cmd_install(&sub_args, &extra_paths, core_override.as_deref(), any_json),
+        "update" | "self-update" => install::cmd_update(raw_sub_args, any_json),
         "run-image" => cmd_run_ecimg(raw_sub_args),
         "exec-image" => cmd_exec_ecimg(raw_sub_args),
         "lsp" => lsp::cmd_lsp(raw_sub_args),

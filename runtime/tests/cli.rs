@@ -43,6 +43,15 @@ fn enchant_cli_typo_suggestions_and_json_work() {
     assert!(json.trim().starts_with('{') && json.trim().ends_with('}'));
     assert!(json.contains("\"name\":\"ask\""));
     assert!(json.contains("\"supports_json\":true"));
+
+    let update_help = ec(&["help", "update", "--json"]);
+    assert!(update_help.status.success());
+    let ujson = String::from_utf8(update_help.stdout).unwrap();
+    assert!(ujson.contains("\"name\":\"update\""));
+    assert!(ujson.contains("\"self-update\""));
+
+    let bad_update = ec(&["update", "--not-a-real-flag"]);
+    assert_eq!(bad_update.status.code(), Some(2));
 }
 
 #[test]

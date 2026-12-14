@@ -27,6 +27,13 @@ fn main() {
             version.push('-');
             version.push_str(&rev);
         }
+        if let Some(full_rev) = git(&["rev-parse", "HEAD"]) {
+            println!("cargo:rustc-env=EC_GIT_REV={full_rev}");
+        } else {
+            println!("cargo:rustc-env=EC_GIT_REV=");
+        }
+    } else {
+        println!("cargo:rustc-env=EC_GIT_REV=");
     }
     println!("cargo:rustc-env=EC_BUILD_VERSION={version}");
 }
