@@ -18,9 +18,11 @@ def wait_for(path, children):
         time.sleep(0.025)
 
 
-def worker(node, phase):
+def worker(node, phase, chain=False):
+    env = dict(os.environ, RELAY_DIR=str(root), NODE=node, PHASE=phase)
+    env["DATOM_VM_SESSION"] = "chain" if chain else "independent"
     return subprocess.Popen(["./bin/ec", "run", "test/scripts/durable/attribute_peer.ec"],
-                            env=dict(os.environ, RELAY_DIR=str(root), NODE=node, PHASE=phase),
+                            env=env,
                             start_new_session=True)
 
 
@@ -40,12 +42,12 @@ def run(node, phase):
 
 
 @contextmanager
-def serving(node, phase, connected=True):
+def serving(node, phase, connected=True, chain=False):
     with ExitStack() as stack:
         # This fixture owns the directory. Reuse paths only after stop().
         for suffix in (".ready", ".control", ".out"):
             (root / (node + suffix)).unlink(missing_ok=True)
-        source = worker(node, phase)
+        source = worker(node, phase, chain)
         stack.callback(stop, source)
         ready = root / (node + ".ready")
         wait_for(ready, [source])
@@ -130,32 +132,49 @@ def converge(check):
     raise RuntimeError("bounded repair failed to quiesce")
 
 
-def rolling():
-    with serving("A", "live", False) as first:
-        with serving("B", "live", False):
+def rolling(chain):
+    with serving("A", "live", connected=False, chain=chain) as first:
+        with serving("B", "live", connected=False, chain=chain):
             commands(A="seed")
             with link("A"):
                 expect(commands(B="pull"), ["0"])
             both("branch")
             expect(both("offline"), ["offline", "offline"])
             expect(both("read"), ["1", "2"])
+            if chain:
+                # Kill B after staging but before delivery, as in the VM drill.
+                queued, = commands(B="queue")
+                expect(len(queued), 64)
+                expect(commands(B="pending"), ["1"])
         # B was killed without closing. A continues to take writes.
         expect(commands(A="4"), ["5"])
-        with serving("B", "live", False):
+        with serving("B", "live", connected=False, chain=chain):
             expect(commands(B="read"), ["2"])
+            if chain:
+                expect(commands(B="pending"), ["1"])
             expect(commands(B="8"), ["10"])
+            if chain:
+                expect(commands(B="tip"), [queued])
+                expect(commands(B="pending"), ["0"])
+                expect(commands(B="8"), ["10"])
             with link("A"), link("B"):
                 both("pull")
                 commands(A="16", B="32")
                 converge("conflict")
                 commands(B="resolve")
                 final = converge("verified")
+                if chain:
+                    tip, = commands(A="tip")
+                    expect(len(tip), 64)
                 stop(first)
                 expect(commands(B="read"), ["63"])
-                with serving("A", "live", False):
+                with serving("A", "live", connected=False, chain=chain):
+                    if chain:
+                        expect(commands(A="tip"), [tip])
                     expect(both("verified"), [final, final])
                     expect(both("pull"), ["0", "0"])
-    print("Bidirectional TLS, partition writes, two replacements, conflict resolution and signed replay passed")
+    mode = "causal with queued retry" if chain else "independent"
+    print(f"Bidirectional TLS ({mode}), partition writes, two replacements, conflict resolution and signed replay passed")
 
 
 with tempfile.TemporaryDirectory() as directory:
@@ -184,9 +203,10 @@ with tempfile.TemporaryDirectory() as directory:
     for name in ("A", "B"):
         run(name, "reopen")
     print("Two TLS writers converged to 7 after a mid-page SIGKILL, reverse repair and reopen")
-    root = root / "rolling"
-    root.mkdir(mode=0o700)
-    for name in ("A", "B"):
-        for ext in (".crt", ".key", ".pin"):
-            (root / (name + ext)).hardlink_to(root.parent / (name + ext))
-    rolling()
+    for chain in (False, True):
+        root = Path(directory) / ("causal" if chain else "rolling")
+        root.mkdir(mode=0o700)
+        for name in ("A", "B"):
+            for ext in (".crt", ".key", ".pin"):
+                (root / (name + ext)).hardlink_to(root.parent / (name + ext))
+        rolling(chain)

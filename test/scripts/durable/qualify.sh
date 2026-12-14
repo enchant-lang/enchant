@@ -15,6 +15,8 @@ SCALE_ROOT="$scale_root" bash test/scripts/durable/engine.sh
   test/ec/reactive/{live_app_wasm_cutover,local_first_sync,dbsp_and_choreography,unified_image_dbsp_lens,unified_live_cutover}_test.ec \
   test/ec/datom/targets_test.ec \
   test/ec/runtime/{gpu_live_dom_and_mpk_daemon,mpk_gpu_zero_copy,table_take}_test.ec
+./bin/ec run examples/datom-live/browser.ec
+DATOM_COUNTS=1 DATOM_BROWSER_TEST=1 ./bin/ec run examples/datom-live/authorized-work.ec
 # Run separately so software fallback is visible even when the suite passes.
 targets=$(./bin/ec run test/ec/datom/targets_test.ec)
 echo "$targets"

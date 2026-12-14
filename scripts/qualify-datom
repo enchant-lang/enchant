@@ -16,6 +16,7 @@ read -r ENCHANT_NATIVE_BIN < "$report/runtime"
 export ENCHANT_NATIVE_BIN
 ./bin/ec test test/ec/reactive/{live_app_wasm_cutover,unified_live_cutover}_test.ec
 ./bin/ec run examples/datom-live/browser.ec
+DATOM_COUNTS=1 DATOM_BROWSER_TEST=1 ./bin/ec run examples/datom-live/authorized-work.ec
 DATOM_BROWSER_TEST=1 ./bin/ec run examples/datom-live/dashboard.ec
 workers=$(./bin/ec run examples/datom-live/workers.ec)
 echo "$workers"

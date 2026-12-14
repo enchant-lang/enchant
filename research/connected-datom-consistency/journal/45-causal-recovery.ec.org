@@ -1,0 +1,53 @@
+#+title: Replay a queued intent across a TLS writer restart
+#+date: 2026-12-14
+
+* The missing case
+
+The KVM scenario in nix/datom-peers.nix stages eight hours before
+power loss and checks that the restarted writer confirms the very
+same intent. The headless two-writer fixture had used independent
+edits without an outbox. The new test runs both histories, each in
+its own directory with separate stores. No production protocol changed.
+
+The two processes first share a team membership. They then lose the
+link and write independently. One removes the team membership and
+one renews it. Both assign an owner, so the result must conflict.
+The hours are 1 and 2. In the causal run B stages eight more hours,
+confirms one pending request locally and is killed before delivery.
+A accepts another four hours while B is down.
+
+After reopening B still shows two hours and a pending count of one.
+It delivers the queued edit. The confirmed tip must equal the saved
+ID. Retrying eight hours again must keep the total at ten with an
+empty queue. Both peers pull concurrently and write 16 and 32 more
+hours. After convergence both must have 63 hours, the same live team
+member, a conflicting owner and identical sets of accepted edit IDs.
+After resolving the owner, A dies and reopens. Its causal session tip
+must survive. The final oracle independently replays the signed rows
+and checks the physical stored cell state and ordered history.
+
+* Evidence and limits
+
+The combined fixture ran in 17.40 s on loopback TLS and tmpfs, with
+a half-core quota, a 390 MiB cgroup limit and no swap for the unit.
+The maximum RSS reported by time was 51760 KiB. This is not aggregate
+RSS for all simultaneous processes. Both writer modes passed. The
+separate case that kills a receiver inside a page and repairs in the
+opposite direction also passed with seven hours on both stores.
+
+These exercises use one operating system and process termination.
+They do not test machine power loss or a network across independent
+fault domains. A new KVM capacity probe still failed to establish
+the builder SSH connection. Keep the original guest checks.
+
+* Browser gate
+
+The existing local and remote qualification entry points now include
+the approved counts exercise alongside the selection worker. Shell
+syntax checks passed. The programs themselves ran separately as
+recorded in [[file:44-disclosure.ec.org][journal 44]]. Neither complete qualification command ran here.
+
+#+begin_src sh
+ec run examples/datom-live/browser.ec
+DATOM_COUNTS=1 DATOM_BROWSER_TEST=1 ec run examples/datom-live/authorized-work.ec
+#+end_src
