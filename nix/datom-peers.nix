@@ -7,6 +7,10 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = attributes ]]; then
+      export NODE="$2" PHASE=live
+      exec ./bin/ec run attribute_peer.ec
+    fi
     if [[ "$PHASE" = multi-* ]]; then exec ./bin/ec run concurrent_peer.ec; fi
     if [[ "$PHASE" = live-* ]]; then exec ./bin/ec run live_peer.ec; fi
     exec ./bin/ec run relay.ec
@@ -23,6 +27,7 @@ let
     chmod +x bin/ec
     cp ${../test/scripts/durable/relay.ec} relay.ec
     cp ${../test/scripts/durable/concurrent_peer.ec} concurrent_peer.ec
+    cp ${../test/scripts/durable/attribute_peer.ec} attribute_peer.ec
     cp ${../test/scripts/durable/live_peer.ec} live_peer.ec
     cd /var/lib/relay
     for id in node other; do
@@ -44,9 +49,9 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 ];
   };
-  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 ]; };
+  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 ]; };
   testScript = ''
     from datetime import timedelta
     start_all()
@@ -144,5 +149,79 @@ in pkgs.testers.runNixOSTest {
         source.crash()
         follower.succeed("datom-fixture multi-alone && grep -qx ok /var/lib/relay/multi-alone")
         follower.succeed("datom-fixture finish && grep -qx ok /var/lib/relay/verified-finish")
+
+    with subtest("attribute writers survive independent power loss and repair both ways"):
+        source.start()
+        source.wait_for_unit("multi-user.target")
+
+        def attributes(machine: QemuMachine, node: str) -> str:
+            machine.succeed(f"rm -f {root}/{node}.{{control,out,ready}}")
+            machine.succeed(f"systemd-run --unit=attrs $(which datom-fixture) attributes {node}")
+            machine.wait_for_file(f"{root}/{node}.ready", timeout=timedelta(seconds=45))
+            return machine.succeed(f"cat {root}/{node}.ready").strip()
+
+        def route(machine: QemuMachine, role: str, host: str, node: str, stream: str) -> None:
+            path = f"{root}/{node}." + ("out" if role == "serve" else "pull")
+            if role == "pull":
+                machine.succeed(f"rm -f {path}")
+            machine.succeed(
+                f"systemd-run --unit=attrs-{role} $(which datom-relay) {role} --attributes "
+                f"--stream {stream} --host {host} --port 4045 --socket {path} "
+                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/allowed.pem"
+            )
+            if role == "serve":
+                machine.wait_for_open_port(4045)
+            else:
+                machine.wait_for_file(path, timeout=timedelta(seconds=30))
+
+        def cmd(machine: QemuMachine, action: str) -> str:
+            name = "A" if machine is source else "B"
+            return machine.succeed(f"peer command {name} {action}").strip()
+
+        def caught_up(check: str) -> str:
+            quiet = False
+            for _ in range(12):
+                replies = [cmd(machine, "pull") for machine in (source, follower)]
+                if quiet and replies == ["0", "0"]:
+                    left = cmd(source, check)
+                    assert len(left) == 64 and left == cmd(follower, check)
+                    return left
+                quiet = replies == ["0", "0"]
+            raise AssertionError("attribute repair never settled")
+
+        a = attributes(source, "A")
+        b = attributes(follower, "B")
+        route(source, "serve", "0.0.0.0", "A", a)
+        route(follower, "pull", "source", "A", a)
+        route(source, "pull", "follower", "B", b)
+        cmd(source, "seed")
+        assert cmd(follower, "pull") == "0"
+        source.succeed("systemctl stop attrs-serve")
+        for machine in (source, follower):
+            assert cmd(machine, "offline") == "offline"
+            cmd(machine, "branch")
+        follower.crash()
+        assert cmd(source, "4") == "5"
+        follower.start()
+        follower.wait_for_unit("multi-user.target")
+        assert attributes(follower, "B") == b
+        assert cmd(follower, "read") == "2"
+        assert cmd(follower, "8") == "10"
+        route(follower, "serve", "0.0.0.0", "B", b)
+        route(follower, "pull", "source", "A", a)
+        route(source, "serve", "0.0.0.0", "A", a)
+        cmd(source, "pull")
+        cmd(follower, "pull")
+        cmd(source, "16")
+        cmd(follower, "32")
+        caught_up("conflict")
+        cmd(follower, "resolve")
+        expected = caught_up("verified")
+        source.crash()
+        assert cmd(follower, "read") == "63"
+        source.start()
+        source.wait_for_unit("multi-user.target")
+        assert attributes(source, "A") == a
+        assert cmd(source, "verified") == expected
   '';
 }

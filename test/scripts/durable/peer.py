@@ -65,7 +65,17 @@ def fetch(identity, port, request):
 
 if __name__ == "__main__":
     action, identity, port, *args = sys.argv[1:]
-    if action in ("serve", "truncate"):
+    if action == "command":
+        assert identity in ("A", "B")
+        with socket.socket(socket.AF_UNIX) as sock:
+            sock.settimeout(30)
+            sock.connect(identity + ".control")
+            sock.sendall((port + "\n").encode())
+            with sock.makefile("rb") as stream:
+                reply = stream.readline(128)
+                assert reply.endswith(b"\n")
+                print(reply.decode().strip())
+    elif action in ("serve", "truncate"):
         serve(identity, int(port), action == "truncate")
     elif action == "reject":
         try:
