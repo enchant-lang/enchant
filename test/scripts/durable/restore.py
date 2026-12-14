@@ -3,6 +3,8 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import signal
+import time
 import subprocess
 import tempfile
 
@@ -52,3 +54,21 @@ with tempfile.TemporaryDirectory() as tmp:
     run(restored, "verify")
     assert inventory(backup) == expected
     print("Offline ECR2 restore, WAL, two blobs, audit and compacted reopen passed")
+
+# Stop after the first page is durable but before the caller learns its cursor.
+with tempfile.TemporaryDirectory() as tmp:
+    cmd = ["./bin/ec", "run", "test/scripts/durable/rebuild.ec"]
+    env = dict(os.environ, STORE_DIR=tmp)
+    synced = Path(tmp) / "synced"
+    with subprocess.Popen(cmd, env=dict(env, PHASE="start")) as child:
+        try:
+            deadline = time.monotonic() + 30
+            while not synced.exists() or synced.read_bytes() != b"ok":
+                if child.poll() is not None or time.monotonic() >= deadline:
+                    raise RuntimeError("Rebuild did not reach its first page sync")
+                time.sleep(.02)
+        finally:
+            child.kill()
+        assert child.wait(timeout=10) == -signal.SIGKILL
+    subprocess.run(cmd, env=dict(env, PHASE="resume"), check=True, timeout=30)
+    print("Paged rebuild resumed after SIGKILL before the first reply")

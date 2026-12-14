@@ -26,6 +26,16 @@
     (a/accept! src p (a/prepare first-db p "next" [["job" :hours :add 2] ["job" :team :remove "Ada"]
                                                   ["Ada" :status :put "busy"]] parent))
     (let [db (a/snapshot! src p) cut (a/head db p)]
+      ;; A DBSP view pinned inside a coalesced transaction must still see
+      ;; the second slot's withdrawal and assertion in order.
+      (with-store "paged" r/schema
+        (fn [other]
+          (with-store "paged-view" g/schema
+            (fn [reader]
+              (assert (= first-cut (:through (g/advance! src reader q 1 8192 nil))))
+              (assert (:done? (audit/rebuild-page! db p cut other 2)))
+              (assert (= cut (:through (g/advance! other reader q 1 8192 nil))))
+              (assert (= {"free" 0 "busy" 1} (counts reader 2)))))))
       ;; Another local writer wins while the source is being checked.
       ;; Its update must survive, with no imported suffix.
       (with-store "race" r/schema
@@ -76,11 +86,19 @@
                          [["job" :owner :put (str i large)]])))
     (let [db (a/snapshot! src p) basis (d/basis-t (d/db dst))]
       (assert (= :copy-limit (refusal #(audit/compact-copy! db p (a/head db p) dst))))
-      (assert (= basis (d/basis-t (d/db dst)))))))
+      (assert (= :copy-limit (refusal #(audit/rebuild-page! db p (a/head db p) dst 6))))
+      (assert (= basis (d/basis-t (d/db dst))))
+      (doseq [end [2 4 6]]
+        (let [r (audit/rebuild-page! db p (a/head db p) dst 2)]
+          (assert (<= 1 (:bytes r) 1048576))
+          (assert (= end (get-in r [:through :high])))
+          (assert (= (= end 6) (:done? r)))))
+      (assert (= (a/head db p) (a/head (d/db dst) p)))
+      (assert (= (a/changes! src p nil 8 1048576) (a/changes! dst p nil 8 1048576))))))
 
 (try
   (with-store "src" r/schema (fn [src] (with-store "view" g/schema #(rehearse src %))))
   (with-store "big" a/schema (fn [src] (with-store "empty" a/schema #(check-limit src %))))
   (finally
-    (doseq [suffix ["src" "view" "dst" "big" "empty" "race"] ext ["" ".blobs"]]
+    (doseq [suffix ["src" "view" "dst" "big" "empty" "race" "paged" "paged-view"] ext ["" ".blobs"]]
       (ec.io.fs/rm-rf (str root suffix ext)))))

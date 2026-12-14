@@ -1,6 +1,8 @@
 (ns datom.replica.audit
-  "Independent reference for small copied histories. Never run in a writer turn."
-  (:require [datom :as d] [datom.conn :as conn] [datom.db :as db] [datom.current :as current] [datom.replica.attributes :as a]))
+  "Independent audit of small histories and paged replay into private replacements. Never run in a writer turn."
+  (:require [datom :as d] [datom.conn :as conn] [datom.db :as db]
+            [datom.index :as index] [datom.store :as store]
+            [datom.current :as current] [datom.replica.attributes :as a]))
 
 (defn relations
   "A tag names a contribution within one cell. An observed tag stays
@@ -56,12 +58,17 @@
                        (and (= s subject) (= k attr)
                             (if (= :register policy) (= :put action)
                               (and (= :insert action) (= x value)))))
-                     (:ops (get prior parent))) :missing-parent))
+                     (:ops (prior parent))) :missing-parent))
     [(assoc cells key updated)
      (if (= before after) changes
        (cond-> changes
          (some? before) (conj [-1 key before])
          (some? after) (conj [1 key after])))]))
+
+(defn- state-of [policy tags]
+  (if (= :set policy)
+    (reduce (fn [m [id v]] (assoc m v (conj (get m v #{}) id))) {} tags)
+    tags))
 
 (defn- check-state! [db p [[s k] tags]]
   (let [key (a/digest [(:version p) s k])
@@ -70,10 +77,7 @@
         fields [:sync/state :sync/value]
         projected (current/lookup-fields db ref fields)
         policy (get (:policies p) k)
-        expected (case policy
-                   :register tags
-                   :counter (visible policy tags)
-                   :set (reduce (fn [m [id v]] (assoc m v (conj (get m v #{}) id))) {} tags))]
+        expected (state-of policy tags)]
     (a/check (and (= s (:sync/subject row)) (= k (:sync/attr row))
                   (= (select-keys row fields) (select-keys projected fields))
                   (ec.lang.compare/= expected (:sync/state row))
@@ -100,7 +104,7 @@
                         (= next (:sync/prefix row))) :history-mismatch)
           (when-let [parent (:after e)]
             (a/check (contains? prior parent) :missing-parent))
-          (let [[updated changes] (reduce (partial step p prior id) [cells []] (:ops e))]
+          (let [[updated changes] (reduce (partial step p (fn [hash] (get prior hash)) id) [cells []] (:ops e))]
             (a/check (ec.lang.compare/= changes (:sync/change row)) :change-mismatch)
             (recur (inc i) next (assoc prior id e) updated (conj events e))))))))
 
@@ -151,11 +155,13 @@
 ;; One unpublished replacement, one atomic commit. Leave the old store
 ;; untouched for historical readers and rollback. Slot order, never the
 ;; destination transaction time, defines the replicated change stream.
-(defn- append-row [[rows bytes] row]
-  (let [next (assoc row :db/id (- -1 (count rows)))
-        total (+ bytes (ec.data.bytes/size (ec.data.bytes/term-encode next)))]
+(defn- append-op [[rows bytes] next]
+  (let [total (+ bytes (ec.data.bytes/size (ec.data.bytes/term-encode next)))]
     (a/check (and (< (count rows) 4096) (<= total 1048576)) :copy-limit)
     [(conj rows next) total]))
+
+(defn- append-row [acc row]
+  (append-op acc (assoc row :db/id (- -1 (count (first acc))))))
 
 (defn- append-entities [source acc ids fields]
   (reduce (fn [out batch]
@@ -210,3 +216,96 @@
         (a/check (and (= cut (a/head after p))
                       (= reference (compare-cut after p))) :copy-mismatch)
         {:through cut :written (count rows)}))))
+
+;; A private replacement may be built across many restarts. A page folds
+;; only its touched cells, retaining the signed changes of every slot.
+(defn- load-cell [db p [s k] loaded-bytes]
+  (let [r (current/lookup-fields db [:sync/cell (a/digest [(:version p) s k])]
+                                 [:sync/state :sync/value])
+        st (:sync/state r)
+        total (if r (+ loaded-bytes (ec.data.bytes/size (ec.data.bytes/term-encode r))) loaded-bytes)]
+    (a/check (<= total 1048576) :copy-limit)
+    [r total (if (and st (= :set (get (:policies p) k)))
+         (reduce (fn [m [v ids]] (reduce (fn [m id] (assoc m id v)) m ids)) {} st)
+         st)]))
+
+(defn- page-tx [p through out cells original]
+  (let [tip {:sync/scope (:scope p) :sync/version (:version p)
+             :sync/high (:high through) :sync/prefix (:prefix through)}]
+    (reduce
+      (fn [acc [[s k] tags]]
+        (let [kind (get (:policies p) k)
+              old (get original [s k])
+              value (visible kind tags)
+              row (cond-> {:sync/cell (a/digest [(:version p) s k])
+                           :sync/subject s :sync/attr k :sync/state (state-of kind tags)}
+                    (some? value) (assoc :sync/value value))
+              next (append-row acc row)]
+          (if (and (nil? value) (some? (:sync/value old)))
+            (append-op next [:db/retract (:db/id old) :sync/value (:sync/value old)])
+            next)))
+      (append-row out tip) cells)))
+
+(defn- build-page [source db p start end]
+  (loop [i (inc (:high start)) chain (:prefix start) edits {}
+         cells {} original {} out [[] 0] loaded-bytes 0]
+    (if (> i end)
+      (let [through {:high end :prefix chain}
+            [tx bytes] (page-tx p through out cells original)]
+        {:through through :tx tx :bytes bytes})
+      ;; The single-entity cache lives for the whole source basis. Use
+      ;; uncached hydration so completed pages do not pin every edit.
+      (let [row (first (db/entities source [[:sync/slot (str (:scope p) "/" i)]]))
+            e (a/validate! p (:sync/edit row))
+            id (:id e) next (a/digest [chain id])
+            prior (fn [hash]
+                    (or (get edits hash)
+                        (:sync/edit (current/lookup-fields db [:sync/id hash] [:sync/edit]))))]
+        (a/check (and (= id (:sync/id row)) (= (str (:scope p) "/" i) (:sync/slot row))
+                      (= next (:sync/prefix row)) (nil? (prior id))) :history-mismatch)
+        (when-let [parent (:after e)] (a/check (prior parent) :missing-parent))
+        (let [[loaded before total]
+              (reduce (fn [[m old size] [s k _ _ _]]
+                        (let [key [s k]]
+                          (if (contains? m key) [m old size]
+                            (let [[r bytes tags] (load-cell db p key size)]
+                              [(assoc m key tags) (assoc old key r) bytes]))))
+                      [cells original loaded-bytes] (:ops e))
+              [updated changes] (reduce (partial step p prior id) [loaded []] (:ops e))]
+          (a/check (ec.lang.compare/= changes (:sync/change row)) :change-mismatch)
+          (recur (inc i) next (assoc edits id e) updated before
+                 (append-row out (select-keys row [:sync/id :sync/slot :sync/edit :sync/change :sync/prefix]))
+                 total))))))
+
+(defn- unused! [db attr]
+  (let [lo (index/key-prefix :aevt attr)]
+    (a/check (empty? (:datoms (store/page-datoms (db/store-of db) lo nil (index/prefix-end lo) 1)))
+             :used-destination)))
+
+(defn rebuild-page!
+  "Replay up to limit slots of a trusted immutable source into a private,
+   intact replacement. Start empty and dedicate the destination to this
+   rebuild. Resume from its synced head, including after a lost reply.
+   Authenticate cut separately. Keep the copy unpublished until :done?.
+   Limit 1..64 edits and 1 MiB each of encoded prior cells and transaction rows. Retry a
+   :copy-limit with fewer edits. A single oversized edit needs intervention."
+  [source p cut destination limit]
+  (a/check (and (int? limit) (<= 1 limit 64)) :invalid-page)
+  (let [high (:high cut)]
+    (a/check (and (int? high) (<= 0 high 100000000) (<= high (:high (a/head source p)))
+                  (string? (:prefix cut)) (= (:prefix cut) (a/prefix-at source p high))) :unexpected-cut)
+    (let [db (a/snapshot! destination p) start (a/head db p)
+          n (:high start) end (min high (+ n limit))]
+      (a/check (and (<= 0 n high) (= (:prefix start) (a/prefix-at source p n))) :divergent-copy)
+      (unused! db :sync/source)
+      (when (zero? n) (doseq [attr a/schema] (unused! db (:db/ident attr))))
+      (let [{:keys [through tx bytes]} (if (= n end) {:through start :bytes 0}
+                                         (build-page source db p start end))]
+        (when (= end high) (a/check (= through cut) :history-mismatch))
+        (conn/serialized! destination
+          (fn []
+            (a/check (= (d/basis-t db) (d/basis-t (d/db destination))) :destination-changed)
+            (when tx (d/transact! destination tx))
+            (store/sync! (:store destination))
+            (a/check (= through (a/head (d/db destination) p)) :copy-mismatch)))
+        {:through through :written (- end n) :bytes bytes :done? (= end high)}))))
