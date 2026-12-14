@@ -277,3 +277,30 @@
       proof (model/forall (model/gen-elements cases) consecutive? {})]
   (assert (= :proven-bounded (:modality proof)))
   (assert (= 24 (:tried proof))))
+
+;; The final round uses an independent budget. Any number of short
+;; timeouts with healthy confirmations must leave the owner alone.
+(defn confirms? [[short full threshold]]
+  (let [dir {:ballot/group (:id group)}
+        state {:group (:id group) :scope "review" :stream "feed" :revision 2
+               :kind :gateway.v2 :policy (:version p) :owner "east" :epoch 1 :tenure 1
+               :through {:high 0 :prefix (:version p)}}
+        calls (atom [])
+        step (gate/standby dir "feed" p "review" state "west" nil 1 nil
+               (fn [] (swap! calls conj :short) short) threshold
+               (fn [] (swap! calls conj :full) full))
+        reach? (or (= 1 threshold) (= :unreachable short))
+        choose? (and reach? (= :unreachable full))
+        cycle (if reach? (conj (vec (repeat (dec threshold) :short)) :full) [:short])
+        rounds (if choose? 1 3)]
+    (with-redefs [gate/current! (fn [& _] state)
+                  gate/assign-through! (fn [& _] (swap! calls conj :vote) :chosen)]
+      (let [result (some (fn [_] (step)) (range (* rounds (count cycle))))]
+        (and (= (when choose? :chosen) result)
+             (= (if choose? (conj cycle :vote) (vec (apply concat (repeat rounds cycle)))) @calls))))))
+
+(let [modes [:alive :unreachable]
+      cases (vec (for [short modes full modes n [1 2 3 4]] [short full n]))
+      proof (model/forall (model/gen-elements cases) confirms? {})]
+  (assert (= :proven-bounded (:modality proof)))
+  (assert (= 16 (:tried proof))))

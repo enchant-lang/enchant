@@ -98,29 +98,33 @@
 (defn standby
   "Trusted coordinator for one observed tenure. Call the returned step
    serially on a supervised cadence. A bounded probe returns :alive or
-   :unreachable. Consecutive misses only trigger a proposal. The current
-   quorum decision, coverage and placement checks remain authoritative.
-   Stop on promotion or error. Recover current! before rearming."
-  [dir stream policy scope observed owner target epoch client probe threshold]
-  (check-state dir stream policy scope observed)
-  (a/check (and (:through observed) (:owner observed) (not= owner (:owner observed))
-                (a/label? owner) (int? epoch) (pos? epoch) (fn? probe)
-                (int? threshold) (<= 1 threshold 1000000)) :invalid-standby)
-  (let [misses (atom 0)
-        identity-keys [:owner :epoch :tenure]]
-    (fn []
-      (let [prior @misses
-            _ (reset! misses 0)
-            status (probe)]
-        (a/check (contains? #{:alive :unreachable} status) :invalid-probe)
-        (when (= :unreachable status)
-          (if (< (inc prior) threshold)
-            (do (reset! misses (inc prior)) nil)
-            (let [current (current! dir stream policy scope)]
-              (a/check (and (= (select-keys observed identity-keys)
-                               (select-keys current identity-keys))
-                            (<= (:revision observed) (:revision current))) :route-changed)
-              (assign-through! dir stream policy scope current owner target epoch client))))))))
+   :unreachable. The final round uses confirm (defaults to probe).
+   Give it a full repair budget when earlier rounds are short. A healthy
+   reply resets all misses. Only a failed final round triggers a proposal.
+   Quorum, coverage and placement checks remain authoritative. Stop on
+   promotion or error. Recover current! before rearming."
+  ([dir stream policy scope observed owner target epoch client probe threshold]
+   (standby dir stream policy scope observed owner target epoch client probe threshold probe))
+  ([dir stream policy scope observed owner target epoch client probe threshold confirm]
+   (check-state dir stream policy scope observed)
+   (a/check (and (:through observed) (:owner observed) (not= owner (:owner observed))
+                 (a/label? owner) (int? epoch) (pos? epoch) (fn? probe) (fn? confirm)
+                 (int? threshold) (<= 1 threshold 1000000)) :invalid-standby)
+   (let [misses (atom 0)
+         identity-keys [:owner :epoch :tenure]]
+     (fn []
+       (let [prior @misses
+             _ (reset! misses 0)
+             status (if (= (inc prior) threshold) (confirm) (probe))]
+         (a/check (contains? #{:alive :unreachable} status) :invalid-probe)
+         (when (= :unreachable status)
+           (if (< (inc prior) threshold)
+             (do (reset! misses (inc prior)) nil)
+             (let [current (current! dir stream policy scope)]
+               (a/check (and (= (select-keys observed identity-keys)
+                                (select-keys current identity-keys))
+                             (<= (:revision observed) (:revision current))) :route-changed)
+               (assign-through! dir stream policy scope current owner target epoch client)))))))))
 
 (defn- protect! [dir stream policy scope state source client]
   ;; A competing transfer or withdrawal races for the same majority slot.
