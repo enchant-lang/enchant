@@ -14,7 +14,9 @@
 (def office (if (= phase "reopen") "east" phase))
 (def scope "tester.dispatch.v1")
 (def policy desk/assignments)
-(def crash? (= "1" (ec.sys/env "DATOM_GATEWAY_FAIL")))
+(def fault (ec.sys/env "DATOM_GATEWAY_FAIL"))
+(def crash? (= "1" fault))
+(def stalled? (= "stall" fault))
 (def vm? (= "1" (ec.sys/env "DATOM_GATEWAY_VM")))
 (defn path [n] (str (ec.sys/env "DATOM_QUERY_DIR") (if vm? "/gw-" "/") n))
 (defn storage [n] (disk/open (path (str office "-" n)) {:layout :paged-ranges}))
@@ -36,22 +38,28 @@
     (loop [] (ballot/serve! c group office "dispatch" socket) (recur))))
 
 (defn now [] (ec.lang.time/system-time :millisecond))
-;; Local rehearsal only. One fresh connection per poll. Release the
-;; result after accept so a waiting socket never stores an old grant.
-(defn publish! [release]
-  (if vm? (release)
+;; A warm standby can queue connections before it wins a vote. It
+;; authorizes and computes the answer only after the vote, at delivery.
+;; Each accepted request gets one full replacement on its own socket.
+(defn with-reader! [run]
+  (if vm? (run (fn [release] (release)))
     (let [file (path (str office ".sock"))
-          [ok server] (ec.io.net/listen-unix file :line)]
+          [ok server] (ec.io.net/listen-unix file :line)
+          publish! (fn [release]
+                     (let [[status socket] (ec.io.net/accept server)]
+                       (assert (= :ok status))
+                       (try
+                         ;; On a planned drain stop admitting East connections
+                         ;; before returning its final authorized snapshot.
+                         (when (and (= office "east") (not crash?))
+                           (ec.io.fs/rm-rf file))
+                         (let [frame (release)]
+                           (assert (= :ok (ec.io.net/send socket (wire/encode-wire frame))))
+                           frame)
+                         (finally (ec.io.net/close socket)))))]
       (assert (= :ok ok))
-      (let [[status socket] (ec.io.net/accept server)]
-        (ec.io.net/close server)
-        (when (ec.io.fs/exists? file) (ec.io.fs/rm-rf file))
-        (assert (= :ok status))
-        (try
-          (let [frame (release)]
-            (assert (= :ok (ec.io.net/send socket (wire/encode-wire frame))))
-            frame)
-          (finally (ec.io.net/close socket)))))))
+      (try (run publish!)
+        (finally (ec.io.net/close server))))))
 
 (defn browser! []
   (when (= "1" (ec.sys/env "DATOM_BROWSER_TEST"))
@@ -101,6 +109,7 @@
                        @received))
             (when browser (ec.io.net/close browser))
             (assert (= crash? @interrupted))
+            (assert (= (if crash? 5 4) (inc i)))
             (when @interrupted (println "Recovered from an interrupted East request."))
             (println "One reader applied three snapshots and withdrawal in" (inc i) "polls."))
           (do (ec.runtime.process/sleep 25) (recur (inc i) n (if (= n seen) last-at at))))))))
@@ -141,7 +150,7 @@
   (signal! "queued")
   (loop [] (exchange/serve-page! send-page listener) (recur)))
 
-(defn east! [dir tasks start]
+(defn east! [dir tasks start publish!]
   (desk/assign! tasks "call" "call" "Ada")
   (desk/assign! tasks "visit" "visit" "Lin")
   (let [send-page (repair/serve tasks policy "east" 1)
@@ -159,11 +168,20 @@
         (if (ready? "warm")
           (let [_ (confirm! tasks) last-at (serve! publish! queue send! [[2 1] [1 1]]) pending (queue)]
             (ec.io.fs/write (path "last") (str last-at))
-            (if crash?
+            (cond
               ;; Monitor repair while the reader awaits a pending ticket.
-              (publish! #(watch-source! send-page listener))
-              (do (ec.io.net/close listener) (signal! "queued")))
+              crash? (publish! #(watch-source! send-page listener))
+              ;; Leave repair connections queued after one successful
+              ;; poll. East still has a local grant and a live witness.
+              stalled? (assert (= :sent (exchange/serve-page! send-page listener)))
+              :else (do (ec.io.net/close listener) (signal! "queued")))
             (wait! "switched")
+            (when stalled?
+              (let [state (gate/current! dir "dispatch" policy scope)]
+                (assert (= "west" (:owner state)))
+                (assert (= 2 (:revision state))))
+              (ec.io.net/close listener)
+              (println "East still reached the witness and observed West as owner."))
             (let [late (send! pending nil)]
               (assert (= ["clear" []] [(:kind late) (:edits late)])))
             (println "East served" (inc n) "snapshots and withheld its delayed result.")
@@ -173,17 +191,18 @@
 
 (defn clock-ms [] (ec.lang.time/monotonic-time :millisecond))
 
-(defn west! [dir tasks ledger host start]
+(defn west! [dir tasks ledger host start publish!]
   (let [old (gate/current! dir "dispatch" policy scope)
         _ (desk/assign! tasks "mail" "mail" "Ada")
         fetch (exchange/page-client (path "repair.sock") (if vm? 1500 15000))
         missed-at (atom nil)
         detected-at (atom nil)
-        sync! #(repair/round! tasks policy (fn [_ _] fetch) "east" 1 8 32768)
+        bounded (if stalled? (exchange/page-client (path "repair.sock") 200) fetch)
+        sync! (fn [client] (repair/round! tasks policy (fn [_ _] client) "east" 1 8 32768))
         probe (fn []
                 (let [started (clock-ms)]
                   (try
-                    (sync!)
+                    (sync! bounded)
                     (reset! missed-at nil)
                     :alive
                     (catch e
@@ -195,12 +214,14 @@
         move #(gate/assign-through! dir "dispatch" policy scope old office tasks 1)]
     ;; Reject the new owner until it has the assignments East served.
     (assert (= :behind (try (move) (catch e (:kind (ex-data e))))))
-    (assert (zero? (:pending (sync!))))
+    (assert (zero? (:pending (sync! fetch))))
     ;; Warm the approved private cache before requesting ownership.
     (let [graph (rel/graph host desk/people desk/stages)]
       (assert (= 2 (count (:rows (rel/run-graph! ledger host graph nil 4 {}))))))
     (confirm-west! tasks)
-    (let [decision (if crash?
+    ;; In the stall drill start the short budget only after a good poll.
+    (when stalled? (sync! fetch))
+    (let [decision (if (or crash? stalled?)
                      (loop []
                        (if-let [chosen (step!)]
                          chosen
@@ -210,7 +231,7 @@
           [_ queue send!] (start)
           read! #(serve! (fn [release] (release)) queue send! [[2 1] [1 2]])
           first-response (serve! publish! queue send! [[2 1] [1 2]])]
-      (when crash?
+      (when (or crash? stalled?)
         ;; The start of the first failed round is observable on West.
         ;; It need not coincide with the instant East lost power.
         (let [delivery (- (clock-ms) voted-at)
@@ -267,7 +288,9 @@
             (println "Reopened East refused its stale local grant."))
           (do
             (desk/approve! ledger host)
-            (if (= office "east") (east! dir tasks start) (west! dir tasks ledger host start)))))
+            (with-reader! (fn [publish!]
+              (if (= office "east") (east! dir tasks start publish!)
+                  (west! dir tasks ledger host start publish!)))))))
       (finally (doseq [c [voter tasks ledger facts view]] (d/close! c))))))
 
 (cond

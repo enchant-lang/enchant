@@ -41,6 +41,10 @@ async function exercise({send, evaluate}) {
       for await (const line of input) {
         const [frame, done] = JSON.parse(line);
         assert.equal(frame.position, ++position);
+        if (frame.kind === 'snapshot' && snapshots && process.env.DATOM_GATEWAY_FAIL !== '1') {
+          // The previous authorized view remains readable until replacement.
+          assert.deepEqual((await call(read)).rows, expected[snapshots - 1]);
+        }
         const result = await call(frame);
         if (frame.kind === 'snapshot') {
           if (!first) first = frame;
@@ -53,6 +57,7 @@ async function exercise({send, evaluate}) {
           }
         } else {
           assert.equal(frame.kind, 'clear');
+          if (!done) assert.equal(process.env.DATOM_GATEWAY_FAIL, '1');
           assert.equal(result.error, 'unavailable');
           if (snapshots === 1) cleared = true;
         }

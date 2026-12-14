@@ -399,6 +399,13 @@ The reader sends each public result to the worker and waits for its
 IndexedDB transaction. The fixture replays a delayed East snapshot after
 West serves and checks that withdrawal survives a worker restart.
 
+Omit `DATOM_GATEWAY_FAIL` for a planned drain. Set it to `stall` to hold
+the repair connection open without replying while both offices can
+still contact the witness. West can queue a connection while warming
+up. Only the majority owner may release a newly authorized response.
+Queued requests must still respect the caller's own timeout, and the
+UI must enforce the previous snapshot's deadline while waiting.
+
 ## Serve local assignments across a gateway change
 
 When many tasks share a provider path, use one reviewed root per person.
