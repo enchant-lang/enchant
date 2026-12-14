@@ -6,12 +6,12 @@
 (defn- require! [x]
   (when-not x (throw (ex-info "Unavailable" {}))))
 
-(defn- release [ledger host q tick authority expected select? cap]
+(defn- release [ledger host q tick authority expected project cap]
   (try
     (require! (and (= q (:graph tick)) (= (set (:roots q)) (set (keys (:rows tick))))
                    (= expected (authority))))
-    ;; Only existing public root identifiers can cross the boundary.
-    (let [visible (set (filter #(select? (get (:rows tick) %)) (:roots q)))
+    ;; Run the host projection before rechecking its entire dependency graph.
+    (let [visible (project (:rows tick))
           limits (zipmap (map :provider (vals (:catalog host))) (repeat (count (:catalog host)) 0))
           fresh (rel/run-graph! ledger host q tick (:reads tick) limits)
           policy (authority)
@@ -38,7 +38,8 @@
             tick (try (when (= expected (authority))
                         (rel/run-graph! ledger host q (:tick s) budget limits))
                       (catch _ nil))
-            result (release ledger host q tick authority expected select? cap)
+            result (release ledger host q tick authority expected
+                            (fn [rows] (set (filter #(select? (get rows %)) (:roots q)))) cap)
             before (:rows s) after (:rows result)
             pos (inc (:position s))]
         (reset! state {:tick tick :rows after :position pos})
@@ -67,3 +68,44 @@
     {:position position :until until
      :edits (mapv (fn [root] [(get aliases root) (when (contains? rows root) "ready")])
                   (sort (keys aliases)))}))
+
+(defn count-channel
+  "Host-owned channel for a reviewed aggregate. Classify each graph path
+   into one approved label. Materialize must return a verified private
+   count state. Send only the independently recomputed totals or deltas.
+   Pass the last applied public position, or nil for a fresh snapshot."
+  [ledger host query authority classify materialize aliases cap]
+  (let [expected (authority)
+        q (rel/graph host (:roots query) (:stages query))
+        _ (require! (and (string? expected) (seq expected) (= q query)
+                         (int? cap) (<= 1 cap 60000)))
+        _ (browser-frame {:position 1 :until 0 :rows #{}} aliases)
+        labels (vec (sort (keys aliases)))
+        state (atom {:position 0 :until 0})
+        project (fn [paths]
+                  (let [counts (reduce (fn [m root]
+                                        (let [k (classify (get paths root))]
+                                          (require! (contains? aliases k))
+                                          (update m k inc)))
+                                 (zipmap labels (repeat (count labels) 0)) (:roots q))
+                        chosen (materialize paths)]
+                    (require! (= counts (:counts chosen)))
+                    counts))]
+    (fn [budget limits applied]
+      (let [s @state
+            pos (inc (:position s))
+            tick (try (when (= expected (authority))
+                        (rel/run-graph! ledger host q (:tick s) budget limits))
+                      (catch _ nil))
+            {:keys [rows until]} (release ledger host q tick authority expected project cap)
+            now (cc/now)
+            valid (and (map? rows) (< now until))
+            delta (and valid (= applied (:position s)) (< now (:until s)))
+            edits (if valid
+                    (mapv (fn [k] [(get aliases k)
+                                   (- (get rows k) (if delta (get (:rows s) k) 0))]) labels)
+                    [])]
+        (reset! state {:tick tick :position pos :rows rows :until (if valid until 0)})
+        {:op "counts" :position pos :until (if valid until 0)
+         :kind (cond (not valid) "clear" delta "delta" :else "snapshot")
+         :edits edits}))))

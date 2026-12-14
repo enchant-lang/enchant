@@ -10,8 +10,52 @@ const database = new Promise((resolve, reject) => {
 
 const validValue = v => typeof v === 'string' && v.length <= 1024;
 const validId = n => Number.isSafeInteger(n) && n >= 0;
+// Count projections have their own public sequence. A full replacement
+// can cross a gap. Never apply a difference to a missing or expired base.
+function counts(state, {kind, position, until, edits}) {
+  if (state && !state.counts) throw Error('wrong-channel');
+  if (!validId(position) || position === 0 || !validId(until) ||
+      !['snapshot', 'delta', 'clear'].includes(kind) ||
+      !Array.isArray(edits) || edits.length > 64) throw Error('invalid-frame');
+  const last = JSON.stringify([kind, position, until, edits]);
+  const hidden = {counts: true, position, until: 0};
+  const now = Date.now();
+  if (position < (state?.position ?? 0)) throw Error('position-mismatch');
+  if (position === state?.position) {
+    if (state.until === 0 || now >= state.until) return hidden;
+    if (last !== state.last) throw Error('position-mismatch');
+    return state;
+  }
+  if (kind === 'clear' || now >= until) return hidden;
+  const delta = kind === 'delta';
+  if (delta && (!state || now >= state.until || position !== state.position + 1))
+    return hidden;
+  const rows = new Map();
+  let total = 0;
+  for (const edit of edits) {
+    if (!Array.isArray(edit) || edit.length !== 2) throw Error('invalid-row');
+    const [slot, change] = edit;
+    if (!validId(slot) || slot > 2147483647 || rows.has(slot) ||
+        !Number.isSafeInteger(change) || Math.abs(change) > 64 ||
+        (delta && !state.rows.has(slot))) throw Error('invalid-row');
+    const value = (delta ? state.rows.get(slot) : 0) + change;
+    if (value < 0 || value > 64) throw Error('invalid-row');
+    rows.set(slot, value);
+    total += value;
+  }
+  if (!rows.size || total > 64 || (delta && state.rows.size !== rows.size))
+    throw Error('invalid-frame');
+  return {counts: true, position, until, rows, last};
+}
+
 function apply(state, msg) {
   if (state?.revoked || msg.op === 'revoke') return {revoked: true};
+  if (msg.op === 'counts') return counts(state, msg);
+  if (state?.counts) {
+    if (msg.op !== 'read') throw Error('read-only');
+    if (Date.now() >= state.until) return {counts: true, position: state.position, until: 0};
+    return state;
+  }
   if (msg.op === 'frame') {
     const {position, edits, until} = msg;
     if (!validId(position) || !validId(until) || !Array.isArray(edits) || edits.length > 4096)
@@ -65,7 +109,7 @@ self.onmessage = async ({data: msg}) => {
     current.onsuccess = () => {
       try {
         state = apply(current.result, msg);
-        if (msg.op !== 'read') store.put(state, stream);
+        if (msg.op !== 'read' || (state.counts && !state.until)) store.put(state, stream);
       } catch (e) {
         error = e.message;
         tx.abort();
@@ -74,6 +118,8 @@ self.onmessage = async ({data: msg}) => {
     tx.onabort = () => reply({error: error || 'storage'});
     tx.oncomplete = () => {
       if (state.revoked || Date.now() >= state.until) return reply({error: 'unavailable'});
+      if (state.counts)
+        return reply({position: state.position, until: state.until, rows: [...state.rows]});
       const rows = Array.from(state.rows, ([id, value]) => [id, state.drafts.get(id) ?? value]);
       reply({position: state.position, rows, pending: [...state.drafts], conflicts: [...state.conflicts]});
     };
