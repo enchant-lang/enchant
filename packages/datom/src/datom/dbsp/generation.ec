@@ -43,6 +43,7 @@
    issuing another route. Never use a pending candidate as a writer."
   ([directory plan] (status! directory plan nil))
   ([directory plan previous]
+   (a/check (nil? (:ballot/window directory)) :invalid-membership)
    (if (:ballot/group directory)
      (let [state (ballot/latest! directory (:stream plan) previous)]
        (when state (a/check (= (:subscription state) (:id plan)) :wrong-subscription))

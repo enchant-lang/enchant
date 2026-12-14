@@ -28,6 +28,19 @@
       (a/check (= tip (cursor directory plan (at! directory plan n))) :diverged))
     tip))
 
+(defn seed!
+  "Seed a fresh state cache from the latest majority decision. Replace
+   consumer totals and cursor together. Never skip required events."
+  [directory plan out token limit]
+  (let [state (ballot/latest! directory (:stream plan) nil)
+        _ (a/check state :unconfirmed)
+        tip (cursor directory plan state)
+        page (:page state)
+        snapshot {:subscription (:id plan) :position (:position tip)
+                  :parent (:parent page) :row (first (:rows page))}]
+    (sub/seed! out token plan tip snapshot limit)
+    (sub/replacement plan tip snapshot)))
+
 (defn changes!
   "Read a bounded private prefix through the locally applied decision.
    Check disclosure separately. This can lag newer decisions."

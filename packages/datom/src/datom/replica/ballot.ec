@@ -16,8 +16,18 @@
   (let [ids (vec (sort members))]
     {:name name :members ids :id (a/digest ["directory.v1" name ids])}))
 
+(defn window-group
+  "For state subscriptions only. Pin the replay window at provisioning.
+   Reserve an extra slot for a proposal beyond the last chosen revision."
+  [name members limit]
+  (a/check (and (int? limit) (<= 1 limit 100000000)) :invalid-limit)
+  (let [base (group name members)]
+    (assoc base :window limit :id (a/digest ["publication.window.v1" (:id base) limit]))))
+
 (defn- check-group [g]
-  (a/check (= g (group (:name g) (:members g))) :invalid-membership))
+  (let [{:keys [name members window]} g]
+    (a/check (= g (if window (window-group name members window) (group name members)))
+             :invalid-membership)))
 
 (defn- get-state [db key]
   (:ballot/state (current/lookup-fields db [:ballot/key key] [:ballot/state])))
@@ -33,17 +43,29 @@
         (store/sync! (:store c))
         answer))))
 
+;; Voter state is authoritative store metadata. Rewriting facts would
+;; retain every old promise and value in the temporal indexes.
+(defn- meta-key [key]
+  (ec.data.bytes/from-iolist [0 "ballot.v1/" key]))
+
 (defn enroll!
   "Provisioning only. Never re-enroll lost or rolled-back voter storage."
   [c group name]
   (check-group group)
   (a/check (contains? (set (:members group)) name) :invalid-member)
-  (let [pin [(:id group) name]]
+  (let [pin (cond-> [(:id group) name] (:window group) (conj (:window group)))]
     (synced! c
       (fn [db]
-        (if-let [old (get-state db "identity")]
-          (a/check (= old pin) :wrong-voter)
-          (d/transact! c [(save -1 "identity" pin)]))
+        (let [old (get-state db "identity")
+              marker (meta-key "identity")
+              saved (store/-get (:store c) marker)]
+          (a/check (and (or (nil? old) (= old pin))
+                        (or (nil? saved) (= saved pin))) :wrong-voter)
+          (when (:window group)
+            (if old
+              (a/check (= saved pin) :missing-voter-state)
+              (store/put-all (:store c) [[marker pin]])))
+          (when-not old (d/transact! c [(save -1 "identity" pin)])))
         pin))))
 
 (defn- positive? [n] (and (int? n) (<= 1 n 9223372036854775807)))
@@ -62,21 +84,45 @@
            :invalid-ballot)
   (synced! c
     (fn [db]
-      (a/check (= [group voter] (get-state db "identity")) :wrong-voter)
-      (let [tip (str stream "/0") high (or (get-state db tip) 0)
+      (let [pin (get-state db "identity")
+            _ (a/check (and (= group (first pin)) (= voter (second pin))) :wrong-voter)
+            limit (get pin 2)
+            _ (when (and limit (= op :accept))
+                (a/check (= :counts.v1 (:publication value)) :wrong-subscription))
+            storage (:store c)
+            _ (when limit
+                (a/check (= pin (store/-get storage (meta-key "identity"))) :missing-voter-state))
+            lookup (fn [k] (if limit (store/-get storage (meta-key k)) (get-state db k)))
+            tip (str stream "/0")
+            head (lookup tip)
+            high (if limit (get head :revision 0) (or head 0))
             i (if (= op :head) high revision)
-            key (str stream "/" i)
-            old (or (when (pos? i) (get-state db key)) {:promise 0 :accepted 0})
-            next (case op
-                   :prepare (when (> number (:promise old)) (assoc old :promise number))
-                   :accept (when (and (= number (:promise old))
-                                      (or (< (:accepted old) number) (= value (:value old))))
-                             (assoc old :accepted number :value value))
-                   old)]
+            slot (if limit (inc (mod i (inc limit))) i)
+            key (str stream "/" slot)
+            ;; A lagging voter may prepare far ahead and overwrite its
+            ;; own last acceptance. Keep that head separately until sync.
+            saved (if (and limit (= op :head)) (:state head)
+                      (when (pos? i) (lookup key)))
+            tag (when limit (:revision saved))
+            expired (and tag (> tag i))
+            old (if (and saved (or (nil? limit) (= tag i))) saved
+                    (cond-> {:promise 0 :accepted 0} limit (assoc :revision i)))
+            next (when-not expired
+                   (case op
+                     :prepare (when (> number (:promise old)) (assoc old :promise number))
+                     :accept (when (and (= number (:promise old))
+                                        (or (< (:accepted old) number) (= value (:value old))))
+                               (assoc old :accepted number :value value))
+                     old))]
         (when (and next (not= old next))
-          (d/transact! c (cond-> [(save -1 key next)]
-                           (and (= op :accept) (> i high)) (conj (save -2 tip i)))))
-        {:request (a/digest request) :revision i :state next}))))
+          (let [move (and (= op :accept) (if limit (>= i high) (> i high)))
+                pointer (if limit {:revision i :state next} i)]
+            (if limit
+              (store/put-all storage (cond-> [[(meta-key key) next]]
+                                       move (conj [(meta-key tip) pointer])))
+              (d/transact! c (cond-> [(save -1 key next)] move (conj (save -2 tip pointer)))))))
+        (cond-> {:request (a/digest request) :revision i :state next}
+          expired (assoc :expired true))))))
 
 (defn local [c name]
   (let [path (:path (store/identity-of (:store c)))]
@@ -94,7 +140,8 @@
                   (every? #(fn? (:call %)) peers)
                   (= (count names) (count (distinct names)))
                   (= (count keys) (count (distinct keys)))) :invalid-membership)
-    {:ballot/group (:id group) :peers peers}))
+    (cond-> {:ballot/group (:id group) :peers peers}
+      (:window group) (assoc :ballot/window (:window group)))))
 
 (defn- round! [directory message]
   (let [ask (fn [peer]
@@ -102,6 +149,7 @@
                     reply (try ((:call peer) request) (catch e nil))]
                 (when reply
                   (a/check (= (:request reply) (a/digest request)) :wrong-reply)
+                  (a/check (not (:expired reply)) :resnapshot-required)
                   (when (:state reply) [(:name peer) reply]))))
         peers (:peers directory)]
     ;; Count identities, and do not wait on a third endpoint after quorum.
@@ -179,6 +227,8 @@
   (let [head (latest! directory stream nil)
         high (get head :revision 0)
         _ (a/check (<= after high) :directory-regressed)
+        _ (when-let [limit (:ballot/window directory)]
+            (a/check (<= (- high after) limit) :resnapshot-required))
         last-i (+ after (min limit (- high after)))
         read-slot (fn [i]
                     (if (= i high)
