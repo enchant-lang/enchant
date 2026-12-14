@@ -1,5 +1,8 @@
 (ns datom.edit-delivery-test
-  (:require [datom.replica.exchange :as x] [datom.replica.attributes :as a]
+  (:require [datom :as d] [datom.store :as store] [datom.store-durable :as disk]
+            [datom.replica.routing :as routing] [ec.data.durable :as durable]
+            [datom.derived :as derived] [datom.index-coverage :as coverage]
+            [datom.replica.exchange :as x] [datom.replica.attributes :as a]
             [ec.runtime.cluster :as wire] [ec.dev.check.verify.model :as model]))
 
 (def p (a/causal-plan "desk" {:note :register}))
@@ -37,3 +40,29 @@
       result (model/forall (model/gen-elements cases) roundtrip {})]
   (assert (= :proven-bounded (:modality result)))
   (assert (= 5 (:tried result))))
+
+;; Opening a dormant outbox must not leave a new unsynced log tail.
+;; A real stale certificate still has to disappear when its index is off.
+(let [path (store/fresh-path ".outbox")
+      open #(disk/open path {:layout :paged-ranges})
+      size (fn [s] (:wal-bytes (durable/stats (:handle s))))]
+  (try
+    (let [c (d/connect-with (open) routing/schema)]
+      (try
+        (let [client (routing/client c p "desk" (fn [] nil) 2)]
+          (routing/stage! client first-edit))
+        (finally (d/close! c))))
+    (let [s (open) before (size s)
+          c (d/connect-with s routing/schema)]
+      (try
+        (assert (pos? before))
+        (assert (= before (size s)))
+        (assert (not (store/-synced? s)))
+        (derived/put-record! s (coverage/ident :route/edit) {:status :building})
+        (coverage/invalidate! s :route/edit)
+        (assert (nil? (coverage/certificate s :route/edit)))
+        (let [after (size s)]
+          (coverage/invalidate! s :route/edit)
+          (assert (= after (size s))))
+        (finally (d/close! c))))
+    (finally (ec.io.fs/rm-rf path) (ec.io.fs/rm-rf (str path ".blobs")))))

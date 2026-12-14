@@ -1,0 +1,121 @@
+#+title: Lose both writers after acceptance and before confirmation
+#+date: 2026-12-14
+
+* Which state survives?
+
+[[file:90-lost-reply.ec.org][The loopback run]] established that East can repeat the same request
+after losing an acknowledgment. This exercise gives West its own
+durable outbox and its own contribution. Each guest runs
+[[file:../../../examples/datom-live/lost-reply.ec][the same Enchant program]]. The [[file:../../../nix/datom-peers.nix][NixOS test driver]] supplies the failure
+schedule and the pinned TLS relays.
+
+#+begin_src sh
+ec run examples/datom-live/lost-reply.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-peers
+#+end_src
+
+The first command exercises process loss on loopback. The second
+requires a remote KVM builder. The test driver syncs the installation
+before the initial writes. It never requests a host sync between those
+writes and either power cut.
+
+| Boundary                       | East hours | West hours | East pending | West pending |
+|--------------------------------+------------+------------+--------------+--------------|
+| Separate edits while offline   |          3 |          7 |            1 |            1 |
+| West generates a receipt       |          3 |         10 |            1 |            1 |
+| Restart before retry           |          3 |         10 |            1 |            1 |
+| East receives a matching reply |          3 |         10 |            0 |            1 |
+| West delivers in reverse       |         10 |         10 |            0 |            0 |
+
+Both writers use the same local nonce. Each session scopes its
+own identity. Neither writer needs the other online to record a
+contribution. Both need two distinct confirmations to finish.
+
+West places a test socket between the server relay and the real
+receiver. It reads a complete receipt and withholds it. This gives
+the controller a precise point to crash West. East must observe
+uncertainty and keep its outbox open until it too loses power.
+On restart, West checks its state before listening for another
+delivery through the relay. A missing contribution would fail here
+even if East could repair it immediately. The guests reverse roles
+to deliver West's contribution. Both reopen once more to check two
+edits, the counter value, the session floor and an empty outbox.
+
+* Scope
+
+A capped local process rehearsal used Unix sockets, killed both
+processes and reached the final state in 5.56 seconds including
+startup. The VM test adds TLS, independent kernels, abrupt guest
+shutdown and separate virtual disks. Both guests share a physical
+host. This does not measure service continuity, site loss or WAN
+latency. The incremental join has a separate
+[[file:82-office-recovery.ec.org][power-loss rehearsal]] in the same suite.
+
+* What changed during verification
+
+The first VM attempt stopped at TLS certificate verification. An
+earlier rotation case had changed both leaf identities. The fixture
+selected the original pins in peer.pem. Use the rotated pins already
+installed in allowed.pem on both sides. No trust check was relaxed.
+
+Each owner also checks that its session floor names its own first
+local edit. The controller compares a digest of the sorted pair of
+distinct edit IDs. Comparing local prefix hashes would reject valid
+opposite arrival orders. With those extra checks the capped process
+test passed in 5.84 seconds. The loopback example also passed with
+OpenSSL 3 on PATH. It now reports that dependency when missing.
+
+* Failure in an idle outbox
+
+After correcting the pins, West generated its receipt and both guests
+lost power. The next open refused the store with =:wal-magic=.
+A diagnostic rerun compared log lengths, hashes and frame positions
+through ordinary reads in the guests before and after the cuts. Both
+fact logs and East's outbox survived byte for byte. West's outbox went
+from 46263 to 45056 bytes. Its last recognizable frame start moved
+from 46158 to 40941. The log should have been idle while West was
+receiving a remote contribution.
+
+Reproduced the change on a local store. The seeded outbox closed at
+44779 bytes. Connecting with the same schema grew it to 46263 bytes
+without requesting an edit. The final 1484 bytes contained 14 deletes
+of absent index coverage certificates. The schema refresh invalidated
+coverage for every unindexed attribute, even where there was nothing
+to invalidate. West never used the outbox after opening it. East did
+and synced it during delivery.
+
+[[file:../../../packages/datom/src/datom/index-coverage.bl][Index invalidation]] now checks for a record under the existing
+writer before deleting it. This avoids writing those frames at all.
+It adds a lookup for each invalidation. The [[file:../../../test/ec/datom/edit_delivery_test.ec][regression test]] reopens a
+staged outbox and checks unchanged WAL length, absence of a fresh
+durability attestation, deletion of a real partial certificate and
+idempotent repeated invalidation. Edit delivery, confirmed retry and
+coverage copy passed together in 5.55 seconds at 56.3 MB peak on work.
+
+The fix addresses this source of unrequested writes. A crash during
+a genuine unsynced write could also leave malformed bytes beyond a
+durable prefix. The existing reader refuses bad magic or checksum.
+Keep that refusal until an independent durable boundary can prove a
+damaged region contains no acknowledged writes. Never scan ahead or
+discard a complete invalid frame on the strength of a guess.
+
+* Result on build
+
+The three-guest gate finished all 18 subtests. The two-writer case
+took 58.99 seconds including both boots and a relay timeout. Output
+=/nix/store/llhn26plgnbd1jiyqinm47f4qf0lqa29-vm-test-run-datom-peers=.
+
+| Log           | Before cut (bytes) | After boot (bytes) | SHA-256 unchanged |
+|---------------+--------------------+--------------------+-------------------|
+| East facts    |              46474 |              46474 | yes               |
+| East outbox   |              43295 |              43295 | yes               |
+| West facts    |              58346 |              58346 | yes               |
+| West outbox   |              43295 |              43295 | yes               |
+
+Both offices reopened with two edits, ten hours and zero pending.
+The sorted ID digest on both guests was
+=c7a4690d5eb903692a2d09a697fd8e2729ee3977ea41c97e9ac2eafafd730def=.
+
+The separate dispatch failover took 2614 ms to detect, 141 ms to
+promote and 376 ms to deliver. The largest availability cost was
+failure detection. These figures describe one KVM run.

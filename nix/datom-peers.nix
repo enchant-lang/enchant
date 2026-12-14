@@ -7,6 +7,10 @@ let
     export ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
     export PHASE="$1" RELAY_DIR=/var/lib/relay
     cd /var/lib/project
+    if [[ "$PHASE" = edit-* ]]; then
+      export DATOM_QUERY_PHASE="''${PHASE#edit-}" DATOM_QUERY_DIR="$RELAY_DIR/edit" DATOM_EDIT_GUEST="$2"
+      exec ./bin/ec run examples/datom-live/lost-reply.ec
+    fi
     if [[ "$PHASE" = office-* ]]; then
       export DATOM_OFFICE_NODE="$2"
       exec ./bin/ec run examples/datom-live/office-peer.ec
@@ -51,6 +55,7 @@ let
     cp ${../bin/ec} bin/ec
     chmod +x bin/ec
     mkdir -p examples/datom-live
+    cp ${../examples/datom-live/lost-reply.ec} examples/datom-live/lost-reply.ec
     cp ${../examples/datom-live/gateways.ec} examples/datom-live/gateways.ec
     cp ${../examples/datom-live/office.ec} examples/datom-live/office.ec
     cp ${../examples/datom-live/office-peer.ec} examples/datom-live/office-peer.ec
@@ -83,10 +88,10 @@ in pkgs.testers.runNixOSTest {
   name = "datom-peers";
   nodes.source = { ... }: {
     imports = [ node ];
-    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 ];
+    networking.firewall.allowedTCPPorts = [ 4040 4041 4042 4043 4044 4045 4046 4048 4049 4057 4058 ];
   };
   nodes.witness = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4049 4050 4051 4052 4053 4054 4055 ]; };
-  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 4056 ]; };
+  nodes.follower = { ... }: { imports = [ node ]; networking.firewall.allowedTCPPorts = [ 4044 4045 4047 4056 4058 ]; };
   testScript = ''
     from datetime import timedelta
     # Stagger boot IO. All three guests run together for the quorum cases.
@@ -513,5 +518,69 @@ in pkgs.testers.runNixOSTest {
             )
             source.wait_for_file(f"{root}/gw-peer.sock", timeout=timedelta(seconds=30))
             source.succeed("datom-fixture gw-reopen")
+    with subtest("cut both writable guests after durable acceptance before receipt"):
+        edit_dir = f"{root}/edit"
+        edit_timeout = timedelta(seconds=45)
+
+        def edit_logs(machine: QemuMachine) -> str:
+            # Read from the guest page cache. Never flush the guest for this check.
+            report = machine.succeed(f"cd {edit_dir} && wc -c */ec.wal && sha256sum */ec.wal")
+            assert report.count("/ec.wal") == 4
+            print(machine.name, report)
+            return report
+
+        def edit_link(sender: QemuMachine, receiver: QemuMachine, phase: str) -> None:
+            side = "west" if receiver is follower else "east"
+            receiver.succeed(
+                f"rm -f {edit_dir}/receiver.sock && "
+                f"systemd-run --unit=edit-receive $(which datom-fixture) edit-{phase} {side}"
+            )
+            receiver.wait_for_file(f"{edit_dir}/{phase}", timeout=edit_timeout)
+            key = receiver.succeed(f"cat {edit_dir}/{phase}").strip()
+            assert len(key) == 64
+            # The rotation drill above installed both new pins in allowed.pem.
+            upstream = "hold" if phase == "hold" else "receiver"
+            receiver.succeed(
+                f"systemd-run --unit=edit-serve $(which datom-relay) serve --edits "
+                f"--stream {key} --host 0.0.0.0 --port 4058 --socket {edit_dir}/{upstream}.sock "
+                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/allowed.pem"
+            )
+            receiver.wait_for_open_port(4058)
+            sender.succeed(
+                f"rm -f {edit_dir}/sender.sock && "
+                f"systemd-run --unit=edit-pull $(which datom-relay) pull --edits "
+                f"--stream {key} --host {receiver.name} --port 4058 --socket {edit_dir}/sender.sock "
+                f"--cert {root}/node.pem --key {root}/node.key --peer {root}/allowed.pem"
+            )
+            sender.wait_for_file(f"{edit_dir}/sender.sock", timeout=edit_timeout)
+
+        for machine, side in ((source, "east"), (follower, "west")):
+            machine.succeed(f"mkdir -m700 {edit_dir} && sync && datom-fixture edit-seed {side}")
+        edit_link(source, follower, "hold")
+        source.succeed("systemd-run --unit=edit-cut $(which datom-fixture) edit-cut east")
+        follower.wait_for_file(f"{edit_dir}/withheld", timeout=edit_timeout)
+        west_logs = edit_logs(follower)
+        follower.crash()
+        source.wait_for_file(f"{edit_dir}/uncertain", timeout=edit_timeout)
+        east_logs = edit_logs(source)
+        source.crash()
+
+        for machine in (source, follower):
+            machine.start()
+            machine.wait_for_unit("multi-user.target")
+        recovered_west = edit_logs(follower)
+        recovered_east = edit_logs(source)
+        assert west_logs == recovered_west and east_logs == recovered_east
+        for sender, receiver, side in ((source, follower, "east"), (follower, source, "west")):
+            edit_link(sender, receiver, "serve")
+            sender.succeed(f"datom-fixture edit-send {side}")
+            receiver.wait_for_file(f"{edit_dir}/accepted", timeout=edit_timeout)
+            receiver.wait_until_succeeds("! systemctl is-active edit-receive", timeout=edit_timeout)
+        histories = []
+        for machine, side in ((source, "east"), (follower, "west")):
+            report = machine.succeed(f"datom-fixture edit-verify {side}").strip()
+            print(report)
+            histories.append(report.split(":history ")[-1])
+        assert len(histories[0]) == 64 and histories[0] == histories[1]
   '';
 }

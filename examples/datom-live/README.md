@@ -209,6 +209,14 @@ and the
 [handoff journal](../../research/connected-datom-consistency/journal/11-multi-writer.ec.org)
 for deployment limits.
 
+The same VM suite runs [lost-reply.ec](lost-reply.ec) with a separate
+outbox on each guest. East and West each write while disconnected.
+West accepts East's edit and the test holds back the receipt. Both
+guests lose power. West must already have ten hours when it reopens,
+before East can retry. Both outboxes must drain after reconnection.
+Run the suite on a KVM builder with
+`nix build -j0 -L --no-link --print-out-paths .#datom-peers`.
+
 ## Use the APIs
 
 - [Replicated attributes](../../packages/datom/src/datom/replica/attributes.ec)

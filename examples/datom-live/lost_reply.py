@@ -1,6 +1,7 @@
 """Discard one real TLS reply and substitute an older one in a private fixture."""
 from contextlib import ExitStack
 from pathlib import Path
+import shutil
 import socket
 import subprocess
 import sys
@@ -105,5 +106,8 @@ def run(root):
 
 
 if __name__ == "__main__":
+    if not shutil.which("openssl"):
+        print("Add OpenSSL 3 to PATH to run the lost-reply TLS example.", flush=True)
+        sys.exit(1)
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory))

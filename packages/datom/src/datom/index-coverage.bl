@@ -89,5 +89,9 @@
   :ok)
 
 (defn invalidate! [s attr]
-  (store/-delete s (derived/record-key (ident attr)))
+  ;; Called under the store writer. Reopening an unchanged schema must
+  ;; not append unsynced WAL tombstones for absent certificates.
+  (let [key (derived/record-key (ident attr))]
+    (when (some? (store/-get s key))
+      (store/-delete s key)))
   :ok)
