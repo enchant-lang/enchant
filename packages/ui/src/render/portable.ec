@@ -18,6 +18,7 @@
             [ui.render.engine.diff :as diff]
             [ui.render.engine.layout :as layout]
             [ui.render.session    :as live]
+            [ui.render.appearance :as appearance]
             [ui.style.theme   :as theme]
             [ui.render.terminal     :as tui]))
 
@@ -25,12 +26,13 @@
 
 (defn- web-projection [session]
   (let [revision @(:rev session)
-        _ (reset! web/theme-id @(:theme session))
-        compiled (web/compile-tree (live/render-hiccup session :web))]
+        system @(:theme session)
+        mode (appearance/preference session)
+        compiled (web/compile-tree (live/render-hiccup session :web) system)]
     {:tree (assoc-in (:tree compiled) [1 :data-shortcuts]
                      (ec.data.json/encode (web/shortcuts)))
-     :css (str (theme/theme->web-css @(:theme session)) "\n" (web/base-css @(:theme session)) "\n" (:css compiled))
-     :theme @(:theme session) :rev revision}))
+     :css (str (theme/theme->web-css system mode) "\n" (web/base-css system) "\n" (:css compiled))
+     :theme system :rev revision}))
 
 (defn render-web-frame [session]
   (let [f (web-projection session)]
@@ -492,7 +494,8 @@
           web?    (boolean (some #(= % :web) targets))
           primary (first targets)
           spec    (cond-> (assoc app-spec :target primary)
-                    (:theme opts) (assoc :theme (:theme opts)))
+                    (:theme opts) (assoc :theme (:theme opts))
+                    (:color-mode opts) (assoc :color-mode (:color-mode opts)))
           session (live/create-session spec)]
       (when (some #(= % :android) targets) (android/attach! session))
       (cond

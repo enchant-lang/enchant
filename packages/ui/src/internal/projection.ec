@@ -116,8 +116,8 @@
 (look/deflook :rail "Where a thing is in its life, and where it can go next." {:flow :wrap :gap :related :align :center})
 
 (look/deflook :beside "The work, and what explains it beside it; stacked when narrow."
-  {:flow :grid :gap :group :cols "minmax(0,1fr)"
-   [:at 1080] {:cols "minmax(0,1fr) calc(var(--u)*84)" :align :start}})
+  {:flow :grid :gap :group :cols 1
+   [:at 1080] {:cols [{:fr 1} 84] :align :start}})
 
 ;; ════════════════════════════════════════════════════════════════════
 ;; 2. MEASURES

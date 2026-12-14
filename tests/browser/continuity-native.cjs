@@ -87,7 +87,7 @@ async function main() {
       await send('Emulation.setEmulatedMedia', {features:[{name:'prefers-reduced-motion',value:'reduce'}]});
       assert.ok(await evaluate('document.documentElement.scrollWidth <= 390'), 'phone viewport overflows');
       execFileSync('./bin/ec', ['eval', `(do
-        (require '[ec.system.cluster.sync :as sync] '[ec.system.service :as s] '[ec.data.history :as i])
+        (require '[ec.system.cluster.sync :as sync] '[dev.realm.service :as s] '[ec.data.history :as i])
         (def peer (:image (sync/fetch-history (i/new-image) "${url}/history")))
         (assert (= {:charge 1501} (:reply (s/replay peer :desk "disputed"))))
         (def head (i/latest-tx peer))

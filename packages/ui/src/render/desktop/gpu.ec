@@ -10,6 +10,7 @@
             [ui.render.engine.shader     :as gpu-sh]
             [ui.render.engine.layout         :as layout]
             [ui.render.session           :as live]
+            [ui.render.appearance        :as appearance]
             [ui.style.theme          :as theme]
             [ui.render.terminal            :as tui]
             [ui.render.desktop.wayland :as wl]))
@@ -86,7 +87,7 @@
    (paint-modern-to-fb! fb-id w h nodes th ui-state gpu-ctx scale nil))
   ([fb-id w h nodes th ui-state gpu-ctx scale editor-cache-a]
    (let [sc         (max 1.0 (double (or scale 1.0)))
-         metrics    (layout/gui-metrics-for :modern sc (:id th))
+         metrics    (layout/gui-metrics-for :modern sc (:system th))
          clear-argb (theme/rgb->argb (get-in th [:surfaces :base]))
          focus-k    (:focus ui-state)
          hover-k    (:hover ui-state)
@@ -222,7 +223,7 @@
                  text-w    (max (theme/scale-px 40 sc) (- iw gutter-px))
                  dlay      (or (:field-layout nd) (ed/build-doc-layout val-s {:text-w text-w
                                                        :scale sc
-                                                       :theme-id (:id th)
+                                                       :theme-id (:system th)
                                                        :syntax (:syntax attrs)
                                                        :wrap? true}))
                  sel       (ed/normalize-sel val-s (or (get selections k) (get cursors k) (count val-s)))
@@ -361,19 +362,20 @@
          st-kw      (active-style session)
          ui         @(:ui session)
          th-id      @(:theme session)
-         th         (theme/get-theme th-id)
+         th         (theme/get-theme th-id (appearance/native-mode session))
          hist       @(:history session)
          view-sig {:session (:view session) :view @(:view session)
                    :view-rev (:view-revision ui) :state @(:state session) :drafts (:drafts ui)
-                   :theme th-id :target (:target ui) :hist-cur (:cursor hist) :hist-cnt (count (:stack hist))
+                   :theme th-id :color-mode (:mode th) :target (:target ui) :hist-cur (:cursor hist) :hist-cnt (count (:stack hist))
                    :epoch @CACHE-EPOCH :looks (look/revision)}
-         layout-sig [view-sig st-kw w h sc (:scrolls ui) (:focus ui) (:hover ui)]
+         offset (get-in ui [:page-offset :gui] 0)
+         layout-sig [view-sig st-kw w h sc offset (:scrolls ui) (:focus ui) (:hover ui)]
          lc         @LAYOUT-CACHE
          nodes      (if (and lc (= (:sig lc) layout-sig))
                       (:nodes lc)
                       (let [metrics (layout/gui-metrics-for st-kw sc th-id)
                             hiccup  (if (= view-sig (:view-sig lc)) (:tree lc) (live/render-hiccup session :gui))
-                            ns-out  (layout/layout-tree hiccup w h (assoc metrics :interaction ui) (:scrolls ui))]
+                            ns-out  (layout/layout-in hiccup [0 0 w h] (assoc metrics :interaction ui) (:scrolls ui) offset)]
                         (reset! LAYOUT-CACHE {:sig layout-sig :nodes ns-out :view-sig view-sig :tree hiccup})
                         ns-out))]
      (let [menu (:context-menu ui)
@@ -619,7 +621,7 @@
           (or (= act :wheel-up) (= act :wheel-down))
           (do
             (when cm (close-context-menu! ui-atom wlc))
-            (when-let [sn (layout/hit-scroll nodes mx my)]
+            (if-let [sn (layout/hit-scroll nodes mx my)]
               (let [k (:key sn)]
                 (if (= (:kind sn) :textarea)
                   (let [step (theme/scale-px (if (= act :wheel-up) -48 48) sc)]
@@ -632,7 +634,8 @@
                     (swap! ui-atom assoc-in [:follow-caret? k] false)
                     (live/touch! session))
                   (let [d (if (= act :wheel-up) -3 3)]
-                    (swap! ui-atom update-in [:scrolls k] (fn [v] (max 0 (+ (or v 0) d)))))))))
+                    (swap! ui-atom update-in [:scrolls k] (fn [v] (max 0 (+ (or v 0) d)))))))
+              (tui/scroll-page! session nodes :gui act)))
 
           :else nil)
         :ok)
@@ -773,6 +776,7 @@
      :poll-wait-ms (fn [now-ms] (wl/next-repeat-wait-ms wlc now-ms))
      :repaint! repaint!
      :step! (fn [_poll-ev]
+              (appearance/poll! session)
               (let [evs   (wl/poll-events! wlc)
                     quit? (reduce (fn [q? e]
                                     (cond

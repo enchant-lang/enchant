@@ -583,7 +583,7 @@
 (println "=== 8. Loom declarations across live surfaces ===")
 (look/deflook :test-notice :tag :span {:surface :base :ink :text})
 (let [view (fn [_] (parts/element :test-notice {:key :notice :on-click [:open]} "Ready"))
-      sess (live/create-session {:id :look-test :view view})
+      sess (live/create-session {:id :look-test :view view :color-mode :dark})
       frame (portable/render-web-frame sess)
       before (tui/render-headless sess 12 2)
       ;; Re-declare only the look, keeping the view, component and adapters live.

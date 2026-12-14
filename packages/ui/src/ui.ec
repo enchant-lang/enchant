@@ -26,8 +26,9 @@
   (apply controls/styled-button args))
 (defn field "Create a labeled input." [opts] (controls/styled-field opts))
 (defn run!
-  "Launch an application with :view, :state and :on-event. Default target is :tui."
-  ([spec] (run! spec (select-keys spec [:target :targets :theme :repl-port])))
+  "Launch an application with :view, :state and :on-event. Defaults to :tui
+   and :color-mode :system. Use :theme for a design system or its name."
+  ([spec] (run! spec (select-keys spec [:target :targets :theme :color-mode :repl-port])))
   ([spec options]
    (require 'ui.render.portable)
    (ui.render.portable/run! spec options)))

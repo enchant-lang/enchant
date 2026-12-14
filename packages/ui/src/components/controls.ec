@@ -373,13 +373,13 @@
 (look/deflook :cluster "Siblings in a row that wraps." {:flow :wrap :gap :related :align :center})
 (look/deflook :spread "Two ends of a row." {:flow :wrap :gap :related :align :center :justify :between})
 (look/deflook :grid "Equal columns that fit."
-  {:flow :grid :gap :related :css "grid-template-columns:repeat(auto-fit,minmax(calc(var(--u)*56),1fr))"})
+  {:flow :grid :gap :related :cols {:auto-fit 56}})
 (look/deflook :scroll "Something wider than its place, scrolled in place rather than breaking the page."
   {:css "overflow-x:auto;max-width:100%"})
 
 (look/deflook :browse "A list of things beside the one being looked at; stacked when narrow."
-  {:flow :grid :gap :group :cols "minmax(0,1fr)"
-   [:at 860] {:cols "calc(var(--u)*52) minmax(0,1fr)" :align :start}})
+  {:flow :grid :gap :group :cols 1
+   [:at 860] {:cols [52 {:fr 1}] :align :start}})
 (look/deflook :index "Places to look, in named families." {:flow :stack :gap :related})
 (look/deflook :browse-narrow "What stands in for the list when there is no room beside."
   {:flow :block [:at 860] {:flow :none}})
@@ -936,8 +936,7 @@
   {:ink :text-3 :css "display:inline-block;transition:transform var(--m-fast) var(--m-ease);font-size:.8em"})
 
 (look/deflook :facts "A few things about one thing, each a name over its value, in columns that fit." :tag :dl
-  {:flow :grid :gap [:group :related]
-   :css "margin:0;grid-template-columns:repeat(var(--cols,auto-fit),minmax(min(100%,calc(var(--u)*36)),1fr))"})
+  {:flow :grid :gap [:group :related] :margin 0 :cols {:auto-fit 36}})
 (look/deflook :fact {:flow :stack :gap :tight :css "min-width:0"})
 (look/deflook :fact-name :tag :dt {:type :small :ink :text-3})
 (look/deflook :fact-value :tag :dd {:type :body :ink :text :css "margin:0;min-width:0;overflow-wrap:anywhere"})
@@ -1041,7 +1040,7 @@
   (let [opts (part/opts-of args)
         rows (part/body-of args)
         rows (if (and (= 1 (count rows)) (sequential? (first rows)) (sequential? (first (first rows)))) (first rows) rows)]
-    (part/part :facts (merge (dissoc opts :cols) (if (some? (:cols opts)) {:style (str "--cols:" (:cols opts))} {}))
+    (part/part :facts opts
       (map (fn [r] (part/part :fact {:key (str (nth r 0))}
                      (part/part :fact-name (nth r 0))
                      (part/part :fact-value (nth r 1))))

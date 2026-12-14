@@ -1,7 +1,7 @@
 ; tests/bl/files_test.bl — the mirror schema and :~file/under (PLAN-151 P2).
 
 (ns files.test
-  (:require [datom] [datom.change.watch :as watch] [files]))
+  (:require [datom] [datom.change.watch :as watch] [integrations.domains.files :as files]))
 
 (files/register-under!)
 
