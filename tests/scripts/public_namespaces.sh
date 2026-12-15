@@ -16,7 +16,7 @@ echo '(ns example.local)' >src/example/local.ec
 "$ec" ask modules ec --json >ec.json
 "$ec" ask modules dev --json >dev.json
 "$ec" ask modules ui --tree --json >ui.json
-for root in integrations gateway auth datom ecvm editor; do
+for root in integrations gateway auth datom ecvm editor rig; do
   "$ec" ask modules "$root" --json >"$root.json"
 done
 "$ec" ask modules --all --json >all.json
@@ -26,7 +26,7 @@ def modules(file):
     data = json.load(open(file + '.json'))
     assert not data['errors'], data['errors']
     return {r['name']:r for r in data['results']}
-assert set(modules('roots')) == {'ec', 'ecvm', 'ui', 'datom', 'auth', 'logic', 'integrations', 'gateway', 'compiler', 'dev', 'compute', 'gen', 'scenario', 'browser', 'editor', 'example'}
+assert set(modules('roots')) == {'ec', 'ecvm', 'ui', 'datom', 'auth', 'logic', 'integrations', 'gateway', 'compiler', 'dev', 'compute', 'gen', 'scenario', 'browser', 'editor', 'rig', 'example'}
 assert set(modules('ec')) == {'ec.'+n for n in 'core data io system'.split()}
 assert set(modules('dev')) == {'dev.'+n for n in 'benchmark build cli cluster connections install mcp migrate notebook realm repair repl review smell source test verify workspace'.split()}
 assert {'gateway.client', 'gateway.catalog', 'gateway.policy'} <= set(modules('gateway'))
@@ -39,6 +39,7 @@ for root, children in {
     'datom': 'blob change codec conn db index migrate offline query queue replica schema store time tx wal',
     'ecvm': 'control device guest hypervisor network test',
     'editor': 'experiment notebook review view web workspace',
+    'rig': 'cluster graph native proc signal sim state supervisor trace vm',
 }.items():
     names = modules(root)
     assert set(names) == {root + '.' + part for part in children.split()}, names

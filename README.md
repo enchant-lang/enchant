@@ -164,6 +164,7 @@ the optional `nix.native` codec for editing Nix source.
 | Read files, use sockets or cryptography | `ec.io` |
 | Work with bytes, stores or incremental views | `ec.data` |
 | Coordinate actors and clusters | `ec.system.concurrent`, `ec.system.cluster` |
+| Wire apps with DI, supervised lifetimes, O(Delta) reload and dynamic clusters | [`rig`](packages/rig/README.ec.org), `rig.cluster`, `rig.sim` |
 | Build a portable application | [`ui`](packages/ui/README.md) |
 | Combine components into interactions such as command palettes | `ui.patterns` |
 | Compose buttons, forms and shared components | `ui.components.controls`, `ui.components`, `ui.patterns.forms` |
@@ -182,6 +183,20 @@ Use `ec ask modules` to see package roots. Browse one level with
 `ec ask modules --all --json`. A group is a navigation aid. Only entries
 with a source file declare a namespace. Read definitions without loading them
 with `ec ask doc dev.migrate/fix-source`.
+
+## Structure an app with Rig
+
+Use [`rig`](packages/rig/README.ec.org) for pure-Enchant dependency injection,
+O(Delta) live hot-reload (`rig/sync!`), Realm-isolated lifetimes, DAG-aware OTP
+supervision, capability-scoped refs (`rig/cap`), deterministic simulation
+(`rig/simulate`), and dynamic multi-node clusters (`rig/start-cluster!`,
+`rig/join-node!`, `rig/cluster-sync!`).
+
+```sh
+./bin/ec ask modules rig --tree
+./bin/ec run examples/rig/run.ec
+./bin/ec run examples/rig/cluster.ec
+```
 
 ## Choose a Datom API
 

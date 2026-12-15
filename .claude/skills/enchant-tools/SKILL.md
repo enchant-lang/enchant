@@ -8,6 +8,8 @@ Preview safe edits with `ec smell --fix`. Add `--apply` to receive an undo recei
 
 Run `./bin/ec smell --json` at the repository root. Use `--git REV` for all changes since a commit, or `--all` to inspect existing advisories. Check the reported file, line and suggested fix. Errors block CI. Review similarity, size and unused-code hints with live callers before changing a public API. Run `./bin/ec gate PATH...` for architecture and source verification. See `docs/architecture/conventions.ec.org`.
 
+For application dependency injection, Realm-isolated lifetimes, DAG-aware OTP supervision, O(Delta) live reload (`rig/sync!`), deterministic simulation (`rig/simulate`), and dynamic multi-node clusters (`rig/start-cluster!`, `rig/join-node!`, `rig/cluster-sync!`), use `rig` (`ec ask modules rig --tree`, `packages/rig/README.ec.org`, `examples/rig/run.ec`, `examples/rig/cluster.ec`).
+
 
 # Enchant Practical Development Toolbelt — Deep Understanding, Live Experimentation & Automatic Guarantees
 
