@@ -217,6 +217,7 @@ fn module_guide(name: &str) -> &'static str {
         "rig.proc" => "Supervise OS processes with pidfd, cgroup v2 limits, 0400 creds and socket activation",
         "rig.sim" => "Simulate deterministic faults and verify system recovery",
         "rig.cluster" => "Run multi-node rig clusters with Biscuit RPC, freezing and 2PC sync",
+        "rig.native" => "Reconcile a blueprint with one pure step function, a Datom world and real process trees",
         "dev.repair" => "Verify and apply source repairs",
         _ => "",
     }

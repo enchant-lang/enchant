@@ -313,6 +313,55 @@ Chaos-test your real blueprint deterministically from a single seed:
    :verify (fn [sys trace] ...)})
 #+end_src
 
+* Reconciler Variant: One Pure Step Function (=rig.native=)
+
+=rig.native= is a second, self-contained driver that lives next to the modules
+above and shares no code with them. It is built around one idea: the whole
+lifecycle rule is a single pure function.
+
+#+begin_src enchant
+(require '[rig.native :as rn] '[rig.native.core :as core])
+
+;; world = {:want {key spec} :is {key state} :now ms}
+;; (core/step world event) => {:world world' :do [orders]}
+
+(def bp {:db  {:kind :proc :argv ["/bin/sh" "-c" "exec sleep 600"] :ports [5432]}
+         :api {:kind :value :start 'my.app/start-api :handle 'my.app/api-handle
+               :needs [:db]}})
+
+(def h (rn/open {:dir "/var/lib/my-app/rig" :limits {:memory 1073741824}}))
+(rn/plan h bp)        ; what would happen, or why it would be refused
+(rn/apply! h bp)      ; commit the blueprint; reconciling runs in the background
+(rn/await h 5000)     ; true once everything is as wanted
+(rn/status h)         ; {:db :up :api :up}, or (rn/status h t) as of a transaction
+(rn/why h :api)       ; root causes when something is not up
+(rn/ask (rn/address h :api) :ping)
+(rn/close! h)
+#+end_src
+
+- *One rule, one place.* =rig.native.core/step= decides every start, stop,
+  restart and backoff. It does no I/O, so it is unit-tested, fuzzed and
+  exhaustively explored without starting anything.
+- *One writer.* A single owner fiber performs the orders =step= returns and
+  feeds back what happened. Every order and answer carries a generation, so a
+  late answer about an old instance never touches its replacement. Orders that
+  get no answer have deadlines, and a census compares belief with reality.
+- *The world is a Datom database.* A blueprint is checked speculatively
+  (dependency cycles, port clashes, memory budget, as queries) and committed
+  only if it passes. Status history, =as-of= and "what stands on this?" are
+  plain queries (=rig.native.store/downstream=, =timeline=). With =:dir= the
+  database is durable: a new OS process can reopen it and =rn/resume!=.
+- *Whole process trees.* A =:proc= runs in its own cgroup when one is usable
+  (else its own process group), so stopping it stops everything it spawned.
+- *ecinit configs are blueprints.* =rig.native.ecinit/blueprint= translates an
+  ecinit service map (=after=, =memoryMax=, =listenPorts=) key for key.
+
+Checked by =tests/ec/rig/native_*_test.ec=: unit tests of the rule, seeded
+fuzzing with reordered and lost messages (=rig.native.sim=), exhaustive
+exploration of every schedule of small blueprints (=rig.native.explore=), and
+live tests with real processes and a durable restart. Not covered yet: Realm
+and microVM component kinds, and clusters; use the modules above for those.
+
 * API Quick Reference
 
 | Namespace | Purpose | Key Operations |
@@ -327,3 +376,4 @@ Chaos-test your real blueprint deterministically from a single seed:
 | =rig.proc= | Ecinit-style OS process components (=:rig/proc=) | =start-proc!=, =stats=, =health=, =freeze-proc!=, =thaw-proc!=, =stop-proc!= |
 | =rig.sim= | Seeded fault simulation | =simulate= |
 | =rig.cluster= | Dynamic distributed clusters | =start-cluster!=, =join-node!=, =leave-node!=, =cluster-sync!=, =cluster-freeze!=, =cluster-thaw!=, =cluster-trace=, =cluster-explain=, =cluster-signal!=, =cluster-health=, =call-remote!=, =broadcast-remote!=, =proxy-targets= |
+| =rig.native= | Reconciler variant: pure =step=, Datom world, process trees | =open=, =plan=, =apply!=, =await=, =status=, =why=, =info=, =address=, =ask=, =db=, =census!=, =resume!=, =abandon!=, =close!= |
