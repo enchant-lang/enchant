@@ -1,11 +1,11 @@
-#+title: 135. Datom RC 1 from the public download
+#+title: 135. Verifying the installed Datom package on main
 #+date: 2026-12-15
 
 * Identity
-[[https://github.com/enchant-lang/enchant/pull/84][Datom]] and [[https://github.com/enchant-lang/enchant/pull/85][the release adapter correction]] merged. The [[https://github.com/enchant-lang/enchant/releases/tag/datom-rc.1][prerelease]]
-targets =8434d3a36b3d5aa68a661e819fc50d4e5f1cd006=. The downloaded
-compiler reports =ec 0.72.0-8434d3a36b3d=. The version bot's subsequent
-0.73.0 commit is outside the candidate. The Linux x86-64 archive digest is
+[[https://github.com/enchant-lang/enchant/pull/84][Datom]] and [[https://github.com/enchant-lang/enchant/pull/85][the release adapter correction]] merged.
+The verified main revision is =8434d3a36b3d5aa68a661e819fc50d4e5f1cd006=.
+Its compiler reports =ec 0.72.0-8434d3a36b3d=. The version bot subsequently
+advanced main to 0.73.0. The Linux x86-64 archive digest is
 =5aa948a4cf2ce79fb9419e0cad6ce1e1cf7bc014489d7e22137f19dbf6894aeb=.
 
 The [[https://github.com/enchant-lang/enchant/actions/runs/49431799241][main build]] passed native Linux, Linux ARM64, macOS ARM64 and Nix SDK.
@@ -16,17 +16,21 @@ only legacy .bl descriptions. The fix accepts .ec and .bl and tests the
 stale projection refusal on both. The stable release stayed at v2026.13.
 
 * Reproduction
-From the repository root, use an empty scratch directory. The published
-binary supplies the libraries. Only example programs come from git.
+Run from the repository root while the Actions artifact is retained.
+Use an authenticated GitHub CLI with read access to the build. The
+archive supplies the libraries. Only example programs come from git.
+If the artifact expires, use a saved copy with the same digest.
 
 #+begin_src sh
 set -eu
+rev=8434d3a36b3d5aa68a661e819fc50d4e5f1cd006
 out=$(mktemp -d)
-gh release download datom-rc.1 --repo enchant-lang/enchant --dir "$out"
-git archive datom-rc.1 examples/datom-live | tar xf - -C "$out"
+gh run download 49431799241 --repo enchant-lang/enchant --name "enchant-linux-x86_64-$rev" --dir "$out"
+git archive "$rev" examples/datom-live | tar xf - -C "$out"
 cd "$out"
 sha256sum -c SHA256SUMS
-test "$(cat revision)" = 8434d3a36b3d5aa68a661e819fc50d4e5f1cd006
+test "$(cat revision)" = "$rev"
+echo "5aa948a4cf2ce79fb9419e0cad6ce1e1cf7bc014489d7e22137f19dbf6894aeb  enchant-linux-x86_64.tar.gz" | sha256sum -c -
 tar xf enchant-linux-x86_64.tar.gz
 unset ENCHANT_NATIVE_BIN ENCHANT_CORE_BL ENCHANT_CORE
 export PATH="$out/enchant/bin:$PATH"
@@ -36,7 +40,7 @@ for name in attributes repair rolling move-query authorized-work evidence; do
 done
 #+end_src
 
-* Six checks against the published binary
+* Six checks against the installed binary
 This pass used one sequential process at a time, 60% of one CPU and a
 420 MiB limit. Both the checksum manifest and the archive digest matched.
 The project realm resolved the installed Datom package. Each example
@@ -53,7 +57,7 @@ exited successfully. See [[file:13-six-milestones.ec.org][the plan]] and [[file:
 
 A second run with =DATOM_MOVE_GPU= set to one selected the GPU branch
 and reproduced the CPU totals. The installed library's join source was
-linked into the fixture path for the Node harness. The tagged
+linked into the fixture path for the Node harness. The matching
 =tests/ec/datom/targets_test.ec= passed against the downloaded runtime,
 including Chromium WASM, mirrored edits and Vulkan repartition, in
 3.69 s under an 840 MiB cap. The Vulkan device was Mesa llvmpipe
@@ -66,7 +70,7 @@ The [[file:132-recovery-cost.ec.org][Fjall comparison]] measured the earlier eb6
 measurement three Datom source files changed, including the live query
 planner and recent-change reader. Keep the measured ratios attached
 to their benchmark revision. The [[file:134-reference-rollup.ec.org][new checkpoint]] also passed a
-candidate → 510c243aa → candidate handoff in separate local processes.
+new reader → 510c243aa → new reader handoff in separate local processes.
 The old reader rebuilt binding groups after a team change. The new
 reader rebuilt subtotals after an amount change. All three reads agreed
 with fresh Datalog.
