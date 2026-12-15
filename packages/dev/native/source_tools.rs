@@ -207,6 +207,12 @@ fn module_guide(name: &str) -> &'static str {
         "gen.code" => "Generate and check callable functions",
         "browser" => "Control browser pages, record films or connect to Kernel",
         "scenario" => "Describe multi-user histories, check outcomes and replay demos",
+        "rig" => "Wire components with DI, supervised lifetimes and O(Delta) reload",
+        "rig.graph" => "Resolve data blueprints, refs, groups, modules and DAG levels",
+        "rig.signal" => "Execute lifecycle signals with Realms, capabilities and restarts",
+        "rig.supervisor" => "Supervise component DAGs on OTP fibers with crash recovery",
+        "rig.state" => "Track live system topology and history in Datom and DBSP",
+        "rig.sim" => "Simulate deterministic faults and verify system recovery",
         "dev.repair" => "Verify and apply source repairs",
         _ => "",
     }

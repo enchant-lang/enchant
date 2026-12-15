@@ -1,0 +1,57 @@
+#+title: Rig — Enchant Dependency Injection & Lifetime Management
+
+=rig= is a pure-Enchant, data-driven dependency injection and lifetime
+management framework combining the cleanest ideas from Integrant 1.0, Donut
+System, Clip/Aero, and ZLayer with Enchant's native runtime capabilities:
+
+- *Uniform blueprints* (=rig.graph=): flat maps or encapsulated =r/group=
+  bundles with =r/local-ref=, Integrant 1.0 =r/defmodule= macro expansion,
+  composite keys (=[:db/conn :primary]=), polymorphic =r/refset= via
+  =derive=/=isa?=, sub-path refs (=r/ref :env :http :port=), and Aero-style
+  =r/env= / =r/profile= / =r/override= / =r/only= / =r/except=.
+- *Extensible Signal Algebra* (=rig.signal=): parallel-topological =:start=
+  (with =:pre-start= / =:post-start= hooks), reverse-topological =:stop=,
+  O(Delta) hot =:reload= (=r/sync!=), =:health=, =:suspend= / =:resume=, and
+  user-defined signals (=r/defsignal=) plus =:rig/plugins= middleware.
+- *Enchant-native lifetimes*: Realm-isolated components (=:realm :isolated=
+  reaped in O(1)), scoped child systems (=r/with-scope=), capability-attenuated
+  wiring (=r/cap= + =:view= / Ed25519 Biscuit tokens), and resumable boot
+  failures via =ec.core.conditions= (=:retry=, =:reconfigure=, =:use-value=,
+  =:skip=, =:rollback=).
+- *DAG-aware OTP supervision* (=rig.supervisor=): monitors components on
+  160-byte M:N fibers; =:rest-for-one= restarts only downstream DAG dependents.
+- *Live Datom/DBSP observability* (=rig.state=): tracks live topology,
+  bitemporal history, and zero-polling =r/watch!= reactive deltas.
+- *Deterministic simulation testing* (=rig.sim=): seeded chaos fault injection
+  (=:crash=, =:fail-once=, =:delay=) verifying DAG recovery and zero realm leaks.
+
+* Quick start
+
+#+begin_src enchant
+(require '[rig :as r])
+
+(r/defcomponent :app/db
+  {:schema {:url :string}
+   :realm  :isolated
+   :start  (fn [{:keys [url]}] {:conn url :open? true})
+   :stop   (fn [db] (assoc db :open? false))
+   :view   (fn [db cap] (if (= cap :read-only) {:read-only true :conn (:conn db)} db))})
+
+(r/defcomponent :app/http
+  {:start  (fn [{:keys [port db]}] {:port port :db db})
+   :reload (fn [srv new-cfg old-cfg]
+             (if (= (:port new-cfg) (:port old-cfg))
+               (assoc srv :db (:db new-cfg))
+               :restart))
+   :stop   (fn [_srv] nil)})
+
+(def config
+  {:app/env  {:port (r/env "PORT" 8080 :int)
+              :url  (r/profile {:dev "mem://dev" :prod "db://prod"})}
+   :app/db   {:url  (r/ref :app/env :url)}
+   :app/http {:port (r/ref :app/env :port)
+              :db   (r/cap :app/db :read-only)}})
+
+(r/with-system [sys config {:profile :dev}]
+  (r/instance sys :app/http))
+#+end_src
