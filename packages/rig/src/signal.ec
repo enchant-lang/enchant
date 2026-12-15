@@ -34,7 +34,8 @@
   #{:rig/type :rig/schema :rig/realm :rig/supervise :rig/optional?
     :rig/pre-start :rig/start :rig/post-start :rig/reload
     :rig/suspend :rig/resume :rig/stop :rig/health :rig/view
-    :rig/signals :rig/config :rig/restart-policy})
+    :rig/signals :rig/config :rig/restart-policy
+    :rig/node :rig/role :rig/rpc})
 
 (defn- now-ms []
   (ec.core.time/system-time :millisecond))
@@ -122,10 +123,14 @@
                     (contains? raw-cfg :rig/health) (assoc :health (:rig/health raw-cfg))
                     (contains? raw-cfg :rig/view) (assoc :view (:rig/view raw-cfg))
                     (contains? raw-cfg :rig/restart-policy) (assoc :restart-policy (:rig/restart-policy raw-cfg))
-                    (contains? raw-cfg :rig/signals) (assoc :signals (:rig/signals raw-cfg)))
+                    (contains? raw-cfg :rig/signals) (assoc :signals (:rig/signals raw-cfg))
+                    (contains? raw-cfg :rig/node) (assoc :node (:rig/node raw-cfg))
+                    (contains? raw-cfg :rig/role) (assoc :role (:rig/role raw-cfg))
+                    (contains? raw-cfg :rig/rpc) (assoc :rpc (:rig/rpc raw-cfg)))
                   {})
-         merged-signals (merge (or (:signals reg) {}) (or (:signals inline) {}))]
-     (assoc (merge reg inline) :signals merged-signals))))
+         merged-signals (merge (or (:signals reg) {}) (or (:signals inline) {}))
+         merged-rpc (merge (or (:rpc reg) {}) (or (:rpc inline) {}))]
+     (assoc (merge reg inline) :signals merged-signals :rpc merged-rpc))))
 
 (defn clean-config
   "Strip `:rig/*` lifecycle metadata keys from `raw-cfg` so component `:start`

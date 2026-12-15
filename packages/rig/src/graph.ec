@@ -567,14 +567,19 @@
 (defn- canonical-repr [v]
   (cond
     (map? v)
-    (let [ks (sort-by sort-key (keys v))]
+    (let [ks (sort-by sort-key
+                      (remove (fn [k]
+                                (let [val (get v k)]
+                                  (or (fn? val)
+                                      (and (contains? #{:rig/rpc :rig/signals} k) (map? val)))))
+                              (keys v)))]
       (str "{" (str/join " " (map (fn [k] (str (canonical-repr k) " " (canonical-repr (get v k)))) ks)) "}"))
     (vector? v)
     (str "[" (str/join " " (map canonical-repr v)) "]")
     (set? v)
     (str "#{" (str/join " " (sort (map canonical-repr v))) "}")
     (fn? v)
-    (str "#fn<" (pr-str v) ">")
+    "#fn"
     :else
     (pr-str v)))
 

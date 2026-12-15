@@ -12,7 +12,8 @@
             [rig.signal :as sig]
             [rig.supervisor :as sup]
             [rig.state :as state]
-            [rig.sim :as sim]))
+            [rig.sim :as sim]
+            [rig.cluster :as cluster]))
 
 ;; ── Blueprint Constructors & Slicing ─────────────────────────────────────────
 
@@ -297,3 +298,48 @@
   "Run deterministic fault-injection simulation over `config` (see `rig.sim/simulate`)."
   ([config] (sim/simulate config))
   ([config opts] (sim/simulate config opts)))
+
+;; ── Distributed Multi-Node Cluster (TCP Term-RPC, Biscuit & 2PC) ─────────────
+
+(defn start-cluster!
+  "Boot a multi-node distributed rig cluster from one blueprint using `:rig/node`
+   placements, injecting Ed25519 Biscuit-signed TCP proxies for cross-node refs."
+  ([config] (cluster/start-cluster! config))
+  ([config opts] (cluster/start-cluster! config opts)))
+
+(defn stop-cluster!
+  "Gracefully shut down every node in a distributed `cluster`."
+  [cluster]
+  (cluster/stop-cluster! cluster))
+
+(defn cluster-sync!
+  "Atomically roll out `new-config` across all cluster nodes via choreography-projected 2PC."
+  ([cluster new-config] (cluster/cluster-sync! cluster new-config))
+  ([cluster new-config opts] (cluster/cluster-sync! cluster new-config opts)))
+
+(defn cluster-signal!
+  "Broadcast signal `sig-kw` across all nodes in `cluster` over TCP RPC."
+  ([cluster sig-kw] (cluster/cluster-signal! cluster sig-kw))
+  ([cluster sig-kw args] (cluster/cluster-signal! cluster sig-kw args)))
+
+(defn cluster-health
+  "Probe every node in `cluster` over live TCP RPC."
+  ([cluster] (cluster/cluster-health cluster))
+  ([cluster timeout-ms] (cluster/cluster-health cluster timeout-ms)))
+
+(defn call-remote!
+  "Invoke operation `op` on a cross-node remote proxy with Biscuit verification."
+  ([proxy op] (cluster/call-remote! proxy op))
+  ([proxy op args] (cluster/call-remote! proxy op args))
+  ([proxy op args timeout-ms] (cluster/call-remote! proxy op args timeout-ms)))
+
+(defn join-node!
+  "Dynamically join a new node `node-id` into a running `cluster` by `:role`
+   with zero code changes and zero restarts of existing nodes."
+  ([cluster node-id] (cluster/join-node! cluster node-id))
+  ([cluster node-id opts] (cluster/join-node! cluster node-id opts)))
+
+(defn leave-node!
+  "Gracefully remove and stop `node-id` from a running `cluster`."
+  [cluster node-id]
+  (cluster/leave-node! cluster node-id))

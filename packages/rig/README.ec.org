@@ -24,6 +24,11 @@ System, Clip/Aero, and ZLayer with Enchant's native runtime capabilities:
   bitemporal history, and zero-polling =r/watch!= reactive deltas.
 - *Deterministic simulation testing* (=rig.sim=): seeded chaos fault injection
   (=:crash=, =:fail-once=, =:delay=) verifying DAG recovery and zero realm leaks.
+- *Distributed multi-node clusters* (=rig.cluster=): declarative =:rig/node=
+  placement in a single blueprint, transparent cross-node =r/ref= / =r/cap=
+  proxies over binary-framed TCP RPC with Ed25519 Biscuit verification, and
+  choreography-projected Two-Phase Commit (=r/cluster-sync!=) preventing
+  split-brain rollouts.
 
 * Quick start
 

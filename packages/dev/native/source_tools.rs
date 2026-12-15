@@ -213,6 +213,7 @@ fn module_guide(name: &str) -> &'static str {
         "rig.supervisor" => "Supervise component DAGs on OTP fibers with crash recovery",
         "rig.state" => "Track live system topology and history in Datom and DBSP",
         "rig.sim" => "Simulate deterministic faults and verify system recovery",
+        "rig.cluster" => "Run multi-node rig clusters with Biscuit RPC and atomic 2PC sync",
         "dev.repair" => "Verify and apply source repairs",
         _ => "",
     }
