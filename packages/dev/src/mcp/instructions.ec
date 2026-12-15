@@ -32,7 +32,7 @@
 
    {:id    "architecture"
     :title "Check architecture and migration coverage"
-    :text  "Run ec smell --json from the project root. Preview safe repairs with ec smell --fix. Add --apply to write an undoable batch. Review remaining advisories. Compare public APIs with ec smell --git REV. Keep CLI help, the man page and agent guidance in sync."}
+    :text  "Run ec smell --json from the project root. Preview safe repairs with ec smell --fix. Add --apply to write an undoable batch. Review remaining advisories. Compare public APIs with ec smell --git REV. Keep CLI help, the man page and agent guidance in sync. For application DI, supervised lifetimes, O(Delta) reload and dynamic multi-node clusters, use the `rig` package (`ec ask modules rig --tree`, `packages/rig/README.ec.org`)."}
 
    {:id    "speculative-forks-and-gate"
     :title "5. Use speculative realm forks for risky changes and finish with `ec gate`"

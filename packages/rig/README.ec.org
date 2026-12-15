@@ -1,54 +1,53 @@
-#+title: Rig — Enchant Dependency Injection & Lifetime Management
+#+title: Rig — Dependency Injection, Supervised Lifetimes & Distributed Clusters
 
-=rig= is a pure-Enchant, data-driven dependency injection and lifetime
-management framework combining the cleanest ideas from Integrant 1.0, Donut
-System, Clip/Aero, and ZLayer with Enchant's native runtime capabilities:
+=rig= is Enchant's 100% pure-native dependency injection and lifetime
+management framework. It combines data-driven blueprints (Integrant 1.0, Donut
+System, Clip/Aero, ZLayer) with Enchant's native runtime guarantees:
+isolated reapable Realms, DAG-aware OTP fiber supervision, Common Lisp
+resumable restarts, Datom/DBSP live observability, Ed25519 Biscuit capability
+attenuation, deterministic simulation testing, and dynamic multi-node clusters.
 
-- *Uniform blueprints* (=rig.graph=): flat maps or encapsulated =r/group=
-  bundles with =r/local-ref=, Integrant 1.0 =r/defmodule= macro expansion,
-  composite keys (=[:db/conn :primary]=), polymorphic =r/refset= via
-  =derive=/=isa?=, sub-path refs (=r/ref :env :http :port=), and Aero-style
-  =r/env= / =r/profile= / =r/override= / =r/only= / =r/except=.
-- *Extensible Signal Algebra* (=rig.signal=): parallel-topological =:start=
-  (with =:pre-start= / =:post-start= hooks), reverse-topological =:stop=,
-  O(Delta) hot =:reload= (=r/sync!=), =:health=, =:suspend= / =:resume=, and
-  user-defined signals (=r/defsignal=) plus =:rig/plugins= middleware.
-- *Enchant-native lifetimes*: Realm-isolated components (=:realm :isolated=
-  reaped in O(1)), scoped child systems (=r/with-scope=), capability-attenuated
-  wiring (=r/cap= + =:view= / Ed25519 Biscuit tokens), and resumable boot
-  failures via =ec.core.conditions= (=:retry=, =:reconfigure=, =:use-value=,
-  =:skip=, =:rollback=).
-- *DAG-aware OTP supervision* (=rig.supervisor=): monitors components on
-  160-byte M:N fibers; =:rest-for-one= restarts only downstream DAG dependents.
-- *Live Datom/DBSP observability* (=rig.state=): tracks live topology,
-  bitemporal history, and zero-polling =r/watch!= reactive deltas.
-- *Deterministic simulation testing* (=rig.sim=): seeded chaos fault injection
-  (=:crash=, =:fail-once=, =:delay=) verifying DAG recovery and zero realm leaks.
-- *Distributed multi-node clusters* (=rig.cluster=): declarative =:rig/node=
-  placement in a single blueprint, transparent cross-node =r/ref= / =r/cap=
-  proxies over binary-framed TCP RPC with Ed25519 Biscuit verification, and
-  choreography-projected Two-Phase Commit (=r/cluster-sync!=) preventing
-  split-brain rollouts.
+Explore the module tree from any terminal or REPL:
 
-* Quick start
+#+begin_src sh
+ec ask modules rig --tree
+ec ask doc rig/start!
+ec run examples/rig/run.ec
+ec run examples/rig/cluster.ec
+#+end_src
+
+* Quick Start (10-Line App)
+
+Define components declaratively with =r/defcomponent= (or inline =:rig/*= keys
+in any map), wire dependencies with =r/ref= / =r/cap= / =r/refset=, validate
+statically with =r/check=, and boot with =r/with-system=:
 
 #+begin_src enchant
-(require '[rig :as r])
+(ns my-app.system
+  (:require [rig :as r]
+            [datom]))
 
 (r/defcomponent :app/db
   {:schema {:url :string}
-   :realm  :isolated
-   :start  (fn [{:keys [url]}] {:conn url :open? true})
-   :stop   (fn [db] (assoc db :open? false))
-   :view   (fn [db cap] (if (= cap :read-only) {:read-only true :conn (:conn db)} db))})
+   :realm  :isolated                ;; owns a reapable Realm — zero leaks on stop!
+   :start  (fn [{:keys [url]}] {:url url :conn (datom/connect)})
+   :stop   (fn [{:keys [conn]}] (datom/close! conn))
+   :health (fn [{:keys [conn]}] (if (datom/alive? conn) :healthy :dead))
+   :view   (fn [db cap]             ;; capability-scoped projection for `r/cap`
+             (case cap
+               :read-only {:url (:url db) :db-fn #(datom/db (:conn db))}
+               db))})
 
 (r/defcomponent :app/http
-  {:start  (fn [{:keys [port db]}] {:port port :db db})
-   :reload (fn [srv new-cfg old-cfg]
-             (if (= (:port new-cfg) (:port old-cfg))
-               (assoc srv :db (:db new-cfg))
-               :restart))
-   :stop   (fn [_srv] nil)})
+  {:schema    {:port :int :db :any}
+   :supervise :rest-for-one         ;; crashing :db automatically restarts :http
+   :start     (fn [{:keys [port db]}] {:port port :db db :routes :v1})
+   :reload    (fn [srv new-cfg old-cfg]
+                ;; Keep listening socket live when only routes/deps change!
+                (if (= (:port new-cfg) (:port old-cfg))
+                  (assoc srv :db (:db new-cfg))
+                  :restart))
+   :stop      (fn [_srv] nil)})
 
 (def config
   {:app/env  {:port (r/env "PORT" 8080 :int)
@@ -57,6 +56,177 @@ System, Clip/Aero, and ZLayer with Enchant's native runtime capabilities:
    :app/http {:port (r/ref :app/env :port)
               :db   (r/cap :app/db :read-only)}})
 
+(r/check config {:profile :dev})    ;; static check: missing refs, cycles, schemas
+
 (r/with-system [sys config {:profile :dev}]
+  (r/status sys)
   (r/instance sys :app/http))
 #+end_src
+
+* Blueprint Composition (Modules, Groups, Composite Keys, Slicing)
+
+** Macro-like Modules (=r/defmodule= & =r/expand=)
+High-level feature bundles expand into component subgraphs while explicit user
+keys always win on deep-merge:
+
+#+begin_src enchant
+(r/defmodule :module/api
+  (fn [{:keys [port db]} _opts]
+    {:api/router {:db db :routes (r/refset :api/route)}
+     :api/http   {:port port :router (r/ref :api/router)}}))
+
+(def cfg
+  {:app/db     {:url "mem://dev"}
+   :module/api {:port 8080 :db (r/ref :app/db)}
+   :api/http   {:port 9090}})       ;; overrides module default cleanly!
+#+end_src
+
+** Encapsulated Groups (=r/group= & =r/local-ref=)
+Package reusable multi-component subgraphs without global key collisions:
+
+#+begin_src enchant
+{:workers (r/group {:queue  {:size 128}
+                    :runner {:queue (r/local-ref :queue)
+                             :db    (r/ref :app/db)}})}
+#+end_src
+
+** Composite Keys & Polymorphic =r/refset=
+Run multiple instances of one component type with vector composite keys
+(=[:app/db :primary]=, =[:app/db :analytics]=) and collect polymorphic sets via
+=derive= / =isa?=:
+
+#+begin_src enchant
+(derive :app/orders-route :api/route)
+(derive :app/users-route  :api/route)
+;; `(r/refset :api/route)` collects both automatically!
+#+end_src
+
+** Slicing for REPL & Tests (=override=, =only=, =except=, =disabled=)
+#+begin_src enchant
+(r/override config {:app/db {:url "mem://test"} :app/http (r/disabled)})
+(r/only config [:app/db])           ;; keeps :app/db + transitive deps (:app/env)
+(r/except config [:app/db])         ;; drops :app/db + all downstream dependents
+#+end_src
+
+* Zero-Downtime O(Delta) Live Reload (=r/plan= & =r/sync!=)
+
+Unlike full-system restarts, =r/sync!= computes a content-hashed O(Delta) plan:
+unchanged components stay live, components with =:reload= update in place, and
+only changed subgraphs restart:
+
+#+begin_src enchant
+(def sys (r/start! config))
+(r/plan sys updated-config)
+;; => {:start [] :stop [] :reload [:app/http] :restart [] :unchanged [:app/env :app/db]}
+(r/sync! sys updated-config)
+#+end_src
+
+* Enchant-Native Lifetimes & Safety
+
+- *Parallel DAG Boot:* Independent topological levels boot concurrently on
+  160-byte M:N fibers; =:pre-start= -> =:start= -> =:post-start= guarantees
+  migrations/seeding complete before downstream consumers see the handle.
+- *Extensible Signals & Plugins:* Built-in =:start=, =:stop=, =:suspend=,
+  =:resume=, =:health=, plus custom user signals via =(r/defsignal :drain {:order :reverse})=
+  and =:rig/plugins= middleware (=:pre-signal= / =:post-signal=).
+- *Realm-Owned Isolation:* Mark any component =:realm :isolated= (or
+  =:rig/realm :isolated=). On stop or crash, =ec.system.process/reap-realm=
+  reclaims its heap, atoms, DBSP views, and child fibers in O(1).
+- *DAG-Aware OTP Supervision:* Set =:supervise :rest-for-one= (or
+  =:one-for-one= / =:one-for-all=). Crashing =:app/db= restarts =:app/db= and
+  /only/ its downstream DAG dependents while unrelated branches keep running.
+  Register live actor PIDs with =rig.supervisor/attach-pid!= for automatic
+  =:DOWN= crash recovery with restart-intensity escalation.
+- *Resumable Boot Failures (=ec.core.conditions=):* A failed =:start= signals
+  =:rig/signal-failed= without unwinding, exposing live restarts =:retry=,
+  =:reconfigure=, =:use-value=, =:skip=, and =:rollback=.
+- *Scoped Child Systems (=r/with-scope=):* Spawn per-tenant or per-request
+  child rigs inheriting parent refs and auto-reaping on exit:
+
+#+begin_src enchant
+(r/with-scope [tenant-sys app-sys {:tenant/svc {:db (r/cap :app/db :read-only)
+                                                :rig/realm :isolated}}]
+  (handle-tenant! tenant-sys))
+#+end_src
+
+* Live Datom/DBSP Introspection, Time-Travel & ECR2 Durability
+
+Every live system projects its topology and bitemporal event log into Datom
+(with =:live/track true= change tracking, a composite tuple AVET index
+=:rig.comp/sys+state=, and optional durable ECR2 storage via =:state-dir=):
+
+#+begin_src enchant
+(def sys (r/start! config {:state-dir "/tmp/my-app-rig-db" :sys-id "prod"}))
+(r/status sys)                                  ;; live states, basis-t, realms, restarts, deps
+(r/history sys :app/http)                       ;; chronological start/reload/crash log
+(rig.state/components-by-state (:tracker sys) :started) ;; composite tuple AVET scan
+(rig.state/as-of (:tracker sys) prev-t)         ;; exact topology at any past Datom tx!
+(rig.state/component-changes (:tracker sys) :app/http :rig.comp/state)
+(def w (r/watch! sys (fn [delta] (println "delta:" delta))))
+((:close! w))
+#+end_src
+
+* Dynamic Distributed Clusters (=rig.cluster=)
+
+Place components by explicit node (=:rig/node :data-1=) or by **dynamic role**
+(=:rig/role :worker=). Cross-node =r/ref= and =r/cap= become live TCP binary
+term-RPC proxies carrying Ed25519 Biscuit tokens verified by the owning node
+(enforcing remote =:view= capability projections):
+
+#+begin_src enchant
+(def cluster-cfg
+  {:db     {:rig/node :data-1
+            :rig/start (fn [_] {:rows (atom {"k1" "v1"}) :mode :rw})
+            :rig/view  (fn [db cap _] (if (= cap :read-only) (assoc db :mode :ro) db))
+            :rig/rpc   {:read  (fn [db {:keys [k]} _] (get @(:rows db) k))
+                        :write (fn [db {:keys [k v]} _]
+                                 (if (= :ro (:mode db)) (throw "read-only")
+                                   (do (swap! (:rows db) assoc k v) :ok)))}}
+   :api    {:rig/node :api-1
+            :db     (r/cap :db :read-only)   ;; remote Biscuit-enforced read-only proxy!
+            :worker (r/ref :worker)}         ;; dynamic role-pool proxy!
+   :worker {:rig/role :worker                ;; runs on every :worker node!
+            :db     (r/ref :db)
+            :rig/rpc {:work (fn [_ args ctx] {:handled-by (:node ctx) :args args})}}})
+
+(def cl (r/start-cluster! cluster-cfg {:nodes {:data-1 {:role :data}
+                                               :api-1  {:role :api}
+                                               :worker-1 {:role :worker}}}))
+
+;; Scale out at runtime — ZERO code changes, ZERO restarts of :api-1!
+(r/join-node! cl :worker-2 {:role :worker})
+
+;; Atomic choreography-projected Two-Phase Commit rollout across all 4 nodes
+;; (any schema veto or node partition cleanly aborts every node):
+(r/cluster-sync! cl updated-cluster-cfg)
+
+;; Graceful scale-in & teardown:
+(r/leave-node! cl :worker-2)
+(r/stop-cluster! cl)
+#+end_src
+
+* Deterministic Simulation Testing (=r/simulate=)
+
+Chaos-test your real blueprint deterministically from a single seed:
+
+#+begin_src enchant
+(r/simulate config
+  {:seed   42
+   :faults [{:fail-once :app/http}
+            {:at 2 :crash :app/db}
+            {:at 3 :signal :health}
+            {:random-crashes 2}]
+   :verify (fn [sys trace] ...)})
+#+end_src
+
+* API Quick Reference
+
+| Namespace | Purpose | Key Operations |
+| --- | --- | --- |
+| =rig= | Public entry point | =defcomponent=, =defmodule=, =defsignal=, =ref=, =local-ref=, =refset=, =cap=, =group=, =env=, =profile=, =check=, =plan=, =start!=, =sync!=, =stop!=, =signal!=, =with-system=, =with-scope=, =status=, =history=, =watch!=, =simulate=, =start-cluster!=, =join-node!=, =leave-node!=, =cluster-sync!=, =call-remote!= |
+| =rig.graph= | Pure blueprint & DAG engine | =expand=, =check=, =topo-levels=, =downstream-of=, =diff-configs=, =override=, =only=, =except= |
+| =rig.signal= | Signals, Realms, caps, CL restarts | =start-graph!=, =stop-graph!=, =reconcile!=, =send-signal!=, =reap-realm!= |
+| =rig.supervisor= | DAG-aware OTP fiber supervision | =start-supervisor!=, =attach-pid!=, =notify-crash!=, =telemetry=, =stop-supervisor!= |
+| =rig.state= | Datom/DBSP live observability | =open!=, =status=, =history=, =watch!=, =close!= |
+| =rig.sim= | Seeded fault simulation | =simulate= |
+| =rig.cluster= | Dynamic distributed clusters | =start-cluster!=, =join-node!=, =leave-node!=, =cluster-sync!=, =cluster-signal!=, =cluster-health=, =call-remote!=, =broadcast-remote!=, =proxy-targets= |

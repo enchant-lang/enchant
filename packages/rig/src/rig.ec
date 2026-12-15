@@ -149,7 +149,9 @@
          sys-atom (atom sys)
          datom? (if (contains? opts :datom?) (boolean (:datom? opts)) true)
          tracker (when datom?
-                   (let [tr (state/open! {:conn (:conn opts) :sys-id (:sys-id opts)})]
+                   (let [tr (state/open! {:conn (:conn opts)
+                                          :dir (:state-dir opts)
+                                          :sys-id (:sys-id opts)})]
                      (state/record-system! tr sys)
                      (doseq [k (:order sys)]
                        (state/record-event! tr k (or (get-in sys [:statuses k :state]) :started)

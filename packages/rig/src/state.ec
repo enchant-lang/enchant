@@ -5,18 +5,21 @@
 ;; zero-polling O(Delta) DBSP streams.
 
 (ns ^:native rig.state
-  "Datom-backed system topology, bitemporal history, and zero-polling DBSP watch."
+  "Datom-backed system topology, ECR2 durability, time-travel, and DBSP watch."
   (:require [datom]
             [datom.conn :as dconn]
+            [datom.store.durable :as durable]
             [datom.change.dbsp :as dbsp]
             [rig.graph :as graph]))
 
 (def schema
-  "Datom schema for live component topology and lifecycle event history."
+  "Datom schema for live component topology, composite tuple index, and history."
   [{:db/ident :rig.comp/id         :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
    {:db/ident :rig.comp/sys        :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true}
    {:db/ident :rig.comp/key        :db/valueType :db.type/term    :db/cardinality :db.cardinality/one}
-   {:db/ident :rig.comp/state      :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :rig.comp/state      :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one :db/index true :live/track true}
+   {:db/ident :rig.comp/sys+state  :db/valueType :db.type/tuple   :db/cardinality :db.cardinality/one
+    :db/tupleAttrs [:rig.comp/sys :rig.comp/state] :db/index true}
    {:db/ident :rig.comp/hash       :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
    {:db/ident :rig.comp/realm      :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}
    {:db/ident :rig.comp/restarts   :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}
@@ -55,25 +58,39 @@
 
 (defn open!
   "Open a Datom state tracker for a rig system.
-   `opts`: `{:conn existing-conn :sys-id \"rig-...\"}`."
+   `opts`:
+     :conn   — optional existing Datom connection
+     :dir    — optional directory for durable ECR2 (`datom.store.durable`) storage
+     :sys-id — logical system id string"
   ([] (open! {}))
   ([opts]
    (let [owned? (nil? (:conn opts))
-         conn (or (:conn opts) (datom/connect))
+         dir (:dir opts)
+         store (when (and owned? (string? dir) (> (count dir) 0))
+                 (durable/open dir))
+         conn (cond
+                (:conn opts) (:conn opts)
+                store (datom/connect-with store)
+                :else (datom/connect))
          sid (or (:sys-id opts) (gen-id "rig"))]
      (install! conn)
      {:conn conn
+      :store store
+      :dir dir
       :sys-id sid
       :owned? owned?
       :watchers (atom [])})))
 
 (defn close!
-  "Close all active watches and release the Datom connection if owned."
+  "Close all active watches, checkpoint durable ECR2 store if present, and release
+   the Datom connection if owned."
   [tracker]
   (when tracker
     (doseq [w @(:watchers tracker)]
       (try ((:close! w)) (catch _ nil)))
     (reset! (:watchers tracker) [])
+    (when (:store tracker)
+      (try (durable/checkpoint! (:store tracker)) (catch _ nil)))
     (when (:owned? tracker)
       (try (datom/close! (:conn tracker)) (catch _ nil))))
   :ok)
@@ -90,8 +107,9 @@
                                  (assoc acc (:rig.comp/id ent) ent))
                                {}
                                (if (seq existing-eids) (datom/pull-many db '[*] existing-eids) []))
-        order (or (:order sys) [])
-        tx (mapv (fn [k]
+        order (vec (or (:order sys) []))
+        tx (vec (map-indexed
+                 (fn [idx k]
                    (let [cid (comp-id sid k)
                          prev (get existing-by-id cid)
                          st (or (get-in sys [:statuses k :state]) :started)
@@ -100,7 +118,7 @@
                          h (or (get-in sys [:hashes k]) "")
                          deps (vec (graph/deps-of (:config sys) k (:opts sys)))
                          restarts (or (:rig.comp/restarts prev) 0)]
-                     {:db/id (or (:db/id prev) -1)
+                     {:db/id (or (:db/id prev) (- -1 idx))
                       :rig.comp/id cid
                       :rig.comp/sys sid
                       :rig.comp/key k
@@ -111,7 +129,7 @@
                       :rig.comp/ms ms
                       :rig.comp/deps deps
                       :rig.comp/updated-ms now}))
-                 order)]
+                 order))]
     (when (seq tx)
       (datom/transact! conn tx))
     tracker))
@@ -141,12 +159,8 @@
     (datom/transact! conn tx)
     ev-ent))
 
-(defn status
-  "Read the current component topology snapshot and state counts from Datom."
-  [tracker]
-  (let [db (datom/db (:conn tracker))
-        sid (:sys-id tracker)
-        eids (datom/eids-by db :rig.comp/sys sid)
+(defn- status-from-db [db sid]
+  (let [eids (datom/eids-by db :rig.comp/sys sid)
         comps (if (seq eids) (datom/pull-many db '[*] (vec eids)) [])
         sorted (vec (sort-by #(pr-str (:rig.comp/key %)) comps))
         counts (reduce (fn [acc c]
@@ -155,6 +169,7 @@
                        {}
                        sorted)]
     {:sys-id sid
+     :basis-t (datom/basis-t db)
      :total (count sorted)
      :counts counts
      :components (mapv (fn [c]
@@ -167,6 +182,42 @@
                           :ms (:rig.comp/ms c)
                           :deps (:rig.comp/deps c)})
                        sorted)}))
+
+(defn status
+  "Read the current component topology snapshot and state counts from Datom."
+  [tracker]
+  (status-from-db (datom/db (:conn tracker)) (:sys-id tracker)))
+
+(defn basis-t
+  "Return the current Datom transaction basis `t` for `tracker`."
+  [tracker]
+  (datom/basis-t (datom/db (:conn tracker))))
+
+(defn as-of
+  "Time-travel query: return the exact system topology `status` as it existed
+   at historical Datom transaction `t`."
+  [tracker t]
+  (status-from-db (datom/as-of (datom/db (:conn tracker)) t) (:sys-id tracker)))
+
+(defn components-by-state
+  "Query components in `state-kw` via the composite tuple AVET index `:rig.comp/sys+state`."
+  [tracker state-kw]
+  (let [db (datom/db (:conn tracker))
+        eids (vec (datom/eids-by db :rig.comp/sys+state [(:sys-id tracker) state-kw]))]
+    (if (seq eids)
+      (mapv :rig.comp/key (datom/pull-many db '[:rig.comp/key] eids))
+      [])))
+
+(defn component-changes
+  "Return the full Datom assertion/retraction change trail for component `k`'s
+   attribute `attr` (default `:rig.comp/state`)."
+  ([tracker k] (component-changes tracker k :rig.comp/state))
+  ([tracker k attr]
+   (let [db (datom/db (:conn tracker))
+         ent (datom/entity db [:rig.comp/id (comp-id (:sys-id tracker) k)])]
+     (if ent
+       (vec (datom/changes db (:db/id ent) attr))
+       []))))
 
 (defn history
   "Read chronological lifecycle event history for the whole system or component `k`."

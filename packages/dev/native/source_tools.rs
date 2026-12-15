@@ -207,7 +207,7 @@ fn module_guide(name: &str) -> &'static str {
         "gen.code" => "Generate and check callable functions",
         "browser" => "Control browser pages, record films or connect to Kernel",
         "scenario" => "Describe multi-user histories, check outcomes and replay demos",
-        "rig" => "Wire components with DI, supervised lifetimes and O(Delta) reload",
+        "rig" => "Wire apps with DI, supervised lifetimes, O(Delta) reload and clusters",
         "rig.graph" => "Resolve data blueprints, refs, groups, modules and DAG levels",
         "rig.signal" => "Execute lifecycle signals with Realms, capabilities and restarts",
         "rig.supervisor" => "Supervise component DAGs on OTP fibers with crash recovery",

@@ -9,7 +9,8 @@
             [rig :as r]
             [rig.graph :as graph]
             [rig.signal :as sig]
-            [rig.supervisor :as sup]))
+            [rig.supervisor :as sup]
+            [rig.state :as rstate]))
 
 (defn- assert-eq! [label actual expected]
   (when (not= actual expected)
@@ -221,6 +222,7 @@
     (assert-eq! ":http listening on new port" (:port (r/instance sys :http)) 9090)
 
     ;; Zero-polling DBSP watch observed sync deltas + Datom history recorded events
+    (assert-eq! "status tracks all 3 distinct components" (:total (r/status sys)) 3)
     (assert (wait-until! #(> (count @deltas) 0) 2000) "DBSP watch received live sync deltas")
     (assert (>= (count (r/history sys :http)) 2) "bitemporal history recorded :http lifecycle")
     (finally
@@ -308,6 +310,46 @@
   (assert-eq! "same seed produces deterministic identical trace order"
               (mapv (fn [e] [(:tick e) (:event e) (:key e)]) (:trace run1))
               (mapv (fn [e] [(:tick e) (:event e) (:key e)]) (:trace run2))))
+
+;; ── 8. Latest Datom Features: Composite Tuple Index, Time-Travel & ECR2 Store ─
+
+(let [dir (str "/tmp/ec-rig-ecr2-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      cfg1 {:db {:v 1 :rig/start (fn [c] c)}
+            :api {:db (r/ref :db) :rig/start (fn [c] c) :rig/reload (fn [_ n _] n)}}
+      cfg2 {:db {:v 1 :rig/start (fn [c] c)}
+            :api {:db (r/ref :db) :banner "v2" :rig/start (fn [c] c) :rig/reload (fn [_ n _] n)}}]
+  (try
+    (let [sys (r/start! cfg1 {:state-dir dir :sys-id "prod-1"})
+          tr (:tracker sys)
+          t1 (rstate/basis-t tr)]
+      (assert-eq! "composite tuple AVET finds started comps"
+                  (set (rstate/components-by-state tr :started))
+                  #{:db :api})
+      (r/sync! sys cfg2)
+      ;; Time-travel as-of t1 shows :api was :started before sync! reloaded it!
+      (let [snap-t1 (rstate/as-of tr t1)
+            snap-now (rstate/status tr)
+            api-t1 (:state (first (filter #(= :api (:key %)) (:components snap-t1))))
+            api-now (:state (first (filter #(= :api (:key %)) (:components snap-now))))
+            chg (rstate/component-changes tr :api :rig.comp/state)]
+        (assert-eq! "as-of t1 sees :started" api-t1 :started)
+        (assert-eq! "current sees :reloaded" api-now :reloaded)
+        (assert (>= (count (filter :added chg)) 2) "datom/changes recorded state transition trail"))
+      (r/stop! sys))
+    ;; Reopen durable ECR2 store after stop! and verify history & stopped state survived!
+    (let [tr2 (rstate/open! {:dir dir :sys-id "prod-1"})]
+      (try
+        (assert-eq! "ECR2 persisted both components" (:total (rstate/status tr2)) 2)
+        (assert-eq! "ECR2 composite tuple AVET survived reopen"
+                    (set (rstate/components-by-state tr2 :stopped))
+                    #{:db :api})
+        (assert (>= (count (rstate/history tr2 :api)) 2)
+                "ECR2 persisted bitemporal lifecycle history across restart")
+        (finally
+          (rstate/close! tr2))))
+    (finally
+      (ec.io.files/rm-rf dir)
+      (ec.io.files/rm-rf (str dir ".blobs")))))
 
 (println "ALL rig (graph, signal, supervisor, state, sim) tests passed!")
 :ok

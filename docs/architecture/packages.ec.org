@@ -102,6 +102,8 @@ inventory and does not guarantee that every provider can run natively.
 | Task | Start with | Details |
 |------+------------+---------|
 | Implement a provider | integrations.provider | Bind a versioned domain operation to a handler |
+| Wire an app with DI & lifetimes | rig, rig.signal, rig.supervisor | Data blueprints, Realms, CL restarts, O(Delta) sync and DAG supervision |
+| Run a dynamic distributed cluster | rig.cluster | Role-based placement, zero-code-change join/leave, Biscuit RPC and 2PC sync |
 | Declare a distributed UI | ui/defapp | UI binds the server and client roles and derives a shared contract |
 | Connect a provider | integrations | Connections, credentials and service capabilities |
 | Request a broker operation | gateway.client | The client and server share gateway.protocol |
