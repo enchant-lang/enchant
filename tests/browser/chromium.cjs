@@ -1,9 +1,18 @@
-const { spawn } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
+
+function findChromeBin() {
+  if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
+  for (const cand of ['chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable']) {
+    const r = spawnSync('which', [cand], { encoding: 'utf8' });
+    if (r.status === 0 && r.stdout.trim()) return r.stdout.trim();
+  }
+  return 'chromium';
+}
 
 async function until(read, description) {
   const deadline = Date.now() + 20000;
@@ -41,7 +50,7 @@ function devtools(ws) {
 
 async function chromium(exercise) {
   const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'ec-cutover-'));
-  const chrome = spawn(process.env.CHROME_BIN || 'chromium', ['--headless=new', '--no-sandbox', '--disable-gpu',
+  const chrome = spawn(findChromeBin(), ['--headless=new', '--no-sandbox', '--disable-gpu',
     '--user-data-dir=' + profile, '--remote-debugging-port=0', 'about:blank'], {stdio: 'ignore'});
   const exited = once(chrome, 'exit');
   let socket;
