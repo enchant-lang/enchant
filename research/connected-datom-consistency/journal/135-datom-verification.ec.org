@@ -1,0 +1,80 @@
+#+title: 135. Verifying the installed Datom package on main
+#+date: 2026-12-15
+
+* Identity
+[[https://github.com/enchant-lang/enchant/pull/84][Datom]] and [[https://github.com/enchant-lang/enchant/pull/85][the release adapter correction]] merged.
+The verified main revision is =8434d3a36b3d5aa68a661e819fc50d4e5f1cd006=.
+Its compiler reports =ec 0.72.0-8434d3a36b3d=. The version bot subsequently
+advanced main to 0.73.0. The Linux x86-64 archive digest is
+=5aa948a4cf2ce79fb9419e0cad6ce1e1cf7bc014489d7e22137f19dbf6894aeb=.
+
+The [[https://github.com/enchant-lang/enchant/actions/runs/49431799241][main build]] passed native Linux, Linux ARM64, macOS ARM64 and Nix SDK.
+The [[https://github.com/enchant-lang/enchant/actions/runs/49431799241/job/152158559188][native job]] reports 208/208 files including 80 Datom and 14 API files.
+The [[https://github.com/enchant-lang/enchant/actions/runs/49432476827][release qualifier]] consumed that run's exact archive under the pinned
+runtime. The previous attempt failed when the bootstrap adapter accepted
+only legacy .bl descriptions. The fix accepts .ec and .bl and tests the
+stale projection refusal on both. The stable release stayed at v2026.13.
+
+* Reproduction
+Run from the repository root while the Actions artifact is retained.
+Use an authenticated GitHub CLI with read access to the build. The
+archive supplies the libraries. Only example programs come from git.
+If the artifact expires, use a saved copy with the same digest.
+
+#+begin_src sh
+set -eu
+rev=8434d3a36b3d5aa68a661e819fc50d4e5f1cd006
+out=$(mktemp -d)
+gh run download 49431799241 --repo enchant-lang/enchant --name "enchant-linux-x86_64-$rev" --dir "$out"
+git archive "$rev" examples/datom-live | tar xf - -C "$out"
+cd "$out"
+sha256sum -c SHA256SUMS
+test "$(cat revision)" = "$rev"
+echo "5aa948a4cf2ce79fb9419e0cad6ce1e1cf7bc014489d7e22137f19dbf6894aeb  enchant-linux-x86_64.tar.gz" | sha256sum -c -
+tar xf enchant-linux-x86_64.tar.gz
+unset ENCHANT_NATIVE_BIN ENCHANT_CORE_BL ENCHANT_CORE
+export PATH="$out/enchant/bin:$PATH"
+ec --version
+for name in attributes repair rolling move-query authorized-work evidence; do
+  ec run "examples/datom-live/$name.ec"
+done
+#+end_src
+
+* Six checks against the installed binary
+This pass used one sequential process at a time, 60% of one CPU and a
+420 MiB limit. Both the checksum manifest and the archive digest matched.
+The project realm resolved the installed Datom package. Each example
+exited successfully. See [[file:13-six-milestones.ec.org][the plan]] and [[file:14-implementation.ec.org][earlier verification scope]].
+
+| Milestone | Observed | Qualification limit |
+|-----------+----------+---------------------|
+| Attributes | Hours reached eight, Ada remained in the set and review resolved the owner conflict. | Named register, set and counter policies. |
+| Repair | Three stores changed from [1 2 3] to [6 6 6]. A second sample had no changes. | Local simulated partition and restart. |
+| Replacement | Two copies in one failure domain remained pending. Reads continued on live until spare served three hours. | One local routing trace. |
+| Incremental queries | A 1,197 byte checkpoint moved to three workers. Both totals reached one. A stale switch was refused even with matching counts. | Bounded integer query. |
+| Disclosure | Two available tasks, zero warm provider calls and both tasks withdrawn before release. The fixture asserted five total calls. | Mock providers and grants. |
+| Evidence | A failing reservation shrank from seven to one. Only desk was rechecked. Removing policy blocked it again. | The supported integer guard and binding profile. |
+
+A second run with =DATOM_MOVE_GPU= set to one selected the GPU branch
+and reproduced the CPU totals. The installed library's join source was
+linked into the fixture path for the Node harness. The matching
+=tests/ec/datom/targets_test.ec= passed against the downloaded runtime,
+including Chromium WASM, mirrored edits and Vulkan repartition, in
+3.69 s under an 840 MiB cap. The Vulkan device was Mesa llvmpipe
+(LLVM 21.1.8). This verifies software execution only.
+
+* Evidence from other revisions
+The [[file:48-hot-key.ec.org][extended three-store run]] reached 100 replacements, 1,000 writes and
+9,000 foreground reads. The [[file:95-peer-deadline.ec.org][VM exercise]] used one physical builder.
+The [[file:132-recovery-cost.ec.org][Fjall comparison]] measured the earlier eb6cea386 stack. Since that
+measurement three Datom source files changed, including the live query
+planner and recent-change reader. Keep the measured ratios attached
+to their benchmark revision. The [[file:134-reference-rollup.ec.org][new checkpoint]] also passed a
+new reader → 510c243aa → new reader handoff in separate local processes.
+The old reader rebuilt binding groups after a team change. The new
+reader rebuilt subtotals after an amount change. All three reads agreed
+with fresh Datalog.
+
+This release check does not certify independent physical hosts, real
+provider behavior, hardware GPU performance, terabyte capacity or a
+universal zero-downtime guarantee. No production activation was requested.
