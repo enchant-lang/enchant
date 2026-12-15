@@ -53,7 +53,7 @@ restart. An approval schedules one separate publishing turn.
     (try
       (ec.io.files/write path source)
       (let [first-conn (open)
-            initial (try (review/run! first-conn {:id id :file path :goal goal :proposal (choose "thread-last")})
+            initial (try (review/run! first-conn {:id id :root dir :file path :goal goal :proposal (choose "thread-last")})
                          (finally (d/close! first-conn)))
             c (open)]
         (try

@@ -37,6 +37,10 @@ ec review run fare --dir "$work/db"
 #+end_src
 
 The default store is =.enchant/reviews= under the working directory.
+The initial run remembers its project root for the editor's source journal.
+To resume elsewhere, use =--dir= with the same absolute store path.
+Library callers can set =:root= on a new file review. Relative file names
+resolve under that root.
 =--by= records a name. The caller authenticates the reviewer and controls
 access to the store. The token binds the decision to an instance, ID,
 event basis, candidate digest and target. A stale token or a second answer

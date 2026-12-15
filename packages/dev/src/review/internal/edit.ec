@@ -35,14 +35,14 @@
   (let [out (trial source candidate (get-in candidate [:revision :examples]))]
     (when (= candidate (dissoc out :source)) out)))
 
-(defn- promote! [{:keys [target candidate]}]
+(defn- promote! [{:keys [target candidate root]}]
   (let [source (ec.io.files/read target) out (reproduce source candidate)]
     (if-not (and out (proven? candidate))
       {:error :stale}
       (if (:edits candidate)
-        (let [r (doc/promote! target (:basis candidate) (:edits candidate))]
+        (let [r (doc/promote! target (:basis candidate) (:edits candidate) root)]
           (if (= (:result candidate) (:result r)) {:ok true :receipt (:result r)} r))
-        (do (tx/commit-tx! (tx/stage-write (tx/begin-tx "Apply reviewed editor commands")
+        (do (tx/commit-tx! (tx/stage-write (assoc (tx/begin-tx "Apply reviewed editor commands") :root root)
                             target (:source out) {:existed true :content source}))
             {:ok true :receipt (:result candidate)})))))
 
@@ -52,10 +52,10 @@
                      (if (:error r) r {:candidate (dissoc r :source)}))
                    (catch e {:error :trial-failed :reason (str e)})))
    :check (fn [_ {:keys [candidate]}] {:ok (boolean (proven? candidate))})
-   :verify (fn [{:keys [target candidate]}]
+   :verify (fn [{:keys [target candidate root]}]
              {:ok (some? (reproduce (ec.io.files/read target) candidate))})
    :publish promote!
-   :lookup (fn [{:keys [target candidate]}]
-             (tx/recover-tx!)
+   :lookup (fn [{:keys [target candidate root]}]
+             (tx/recover-tx! root)
              (when (= (:result candidate) (image/hash-source (ec.io.files/read target)))
                {:ok true :receipt (:result candidate)}))})

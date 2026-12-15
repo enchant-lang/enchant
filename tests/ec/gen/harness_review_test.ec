@@ -46,12 +46,14 @@
       (throw (ex-info "Unexpected file publication result"
                       (select-keys result [:id :status :error :halt :missing :busy]))))))
 
-(let [path (str (ec.sys/tmp-dir) "/edit-" (ec.sys/pid) "-" (ec.sys/unique-id) ".ec.org")
-      c (d/connect) req {:id "review" :file path :goal "Show the fare steps" :proposal proposal}
+(let [dir (str (ec.sys/tmp-dir) "/edit-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      path (str dir "/fare.ec.org")
+      c (d/connect) req {:id "review" :root dir :file "fare.ec.org" :goal "Show the fare steps" :proposal proposal}
       late (str "Late change to prose\n" source)
       host {:clock (clock/virtual 100) :publish (fn [_] (throw "file worker replaced"))
             :verify (fn [_] {:ok false})}]
   (try
+    (ec.io.files/mkdir-p dir)
     (ec.io.files/write path source)
     (let [r (review/run! c req host)
           revise {:choice :revise :proposal (propose source "thread-last")}
@@ -64,9 +66,11 @@
         (assert (not= (:digest r) (:digest q)))
         (assert (= :thread-last (get-in q [:candidate :receipts 0 :op])))
         (assert (= :stale-decision (:error (review/answer! c r {:choice :approve :by "me"}))))
+        (assert (= path (:target q)))
         (approve c q)
         (assert (= source (ec.io.files/read path)))
         (publish c "review" host)
+        (assert (ec.io.files/exists? (str dir "/.enchant-cache/workbench")))
         (assert (= (:source (doc/trial source (:edits (:proposal revise)))) (ec.io.files/read path)))))
     (ec.io.files/write path source)
     ;; Crash after the editor commits and before the queue receives the receipt.
@@ -76,7 +80,7 @@
       (approve c question)
       (d/transact! c (q/claim-tx (job) 0 10))
       (assert (= :submit (:status (q/begin-effect! c (:now v) (job) (:digest question)))))
-      (let [receipt (doc/promote! path (:basis proposal) (:edits proposal))]
+      (let [receipt (doc/promote! path (:basis proposal) (:edits proposal) dir)]
         (clock/advance! v 10)
         (assert (= :reconciling (:status (review/run! c {:id "lost"} host))))
         (let [r (review/run! c {:id "lost"} host)]
@@ -95,16 +99,18 @@
         (assert (= :objection (:status q)))
         (assert (= [:revise :abandon] (:choices q)))
         (assert (= bad (ec.io.files/read path)))))
-    (finally (d/close! c) (ec.io.files/rm path))))
+    (finally (d/close! c) (ec.io.files/rm-rf dir))))
 
 (let [src "(defn twice [x] (inc (* x 2)))"
-      path (str (ec.sys/tmp-dir) "/edit-" (ec.sys/pid) "-" (ec.sys/unique-id) ".ec")
+      dir (str (ec.sys/tmp-dir) "/edit-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      path (str dir "/twice.ec")
       script (mapv (fn [op] {:command op})
                    [:nav/in :nav/next :nav/next :nav/next :nav/in :nav/next :struct/raise])
-      request {:id "raise" :file path :examples [[:twice [3] 6] [:twice [0] 0]]
+      request {:id "raise" :root dir :file path :examples [[:twice [3] 6] [:twice [0] 0]]
                :proposal {:basis (image/hash-source src) :script script}}
       c (d/connect)]
   (try
+    (ec.io.files/mkdir-p dir)
     (ec.io.files/write path src)
     (let [save (assoc-in (assoc request :id "save") [:proposal :script] [{:command :save}])]
       (assert (= :invalid-edit (get-in (review/run! c save) [:objection :evidence :error]))))
@@ -116,4 +122,4 @@
       (approve c q)
       (publish c "raise" host)
       (assert (= "(defn twice [x] (* x 2))" (ec.io.files/read path))))
-    (finally (d/close! c) (ec.io.files/rm path))))
+    (finally (d/close! c) (ec.io.files/rm-rf dir))))

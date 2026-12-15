@@ -23,17 +23,18 @@
 
 (defn- positive? [n] (and (int? n) (pos? n)))
 
-(defn- specification [{:keys [id file proposal] :as request}]
-  (let [fields [:id :goal :target :file :proposal :examples :checks :max-rounds :max-steps :max-tokens]
+(defn- specification [{:keys [id file proposal root] :as request}]
+  (let [fields [:id :goal :target :file :root :proposal :examples :checks :max-rounds :max-steps :max-tokens]
         spec (select-keys request fields)]
     (when-not (and (string? id) (seq id) (= spec request)
                    (every? positive? (vals (select-keys request [:max-rounds :max-steps :max-tokens]))))
       (throw "Expected a review ID, data fields and positive limits"))
     (identity/digest spec)
     (if file
-      (let [path (ec.io.files/expand-path file (ec.sys/cwd)) p (edit/proposal path proposal)]
+      (let [project (ec.io.files/expand-path (or root ".") (ec.sys/cwd))
+            path (ec.io.files/expand-path file project) p (edit/proposal path proposal)]
         (when (or (not p) (contains? spec :target) (contains? spec :checks)) (throw "Expected a file and addressed proposal"))
-        (assoc spec :file path :target path :proposal p :checks [:examples]))
+        (assoc spec :root project :file path :target path :proposal p :checks [:examples]))
       spec)))
 
 (defn- open! [c {:keys [id target proposal checks] :as spec}]
@@ -98,7 +99,7 @@
                  {:status :absent} (q/begin-effect! c now j key))
         lookup? (= :reconcile (:status intent))
         adapter (if lookup? (:lookup workers) (:publish workers))
-        req (assoc (select-keys s [:id :digest :approval :candidate])
+        req (assoc (select-keys s [:id :digest :approval :candidate :root])
                    :target (get-in s [:approval :target]) :effect-id (:effect-id intent))]
     (case (:status intent)
       :absent [:absent {}]

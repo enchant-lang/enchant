@@ -17,8 +17,8 @@ source = """* Fare
 """
 
 
-def review(*args, ok=True):
-    p = subprocess.run([ec, "review", *args, "--json"], cwd=root, capture_output=True, text=True)
+def review(*args, ok=True, cwd=None):
+    p = subprocess.run([ec, "review", *args, "--json"], cwd=cwd or root, capture_output=True, text=True)
     assert p.returncode == (0 if ok else 1), (args, p.stdout, p.stderr)
     return json.loads(p.stdout)
 
@@ -53,7 +53,11 @@ with tempfile.TemporaryDirectory() as folder:
     assert review("preview", *approve) == review("answer", *approve)
     assert review("answer", *approve, ok=False)["error"] == "stale-decision"
     assert file.read_text() == source
-    done = review("run", "fare")
+    other = root / "other"
+    other.mkdir()
+    done = review("run", "fare", "--dir", root / ".enchant/reviews", cwd=other)
+    assert (root / ".enchant-cache/workbench").exists()
+    assert not (other / ".enchant-cache/workbench").exists()
     assert done["status"] == "published" and done == review("run", "fare")
     assert file.read_text() == source.replace("(inc (* x 2))", "(-> x (* 2) inc)")
     assert [event["event"] for event in done["events"]] == [
