@@ -85,3 +85,22 @@
       (assert (= :published (:status (work/run! c opts))))
       (assert (= "(defn twice [x] (* x 2))" (ec.io.files/read path))))
     (finally (d/close! c) (ec.io.files/rm path))))
+
+;; The wire selection points at editor data. Recompute the operation locally.
+(let [path (str (ec.sys/tmp-dir) "/select-" (ec.sys/pid) "-" (ec.sys/unique-id) ".ec.org")
+      command {"basis" (:basis outline) "cell" "fare" "operation" "thread" "after" "(altered)"}
+      a (coding/adapters path (fn [_ ctx]
+                                (let [inspect (:editor-fn ctx)]
+                                  (assert (= :thread (get-in (inspect {"action" "commands" "cell" "fare"})
+                                                              [:options 0 :op])))
+                                  command)))]
+  (try
+    (ec.io.files/write path source)
+    (let [r ((:builder-fn a) {})]
+      (assert (= (:patch r) (dissoc (coding/trial source request) :source)))
+      (assert (= [{:path path :added 1 :deleted 1}] (:diff-entries r)))
+      (assert (= [{:op :thread :address address}] (get-in r [:patch :edits])))
+      (assert (= source (ec.io.files/read path))))
+    (ec.io.files/write path (str "Moved\n" source))
+    (assert (= :stale (:error ((:builder-fn a) {}))))
+    (finally (ec.io.files/rm path))))

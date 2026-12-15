@@ -45,7 +45,7 @@ with =datom/connect-with= and =datom.store.ec/open= to continue later.
                                :gate-check-fn (fn [_ spec] {:ok (= 5 (count (get-in spec [:patch-artifact :artifact/content])))})
                                :verifier-fn (fn [ctx] {:approved (= "Hello" (get-in ctx [:patch-artifact :artifact/content]))})})]
       (assert (= :awaiting-approval (:status paused)))
-      (work/routes (:status paused)))
+      (work/routes paused))
     (finally (d/close! c))))
 #+end_src
 
@@ -70,16 +70,23 @@ isolation or filesystem enforcement for arbitrary callbacks.
 The default check names are =[:smell :gate :test]=. The host supplies
 their implementations. A missing adapter returns the waiting phase in
 =:missing=. =:max-total-steps= counts attempted worker phases including
-reclaimed turns. Planner, builder and verifier report nonnegative =:tokens=.
-The driver records actual use and stops before advancing past a limit.
+reclaimed turns. Planner, builder and verifier report nonnegative integer
+=:tokens= and optionally =:extra-steps= for nested work. The driver records
+actual use and stops before advancing past a limit.
 Set =:pause-on-objection? true= for interactive repairs. Otherwise the
 builder receives the objections on the next round, up to three by default.
 
-=routes= asks the logic relation for the legal choices. Use =preview= to
+Pass the whole question to =work/routes= for legal choices at the current round.
+A phase keyword alone returns every event leaving that phase. Use =preview= to
 inspect a choice with =datom/with=. Call =answer!= with the exact question,
 a choice and an answer map. =restart!= exposes these same choices to
-=ec.core.conditions=. Approval records the requested work. Run again with
-the publisher to deliver it. An old question returns =:stale-decision=.
+=ec.core.conditions=. Give =(work/restarts c question)= to the existing
+=dev.workspace/run-with-ui-restarts!= bridge to show a card. Key the card
+by both loop ID and decision basis. Use =:inspect= as the timeout default
+and supply the approver from the trusted host. See [[file:../../tests/ec/gen/workflow_test.ec][the workspace card test]].
+
+Approval records the requested work. Run again with the publisher to
+deliver it. An old question returns =:stale-decision=.
 Pass =:effect-id= through to the provider as the idempotency key. Lost
 receipts leave the run at =:reconciling=. Only confirmed absence authorizes
 another submission. Local storage alone cannot guarantee external delivery.
@@ -90,16 +97,22 @@ another submission. Local storage alone cannot guarantee external delivery.
 =ec.system.concurrent.replay= at the supplied Datom basis. =watch!=
 returns an atom under =:state= and an acknowledged =:close!= function.
 It coalesces to the newest view. Use history for every intermediate event.
+The example's =review-page= function renders a database and loop ID as a
+standalone Org file. It checks transitions and inverts the recorded edits.
 
 =gen.harness.coding/adapters= accepts a host-selected file and a proposal
 function of source and builder context. For Org, use =dev.mcp.notebook/query=
 or =dev.workspace.document/choices= to get an address and an operation.
-Return ={:edits [{:address address :op :thread}]}=. The editor recomputes
+Return ={:edits [{:address address :op :thread}]}=. A builder can also call
+its =:editor-fn= with ={"action" "commands" "cell" "ticket"}= and return
+={"basis" basis "cell" "ticket" "operation" "thread"}=. This uses the
+same query as Enchant Edit. A stale basis refuses the edit. The editor recomputes
 each operation and its inverse. The notebook needs at least one proven
-arithmetic example. A changed document basis stops promotion.
+arithmetic example. A changed document basis stops promotion. Both formats report
+the changed span for scope checks. This includes any unchanged lines between edits.
 
 For a plain file, return ={:script [{:command :nav/in} ...]}= and pass
-canaries as the third argument to =adapters=. This path supports a single
+input and result examples as the third argument to =adapters=. This path supports a single
 first-order definition accepted by =dev.realm.revision/prepare=. The
 reviewed revision keeps its source, runtime and examples. The editor
 replays only its closed command vocabulary. Promotion uses the editor's

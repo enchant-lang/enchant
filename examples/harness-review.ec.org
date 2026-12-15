@@ -15,6 +15,7 @@ detects a changed body. The document basis covers the text outside it too.
 (require '[datom :as d] '[datom.store.ec :as disk]
          '[dev.mcp.notebook :as notebook] '[dev.source.ops :as ops]
          '[ec.core.conditions :as conditions]
+         '[gen.harness.document :as document]
          '[gen.harness.coding :as coding] '[gen.harness.workflow :as work])
 #+end_src
 
@@ -30,15 +31,19 @@ detects a changed body. The document basis covers the text outside it too.
 (println "Alternatives" (pr-str candidates))
 #+end_src
 
-The local reviewer asks for thread-first notation. It checks a receipt by
-undoing the proposed edit with the editor's own inverse operations.
+Both candidates pass the two numerical observations. Only one mentions
+=ticket=. The other protects =express= independently. Our local reviewer
+asks for thread-first notation and checks that the inverse really recovers
+the original definition.
 
 #+begin_src enchant :id reviewer
 (defn review [ctx]
   (let [receipt (get-in ctx [:patch-artifact :artifact/content :receipts 0])]
     {:approved (and (= :thread (:op receipt))
                     (= (:before receipt) (ops/apply-change (:after receipt) (:inverse receipt))))
-     :notes "Thread first and preserve the inverse"}))
+     :objection (when-not (= :thread (:op receipt))
+                  {:expected :thread :observed (:op receipt)})
+     :notes "Use thread first and preserve the inverse"}))
 #+end_src
 
 * Pause, close the writer and reopen
@@ -52,7 +57,11 @@ time it opens the job. Reading an old basis never calls them.
       open (fn [] (d/connect-with (disk/open dir)))
       id "fare"
       edits (atom 0)
-      choose (fn [_ _] (swap! edits inc) (:request (first candidates)))
+      choose (fn [_ {:keys [editor-fn]}]
+               (swap! edits inc)
+               (let [menu (editor-fn {"action" "commands" "cell" "ticket"})]
+                 (assert (some #(= :thread (:op %)) (:options menu)))
+                 {"basis" (:basis menu) "cell" "ticket" "operation" "thread"}))
       opts (merge (coding/adapters path choose)
                   {:loop-id id :goal "Make the fare read as a pipeline" :verifier-fn review})]
   (try
@@ -67,7 +76,7 @@ time it opens the job. Reading an old basis never calls them.
           (assert (= :awaiting-approval (:status question)))
           (assert (= pause question (work/view (d/db c) id)))
           (assert (= source (ec.io.files/read path)))
-          (println "Available restarts" (pr-str (work/routes (:status question))))
+          (println "Available restarts" (pr-str (work/routes question)))
           (println "Approval preview" (:status tomorrow))
           (let [answer (conditions/with-condition-handler
                          (fn [_ _] [:invoke :approve approval])
@@ -101,3 +110,122 @@ After publication the original basis still reconstructs the same review.
 These example checks cover the notebook's bounded arithmetic evaluator.
 For a remote target, choose a publisher that accepts the supplied effect ID
 and a separate reconciliation function that can look up that operation.
+
+* Turn any run into an executable review
+
+Read each decision at its own basis. This keeps the original candidate
+visible after its replacement wins. =explain= works with an in-memory
+database, a reopened store or a historical view. It never invokes a worker.
+
+#+begin_src enchant :id timeline
+(defn explain [db id]
+  (let [at (fn [{:keys [event t]}]
+             (let [s (work/view (d/as-of db t) id)
+                   patch (get-in s [:patch-artifact :artifact/content])]
+               (merge {:event event :basis t :phase (:status s) :round (:rounds s)}
+                 (case event
+                   :built {:digest (:digest s) :edits (mapv #(select-keys % [:op :before :after :inverse :impact])
+                                                              (:receipts patch))
+                           :examples (mapv :verdict (:witnesses patch))}
+                   :passed {:checks (mapv :check (get-in s [:gate-report :checks]))}
+                   :object {:objection (select-keys (last (:objections s)) [:from :objection :notes :checks])}
+                   :verified {:verdict (:verdict s)}
+                   :approve {:approval (:approval s)}
+                   :confirmed {:confirmed (work/confirmed? (:digest s) (:publish-result s))}
+                   {}))))]
+    (mapv at (work/history db id))))
+
+(defn describe-event [{:keys [basis event phase edits examples objection checks verdict approval]}]
+  (let [detail (case event
+                 :built {:definitions (mapv :after edits) :examples examples}
+                 :passed checks
+                 :object (:objection objection)
+                 :verified (:notes verdict)
+                 :approve (:approver approval)
+                 nil)]
+    (str "- " basis " " (name event) " → " (name phase)
+         (if detail (str "   " (document/safe-prose :org (pr-str detail))) "") "\n")))
+#+end_src
+
+The harness already knows how to write Org cells. Encode the evidence
+as EDN. Only the fixed replay program runs. It checks the phase transitions,
+the approved digest and the editor inverses. The recorded confirmation is
+a local observation. The page never contacts a publisher.
+
+#+begin_src enchant :id projection
+(defn review-page [db id]
+  (let [events (explain db id)
+        read-cell (str "(require '[clojure.edn :as edn] '[gen.harness.workflow :as work] '[dev.source.ops :as ops])\n"
+                       "(def events (edn/read-string " (pr-str (pr-str events)) "))")
+        replay "(reduce (fn [[phase digest] {:keys [event edits approval] :as row}]
+          (let [next (case event :failed :failed :halt :halted (first (work/routes phase event)))]
+            (assert (= next (:phase row)))
+            (when approval (assert (= digest (:digest approval))))
+            (when (= event :confirmed) (assert (:confirmed row)))
+            (doseq [{:keys [before after inverse]} edits]
+              (assert (= before (ops/apply-change after inverse))))
+            (println (:basis row) event next)
+            [next (if (= event :built) (:digest row) digest)])) [:plan nil] events)"]
+    (str "#+title: Workflow review at " (d/basis-t db) "\n"
+         (document/heading :org "Goal") (document/safe-prose :org (pr-str (:goal (work/view db id)))) "\n"
+         (document/heading :org "Decisions")
+         (apply str (map describe-event events))
+         (document/heading :org "Recorded evidence") (document/cell-block :org "facts" read-cell)
+         (document/heading :org "Check transitions and invert each edit")
+         (document/cell-block :org "replay" replay))))
+#+end_src
+
+* Ask for the other edit
+
+The first build deliberately chooses =thread-last=. Preview both legal
+decisions in Datom, then request a revision through a condition restart.
+The next proposal reads the desired operation from the objection. This
+second run has two builds because we explicitly asked for two candidates.
+
+#+begin_src enchant :id alternatives-review
+(def review-document
+  (let [path (str (ec.sys/tmp-dir) "/review-" (ec.sys/pid) "-" (ec.sys/unique-id) ".ec.org")
+        id "alternatives" c (d/connect)
+        choose (fn [_ ctx]
+                 (let [feedback (:objection (last (:objections ctx)))
+                       wanted (or (:expected feedback) :thread-last)]
+                   (:request (first (filter #(= wanted (get-in % [:request :edits 0 :op])) candidates)))))
+        opts (merge (coding/adapters path choose)
+                    {:loop-id id :goal "Put the fare in thread-first order"
+                     :pause-on-objection? true :verifier-fn review})]
+    (try
+      (ec.io.files/write path source)
+      (let [objection (work/run! c opts)
+            steps (work/routes objection)
+            previews (mapv #(select-keys (work/preview c objection % {}) [:status :rounds]) steps)]
+        (assert (= :objection (:status objection)))
+        (assert (= #{:build :rejected} (set (map :status previews))))
+        (assert (= objection (work/view (d/db c) id)))
+        (assert (= source (ec.io.files/read path)))
+        (println "From the objection" (pr-str previews))
+        (let [revised (conditions/with-condition-handler (fn [_ _] [:invoke :revise {}]) #(work/restart! c objection))
+              question (work/run! c opts)]
+          (assert (= 2 (:rounds revised)))
+          (assert (= :awaiting-approval (:status question)))
+          (assert (not= (:digest question) (:digest objection)))
+          (assert (= :publish (:status (work/answer! c question :approve {:approver "example"}))))
+          (let [finish (work/run! c opts) db (d/db c) journal (review-page db id)]
+            (assert (= :published (:status finish)))
+            (assert (= objection (work/view (d/as-of db (:basis objection)) id)))
+            (assert (= 2 (count (filter #(= :cell (:kind %)) (document/parts journal :org)))))
+            (println "Selected" (get-in finish [:patch-artifact :artifact/content :receipts 0 :op]))
+            journal)))
+      (finally (d/close! c) (ec.io.files/rm path)))))
+#+end_src
+
+To keep a page in a live session, evaluate the following expression with
+a fresh filename. To review your own run, use =(review-page (d/db c) id)=.
+The page includes source text and review data. Check the contents before
+sharing it.
+
+#+begin_example
+(ec.io.files/write "fare-review.ec.org" review-document)
+#+end_example
+
+Run the saved file with =./bin/ec run fare-review.ec.org=. The source
+and the original database may be offline.

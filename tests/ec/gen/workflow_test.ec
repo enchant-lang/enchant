@@ -1,7 +1,8 @@
 (ns ec.gen.workflow-test
   (:require [datom :as d] [datom.queue :as q] [datom.store.ec :as store]
             [ec.core.conditions :as conditions] [ec.system.concurrent.simulation :as sim]
-            [gen.harness.workflow :as work] [system.step :as step]))
+            [gen.harness.workflow :as work] [system.step :as step]
+            [dev.workspace :as workspace] [ui.render :as ui]))
 
 (defn- check [expected actual]
   (when-not (= expected actual)
@@ -131,3 +132,60 @@
                  (mapv :event (work/history (d/db c) id))))
         (finally (d/close! c))))
     (finally (ec.io.files/rm-rf dir) (ec.io.files/rm-rf (str dir ".blobs")))))
+
+;; A last-round review never offers a revision that would silently become a rejection.
+(let [c (d/connect) events (atom [])
+      opts (assoc (recipe "once") :max-rounds 1
+             :publish-fn (fn [req]
+                           (swap! events conj [:send (:effect-id req)])
+                           (if (= 1 (count @events)) {:ok true}
+                             {:ok true :released (:digest req)})))]
+  (try
+    (let [q (work/run! c opts)]
+      (check #{:approve :abandon} (set (work/routes q)))
+      (check :invalid-choice (:error (work/answer! c q :revise {})))
+      (check :approval-mismatch (:error (work/answer! c q :approve {:approver "me" :target "elsewhere"})))
+      (check :publish (:status (work/answer! c q :approve {:approver "me"}))))
+    (check :reconciling (:status (work/run! c opts)))
+    (check :reconciling (:status (work/run! c opts)))
+    (check 1 (count @events))
+    (let [lookup (fn [req] (swap! events conj [:lookup (:effect-id req)]) {:outcome :absent})]
+      (check :published (:status (work/run! c (assoc opts :reconcile-fn lookup))))
+      (check [:send :lookup :send] (mapv first @events))
+      (check 1 (count (set (map second @events)))))
+    (doseq [r [{:ok false :receipt "r"} {:ok true :error :offline :receipt "r"}
+               {:ok true :released "other"} {:ok true :receipt "r" :digest "other"}]]
+      (check false (boolean (work/confirmed? "here" r))))
+    (finally (d/close! c))))
+
+(let [c (d/connect)]
+  (try
+    (let [opts (assoc (recipe "nested") :loop-budget {:max-total-steps 2}
+                      :builder-fn (fn [_] {:patch "a" :extra-steps 1}))
+          result (work/run! c opts)]
+      (check [:halted 3 :loop-budget-exceeded] [(:status result) (:steps result) (:halt result)]))
+    (let [opts (assoc (recipe "skipped-verifier") :max-rounds 1
+                 :verifier-fn (fn [_] {:approved true :status :skipped}))]
+      (check :rejected (:status (work/run! c opts))))
+    (finally (d/close! c))))
+
+;; Rebuild the same choices in Enchant's workspace. A timeout only inspects.
+(let [app (ui/mount! {:host "127.0.0.1" :port 0 :intents-only? true :view (fn [_] [:div "Review"])})
+      c (d/connect)]
+  (try
+    (let [q (work/run! c (recipe "card"))
+          card-id (pr-str [(:loop q) (:basis q)])
+          show (fn []
+                 (workspace/run-with-ui-restarts! app :harness/decision (work/restarts c q) :inspect 0
+                   #(conditions/signal-condition
+                      {:type :harness/decision :id card-id
+                       :arg {:approver "reviewer" :digest (:digest q) :target (:publish-target q)}})))]
+      (check q (show))
+      (check q (work/view (d/db c) "card"))
+      (workspace/resolve-ui-restart! app card-id :approve)
+      (check :publish (:status (show)))
+      (let [card (get-in (:world (ui/snapshot app)) [:ws/card card-id])]
+        (check [:resolved :approve] [(:status card) (:choice card)])
+        (check (conj (set (work/routes q)) :inspect) (set (:options card))))
+      (check :stale-decision (:error (show))))
+    (finally (ui/stop! app) (d/close! c))))

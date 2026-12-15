@@ -1,6 +1,6 @@
 (ns gen.harness.coding
   "Review editor operations. The host chooses the file and supplies the examples."
-  (:require [dev.workspace.document :as doc] [dev.notebook :as book]
+  (:require [dev.workspace.document :as doc] [dev.mcp.notebook :as notebook] [dev.notebook :as book]
             [dev.realm.revision :as revision] [dev.source.transaction :as tx]
             [ec.system.realm.image :as image] [clojure.string :as str]))
 
@@ -19,7 +19,8 @@
   [source request]
   (try
     (if-let [edits (:edits request)]
-      (assoc (doc/trial source edits) :edits edits)
+      (let [ops (mapv #(select-keys % [:address :op]) edits)]
+        (if (seq ops) (assoc (doc/trial source ops) :edits ops) {:error :missing-edit}))
       (script-trial source (:script request) (:examples request)))
     (catch e {:error :trial-failed :reason (str e)})))
 
@@ -43,27 +44,45 @@
           (tx/commit-tx! write)
           {:ok true :receipt (:result patch)})))))
 
+(defn- changed [path before after]
+  ;; Charge the whole changed span, including any unchanged lines between edits.
+  (let [lines #(str/split % #"\n" -1)
+        a (lines before) b (lines after)
+        shared (fn [x y] (count (take-while identity (map = x y))))
+        n (shared a b) m (shared (reverse (drop n a)) (reverse (drop n b)))]
+    [{:path path :added (- (count b) (+ n m)) :deleted (- (count a) (+ n m))}]))
+
+(defn- proposal [source edit]
+  (cond
+    (:edits edit) {:edits (:edits edit)}
+    (get edit "basis") (let [r (notebook/query source (assoc edit "action" "trial"))]
+                         (if (:error r) r {:edits (:receipts r)}))
+    :else {:error :missing-address}))
+
 (defn adapters
   "Compose with workflow/run! and an independent verifier. Propose receives
    the current source and builder context. Only editor commands are consumed."
   ([path propose] (adapters path propose nil))
   ([path propose examples]
-   {:publish-target path :checks [:replay :examples]
-    :builder-fn
-    (fn [ctx]
-      (let [source (ec.io.files/read path) edit (propose source ctx)
-            request (if (str/ends-with? path ".org") {:edits (:edits edit)}
-                      {:script (:script edit) :examples examples})
-            result (trial source request)]
-        (if (:error result) result {:patch (dissoc result :source) :tokens (:tokens edit)})))
-    :gate-fn
-    (fn [{:keys [patch-artifact]}]
-      (let [patch (:artifact/content patch-artifact)]
-        {:ok true :checks [{:check :replay :ok (some? (reproduce (ec.io.files/read path) patch))}
-                           {:check :examples :ok (boolean (proven? patch))}]}))
-    :publish-fn #(promote! path %)
-    :reconcile-fn
-    (fn [{:keys [patch-artifact target]}]
-      (let [wanted (get-in patch-artifact [:artifact/content :result])]
-        (when (and (= target path) (= wanted (image/hash-source (ec.io.files/read path))))
-          {:ok true :receipt wanted})))}))
+   (let [org? (str/ends-with? path ".org")
+         editor (when org? #(notebook/query (ec.io.files/read path) %))]
+     {:publish-target path :checks [:replay :examples] :editor-fn editor
+      :builder-fn
+      (fn [ctx]
+        (let [source (ec.io.files/read path) edit (propose source (assoc ctx :editor-fn editor))
+              request (if org? (proposal source edit) {:script (:script edit) :examples examples})
+              result (if (:error request) request (trial source request))]
+          (if (:error result) result
+            {:patch (dissoc result :source) :tokens (:tokens edit)
+             :diff-entries (changed path source (:source result))})))
+      :gate-fn
+      (fn [{:keys [patch-artifact]}]
+        (let [patch (:artifact/content patch-artifact)]
+          {:ok true :checks [{:check :replay :ok (some? (reproduce (ec.io.files/read path) patch))}
+                             {:check :examples :ok (boolean (proven? patch))}]}))
+      :publish-fn #(promote! path %)
+      :reconcile-fn
+      (fn [{:keys [patch-artifact target]}]
+        (let [wanted (get-in patch-artifact [:artifact/content :result])]
+          (when (and (= target path) (= wanted (image/hash-source (ec.io.files/read path))))
+            {:ok true :receipt wanted})))})))
