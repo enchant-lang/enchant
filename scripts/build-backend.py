@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Consume build.backend's generated Nix projection before an SDK exists.
 
-This adapter never parses or evaluates .bl. The first-party codec owns that
+This adapter never parses or evaluates Enchant source. The first-party codec owns that
 compilation; its exact projection is checked again by the SDK qualification.
 """
 import argparse
@@ -14,8 +14,8 @@ import subprocess
 
 def load(path):
     path = Path(path).resolve(strict=True)
-    if path.suffix != '.bl':
-        raise ValueError('Backend descriptions use .bl Source data')
+    if path.suffix not in ('.ec', '.bl'):
+        raise ValueError('Backend descriptions must use .ec or legacy .bl')
     source = path.read_bytes()
     if len(source) > 1048576:
         raise ValueError('Backend description exceeds byte bound')

@@ -35,7 +35,7 @@ class BuildBackendTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             for name, jobs in [('local', 1), ('configured', None), ('nixbuild', 0), ('ssh', 0)]:
                 with self.subTest(name=name):
-                    description, config = BACKEND.load(ROOT / f'tools/build-backends/{name}.bl')
+                    description, config = BACKEND.load(ROOT / f'tools/build-backends/{name}.ec')
                     self.assertEqual(name, description['kind'])
                     if jobs is None:
                         self.assertEqual('', config)
@@ -52,12 +52,15 @@ class BuildBackendTests(unittest.TestCase):
 
     def test_changed_source_refuses_a_stale_projection_before_configuration(self):
         with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary) / 'local.bl'
-            shutil.copyfile(ROOT / 'tools/build-backends/local.ec', path)
-            shutil.copyfile(ROOT / 'tools/build-backends/local.nix', path.with_suffix('.nix'))
-            path.write_text(path.read_text() + '\n;; new policy requires compilation\n')
-            with self.assertRaisesRegex(ValueError, 'Stale backend projection'):
-                BACKEND.load(path)
+            shutil.copyfile(ROOT / 'tools/build-backends/local.nix', Path(temporary) / 'local.nix')
+            for extension in ('ec', 'bl'):
+                with self.subTest(extension=extension):
+                    path = Path(temporary) / f'local.{extension}'
+                    shutil.copyfile(ROOT / 'tools/build-backends/local.ec', path)
+                    self.assertEqual('local', BACKEND.load(path)[0]['kind'])
+                    path.write_text(path.read_text() + '\n;; new policy requires compilation\n')
+                    with self.assertRaisesRegex(ValueError, 'Stale backend projection'):
+                        BACKEND.load(path)
 
     def test_bootstrap_cli_writes_private_config_and_selects_the_declared_backend(self):
         with tempfile.TemporaryDirectory() as temporary:
