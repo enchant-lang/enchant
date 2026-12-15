@@ -1,0 +1,48 @@
+#+title: Enchant Polyglot Workbench (`ec mcp --workbench`)
+
+=ec mcp --workbench= turns Enchant into a zero-dependency, ~12 ms native
+cognitive workbench for AI agents working in *any* repository (TypeScript,
+Python, Rust, Go, Terraform) or *any* non-coding task (research, finance,
+triage, ops) — no =env.ec= required.
+
+* Register as a Global MCP Server
+
+Point Claude Code, Codex, T3 Code, or any MCP client at:
+
+#+begin_src sh
+ec mcp --workbench
+#+end_src
+
+Or pass an explicit durable memory directory:
+
+#+begin_src sh
+ec mcp --workbench --dir ~/.cache/enchant/my-workbench
+#+end_src
+
+* Available Workbench Tools
+
+| Tool | Purpose |
+| --- | --- |
+| =wb_eval= | Persistent Enchant scratchpad (exact BigInt/Decimal/Ratio math, JSON/CSV/HTTP, optional =isolated: true= Realm) |
+| =wb_memory_assert= | Store structured facts into durable ECR2 bitemporal Datom working memory |
+| =wb_memory_query= | Filter, search, raw Datalog joins, and =as_of= time-travel over working memory |
+| =wb_solve= | Exact =logic= uKanren relational search (=mode: "search"=) & certified =logic.proof= theorems (=mode: "prove"=) |
+| =wb_sandbox= | Hardware-isolated Linux KVM microVM (=ecvm=) with =snapshot= / =restore= undo (verified =/dev/kvm=) |
+| =wb_notebook= | Create & execute verifiable =.ec.org= living reports and runbooks |
+| =wb_ui_preview= | Launch or update a live filterable browser dashboard over Datom memory or JSON rows |
+
+* Quick Verification Example
+
+#+begin_src enchant
+(require '[dev.mcp.workbench :as wb])
+
+(let [srv (wb/new-workbench "/tmp/any-polyglot-repo" {:memory-only? true})]
+  (try
+    (wb/call-tool! srv "wb_memory_assert"
+                   {"entity" "checkout-api" "attr" "owner" "value" "payments" "tags" ["arch"]})
+    (wb/call-tool! srv "wb_solve"
+                   {"mode" "prove"
+                    "statement" "{:vars {:admin :bool :mfa :bool :allow :bool} :assumptions [(=> allow (and admin mfa)) allow] :goal mfa}"})
+    (finally
+      (wb/close-workbench! srv))))
+#+end_src

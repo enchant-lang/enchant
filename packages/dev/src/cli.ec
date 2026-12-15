@@ -603,15 +603,19 @@
    {:name "mcp"
     :group :servers
     :summary "Run Model Context Protocol (MCP) JSON-RPC server over stdio"
-    :description "The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass --legacy for the standalone server with a single persistent `repl` tool. That tool pre-loads the `ec` helper namespace (`(ec/help)`, `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/radar file)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/probe file)`, `(ec/load path)`, `(ec/vars [ns])`, `(ec/trace)`, `(ec/remote port expr)`) and supports `port` for evaluating directly inside a running app's `--repl-port` (e.g. `(gui/reload!)`)."
+    :description "The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass --workbench for the polyglot zero-project cognitive workbench (persistent Enchant scratchpad, durable ECR2 bitemporal Datom working memory, uKanren/proof solver, KVM microVM sandbox, verifiable .ec.org notebooks, and live browser dashboards) usable in any language repo or non-coding task. Pass --legacy for the standalone server with a single persistent `repl` tool."
     :usage "{cli} mcp [OPTIONS]"
     :supports-json false
-    :options [{:short nil :long "--legacy" :arg nil :description "Use the standalone persistent repl tool"}
+    :options [{:short nil :long "--workbench" :arg nil    :description "Run the polyglot cognitive workbench (works in any repo or non-coding task, no env.ec required)"}
+              {:short nil :long "--dir"       :arg "DIR"  :description "State directory for --workbench durable Datom working memory"}
+              {:short nil :long "--legacy"    :arg nil    :description "Use the standalone persistent repl tool"}
               {:short nil :long "--index"     :arg "FILE" :description "Path to .ecidx code index"}
               {:short nil :long "--root"      :arg "DIR"  :description "Workspace root directory"}
               {:short nil :long "--self-test" :arg nil    :description "Run built-in MCP stdio self-test and exit"}]
     :subcommands []
     :examples ["{cli} mcp --root ."
+               "{cli} mcp --workbench"
+               "{cli} mcp --workbench --self-test"
                "{cli} mcp --self-test"]
     :aliases []}
 

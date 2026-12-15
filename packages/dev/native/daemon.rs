@@ -1290,19 +1290,27 @@ pub fn run_pure_enchant_entry(
     rt.eval_source(code.as_bytes()).map(|_| ())
 }
 
-/// Entrypoint for `ec mcp [--index PATH] [--root DIR] [--self-test] [--legacy]`.
+/// Entrypoint for `ec mcp [--workbench] [--dir DIR] [--index PATH] [--root DIR] [--self-test] [--legacy]`.
 /// Serves the pure-Enchant stateful project-realm MCP JSON-RPC 2.0 server over stdio
-/// (`packages/dev/src/mcp/server.ec`), with `--legacy` fallback to the static Rust MCP loop.
+/// (`packages/dev/src/mcp/server.ec`), `--workbench` for the polyglot zero-project
+/// cognitive workbench (`packages/dev/src/mcp/workbench.ec`), or `--legacy` fallback.
 pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
     let mut index_path: Option<PathBuf> = None;
+    let mut state_dir: Option<PathBuf> = None;
     let mut root = default_root.to_path_buf();
     let mut self_test = false;
     let mut legacy = false;
+    let mut workbench = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--self-test" => self_test = true,
             "--legacy" => legacy = true,
+            "--workbench" => workbench = true,
+            "--dir" if i + 1 < args.len() => {
+                state_dir = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
             "--index" if i + 1 < args.len() => {
                 index_path = Some(PathBuf::from(&args[i + 1]));
                 i += 1;
@@ -1315,9 +1323,36 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
         }
         i += 1;
     }
+    let core_p = crate::discover_core_bl(None);
+    let has_pkg_file = |rel: &str| {
+        root.join(rel).is_file()
+            || core_p
+                .parent()
+                .and_then(|p| p.parent())
+                .and_then(|p| p.parent())
+                .map(|p| p.join(rel).is_file())
+                .unwrap_or(false)
+    };
     if self_test {
+        if workbench {
+            let check_wb = format!(
+                "(require [dev.mcp.workbench :as wb])
+                 (let [s (wb/new-workbench {:?} {{:memory-only? true}})]
+                   (try
+                     (let [ir (ec.data.json/decode (wb/handle-jsonrpc! s \"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"initialize\\\",\\\"params\\\":{{\\\"protocolVersion\\\":\\\"2024-11-05\\\"}}}}\"))
+                           tl (ec.data.json/decode (wb/handle-jsonrpc! s \"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":2,\\\"method\\\":\\\"tools/list\\\"}}\"))]
+                       (when-not (ec.str/contains? (get (get ir \"result\") \"instructions\") \"wb_eval\")
+                         (throw \"workbench MCP missing instructions\"))
+                       (when-not (>= (count (get (get tl \"result\") \"tools\")) 7)
+                         (throw \"workbench MCP missing tools\")))
+                     (finally (wb/close-workbench! s))))",
+                root.to_string_lossy()
+            );
+            run_pure_enchant_entry(&root, &core_p, &[], &check_wb)?;
+            println!("[ec mcp --workbench --self-test] polyglot Enchant Workbench MCP (dev.mcp.workbench) verified!");
+            return Ok(());
+        }
         run_mcp_stdio_self_test(&root)?;
-        let core_p = crate::discover_core_bl(None);
         if root.join("packages/dev/src/mcp/server.ec").is_file() {
             let check_code = format!(
                 "(require [dev.mcp.server :as mcp])
@@ -1335,15 +1370,32 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
 
     crate::install::maybe_refresh_update_cache();
 
+    if workbench && has_pkg_file("packages/dev/src/mcp/workbench.ec") {
+        let dir_lit = match &state_dir {
+            Some(d) => format!("{:?}", d.to_string_lossy()),
+            None => "nil".to_string(),
+        };
+        let exe_lit = std::env::current_exe()
+            .ok()
+            .map(|p| format!("{:?}", p.to_string_lossy()))
+            .unwrap_or_else(|| "nil".to_string());
+        let boot_wb = format!(
+            "(require [dev.mcp.workbench :as wb])
+             (wb/serve-stdio! {:?} {{:dir {}
+                                     :ec-bin {}
+                                     :pkg-version {:?}
+                                     :build-version {:?}}})",
+            root.to_string_lossy(),
+            dir_lit,
+            exe_lit,
+            env!("CARGO_PKG_VERSION"),
+            crate::cli::VERSION,
+        );
+        return run_pure_enchant_entry(&root, &core_p, &[], &boot_wb);
+    }
+
     if !legacy {
-        let core_p = crate::discover_core_bl(None);
-        let has_ec_mcp = root.join("packages/dev/src/mcp/server.ec").is_file()
-            || core_p
-                .parent()
-                .and_then(|p| p.parent())
-                .map(|p| p.join("../packages/dev/src/mcp/server.ec").is_file())
-                .unwrap_or(false);
-        if has_ec_mcp {
+        if has_pkg_file("packages/dev/src/mcp/server.ec") {
             let boot_code = format!(
                 "(require [dev.mcp.server :as mcp])
                  (mcp/serve-stdio! {:?} {{:pkg-version {:?}
