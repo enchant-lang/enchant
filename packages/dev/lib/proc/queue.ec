@@ -108,6 +108,7 @@
 (ns proc.queue
   (:require [datom :as datom]
             [datom.conn :as dc]
+            [datom.queue :as q]
             [datom.store :as ds]
             [datom.schema :as schema]
             [datom.store.ets :as store-ets]
@@ -307,61 +308,7 @@
 ;; The pane needs no registry of its own: it reads the same table with the same
 ;; query language, and `(proc.queue/conn :larder)` is the whole door.
 
-(def SCHEMA
-  [{:db/ident :job/id :db/valueType :db.type/string :db/cardinality :db.cardinality/one
-    :db/unique :db.unique/identity}
-   {:db/ident :job/source-id :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :job/enrollment :db/valueType :db.type/term :db/cardinality :db.cardinality/one
-    :db/unique :db.unique/identity}
-   {:db/ident :job/parent-id :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
-   {:db/ident :job/protocol :db/valueType :db.type/long :db/cardinality :db.cardinality/one :db/index true}
-   {:db/ident :job/required-generation :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
-   {:db/ident :job/adoption :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :job/adopted-payload :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :job/generation :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
-   {:db/ident :job/effects :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :job/capacity :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :queue.enrollment/key :db/valueType :db.type/term :db/unique :db.unique/identity}
-   {:db/ident :queue.enrollment/fence :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :job/deferral :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :job/retry-base :db/valueType :db.type/long :db/cardinality :db.cardinality/one}
-   {:db/ident :queue/fenced-generations :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :queue/fenced-through :db/valueType :db.type/long :db/cardinality :db.cardinality/one}
-   {:db/ident :job/attempt-id :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
-   {:db/ident :queue/fenced-protocols :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :job/of :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one}
-   {:db/ident :job/server :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
-   {:db/ident :job/state :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one
-    :db/index true}
-   {:db/ident :job/at :db/valueType :db.type/long :db/cardinality :db.cardinality/one
-    :db/index true}
-   {:db/ident :job/attempts :db/valueType :db.type/long :db/cardinality :db.cardinality/one}
-   {:db/ident :job/enqueued-at :db/valueType :db.type/long :db/cardinality :db.cardinality/one}
-   {:db/ident :job/lease-until :db/valueType :db.type/long :db/cardinality :db.cardinality/one}
-   ;; the lease's OWNER TOKEN: a fresh value per claim, so the process that
-   ;; finishes a job must still hold it. A reclaimed job has a new token, and
-   ;; the old worker's outcome is refused rather than written over the new one.
-   {:db/ident :job/owner :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
-   ;; the Idempotency Key. UNIQUE, so a second enqueue of one payload cannot
-   ;; make a second entity — and RETRACTED when the job settles, so the same
-   ;; payload may be owed again once it is finished.
-   {:db/ident :job/ticket :db/valueType :db.type/string :db/cardinality :db.cardinality/one
-    :db/unique :db.unique/identity}
-   {:db/ident :job/partition :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
-   ;; the job's own facts, as ONE value. `:db.type/term` rather than one
-   ;; attribute per payload key: the queue cannot know a caller's attributes, and
-   ;; a schema it invented for them would make every job kind a schema change.
-   {:db/ident :job/diagnostic-context :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :job/payload :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :job/result :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :job/last-failure :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :job/last-error :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
-   {:db/ident :job/finished-at :db/valueType :db.type/long :db/cardinality :db.cardinality/one}
-   {:db/ident :queue/key :db/valueType :db.type/string :db/cardinality :db.cardinality/one
-    :db/unique :db.unique/identity}
-   {:db/ident :queue/dispatch-cursor :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
-   {:db/ident :queue/decl :db/valueType :db.type/term :db/cardinality :db.cardinality/one}
-   {:db/ident :queue/identity-receipt :db/valueType :db.type/term :db/cardinality :db.cardinality/one}])
+(def SCHEMA q/schema)
 
 (defn logical-name [srv]
   (let [value (name (if (string? srv) (keyword srv) srv))]
@@ -519,16 +466,6 @@
         (ec.core.functions/apply :persistent_term :put (list (conn-key srv) c))))
     c)))))
 
-(defn- identity-token []
-  (Base/encode16 (ec.core.functions/apply :crypto :strong_rand_bytes (list 24))))
-
-(defn- sync-checkpoint!
-  "Critical decisions require stable-storage sync before authorizing an external
-   effect or code collection. Development memory fixtures report volatility."
-  [c]
-  (if (ds/durable? (:store c))
-    (do (ds/sync! (:store c)) :stable) :volatile))
-
 (defn- identity-refuse [kind]
   (throw (ex-info "Queue identity conversion refused" {:kind kind})))
 
@@ -668,7 +605,7 @@
                          (conj tx [:db/add (:db/id row) :queue/decl (assoc declaration :server target)]) tx))))))
               (let [accepted (:queue/identity-receipt
                                (datom/entity (datom/db c) (:db/id row)))]
-                (sync-checkpoint! c)
+                (q/sync-checkpoint! c)
                 ;; Parent holds both registration locks. Calling attach-store!
                 ;; here would acquire them from the different writer PID.
                 (ec.core.functions/apply :persistent_term :put (list (tuple :bl-queue-conn target) c))
@@ -705,7 +642,7 @@
       (fn []
         (datom/transact! c [{:db/id -1 :queue/key (server-name srv)
           :queue/fenced-protocols (conj (fenced-protocols c srv) protocol)}])
-        {:status :fenced :protocol protocol :durability (sync-checkpoint! c)}))))
+        {:status :fenced :protocol protocol :durability (q/sync-checkpoint! c)}))))
 
 (defn fence-through!
   "Close the complete protocol prefix through version in one durable writer
@@ -719,7 +656,7 @@
         (let [row (datom/pull (datom/db c) '[*] [:queue/key (server-name srv)])]
           (datom/transact! c [{:db/id -1 :queue/key (server-name srv)
             :queue/fenced-through (max version (:queue/fenced-through row 0))}])
-          {:status :fenced :through version :durability (sync-checkpoint! c)})))))
+          {:status :fenced :through version :durability (q/sync-checkpoint! c)})))))
 
 (defn fence-generation!
   "Monotone durable producer admission fence for one exact generation. Same
@@ -734,7 +671,7 @@
         (let [row (datom/pull (datom/db c) '[*] [:queue/key (server-name srv)])]
           (datom/transact! c [{:db/id -1 :queue/key (server-name srv)
             :queue/fenced-generations (conj (:queue/fenced-generations row #{}) digest)}])
-          {:status :fenced :generation digest :durability (sync-checkpoint! c)})))))
+          {:status :fenced :generation digest :durability (q/sync-checkpoint! c)})))))
 
 (declare effect-pending?)
 (defn protocol-inventory
@@ -1146,7 +1083,7 @@
              _ (when (and (:required-generation family-contract)
                           (contains? (:queue/fenced-generations admissions #{}) (:required-generation family-contract)))
                  (throw (ex-info "Retained handler generation is fenced" {:kind :generation-fenced})))
-             id (identity-token)
+             id (q/identity-token)
              now (tick/wall-ms)
              at (due-at now opts)
              ticket (ticket-for d job)
@@ -1267,36 +1204,6 @@
 
 ;; ── the claim: ONE guarded transaction ──────────────────────────────────
 
-(defn- claim-tx
-  "The transaction that takes `job`, or nil when it is not claimable now.
-
-   The CAS is the guard, and there are two of them because there are two ways to
-   take a job: a `:queued` one (`:state` still `:queued`?) and an ORPHANED one —
-   `:running` under a lease that has run out, where the only value that can tell
-   two claimants apart is the lease itself (a CAS whose old equals its new would
-   let both through)."
-  [job now lease-ms token]
-  (let [e (:db/id job)
-        s (:job/state job)
-        lease (:job/lease-until job)
-        attempts (get job :job/attempts 0)]
-    (cond
-      (= s :queued)
-        [[:db/cas e :job/state :queued :running]
-         [:db/cas e :job/attempts (:job/attempts job) (inc attempts)]
-         [:db/add e :job/lease-until (+ now lease-ms)]
-         [:db/add e :job/owner token]
-         [:db/add e :job/attempt-id token]
-         [:db/add e :job/attempts (inc attempts)]]
-      (and (= s :running) (or (nil? lease) (<= lease now)))
-        [[:db/cas e :job/state :running :running]
-         [:db/cas e :job/owner (:job/owner job) token]
-         [:db/cas e :job/lease-until lease (+ now lease-ms)]
-         [:db/add e :job/attempt-id token]
-         [:db/add e :job/owner token]
-         [:db/add e :job/attempts (inc attempts)]]
-      :else nil)))
-
 (defn- lose-race?
   "Whether a refusal is the OTHER claimer winning. A compare-and-swap that does
    not match throws, and everything else must stay loud: swallowing a schema
@@ -1319,11 +1226,8 @@
   ([c job now lease-ms] (claim! c job now lease-ms {}))
   ([c job now lease-ms opts]
   (let [e (:db/id job)
-        ;; A cryptographic token remains distinct across VM restarts; clocks and
-        ;; monotonic counters alone can collide with persisted old owners.
-        token (identity-token)
-        base (claim-tx job now lease-ms token)
-        id (or (:job/id job) (identity-token))
+        base (q/claim-tx job now lease-ms)
+        id (or (:job/id job) (q/identity-token))
         tx (when base (vec (concat base
              (if (:job/id job) [] [[:db/add e :job/id id]])
              (if (:job/source-id job) [] [[:db/add e :job/source-id (or (:job/ticket job) id)]])
@@ -1348,13 +1252,6 @@
                 (catch err
                   (if (lose-race? err) nil (throw err))))))))))))
 
-(defn- owns-attempt? [job claimed now]
-  (and job (= :running (:job/state job))
-       (= (:job/server claimed) (:job/server job))
-       (= (:job/owner claimed) (:job/owner job))
-       (= (:job/attempt-id claimed) (:job/attempt-id job))
-       (some? (:job/owner claimed)) (> (:job/lease-until job 0) now)))
-
 (defn- attempt-clock [srv]
   ;; Claims and checkpoints share the queue worker's supplied clock. A virtual
   ;; epoch is neither a perpetually expired past lease nor a permanent future
@@ -1371,13 +1268,7 @@
    critical provider checkpoints use explicit sync. Returns a refusal without executing tx
    when an old worker lost ownership."
   [srv claimed tx]
-  (let [c (conn srv) clock (attempt-clock srv)]
-    (dc/serialized! c
-      (fn []
-        (let [now (clock) j (datom/entity (datom/db c) (:db/id claimed))]
-          (if (owns-attempt? j claimed now)
-            {:status :committed :report (datom/transact! c tx)}
-            {:status :refused :kind :stale-attempt}))))))
+  (q/commit-attempt! (conn srv) (attempt-clock srv) claimed tx))
 
 (defn defer-before-effect!
   "Requeue this SAME owned unsubmitted job at a future logical instant.
@@ -1399,7 +1290,7 @@
     (dc/serialized! c (fn []
      (let [now (clock) id (:db/id claimed) current (datom/entity (datom/db c) id)]
       (cond
-       (not (owns-attempt? current claimed now)) {:status :refused :kind :stale-attempt}
+       (not (q/owns-attempt? current claimed now)) {:status :refused :kind :stale-attempt}
        (seq (:job/effects current)) {:status :refused :kind :effect-already-begun}
        (<= (:at opts) now) {:status :refused :kind :deferral-not-future}
        :else
@@ -1411,26 +1302,10 @@
                              [:db/add id :job/at (:at opts)]
                              [:db/add id :job/retry-base (inc (:job/retry-base current 0))]
                              [:db/add id :job/deferral receipt]])
-         {:status :deferred :at (:at opts) :durability (sync-checkpoint! c)})))))))
+         {:status :deferred :at (:at opts) :durability (q/sync-checkpoint! c)})))))))
 
 (defn- effect-pending? [job]
   (some (fn [effect] (not= :complete (:state effect))) (vals (:job/effects job))))
-
-(defn- effect-transition!
-  [srv claimed step transition]
-  (when-not (or (keyword? step) (and (string? step) (> (count step) 0) (<= (count step) 128)))
-    (throw (ex-info "Effect step must be a keyword or short nonempty string" {:kind :invalid-effect})))
-  (let [c (conn srv) clock (attempt-clock srv)]
-    (dc/serialized! c
-      (fn []
-        (let [job (datom/entity (datom/db c) (:db/id claimed))]
-          (if-not (owns-attempt? job claimed (clock))
-            {:status :refused :kind :stale-attempt}
-            (let [[result effect] (transition (get (:job/effects job) step) job)]
-              (when effect
-                (datom/transact! c [[:db/add (:db/id claimed) :job/effects
-                                    (assoc (:job/effects job {}) step effect)]]))
-              (assoc result :durability (sync-checkpoint! c)))))))))
 
 (defn begin-effect!
   "Persist intent BEFORE provider submission. Returns :submit only for a fresh
@@ -1438,33 +1313,14 @@
    return :reconcile. Use the stable effect-id as provider idempotency key.
    A lost response never authorizes automatic resubmission."
   [srv claimed step]
-  (effect-transition! srv claimed step
-    (fn [prior job]
-      (let [id (or (:effect-id prior)
-                   (Base/encode16 (ec.core.functions/apply :crypto :hash
-                     (list :sha256 (ec.data.bytes/term-encode [(:job/id job) step])))))]
-        (cond
-          (= :complete (:state prior)) [{:status :complete :effect prior} nil]
-          (or (nil? prior) (= :absent (:state prior)))
-            (let [effect {:state :intent :effect-id id :attempt-id (:job/attempt-id claimed)}]
-              [{:status :submit :effect-id id} effect])
-          :else [{:status :reconcile :effect prior :effect-id id} nil])))))
+  (q/begin-effect! (conn srv) (attempt-clock srv) claimed step))
 
 (defn record-effect!
   "Record a provider receipt or uncertain response under the current attempt.
    :submitted/:uncertain require subsequent reconciliation; :complete releases
    the checkpoint. Receipts are bounded durable data, not emitted as UI/logs."
   [srv claimed step state receipt]
-  (when-not (and (contains? #{:submitted :uncertain :complete} state) (map? receipt)
-                (<= (ec.str/byte-size (ec.data.bytes/term-encode receipt)) 65536))
-    (throw (ex-info "Invalid bounded provider receipt" {:kind :invalid-effect})))
-  (effect-transition! srv claimed step
-    (fn [prior _]
-      (when-not prior (throw (ex-info "Provider effect requires prior durable intent" {:kind :missing-effect-intent})))
-      (when (and (= :complete (:state prior)) (not= :complete state))
-        (throw (ex-info "Completed provider effects cannot regress" {:kind :effect-regression})))
-      (let [next (assoc prior :state state :receipt receipt :recorded-by (:job/attempt-id claimed))]
-        [{:status :recorded :effect next} next]))))
+  (q/record-effect! (conn srv) (attempt-clock srv) claimed step state receipt))
 
 (defn reconcile-effect!
   "Persist the result of an explicit provider lookup. :absent is the only
@@ -1472,16 +1328,7 @@
    provider receipts. The caller must actually reconcile using the effect-id,
    never infer absence merely from a timeout or deployment revision."
   [srv claimed step outcome receipt]
-  (when-not (and (contains? #{:absent :submitted :complete} outcome) (map? receipt)
-                (<= (ec.str/byte-size (ec.data.bytes/term-encode receipt)) 65536))
-    (throw (ex-info "Invalid provider reconciliation" {:kind :invalid-effect})))
-  (effect-transition! srv claimed step
-    (fn [prior _]
-      (when-not prior (throw (ex-info "Reconciliation needs prior intent" {:kind :missing-effect-intent})))
-      (when (and (= :complete (:state prior)) (not= :complete outcome))
-        (throw (ex-info "Completed provider effects cannot regress" {:kind :effect-regression})))
-      (let [next (assoc prior :state outcome :receipt receipt :recorded-by (:job/attempt-id claimed))]
-        [{:status :reconciled :effect next} next]))))
+  (q/reconcile-effect! (conn srv) (attempt-clock srv) claimed step outcome receipt))
 
 (defn effects
   "Read durable provider checkpoints with the queue stopped."
@@ -1518,7 +1365,7 @@
       (dc/serialized! c
         (fn []
           (if (= prior (:job/adoption (datom/entity (datom/db c) id)))
-            {:status :already-applied :adoption prior :durability (sync-checkpoint! c)}
+            {:status :already-applied :adoption prior :durability (q/sync-checkpoint! c)}
             {:status :refused :kind :stale-adoption})))
       (let [prepared (fence/fence-fn 250
                        (fn [] (dc/observing
@@ -1546,7 +1393,7 @@
                     (do (datom/transact! c [[:db/add id :job/required-generation target-generation]
                                            [:db/add id :job/adopted-payload (:ok prepared)]
                                            [:db/add id :job/adoption receipt]])
-                        {:status :adopted :adoption receipt :durability (sync-checkpoint! c)}))))))))))
+                        {:status :adopted :adoption receipt :durability (q/sync-checkpoint! c)}))))))))))
 
 (defn retry!
   "Explicitly retry a failed/held job IN PLACE, preserving source/protocol,
@@ -1598,7 +1445,7 @@
                   (or (nil? (:job/capacity job)) (= proof (:job/capacity job))))
      (throw (ex-info "Existing native capacity migration moved or conflicts" {:kind :capacity-migration-conflict})))
     (datom/transact! c [[:db/add (:db/id job) :job/capacity proof]])
-    {:status :bound :job (datom/entity (datom/db c) (:db/id job)) :durability (sync-checkpoint! c)})))))
+    {:status :bound :job (datom/entity (datom/db c) (:db/id job)) :durability (q/sync-checkpoint! c)})))))
 
 (defn fence-enrollment!
   "Durably close one original enrollment before shared reservation release.
@@ -1644,7 +1491,7 @@
             (do
               (when-not old
                 (datom/transact! c [{:db/id -1 :queue.enrollment/key enrollment :queue.enrollment/fence basis}]))
-              {:status :fenced :job job :durability (sync-checkpoint! c)}))))))))
+              {:status :fenced :job job :durability (q/sync-checkpoint! c)}))))))))
 
 ;; ── cancelling work that has not begun, and reaping what has ────────────
 ;;
@@ -2193,7 +2040,7 @@
         (let [now ((:clock entry (:clock q))) e (:e entry) decl (:decl entry (:decl q))
               job (datom/entity (datom/db c) e)]
           (if (nil? job) :gone
-            (if-not (owns-attempt? job {:job/server (server-name (:server q))
+            (if-not (q/owns-attempt? job {:job/server (server-name (:server q))
                                        :job/owner (:token entry) :job/attempt-id (:token entry)} now)
               :expired-or-lost
             (let [tx (outcome-tx e job (:token entry) out now decl (:attempts entry))]

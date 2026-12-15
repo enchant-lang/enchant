@@ -21,3 +21,87 @@ For a service granted through =ec api serve=, pass a provider map such as
 credential. Set =:path= when the service uses a different route from
 =/v1/chat/completions=. A denied request returns an error. Direct providers
 using =:base-url= retain their existing behavior.
+
+* A reviewable workflow
+
+Run [[file:../../examples/harness-review.ec.org][Review a structural edit across a restart]] with the checkout's =./bin/ec run=.
+The example shows two editor proposals, the evidence, a preview, a live
+restart, a duplicate answer and a historical read.
+
+=gen.harness.workflow/run!= takes a Datom connection and an options map.
+One run owns one =datom.queue= job. Each worker takes a fresh attempt,
+runs outside the writer, and settles one event under that same live lease.
+The next caller can continue a queued phase. Use one writer connection for
+a durable store, close it with =datom/close!=, and open the same directory
+with =datom/connect-with= and =datom.store.ec/open= to continue later.
+
+#+begin_src enchant
+(require '[datom :as d] '[gen.harness.workflow :as work])
+(let [c (d/connect)]
+  (try
+    (let [paused (work/run! c {:loop-id "example" :goal "Review this phrase"
+                               :builder-fn (fn [_] {:patch "Hello"})
+                               :checks [:length]
+                               :gate-check-fn (fn [_ spec] {:ok (= 5 (count (get-in spec [:patch-artifact :artifact/content])))})
+                               :verifier-fn (fn [ctx] {:approved (= "Hello" (get-in ctx [:patch-artifact :artifact/content]))})})]
+      (assert (= :awaiting-approval (:status paused)))
+      (work/routes (:status paused)))
+    (finally (d/close! c))))
+#+end_src
+
+** Who decides
+
+Use a unique string =:loop-id=. Supply a data-only =:goal=, optional
+=:contract=, =:publish-target=, =:max-rounds= and =:loop-budget= on creation.
+Provide the functions again when resuming. Application code chooses trusted
+adapters. A contract is input to these adapters. The core provides no process
+isolation or filesystem enforcement for arbitrary callbacks.
+
+| Phase | Host function | Required result |
+|-------+---------------+-----------------|
+| Plan | optional =:planner-fn= | =:plan= or the original goal by default |
+| Build | =:builder-fn= | =:patch= and any supporting =:diff-entries= |
+| Gate | =:gate-check-fn= with check name and candidate, or =:gate-fn= with the full spec | =:ok true= for every named check in order. The group form returns =:ok= and =:checks= |
+| Verify | =:verifier-fn= | =:approved true= or an objection |
+| Decide | =answer!= or an explicit =:approve-fn= | A named approver. Any provided digest and target must match |
+| Publish | =:publish-fn= | ={:ok true :receipt ...}= or ={:ok true :released digest}= |
+| Reconcile | =:reconcile-fn= | A matching receipt or an explicit ={:outcome :absent}= after a provider lookup |
+
+The default check names are =[:smell :gate :test]=. The host supplies
+their implementations. A missing adapter returns the waiting phase in
+=:missing=. =:max-total-steps= counts attempted worker phases including
+reclaimed turns. Planner, builder and verifier report nonnegative =:tokens=.
+The driver records actual use and stops before advancing past a limit.
+Set =:pause-on-objection? true= for interactive repairs. Otherwise the
+builder receives the objections on the next round, up to three by default.
+
+=routes= asks the logic relation for the legal choices. Use =preview= to
+inspect a choice with =datom/with=. Call =answer!= with the exact question,
+a choice and an answer map. =restart!= exposes these same choices to
+=ec.core.conditions=. Approval records the requested work. Run again with
+the publisher to deliver it. An old question returns =:stale-decision=.
+Pass =:effect-id= through to the provider as the idempotency key. Lost
+receipts leave the run at =:reconciling=. Only confirmed absence authorizes
+another submission. Local storage alone cannot guarantee external delivery.
+
+** Querying and editing
+
+=history= returns the asserted decisions. =view= replays them through
+=ec.system.concurrent.replay= at the supplied Datom basis. =watch!=
+returns an atom under =:state= and an acknowledged =:close!= function.
+It coalesces to the newest view. Use history for every intermediate event.
+
+=gen.harness.coding/adapters= accepts a host-selected file and a proposal
+function of source and builder context. For Org, use =dev.mcp.notebook/query=
+or =dev.workspace.document/choices= to get an address and an operation.
+Return ={:edits [{:address address :op :thread}]}=. The editor recomputes
+each operation and its inverse. The notebook needs at least one proven
+arithmetic example. A changed document basis stops promotion.
+
+For a plain file, return ={:script [{:command :nav/in} ...]}= and pass
+canaries as the third argument to =adapters=. This path supports a single
+first-order definition accepted by =dev.realm.revision/prepare=. The
+reviewed revision keeps its source, runtime and examples. The editor
+replays only its closed command vocabulary. Promotion uses the editor's
+journaled source transaction. Both paths need an independent verifier
+and an explicit approval. See [[file:../../tests/ec/gen/coding_test.ec][the coding tests]] for both formats.

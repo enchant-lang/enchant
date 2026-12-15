@@ -1,0 +1,103 @@
+#+title: Review a structural edit across a restart
+#+options: toc:nil
+
+Run =./bin/ec run examples/harness-review.ec.org= from the repository root.
+This example works on a private copy of Enchant Edit's fare notebook.
+It uses no model, guest or network service.
+
+* Find the cell, then ask the editor for alternatives
+
+The same notebook operations serve the editor and an MCP client.
+An explicit cell identity survives a move through the prose. The cell revision
+detects a changed body. The document basis covers the text outside it too.
+
+#+begin_src enchant :id dependencies
+(require '[datom :as d] '[datom.store.ec :as disk]
+         '[dev.mcp.notebook :as notebook] '[dev.source.ops :as ops]
+         '[ec.core.conditions :as conditions]
+         '[gen.harness.coding :as coding] '[gen.harness.workflow :as work])
+#+end_src
+
+#+begin_src enchant :id alternatives
+(def source (ec.io.files/read "docs/enchant-edit/one-change.ec.org"))
+(def options (:options (notebook/query source {"action" "commands" "cell" "ticket"})))
+(def candidates
+  (mapv (fn [option]
+          (let [request {:edits [(select-keys option [:address :op])]}
+                result (coding/trial source request)]
+            {:request request :after (:after option) :result (:result result)
+             :examples (mapv :verdict (:witnesses result))})) options))
+(println "Alternatives" (pr-str candidates))
+#+end_src
+
+The local reviewer asks for thread-first notation. It checks a receipt by
+undoing the proposed edit with the editor's own inverse operations.
+
+#+begin_src enchant :id reviewer
+(defn review [ctx]
+  (let [receipt (get-in ctx [:patch-artifact :artifact/content :receipts 0])]
+    {:approved (and (= :thread (:op receipt))
+                    (= (:before receipt) (ops/apply-change (:after receipt) (:inverse receipt))))
+     :notes "Thread first and preserve the inverse"}))
+#+end_src
+
+* Pause, close the writer and reopen
+
+The durable job holds the evidence. The host supplies the functions each
+time it opens the job. Reading an old basis never calls them.
+
+#+begin_src enchant :id decision
+(let [dir (str (ec.sys/tmp-dir) "/review-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      path (str dir ".ec.org")
+      open (fn [] (d/connect-with (disk/open dir)))
+      id "fare"
+      edits (atom 0)
+      choose (fn [_ _] (swap! edits inc) (:request (first candidates)))
+      opts (merge (coding/adapters path choose)
+                  {:loop-id id :goal "Make the fare read as a pipeline" :verifier-fn review})]
+  (try
+    (ec.io.files/write path source)
+    (let [before (open)
+          pause (try (work/run! before opts) (finally (d/close! before)))
+          c (open)]
+      (try
+        (let [question (work/view (d/db c) id)
+              approval {:approver "local-example" :digest (:digest question)}
+              tomorrow (work/preview c question :approve approval)]
+          (assert (= :awaiting-approval (:status question)))
+          (assert (= pause question (work/view (d/db c) id)))
+          (assert (= source (ec.io.files/read path)))
+          (println "Available restarts" (pr-str (work/routes (:status question))))
+          (println "Approval preview" (:status tomorrow))
+          (let [answer (conditions/with-condition-handler
+                         (fn [_ _] [:invoke :approve approval])
+                         (fn [] (work/restart! c question)))
+                again (work/answer! c question :approve approval)
+                finish (work/run! c opts)
+                db (d/db c)]
+            (assert (= answer tomorrow))
+            (assert (= :stale-decision (:error again)))
+            (assert (= :published (:status finish)))
+            (assert (= 1 @edits))
+            (assert (= pause (work/view (d/as-of db (:basis pause)) id)))
+            (assert (= (get-in finish [:publish-result :receipt])
+                       (:basis (notebook/query (ec.io.files/read path) {"action" "outline"}))))
+            (println "History" (pr-str (mapv #(select-keys % [:t :event]) (work/history db id))))
+            (println "Reviewed source" (get-in finish [:patch-artifact :artifact/content :receipts 0 :after]))
+            (println "Builds" @edits "Second answer" (:error again))))
+        (finally (d/close! c))))
+    (finally
+      (ec.io.files/rm path)
+      (ec.io.files/rm-rf dir)
+      (ec.io.files/rm-rf (str dir ".blobs")))))
+#+end_src
+
+* What the page establishes
+
+The recorded question survives closing the store. A preview leaves the
+source untouched. A second answer cannot schedule another publication.
+After publication the original basis still reconstructs the same review.
+
+These example checks cover the notebook's bounded arithmetic evaluator.
+For a remote target, choose a publisher that accepts the supplied effect ID
+and a separate reconciliation function that can look up that operation.
