@@ -1,0 +1,75 @@
+#+title: 130. What can a browser still show when a grant disappears?
+#+date: 2026-12-14
+
+* A private answer and a display have different lifetimes
+[[file:129-passive-reader.ec.org][129]] measured a private quorum reader. Its last decision can remain
+valid after permission to display a result has ended. The existing
+[[file:99-quiet-expiry.ec.org][quiet expiry test]] exercised timers and worker restart, but the display
+learned about a clear only when the worker completed a storage
+transaction. The interval from delivery to that reply was unprotected.
+
+* Fence the display before dispatch
+In =47d899461= [[file:../../../packages/datom/src/browser/projection-view.mjs][projectionView.begin(frame)]] reserves a position on
+receipt. A withdrawal at that position clears immediately and cancels
+any pending completion. A valid replacement can keep the previous
+text while the worker is busy, subject to the shorter of the two
+deadlines. Waiting consumes the new frame's budget as well. Only
+the latest callback can apply a result and its position and expiry
+must match. A clear still goes through the worker for durable storage.
+
+The binding belongs to one stream and authorization lifetime. It
+trusts the caller to authenticate frames and pair requests and
+responses. The display deadline uses a trusted wall clock at
+receipt plus elapsed monotonic time. A blocked event loop can delay
+DOM changes. Same-origin storage is a separate concern. If a clear
+never commits, retire the stream. A browser cannot undo an earlier
+disclosure.
+
+* Exercise the real path
+Use the [[file:../../../docs/connectors/read-harness.ec.org#clear-rendered-counts-during-a-quiet-connection][two EC commands]] to compare an approved handoff with a revoked
+calendar grant. The providers are mocks. The browser, worker and
+IndexedDB are real. The [[file:../../../examples/datom-live/counts.cjs][Chromium exercise]] observes ordinary and
+short-lived text through MutationObserver. A third binding holds a
+real worker response until after withdrawal arrives. The test checks
+both regular outputs, attempts the delayed completion and checks
+the third output before dispatching the clear to IndexedDB. It
+then restarts the worker and checks that the withdrawal persisted.
+
+Seven [[file:../../../tests/browser/projection-view.test.mjs][display tests]] cover timer and worker reordering, page lifecycle,
+clock rollback, withdrawal before storage, a shorter replacement
+deadline and mismatched replies. The only state added to the live
+view is a pending callback. No collection pipeline was needed.
+
+* Measurements
+| Browser interval | Installed processes | Three guests |
+|------------------+---------------------+--------------|
+| First normal snapshot to its replacement | 1901 ms | 2136 ms |
+| Short first snapshot visible | 991 ms | 919 ms |
+| Short display empty before replacement | 909 ms | 1197 ms |
+
+In both approved runs the ordinary output had three populated
+observations followed by one empty observation. The short output
+had an additional empty observation between the first two snapshots.
+Its one-second deadline was assigned before dispatch. The elapsed
+time before rendering therefore reduced the visible interval.
+The separate revoked-grant run returned one snapshot followed by
+clears and stayed empty through worker restart.
+
+In the focused [[file:../../../nix/datom-peers.nix][VM test]] the reader reached West before East's interrupted
+request closed. The host measured 2125 ms between responses over
+pinned TLS. West reported 1312 ms for detection, 194 ms for
+promotion and 92 ms for delivery. These intervals start at different
+events. The restarted East rejected its stale Calendar approval after
+majority withdrawal. Output =m0p5zj2x4cpd1msz1cp8621w5yjbcfly-vm-test-run-datom-peers=.
+
+Remote qualification at =47d899461= passed migration, deep verification,
+207/207 checkout files in 60.53 s, 5/5 ECVM files, seven display tests,
+the approved and revoked Chromium runs and 14/14 installed API files
+in 13.83 s. Output =jxiza20x8qlbk9r6wnj7ishbgr1gnvy6-datom-main-qualification=.
+
+These are individual headless Chromium runs. MutationObserver reports
+DOM state at callback boundaries. It does not measure compositor
+frames or guarantee delivery during a partition. A tab that has
+received no withdrawal still depends on its own expiry deadline.
+The worker restart test follows a committed clear. Restart after a
+failed storage transaction requires a fresh authorization decision.

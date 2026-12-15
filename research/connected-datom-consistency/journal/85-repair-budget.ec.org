@@ -1,0 +1,85 @@
+#+title: Can a replica close a gap while both writers continue?
+#+date: 2026-12-14
+
+* Mechanism
+
+[[file:84-sustained.ec.org][The previous rehearsal]] consumed at most three log entries per active
+turn. The 256 entries include echoes of local edits. Replaying an
+echo still costs bandwidth and advances the peer cursor.
+
+=datom.replica.repair/round!= now also accepts =[base ceiling]=.
+Suppose a receiver delivered through position i on a page whose
+sender advertised high H. That successful cursor transaction already
+stores both numbers for this scope, peer and epoch. Request at most
+=min(ceiling, base + H - i)= entries on the next pull. Both limits
+must be integers from 1 to 64 with base at most ceiling. Integer
+limits retain their original fixed behavior. The transport sees only
+the resulting integer. The existing byte bound applies independently.
+
+The policy uses the most recent *committed* evidence. A response
+without an edit advances nothing. A missed pull during disconnection
+supplies no new estimate. Following a crash, calculate the request
+from the recovered cursor. Stale estimates can change the allocation
+of work but cannot authorize a write or advance a cursor. One turn
+still visits a peer at most once. This rule places no deadline on
+storage or network calls and cannot overcome a permanently insufficient
+byte or work budget.
+
+* Checks
+
+A ten-edit source and a receiver with =[2 5]= produce requests for
+2, 5, 5 and 2 records. Close the receiver after the first pull, then
+run the remaining three turns through a new service. Check that the
+last idle turn shrinks to base and that malformed limits never reach
+the peer. The focused test passed in 3.63 s. Lint found no issues in
+the four changed Enchant files.
+
+#+begin_src sh
+ec run examples/datom-live/sustained.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-live
+#+end_src
+
+The headless gate exercises the same 64 rounds with DATOM_REPAIR
+set to fixed (3), wide (8) and unset ([3 8]). All three have a
+65536-byte response cap. The two local logs may interleave differently.
+After two missed rounds at 32 and 33, the writers continue through
+round 40. Compare the maximum number of missing distinct edits at
+either site. The adaptive run checks a decline in that window and
+that the final gap is smaller than the number of additional edits
+per author. Since each sender's own contributions arrive in order,
+this second check proves both sites have passed the pre-reconnect
+author positions without stopping the writers. It does not prove
+that a reader has seen edits made concurrently with its last pull.
+
+* Remote results
+
+Output v39p7d32n6jqjf8jf4shvm8cx5dfxsyf-datom-live. All 125 tests
+passed in 66.83 s at 181.4 MB peak. The 180 delivery orders, 1260
+restart cases, both TLS modes and the remaining headless gate passed.
+
+Every run checked both query results at round boundaries and recovered
+the same 256 distinct IDs at both sites after restart. Times in ms.
+Write timings include retry. Drain includes confirming an idle exchange.
+
+| Limit | Peak lag | Final live lag | Drain turns | Drain | Total | p50 | p95 | p99 | Max |
+|-------+----------+----------------+-------------+-------+-------+-----+-----+-----+-----|
+|     3 |       35 |             35 |          31 |  9583 | 42792 |  85 | 298 | 369 | 500 |
+|     8 |        5 |              3 |           2 |   548 | 40592 |  75 | 324 | 523 | 635 |
+| [3 8] |        7 |              3 |           2 |  1010 | 38625 |  80 | 322 | 435 | 609 |
+
+Maximum missing per office at rounds 33 to 40 with both offices writing
+
+- Fixed 3 gave 20, 22, 21, 21, 20, 22, 21, 23.
+- Fixed 8 gave 5, 4, 1, 3, 1, 3, 1, 3.
+- Adaptive gave 6, 7, 1, 3, 1, 3, 2, 3.
+
+Both larger budgets cleared the old gap while writers continued.
+The fixed eight limit is a simple choice for this workload if freshness
+matters most. Adaptive had the shortest total and intermediate p99.
+A single sequential trial per policy cannot establish a consistent
+speed advantage. Larger pages shift work into the writing phase.
+Subtracting the drain leaves 33209, 40044 and 37615 ms respectively.
+Tail latency increased compared with three and deserves attention
+before changing existing service defaults. These are closed-loop
+in-process measurements with local checks and compaction. An open-loop
+arrival stream can still outrun the service.

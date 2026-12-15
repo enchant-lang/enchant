@@ -1,0 +1,133 @@
+#+title: Who may publish the next relationship change?
+#+date: 2026-12-13
+
+* A position leaves one question open
+
+Take a contact whose Calendar window moves from morning to afternoon.
+The original publisher sees position 4. Its replacement also sees 4.
+A check for the next number alone lets either of them write position 5.
+That can make an obsolete answer durable even when every follower agrees
+on the order of delivery.
+
+The [[file:../../../packages/datom/src/replica/apply.ec][Datom writer]] now stores an owner, epoch and starting position on the
+stream entity. A handoff compares the old token and expected position
+inside that writer's turn. It syncs before returning the new token.
+If the original publisher writes first, the handoff must account for
+that write. If ownership changes first, the old token fails, including
+on a duplicate. Returning to the first owner generates a distinct epoch.
+A retry of the same handoff can recover a lost response.
+
+The token is a concurrency check visible to the trusted host. The host
+must authenticate the principal and authorize the transfer. Two isolated
+copies of a database could each accept a different successor. Put every
+writer behind one storage owner or an independently fenced log.
+
+* From a reviewed read to a private follower
+
+The [[file:../../../packages/integrations/src/sync/planner.ec][planner]] resolves distinct dependencies, then checks observations and
+authority. On a fresh stream, [[file:../../../packages/datom/src/change/dbsp/replica.ec][publish!]] takes that successful private
+tick and an explicit position. It reconstructs the actual predecessor
+at position minus one, even for a retry after a restart. The same
+[[file:../../../packages/datom/src/change/dbsp/join.ec][change function]] runs in the host and in the Chromium test.
+
+The source receipt binds the partition and ledger basis. A changed
+partition or decreasing basis fails. Raw patches cannot continue a
+bound stream. The source exports only lineage, position and both sets
+of changes. Each page includes the sampled high position. A slow
+receiver can fetch up to 64 changes per page, acknowledge its durable
+position and retry after a lost response. A replacement view needs at
+most 15 patches beyond a snapshot. The source retains history, including
+private metadata. Restrict access and plan space for those receipts.
+
+A ledger basis orders changes within one ledger. It cannot identify a
+restored fork or prove that a provider grant is still live. Use a fresh
+stream when an authority or ledger changes. The host still controls
+release. See the [[file:../../../docs/connectors/read-harness.ec.org][integration guide]].
+
+* A negative control that changed recovery
+
+In the live REPL I made =datom.store/sync!= raise after the publish
+transaction. The append raised, private recovery returned position 1
+and page export raised. The visible basis included an unsynced transaction.
+After changing recovery to require the same synced basis as export,
+all three operations raised. The [[file:../../../tests/ec/datom/publisher_test.ec][regression]] also checks that retrying
+the handoff or write after restoring sync creates no extra transaction.
+An injected exception models an unavailable receipt. A real media error
+can require isolating the volume and reconciling with another authority.
+
+* Tests on build
+
+- The [[file:../../../tests/ec/api/broker_test.ec][loopback broker]] compares published changes for two contacts and a
+  shared calendar with the in-memory projection. It exercises a restart,
+  a new publisher, stale basis, failed tick and partition change.
+- One of eight contenders acquired the next epoch. The separate ignored
+  CRM repository at =afa4e0b= also raced a write and transfer 24 times
+  with staggered and simultaneous starts. Sixteen transfers and eight
+  publications won. All 24 recovered the expected contact relationship.
+- The same mock alternated 64 contacts between four shared and 64 distinct
+  targets for 64 ticks. It compared every recovered row with an independent
+  formula after delivery and duplicate replay, checkpointing and reopening
+  across four publishers. The run took 69,200 ms at 54,624 KiB peak.
+  That includes both stores, repeated recovery, checks and syncs on a
+  shared builder. It does not establish interactive service latency.
+- The [[file:../../../tests/scripts/durable/relay.py][relay]] captured real Enchant cluster wire frames, deleted the source
+  store and killed the follower after three commits. New processes
+  handled a missing prefix, duplicate pages, a conflicting retry and
+  restart at position 16. The final join at 18 had one moved contact
+  and one retraction. The relay uses private files on a single host.
+
+* Power and space
+
+The builder created a KVM guest through API 12. The [[file:../../../nix/datom-publisher-crash.nix][power gate]] uses the
+existing [[file:../../../scripts/datom-power-cut.py][controller]] with writeback caching and a 4 GiB guest disk.
+It kills QEMU without guest shutdown, then boots the same ext4 image.
+An early harness run exited successfully without creating the refresh
+store. Syncing only the root directory did not establish that the copied
+fixture was durable. The gate now flushes the fixture filesystem before
+dispatch, compares the program with the immutable input and requires
+a fresh recovery receipt from inside Enchant. It performs no extra sync
+between the application decision and the cut.
+
+| Cut after | Required outcome after boot |
+|-----------+-----------------------------|
+| Spending a one-use grant | Deny another dispatch |
+| Marking a refresh in progress | Suppress the old cached answer |
+| Committing the first replica patch | Replay once and apply a retraction |
+| Transferring ownership | Reject the former owner stored in the snapshot and recover the successor from the WAL |
+
+The [[file:../../../nix/datom-space-check.nix][space gate]] verifies device identity and size before reserving extents
+on a disposable 1,536 MiB guest disk. Each layout must report ENOSPC
+on both checkpoint and full compaction. After releasing space the
+fixture checks committed contents and appends a new synced value.
+
+#+begin_src sh
+nix build -j0 -L --no-link --print-out-paths .#datom-qualification
+nix build -j0 -L --no-link --print-out-paths .#datom-publisher-power .#datom-full-disk
+#+end_src
+
+Use a configured remote builder with KVM. The guest disk is ephemeral.
+The host disk and its controller stay powered throughout these tests.
+
+* Qualification record and remaining gates
+
+The runtime built from =9c837be21= passed the 20 compiler and semantic
+gates. Its remote run passed 60 headless files, the independent integer
+and directory checks, restore, 1,260 replay restart cases, 16 forced
+process deaths, the relay, 77 syscall deaths and 32 injected errors.
+The 1 GiB readback and the 16,777,216-descriptor sparse run both passed.
+Eleven runtime and reactive checks passed on build. The small probes on
+work passed two browser files, Chromium WASM change detection, four
+device readbacks and a veto with unchanged device output.
+
+After adding the explicit receipt and checkpoint to the crash fixture,
+I repeated all 16 process deaths separately. The four KVM cut and
+reboot cycles in =bd7ea2afd= passed and each returned a guest receipt.
+All four space checks in =94edf4525= passed with 1,509,490,688 bytes
+reserved per case. The guest filesystem was full. The host was not.
+
+The builder reported 183,821,201,408 bytes free on a 511,035,047,936-byte
+volume. A populated terabyte still requires a larger deployment volume.
+Live vault and provider approval, authenticated delivery under independent
+machine failures, and physical power loss on the selected storage stack
+remain unqualified. Keep external effects behind the trusted host and
+reconcile earlier native stores as described in journal 04.

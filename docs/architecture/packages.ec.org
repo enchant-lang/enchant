@@ -110,6 +110,9 @@ inventory and does not guarantee that every provider can run natively.
 | Authorize data | auth.policy | Delegation, revocation and row-level policy |
 | Query a database | datom, datom.query | The compiler owns the shared Datalog language analysis |
 | Select a backend | datom.store | Map, ETS, durable, Fjall and overlays |
+| Maintain a query after each transaction | datom.query.live, datom.change.dbsp | [[file:../../examples/datom-live/README.ec.org][Incremental queries and replication examples]] |
+| Admit a cached, cross-provider read | integrations.sync.planner, integrations.sync.disclosure | [[file:../connectors/read-harness.ec.org][Provider decisions and browser delivery]] |
+| Check contracts and bounded models | dev.verify | [[file:../../research/formal-logic/pr73-admission.ec.org][Evidence and admission limits]] |
 | Control a guest | ecvm.control.client | Request a lease and run commands |
 | Implement the VMM | ecvm.hypervisor | KVM, boot, isolation and snapshots |
 | Inspect live memory | ec memory | ec mem remains an alias |

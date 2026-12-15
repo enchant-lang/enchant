@@ -1,0 +1,62 @@
+#+title: Power loss between the last East answer and the first West answer
+#+date: 2026-12-14
+
+* Remote qualification
+
+The Nix builder returned to service. A sandbox probe found writable KVM,
+19,114,952 KiB available memory and 61% recent IO pressure. Run one
+guest suite at a time. The command disables local builds.
+
+#+begin_src sh
+nix build -j0 -L --no-link --print-out-paths .#datom-peers
+#+end_src
+
+The earlier [[file:../../../nix/datom-peers.nix][three-VM scenario]] passed in 211.29 seconds on the current
+runtime, output yhjv78zgnjaxm6176n5abmhbk72032x9-vm-test-run-datom-peers.
+It covered independent edits, process replacement, interrupted follower
+pages, changes of voting pair, recovery after a publication vote and
+the causal repair work described in [[file:45-causal-recovery.ec.org][journal 45]].
+
+* Add the gateway to the same test
+
+Start a dedicated voter on the witness guest. Each gateway owns its
+own vote and connects to the witness over a separate pinned TLS relay.
+The Nix driver transports a prebuilt assignment repair page and the
+phase markers. The ALPN ballot transport carries the quorum decisions.
+The synthetic People and Calendar responses stay in the guests.
+
+[[file:66-gateway-ownership.ec.org][The gateway rehearsal]] uses East and West in different orders. East
+accepts two assignments. West writes a third before pulling the other
+two. Promotion without those two edits must fail. Warm the replacement
+and cut power to East with a result queued. With East still off, West
+has to recover the decision, take over, display all three tasks, serve
+a new write and withdraw the stream with another answer pending.
+Restart East. Its own ledger must still say allowed, while the shared
+decision must close the channel before the first provider call.
+
+* A failure in the setup
+
+The first extended run reached West's completion marker after power
+loss. The rebooted relay rejected the newly provisioned witness PEM.
+Writing the file and using it once left its persistence untested.
+Sync the file and its parent directory before launching East, then
+compare its bytes against the pre-crash witness certificate on reboot.
+No test-driver sync runs between the gateway's first write and loss
+of power. The relay continues to require the pinned certificate.
+
+* Boundary
+
+Three guest kernels and separate virtual disks share one physical
+builder. The test gates promotion on readiness. It does not measure
+failure detection, serve browser requests across a dead socket, or
+exercise multiple physical hosts. Guest clocks are independent.
+Use local results in journal 66 for same-clock handoff intervals.
+
+* Passing extended run
+
+The final script completed all 16 named subtests in 248.16 seconds.
+The gateway power cut case took 14.24 seconds including setup. The
+reboot and stale approval case took 19.70 seconds including boot.
+The reopened gateway command passed in 0.76 seconds. These durations
+are test timings, not client outage measurements. Remote Nix result
+vy5dkzqpwj6hm1k93aycdhb7sf5s6ksr-vm-test-run-datom-peers.

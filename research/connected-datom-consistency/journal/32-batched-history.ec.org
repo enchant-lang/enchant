@@ -1,0 +1,76 @@
+#+title: Catch up a follower with fewer voter calls
+#+date: 2026-12-14
+
+* Why a range works
+
+A replacement may have missed a series of outputs while it was offline.
+Under the [[file:26-directory-votes.ec.org][contiguous ballot protocol]], an accepted successor requires a
+chosen predecessor. Resolve the sampled head as before. For each earlier
+revision, at least one member of a read majority took part in choosing it.
+A later acceptance at a higher ballot preserves that value. Take the
+highest acceptance separately at each position. Choosing a whole page
+from whichever voter has the newest head would be unsafe.
+
+The reader adds an optional inclusive =:through= to =:inspect=. The
+reply still has the original first slot. An upgraded voter can append
+up to seven states while holding the same serialized turn. Stop before
+the actual encoded wire reply exceeds 16384 bytes or a reused slot
+would erase evidence. Only consume the prefix covered by both replies.
+Check each selected revision and group against the request. A missing
+tail disables batching for this read. The head, prepare and accept paths
+still use the original protocol. Each call still syncs before reply.
+
+If a [[file:29-voter-windows.ec.org][window]] moved beyond the reader, return =:resnapshot-required=.
+A displaced tail stops the page. The next request at that revision must
+obtain a quorum or fail. A displaced slot must never look like an empty
+vote. A dashboard may replace totals using a verified seed. Consumers
+that owe an action per event still require durable full history.
+
+* Measurements
+
+#+begin_src sh
+DATOM_DELAY=1 ec run examples/datom-live/publication-cost.ec
+DATOM_DELAY=1 DATOM_WINDOWED=1 ec run examples/datom-live/publication-cost.ec
+#+end_src
+
+Half of one CPU, 220 MiB limit, tmpfs on work. Compare the exact same
+six decisions and stable voter pair. Each call sleeps 10 ms. For the
+mixed case a wrapper strips the tail from one reply, simulating the
+older protocol. Its first request still pays the new encoding cost.
+Three samples each in alternating order with the middle pair reversed.
+Times in microseconds include the two calls to establish the head.
+
+| Storage | Reader path | Calls | Samples | Median |
+|---------+-------------+-------+---------+--------|
+| Full | Mixed | 12 | 144360 151716 151324 | 151324 |
+| Full | Batched | 4 | 49931 53015 50075 | 50075 |
+| Six retained | Mixed | 12 | 135639 137308 135644 | 135644 |
+| Six retained | Batched | 4 | 45771 45995 45506 | 45771 |
+
+The benefit depends on round-trip delay. With no artificial delay,
+single end-to-end replacement measurements including local installs
+before and after were 275939 and 241183 µs for full history and
+187272 and 190071 µs for bounded history. No consistent local speedup
+can be inferred. The 10 ms experiment isolates history reads. It cannot
+predict deployment latency or compare storage engines.
+
+* Rolling versions
+
+A separate Unix-socket test ran the publication witness and a coordinator
+with independent stores and eleven small decisions. A temporary load
+path selected ballot.ec from 3a8d033b8 for one process via =ec run -p=.
+A new coordinator with the old witness, then an old coordinator with
+the new witness, returned the eleven original values. Each sent ten
+remote inspections. With both upgraded, the witness returned revision
+one with seven more and revision nine with one more. The head supplied
+eleven. This covers process separation on one machine. SSH to build
+continued to time out during this experiment.
+
+Six files passed in 30.91 s including ballot, generation, publication,
+publication window, separate hosts and transfer. Lint reported no
+findings on four changed source files. Tests cover large values that
+cannot share a frame, an expired suffix, invalid bounds, an empty range,
+partial reads, a stale voter and a mixed pair. An early call-count test
+ran after switching pairs, which can add inspections to recover the
+head at a higher ballot. Count the stable pair first, then check the
+same decisions again after switching.

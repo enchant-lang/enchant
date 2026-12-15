@@ -161,3 +161,42 @@ echo '(ns b.core (:require [a.api]))' > packages/b/src/core.ec
 "$ec" smell --fix --apply >/dev/null
 cmp manifest packages/a/env.ec
 echo 'Smell preview, pattern preservation, idempotence, undo and cycle protection passed.'
+
+# The review boundary applies on a clean tree and to aliased imports,
+# direct calls and re-exports. Quoted examples and comments are inert.
+mkdir review
+cd review
+git init -q
+mkdir -p packages/gen/src/harness packages/dev/src/review
+echo '{:name "gen" :paths ["src"]}' >packages/gen/env.ec
+echo '{:name "dev" :paths ["src"]}' >packages/dev/env.ec
+cat >packages/gen/src/harness/review.ec <<'EC'
+(ns gen.harness.review (:require [clojure.string :as str]))
+(comment (ec.io.files/write "unused" "example"))
+(defn- example [] '(dev.review/run! 0))
+(defn propose! [ask goal menu] (ask (str/join " " [goal menu])))
+EC
+echo '(ns dev.review) (defn view [db id] nil)' >packages/dev/src/review.ec
+"$ec" smell --json >safe.json
+cat >packages/gen/src/harness/review.ec <<'EC'
+(ns gen.harness.review (:require [dev.review :as r]))
+(defn propose! [ask goal menu] (ec.io.files/read "outside"))
+(def approve! r/answer!)
+EC
+echo '(ns dev.review) (defn view [db id] (gen.harness/chat! id))' >packages/dev/src/review.ec
+echo '(ns dev.review.extra) (defn approve! [] true)' >packages/dev/src/review/extra.ec
+git add packages
+git -c user.name=Test -c user.email=test@example.invalid commit -qm "boundary violations"
+if "$ec" smell --json >errors.json; then exit 1; fi
+python3 - <<'PY'
+import json
+rows = json.load(open('errors.json'))['findings']
+boundary = [r['evidence'] for r in rows if r['rule'] == 'review-boundary']
+surface = [r['evidence'] for r in rows if r['rule'] == 'review-surface']
+assert any('dev.review' in x and 'ec.io.files' in x for x in boundary), rows
+assert any('gen.harness' in x and 'dev.review →' in x for x in boundary), rows
+assert len(surface) == 2 and all('approve!' in x for x in surface), rows
+PY
+"$ec" smell --fix --apply >/dev/null
+git diff --exit-code -- packages/gen/env.ec
+echo 'Review ownership and API boundaries passed.'

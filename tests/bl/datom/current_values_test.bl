@@ -1,5 +1,6 @@
 (ns datom.current-values.test
-  (:require [datom.change.current :as current] [datom.tx :as tx] [datom.index :as index]
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom.change.current :as current] [datom.tx :as tx] [datom.index :as index]
             [datom.conn :as conn] [datom.db :as db] [datom.time :as time]
             [datom.index.derived :as derived] [datom.schema.basis :as basis]
             [datom.store :as store] [datom.store.fjall :as fjall] [datom.store.ets :as ets-store]))
@@ -24,9 +25,10 @@
   ;; Minimal reproduction of HERA: one cardinality-one accounting field,
   ;; 55k historical datoms. Seed the log in one commit, without 27k slow writes.
   (let [c (fixture) rows (atom 0) s (->CountingStore (:store c) rows)
-        history (into [[9000 :account/value 0 100 true]]
-                  (mapcat (fn [n] [[9000 :account/value (dec n) (+ 100 n) false]
-                                  [9000 :account/value n (+ 100 n) true]]) (range 1 27712)))]
+        history (mapv (fn [i]
+                        (let [n (quot (inc i) 2)]
+                          [9000 :account/value (quot i 2) (+ 100 n) (even? i)]))
+                      (range 55423))]
     (try
       (index/write-datoms s @(:schema c) history)
       (reset! rows 0)
@@ -183,3 +185,7 @@
         (is (= 1 (:account/value (db/entity before 9000))))
         (is (= {:values [2]} (current/projected-values (conn/db c) 9000 :account/value))))
       (finally (conn/close! c)))))
+
+(let [r (run-ns-report 'datom.current-values.test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

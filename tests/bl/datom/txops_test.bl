@@ -12,7 +12,8 @@
 ; pointers, and a cas that does not actually compare is just an assert.
 
 (ns datom.txops.test
-  (:require [datom.conn] [datom.db] [datom.index] [datom.query.pull]
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom.conn] [datom.db] [datom.index] [datom.query.pull]
             [datom.query.engine] [datom.time]))
 
 (defn- data-datoms
@@ -212,3 +213,7 @@
     (is (= :rejected
            (try (do (datom.conn/transact! c [[:db/cas e :p/age 41 "not a number"]]) :accepted)
                 (catch x :rejected))))))
+
+(let [r (run-ns-report 'datom.txops.test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

@@ -1,0 +1,47 @@
+#+title: Keep rebuilding when the next page is too big
+#+date: 2026-12-14
+
+* Recovery contract
+
+The [[file:49-paged-rebuild.ec.org][paged rebuild]] used to fail when six individually valid edits
+required more than 1 MiB together. Callers had to pick a smaller page.
+The same failure could surface halfway through restoring a long history.
+
+=rebuild-page!= now treats the edit count as an upper bound. On
+=:copy-limit= it halves the remaining candidate length, rounding down.
+Only private preparation repeats, on the same source and destination
+snapshots. At most seven attempts are possible starting from 64. A
+successful attempt still checks the destination basis before committing.
+No transaction, sync, integrity error or lost reply is retried here.
+The durable prefix determines the returned count and completion flag.
+
+Halving can redo work and leave unused space on a page. It does not
+require monotonic encoded sizes. Several edits can replace the same cell.
+A transducer over individual row sizes would miss the final cell state.
+
+* Reproduce
+
+#+begin_src sh
+ec run examples/datom-live/rebuild.ec
+DATOM_LARGE_PAGES=1 ec run examples/datom-live/rebuild.ec
+#+end_src
+
+The second run adds four 80 KiB notes. A requested four edits yielded
+2, 4, 4 and 1 across opens. Encoded transaction sizes were 658323,
+660178, 3851 and 1254 bytes. The live source accepted another edit.
+Both runs reached 11 and recovered all eight changes after cursor 3.
+Large run 1.63 s and 76664 KiB peak RSS. Default 1.15 s and 50220 KiB.
+Three files passed (compact copy, rebuild and retention) in 9.21 s
+wall time with 115400 KiB peak RSS. Lint was clean.
+
+* Boundary
+
+A single edit touching five existing 112 KiB registers exceeded the
+1 MiB prior-cell budget because the state and visible value both count.
+The test verifies refusal with unchanged destination basis and head.
+Do not skip this edit. Keep the original until the replacement is complete.
+The budgets count encoded data. They do not bound process memory or
+retained history. No offline peer lost its right to repair.
+
+The KVM builder connection failed during the resource probe. The above
+measurements are local at half a CPU with tmpfs and a 220 MiB cap.

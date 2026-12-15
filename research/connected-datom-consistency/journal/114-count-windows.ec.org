@@ -1,0 +1,121 @@
+#+title: 114. Moving a count without carrying its entire history
+
+* The boundary
+A join count at position n is insufficient to compute n+1. A new left
+row must still find matching right rows, including rows that had no
+match at n. We carry both input bags, the totals, the prefix identity
+and the last batch for retry. A downstream consumer replaying every
+event still needs an archive. Replacing a projection serves a different
+purpose.
+
+At =42f8dae64= the [[file:../../../packages/datom/src/change/dbsp/counts.ec][count store]] can opt into a base and a limit on
+subsequent batches. Existing logs keep their old behavior. One writer
+turn checks the fence and capacity before admitting a whole page.
+Recovery starts at the base or the latest eight-batch checkpoint, whichever
+is newer. It replays at most seven batches. An older cursor gets
+=:resnapshot-required=. The caller supplies a trusted descriptor over
+an independent channel and installs the verified bytes in a fresh
+store. The [[file:../../../packages/datom/src/change/dbsp/transfer.ec][relay]] sends 512 KiB pieces. Both ends still need memory for
+the checkpoint and a failed download starts over.
+
+* Who can publish
+At =cf62cc468= the [[file:../../../packages/datom/src/change/dbsp/generation.ec][existing generation directory]] also handles these
+ordered counts. Independent input writers can converge upstream.
+One selected publisher sequences the projection. Before retirement
+the replacement must reconstruct the same prefix and have space left.
+A late commit invalidates retirement. A lost retirement reply can be
+resolved after reopening the stores. The [[file:../../../tests/ec/datom/count_rotation_test.ec][rotation tests]] also exercise
+separate offers and reservations using local stores.
+
+#+begin_src sh
+ec run examples/datom-live/count-window.ec
+ec run examples/datom-live/recover-counts.ec
+ec test tests/ec/datom/count_window_test.ec tests/ec/datom/count_rotation_test.ec
+#+end_src
+
+The first demo rotates at 6 → 8, 12 → 14 and 18 → 20, alternating
+majorities of three local voters. Each time two batches arrive during
+copy. The old writer is fenced and a query counts three operation
+receipts in the replacement. The final result is 40 matches. A local
+run took 2.42 s with 56,148 KiB peak RSS. Only this demo drops retired
+copies after its sole reader drains. Bounds apply to batch history per
+store. Join support, bytes, directory decisions and archives need
+separate budgets. Provisioning, reader drainage and deletion remain
+operator responsibilities.
+
+The second demo kills a follower after sync at ten and before reply.
+It recovers through twelve. A fresh follower installs nine and consumes
+ten through twelve. The [[file:../../../tests/ec/datom/count_window_test.ec][window tests]] also force 256-byte pieces, reject
+a changed image and verify that an oversized page advances nothing.
+The ordered replay and network operations stay sequential. There is
+no new transducer speed claim here.
+
+* Default frame size
+A separate builder experiment at =cf62cc468= used a Unix socket and
+the production piece size. Eight batches each added 16 new groups,
+256 values per side per group, each with multiplicity 100. Restoring
+from one worker onto three verified all 128 totals at 655,360,000
+each. The wire image was 1,753,877 bytes across four exchanges.
+Result =ay351na8yizp2rv1gsbczba6jlfqiavy-datom-main-qualification=.
+For reproduction, take the namespace, root, open and enroll definitions
+from the window test and follow them with this experiment.
+
+#+begin_src enchant
+(let [a (open "a") b (open "b") groups (vec (range 128))
+      writer (enroll a "source") importer (enroll b "copy")
+      origin (c/seed! a writer groups nil nil 16)
+      source (c/resume! a writer groups 1 origin)
+      socket (str root "/live.sock") [status listener] (ec.io.net/listen-unix socket :line)]
+  (try
+    (assert (= :ok status))
+    (dotimes [i 8]
+      (let [side (mapv (fn [n] [(+ (* 16 i) (quot n 256)) (+ 800000 (mod n 256)) 100]) (range 4096))]
+        ((:commit! source) (m/batch (:join ((:view source))) side side) :cpu)))
+    (let [head ((:pin source))
+          {:keys [expected] :as image} (c/checkpoint! a groups head)
+          chunks (quot (+ 524287 (:bytes expected)) 524288)]
+      (println "bytes" (:bytes expected) "chunks" chunks)
+      (assert (> chunks 2))
+      (let [job (Task/async (fn [] (dotimes [_ chunks]
+                                    (assert (= :sent (x/serve-count-checkpoint! image listener))))
+                            :done))]
+        (assert (= head (x/pull-count-checkpoint! b importer groups expected socket 6)))
+        (assert (= :done (Task/await job 15000)))
+        (let [v (c/resume! b importer groups 3 head)
+              totals (get-in ((:view v)) [:totals :totals])]
+          (assert (= 128 (count totals)))
+          (assert (every? #(= 655360000 %) totals))
+          (println "restored" (count totals) "totals at" (:position head)))))
+    (finally (ec.io.net/close listener) (d/close! a) (d/close! b) (ec.io.files/rm-rf root))))
+#+end_src
+
+* Module layout and checks
+Published main =752775c73= (Enchant 0.71.0) is an ancestor through
+=dca916a98=. The divergent workstation main has ten unpublished commits
+and was left alone. Relative to origin/main there are no changes under
+the old top-level =priv/= or =src/= trees. The new count code lives in
+=packages/datom/src/change/dbsp/= alongside the projection machinery.
+All 40 added namespaces loaded from the installed package.
+
+Remote qualification at =cf62cc468= passed 199/199 checkout files in
+68.60 s, 5/5 ECVM files, and 14/14 installed API files in 15.05 s.
+Both demos passed with the installed runtime. The browser and device
+checks used software Vulkan. Manual comparison, both migration checks,
+package gate and deep verification of =packages/ec/src= passed. Lint
+found nothing in seven files. The branch retains nine warnings against
+published main and no errors. There were no findings against =db846b363=.
+Result =0lmdsi214z9licw4m9d852dpwy23lac6-datom-main-qualification=.
+
+* Failure measurements
+The [[file:../../../nix/datom-peers.nix][three-guest run]] used =42f8dae64=, before the directory extension.
+The Chromium reader saw a 2,118 ms gap over TLS when the gateway lost
+power. West measured detection at 1,317 ms, promotion at 183 ms and
+delivery at 84 ms. These are separate measurements. Continuous service
+remains unproven.
+
+All 24 VM checks passed in 447.09 s. The fresh store restored nine
+over a separate pinned TLS route and applied ten through twelve.
+That subtest took 2.77 s. The newer directory rotation ran in the
+checkout and installed demos. Testing that rotation across separate
+guests during power loss remains open.
+Result =990y46x9ks2d2crxrkscsc1y72ja3s1r-vm-test-run-datom-peers=.

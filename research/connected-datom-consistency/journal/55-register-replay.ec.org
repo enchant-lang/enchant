@@ -1,0 +1,40 @@
+#+title: Replay a wide edit without reading the visible register twice
+#+date: 2026-12-14
+
+* What the previous refusal meant
+
+[[file:54-adaptive-rebuild.ec.org][The five-register refusal]] counted the same 112 KiB string twice,
+once in the tag map and once as a visible value. A REPL probe encoding
+five representative records with a short synthetic tag measured
+1147140 bytes for both fields and 573615 for the state alone. Real IDs
+add overhead. The budget remains 1048576 bytes for loaded prior rows
+and independently 1048576 bytes for emitted transaction rows.
+
+On the private, intact destination read only =:sync/state= and the entity
+ID. The existing visibility rule gives the sole register tag's value or
+nil when unresolved. Keep the old visible value for explicit retraction
+if the page ends with a conflict or a nil write. Counters and sets keep
+a value even at zero or empty. This reasoning relies on the existing
+intact destination precondition. Continue to audit copies independently.
+
+* Verification
+
+#+begin_src sh
+DATOM_LARGE_PAGES=1 ec run examples/datom-live/rebuild.ec
+#+end_src
+
+The replacement reopened after pages of 2, 2, 4, 2 and 1 edits. The last
+page used 578149 encoded bytes and simultaneously changed a counter and
+five notes. Eight batches after the saved cursor matched the source.
+Elapsed 2.50 s, peak RSS 118312 KiB. Default example 1.14 s, 50144 KiB.
+
+The five-register regression also requires exactly one basis increment
+and ten signed changes in one batch. Ten prior 112 KiB values still
+exceed the budget. The test requires an unchanged head and basis on that
+failure. A large atomic edit cannot safely be divided at the page boundary.
+
+The first combined test was killed under the 220 MiB cap with about
+100 MiB of temporary databases still on tmpfs. Releasing fixtures after
+each case let the same capped job pass six files in 22.04 s, peak RSS
+177028 KiB. Lint was clean on three files. A map transducer appends note
+operations directly in the example. No timing benefit is attributed to it.

@@ -94,9 +94,11 @@
 (def TX-COUNTER-KEY
   (ec.data.bytes/from-iolist (to-list [0 116])))   ; 0x00 't'
 
-; Transaction ids start high enough to be visually distinct from entity
-; ids in a datom, the same reason Datomic partitions its id space.
+; Transactions are themselves entities. Preserve small automatic IDs
+; and existing transaction numbers, then reserve a separate upper range
+; for larger entity batches. 2^52 is exact in browser number arithmetic.
 (def FIRST-TX 1000000)
+(def FIRST-HIGH-ENTITY 4503599627370496)
 
 (defn- refuse-counter! [counter reason]
  (throw (ex-info "Datom counter metadata requires offline inventory before writes"
@@ -121,11 +123,19 @@
 
 (defn- checked-tx-counter! [value basis]
  (checked-counter-value! :transaction value (- FIRST-TX 1))
+ (when (and (some? value) (>= value (dec FIRST-HIGH-ENTITY)))
+  (refuse-counter! :transaction :exhausted))
  (when (and (>= basis FIRST-TX) (nil? value))
   (refuse-counter! :transaction :missing))
  (when (and (some? value) (< value basis))
   (refuse-counter! :transaction :regressed))
  value)
+
+(defn- check-entity-space! [value]
+  ;; A legacy writer could have allocated a transaction as an entity.
+  ;; Neither the surviving facts nor the counter can undo such a merge.
+  (when (and (some? value) (<= FIRST-TX value) (< value FIRST-HIGH-ENTITY))
+    (refuse-counter! :entity :overlapping-id-space)))
 
 (defn- check-writer-counters! [conn]
  ;; Refuse before the turn can allocate tempids, upload blobs or publish
@@ -133,7 +143,7 @@
  (checked-tx-counter!
   (read-counter! (:store conn) TX-COUNTER-KEY :transaction (- FIRST-TX 1))
   @(:basis conn))
- (read-counter! (:store conn) ENTITY-COUNTER-KEY :entity 0))
+ (check-entity-space! (read-counter! (:store conn) ENTITY-COUNTER-KEY :entity 0)))
 
 (defn- recover-tx-counter! [store]
  (let [tx (read-counter! store TX-COUNTER-KEY :transaction (- FIRST-TX 1))
@@ -151,6 +161,24 @@
      (or (read-counter! store TX-COUNTER-KEY :transaction (- FIRST-TX 1))
          (refuse-counter! :transaction :missing)))))))
 
+(defn- check-unused-ids! [store counter start end]
+  ;; Explicit IDs bypass both allocators. Refuse to attach a new
+  ;; identity to an existing entity, even one with only history.
+  (let [lo (datom.index/key-prefix :eavt start)
+        hi (datom.index/prefix-end (if (= start end) lo (datom.index/key-prefix :eavt end)))
+        found (datom.store/count-range store lo hi 1)]
+    (when (if found (pos? (:count found)) (seq (datom.store/-range store lo hi)))
+      (refuse-counter! counter :occupied-id))))
+
+(defn- check-explicit-ids! [ops counter start end]
+  ;; The existing-store probe cannot see explicit entities in this batch.
+  ;; Transaction annotations use :db/current-tx until after this check.
+  (when (some (fn [op]
+                (let [id (get op 1)]
+                  (and (int? id) (<= start id end)))) ops)
+    (throw (ex-info "An explicit entity ID conflicts with a reservation"
+                    {:kind :reserved-entity-id :counter counter}))))
+
 (defn- reserve-entity-ids
   "Advance the same durable high-water mark once per transaction. As with
    single allocations, a failed transaction may leave a gap."
@@ -158,11 +186,18 @@
   (let [last-id (get (datom.store/-update store ENTITY-COUNTER-KEY
                        (fn [cur]
                          (checked-counter-value! :entity cur 0)
-                         (when (> (or cur 0) (- 9223372036854775807 n))
-                           (refuse-counter! :entity :exhausted))
-                         (+ (or cur 0) n)))
+                         (check-entity-space! cur)
+                         ;; Move the whole reservation together. The IDs
+                         ;; returned by a single reservation are contiguous.
+                         (let [prior (or cur 0)
+                               base (if (and (< prior FIRST-TX) (>= n (- FIRST-TX prior)))
+                                      (dec FIRST-HIGH-ENTITY) prior)]
+                           (when (> base (- 9223372036854775807 n))
+                             (refuse-counter! :entity :exhausted))
+                           (+ base n))))
                      1)
         base (- last-id n)]
+    (when (pos? n) (check-unused-ids! store :entity (inc base) last-id))
     (mapv (fn [i] (+ base (inc i))) (range n))))
 
 (defn- next-entity-id [store]
@@ -170,11 +205,13 @@
 
 (defn- next-tx-id
   [store basis]
-  (get (datom.store/-update store TX-COUNTER-KEY
-                            (fn [cur]
-                             (checked-tx-counter! cur basis)
-                             (if (nil? cur) FIRST-TX (inc cur))))
-       1))
+  (let [tx (get (datom.store/-update store TX-COUNTER-KEY
+                  (fn [cur]
+                    (checked-tx-counter! cur basis)
+                    (if (nil? cur) FIRST-TX (inc cur))))
+                1)]
+    (check-unused-ids! store :transaction tx tx)
+    tx))
 
 ;; ── the connection ──────────────────────────────────────────────────
 ;;
@@ -1246,6 +1283,40 @@
   [conn]
   (if-let [snapshot (:snapshot conn)] @snapshot
     (datom.db/db-value (:store conn) @(:schema conn) @(:basis conn) (:blobs conn))))
+
+(defn confirmed-view
+  "A published, already durable local view for checking immutable
+   receipts. Return nil when the ordinary writer must decide instead.
+   Never use the result to authorize a mutation."
+  [conn]
+  (let [store (:store conn)]
+    (when (and (satisfies? datom.store/SyncedPrefix store)
+               (datom.store/durable? store)
+               (not (Process/get :bl_admission))
+               (not (Process/get :datom.conn/writing-store))
+               (not (Process/get :datom.conn/guard-publication))
+               (not (Process/get :datom.conn/migration-connect))
+               (not (Process/get :datom.conn/native-schema-journal-write))
+               (not (declaration/managed?))
+               (not (BeamLisp.Env/assert_execution_context!)))
+      (writable-context!)
+      (native-canonical-connection! conn)
+      (let [cell (agent-get (registry) #(get % (store-key store)) 30000)]
+        (when (and (lifetime-borrow-cell? conn cell)
+                   (not (:migration-role cell)) (not (:migration-phase cell))
+                   (not (:guard-reservation cell)) (not (native-closed-tx? store))
+                   (empty? (guards-for conn)))
+          (datom.store/require-write-admission! store)
+          (check-schema-publication! conn)
+          ;; Pin BEFORE inspecting sync evidence. A concurrent append may
+          ;; have advanced the counter, so compare it to the pinned basis.
+          (let [view (db conn)]
+            (when (and (datom.store/-synced? store) (= :open @(:lifetime conn)))
+              (datom.index/check-key-format! store)
+              (checked-tx-counter! (read-counter! store TX-COUNTER-KEY :transaction (- FIRST-TX 1))
+                                   (datom.db/basis-t view))
+              (check-entity-space! (read-counter! store ENTITY-COUNTER-KEY :entity 0))
+              view)))))))
 
 ;; ── files ───────────────────────────────────────────────────────────────────
 ;;
@@ -2407,6 +2478,27 @@
 (defn- run-tx-pipeline [store blobs schema db-before tx-data]
  (run-expanded-tx-pipeline store blobs schema db-before (datom.tx/expand-tx-fns db-before tx-data (native-closed-tx? (:store db-before)))))
 
+(defn- commit-datoms! [store schema db-before datoms grouped tx before checked? counter]
+  ;; Both writers maintain the same projections in the index commit.
+  ;; Only the checked writer derives tuples and can retract old values.
+  (let [attrs (second grouped)
+        retracted (if checked?
+                    (reduce (fn [acc d]
+                              (if (datom.index/retraction? d)
+                                (conj acc (datom.index/-a d)) acc)) #{} datoms)
+                    #{})
+        commit (fn [marks]
+                 (let [ops (-> marks
+                               (into (datom.change.current/grouped-ops store schema grouped tx before))
+                               (into (datom.index.text/commit-ops store schema datoms attrs tx))
+                               (into (datom.index.coverage/coverage-ops store schema attrs tx checked?))
+                               (into (datom.query.rank-build/transaction-ops db-before datoms tx checked?)))]
+                   (datom.index/write-datoms store schema datoms ops counter)))
+        changed (disj attrs :db/txInstant)]
+    (if counter
+      (datom.schema.basis/record-ops store changed tx retracted commit)
+      (commit (datom.schema.basis/record-ops store changed tx retracted)))))
+
 (defn- run-expanded-tx-pipeline
   "The pure transaction pipeline over a store: expand, resolve tempids,
    expand store-ops, validate, allocate a tx id, realize and WRITE the
@@ -2432,7 +2524,11 @@
         ; must be validated like anything else). Resolution therefore
         ; runs first, on the unexpanded ops — which is correct, because
         ; neither form introduces a tempid.
-        resolved (datom.tx/resolve-tempids-batched store schema ops (fn [n] (reserve-entity-ids store n)))
+        resolved (datom.tx/resolve-tempids-batched store schema ops
+                   (fn [n]
+                     (let [ids (reserve-entity-ids store n)]
+                       (check-explicit-ids! ops :entity (first ids) (peek ids))
+                       ids)))
         expanded0 (datom.tx/expand-store-ops store schema (get resolved 0))
         ; DERIVE tuple values (`:db.type/tuple` / `:db/tupleAttrs`) from the
         ; components this transaction touched, and append them BEFORE validation
@@ -2452,6 +2548,7 @@
     (if (seq problems)
       (throw (ex-info "transaction rejected by schema" {:problems problems}))
       (let [tx (next-tx-id store (datom.db/basis-t db-before))
+            _ (check-explicit-ids! expanded :transaction tx tx)
             ; The transaction REIFIES: it is an entity, and it records
             ; when it happened. That single datom is what lets a query
             ; ask `what changed on Tuesday?` rather than only `what
@@ -2474,30 +2571,13 @@
                             ; before any datom exists: what gets realized
                             ; and indexed is the descriptor alone.
                             (stage-files! blobs schema expanded))
-            datoms (datom.tx/realize store schema tx (conj with-self instant))
-        ; The attributes this transaction wrote: a derived column of ONE
-        ; attribute is invalidated by writes to THAT attribute, not by every
-        ; write in the store. Computed here because the writer already holds
-        ; `datoms`, and `changed-attrs` is the same set the attribute-filtered
-        ; subscriptions use — one answer, two readers.
-        attrs (datom.change.broadcast/changed-attrs datoms)]
-        ; One atomic commit for every index of every datom: a transaction
-        ; visible in EAVT but not AEVT would be a corrupt database. The
-        ; per-attribute marks ride in the SAME commit — see `write-datoms`.
+            ops-with-time (conj with-self instant)
+            before (datom.change.current/transaction-reader store ops-with-time)
+            datoms (datom.tx/realize-with-reader before schema tx ops-with-time)]
+        (datom.tx/check-identity-owners! store schema datoms)
         (native-schema-journal-datoms! store schema datoms)
         (migration-policy-datoms! store schema datoms)
-        (datom.index/write-datoms store schema datoms
-          (into (datom.schema.basis/record-ops store attrs tx
-                  (reduce (fn [acc d]
-                            (if (datom.index/retraction? d)
-                              (conj acc (datom.index/-a d))
-                              acc))
-                          #{}
-                          datoms))
-                (concat (datom.change.current/transaction-ops store schema datoms tx false)
-                        (datom.index.text/commit-ops store schema datoms)
-                        (datom.index.coverage/transaction-ops store schema datoms tx true)
-                        (datom.query.rank-build/transaction-ops db-before datoms tx true))))
+        (commit-datoms! store schema db-before datoms (datom.change.current/by-pair datoms) tx before true nil)
         {:tx tx :tempids (get resolved 1) :tx-datoms datoms}))))
 
 (defn- transact-in-writer
@@ -2578,21 +2658,28 @@
         schema (deref (:schema conn))
         db-before (db conn)
         _ (native-schema-journal-forms! store db-before tx-data)
-        tx (next-tx-id store (datom.db/basis-t db-before))
+        ;; Fresh loads allocate no tempids, stage no blobs and run no
+        ;; transaction functions. The proposed ID never escapes before
+        ;; the counter and every fact reach the WAL together.
+        basis (datom.db/basis-t db-before)
+        batch? (datom.store/counter-batch? store)
+        prior (when batch?
+                (checked-tx-counter!
+                  (read-counter! store TX-COUNTER-KEY :transaction (dec FIRST-TX)) basis))
+        tx (if batch? (if (nil? prior) FIRST-TX (inc prior)) (next-tx-id store basis))
+        counter (when batch?
+                  (check-unused-ids! store :transaction tx tx)
+                  [TX-COUNTER-KEY prior tx])
         instant [:db/add tx :db/txInstant (ec.core.time/system-time :millisecond)]
-        datoms (datom.tx/realize-fresh tx (conj (datom.tx/expand schema tx-data) instant))]
+        expanded (datom.tx/expand schema tx-data)
+        _ (check-explicit-ids! expanded :transaction tx tx)
+        [datoms grouped] (datom.tx/fresh-groups tx (conj expanded instant))]
     ; One atomic commit for every index of every datom, exactly as the
     ; general path does it: a transaction visible in EAVT but not AEVT is a
     ; corrupt database, not a fast one.
     (native-schema-journal-datoms! store schema datoms)
-        (migration-policy-datoms! store schema datoms)
-    (datom.index/write-datoms store schema datoms
-                              (into (datom.schema.basis/record-ops
-                                      store (datom.change.broadcast/changed-attrs datoms) tx #{})
-                                    (concat (datom.change.current/transaction-ops store schema datoms tx true)
-                                            (datom.index.text/commit-ops store schema datoms)
-                                            (datom.index.coverage/transaction-ops store schema datoms tx false)
-                                            (datom.query.rank-build/transaction-ops db-before datoms tx false))))
+    (migration-policy-datoms! store schema datoms)
+    (commit-datoms! store schema db-before datoms grouped tx (fn [_ _] []) false counter)
     ; A HIGH-WATER MARK like `transact-in-writer`'s, and NOT a `reset!`: two
     ; writers racing can apply theirs in either order for the same result,
     ; while a rewind filters committed datoms out of every later read

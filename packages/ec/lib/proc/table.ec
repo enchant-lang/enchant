@@ -235,7 +235,7 @@
         (Process/sleep 5)
         (recur (+ n 1))))))
 
-(defn- start-once!
+(defn- start-if-missing!
   "Start `srv` under `nm` unless it is already there. Losing a start race is not
    a failure — the winner's process is the one we wanted."
   [srv arg nm]
@@ -247,6 +247,15 @@
           (throw (ex-info (str "proc.table: " nm " would not start: "
                                (if (map? e) (get e :message) (str e)))
                           {:error e})))))))
+
+;; Serialise only cold starts. Native server registration can race with
+;; another caller between looking up the name and starting the keeper.
+(def ^:private launch-lock (ec.system.process/lock))
+
+(defn- start-once! [srv arg nm]
+  (when (missing? (Process/whereis nm))
+    (ec.system.process/with-lock launch-lock
+      (fn [] (start-if-missing! srv arg nm)))))
 
 (defn ensure-heir!
  "Return the live SDK table heir. Creating a table and transferring its actual
@@ -279,6 +288,8 @@
      (claim! nm (Process/whereis keeper))
      nm)))
 
+(def ^:private owned-lock (ec.system.process/lock))
+
 (defn hold-owned!
   "Return an unnamed ETS table retained in an initializer-owned Atom. The
    declared local owner owns its lifetime; request and dispatcher deaths cannot
@@ -287,8 +298,7 @@
    The owner must outlive all users; contents remain in memory only."
   ([cell owner] (hold-owned! cell owner {}))
   ([cell owner spec]
-   (when-not (and (ec.core.types/map? cell)
-                 (= :Elixir.BeamLisp.Atom (maps/get :__struct__ cell nil))
+   (when-not (and (atom? cell)
                  (ec.system.process/process? owner) (= (ec.system/node owner) (ec.system/node))
                  (Process/alive? owner))
      (throw (ex-info "Owned table requires a live local initializer and Atom"
@@ -307,7 +317,7 @@
        (throw (ex-info "Owned tables cannot override lifetime or global naming"
                 {:kind :invalid-owned-table-options})))
      (if-let [table @cell] (validate table)
-       (global/trans (tuple (tuple :proc.table/owned cell) (ec.system.process/self))
+       (ec.system.process/with-lock owned-lock
          (fn []
            (if-let [table @cell] (validate table)
              (let [table (ets/new :bl-owned-table
@@ -317,5 +327,4 @@
                (when (not= owner (ec.system.process/self)) (ets/give_away table owner nil))
                (validate table)
                (reset! cell table)
-               table)))
-         (list (ec.system/node)))))))
+               table))))))))

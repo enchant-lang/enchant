@@ -6,34 +6,34 @@
   (let [saved (not= "absent" (:status row)) action (:confirm s) removing (= action :remove)]
     (p/element :panel
       (p/element :spread
-        (p/element :title (if (accounts/calendar? s) "Google Calendar"
+        (p/element :title (if (accounts/profile s) (:title (accounts/profile s))
                             (get {"github" "GitHub" "openai" "OpenAI" "google" "Google · API key"} (:id s) (:id s))))
         (p/badge {:tone (if saved :success :neutral)} (if saved (:status row) "Not connected")))
       (p/element :meta (:url row))
       (p/element :prose
         (cond removing "Remove this credential? You may also need to revoke it with the provider."
-              (accounts/calendar? s) "Share busy times only. Sign in with Google in your browser."
+              (accounts/profile s) (str (:purpose (accounts/profile s)) ". Sign in with Google in your browser.")
               (and (:work? s) (= "paused" (:status row))) "Replacing this key will resume access."
               (:work? s) "Only your personal key changes. Team keys stay as they are."
               :else "Enter a key in the private password dialog. Apps use the broker."))
       (if action
         (p/element :cluster
           (p/button {:tone (if removing :danger :accent) :weight :solid :on-click [:vault :apply action]}
-                    (cond removing "Confirm removal" (and (accounts/calendar? s) (not (:work? s)) (not (:registered s))) "Choose desktop client JSON"
-                          (accounts/calendar? s) "Continue to Google" saved "Replace key" :else "Enter key"))
+                    (cond removing "Confirm removal" (and (accounts/profile s) (not (:work? s)) (not (:registered s))) "Choose desktop client JSON"
+                          (accounts/profile s) "Continue to Google" saved "Replace key" :else "Enter key"))
           (p/button {:on-click [:vault :ask nil]} "Cancel"))
         (p/element :cluster
           (p/button {:tone :accent :weight :solid :on-click [:vault :ask :save]}
-                    (if saved "Reconnect" (if (accounts/calendar? s) "Sign in with Google" "Add key")))
+                    (if saved "Reconnect" (if (accounts/profile s) "Sign in with Google" "Add key")))
           (when saved (p/button {:on-click [:vault :ask :remove]} "Disconnect")))))))
 
 (defn provider-row [s r]
-  (let [id (:id r) google? (accounts/calendar? (assoc s :id id))
+  (let [id (:id r) google? (accounts/profile (assoc s :id id))
         saved (not= "absent" (:status r))]
-    (cx/row (if google? "calendar" id)
-      (if google? "Google Calendar" (get {"github" "GitHub" "openai" "OpenAI" "google" "Google Gemini"} id id))
+    (cx/row (if (accounts/calendar? (assoc s :id id)) "calendar" id)
+      (if google? (:title google?) (get {"github" "GitHub" "openai" "OpenAI" "google" "Google Gemini"} id id))
       (cond (= "paused" (:status r)) "Paused" saved "Saved in vault"
-            google? "Calendar availability" :else (:url r))
+            google? (:purpose google?) :else (:url r))
       (and saved (not= "paused" (:status r)))
       (cond saved "Manage" google? "Sign in" :else "Add key")
       [:vault :select id])))

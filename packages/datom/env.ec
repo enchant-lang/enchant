@@ -1,6 +1,7 @@
 {:name "datom"
  :paths ["src" "lib"]
- :deps {ec {:local/root "../ec"}
+ :deps {compute {:local/root "../compute"}
+        ec {:local/root "../ec"}
         logic {:local/root "../logic"}
         compiler {:local/root "../compiler"}}
  :install {:standard ["lib/datahike"

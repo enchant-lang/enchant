@@ -24,12 +24,18 @@
 (defn open
   "Open (or create) a durable Datom store at `path`. Takes the exclusive writer
    lock on its WAL; another open handle on `path` raises
-   `{:reason :store-already-open}`."
-  [path]
-  (let [canon (ec.io.path/expand path)]
-    (if-let [h (ec.data.durable/try-open canon)]
-      (->DurableDatomStore h canon)
-      (throw (ex-info "Store is already open" {:reason :store-already-open :path canon})))))
+   `{:reason :store-already-open}`. For private replica stores only,
+   :replica-group-size 1..64 shares a seal among concurrent attribute edits.
+   Requires :wal-mode :sealed. Local IDs are provisional until sync."
+  ([path] (open path {}))
+  ([path opts]
+   (let [canon (ec.io.path/expand path) n (:replica-group-size opts)]
+     (when (and (some? n) (not (and (int? n) (<= 1 n 64) (= :sealed (:wal-mode opts)))))
+       (throw (ex-info "Expected a sealed replica group size of 1..64" {:kind :invalid-replica-group})))
+     (cond-> (->DurableDatomStore (ec.data.durable/open canon opts) canon)
+       n (assoc :replica-group {:count (atom 0) :limit n})))))
+
+(defn compact-ranges! [store] (ec.data.durable/compact-ranges! (:handle store)))
 
 (defn open-fresh
   "Open a fresh durable Datom store at a unique temporary path."
@@ -74,6 +80,59 @@
   (let [r (ec.data.durable/page (:handle store) start after hi limit reverse? max-bytes)]
     (assoc r :datoms (mapv (fn [e] (decode-value (nth e 1))) (:entries r)))))
 
+(defn- encode-ops [ops]
+  (mapv (fn [operation]
+          (let [op (datom.store/checked-op operation)]
+            (if (= (get op 0) :put)
+              [:put (get op 1) (encode-value (get op 2))]
+              [:delete (get op 1)])))
+        ops))
+
+(defn- guarded-commit! [store build key expected next-value]
+  (when-not (and (int? next-value) (pos? next-value)
+                 (or (nil? expected) (and (int? expected) (= next-value (inc expected)))))
+    (throw (ex-info "Expected a counter increment" {:kind :invalid-counter-step})))
+  ;; Compare the exact bytes observed, even for a legacy integer lane.
+  ;; Absence and a persisted nil must never satisfy the same guard.
+  (let [h (:handle store)
+        raw (ec.data.durable/get h key nil)
+        current (decode-value raw)]
+    (when-not (and (if (nil? expected) (nil? raw)
+                     (and (int? current) (= expected current)))
+                   (ec.data.durable/commit!
+                     h (conj (build) [:put key (encode-value next-value)])
+                     true [key raw]))
+      (throw (ex-info "Counter changed before commit" {:kind :counter-changed})))
+    store))
+
+(defn- reserve? [store k]
+  (when-let [group (:replica-group store)]
+    (and (= (:count group) (ec.system.process/pdict-get :datom.replica/reserving))
+         (= 2 (ec.data.bytes/size k)) (zero? (ec.data.bytes/u8 k 0))
+         (contains? #{101 116} (ec.data.bytes/u8 k 1)))))
+
+(extend-protocol datom.store/PointBatch
+  DurableDatomStore
+  (-get-many [store ks]
+    (when-let [slots (ec.data.durable/get-many (:handle store) ks)]
+      (mapv decode-value slots))))
+
+(extend-protocol datom.store/CounterBatch
+  DurableDatomStore
+  (-commit-with-counter [store ops key expected next-value]
+    (guarded-commit! store #(encode-ops ops) key expected next-value)))
+
+(extend-protocol datom.store/IndexedBatch
+  DurableDatomStore
+  (-commit-indexes [store build]
+    (ec.data.durable/commit! (:handle store) (build datom.codec.value/encode-slot) false nil)
+    store))
+
+(extend-protocol datom.store/IndexedCounterBatch
+  DurableDatomStore
+  (-commit-indexed [store build [key expected next-value]]
+    (guarded-commit! store #(build datom.codec.value/encode-slot) key expected next-value)))
+
 (extend-type DurableDatomStore
   datom.store/Store
 
@@ -100,19 +159,18 @@
     (loop []
       (let [raw (ec.data.durable/get (:handle store) k nil)
             next-v (f (decode-value raw))]
-        (if (ec.data.durable/cas! (:handle store) k raw (encode-value next-v))
+        ;; Only the replica transaction's two reservation keys may join
+        ;; its seal. The compare still runs inside the WAL append lock.
+        (if (if (reserve? store k)
+              (ec.data.durable/commit! (:handle store) [[:put k (encode-value next-v)]] false [k raw])
+              (ec.data.durable/cas! (:handle store) k raw (encode-value next-v)))
           [store next-v]
           (do (ec.system/yield) (recur))))))
 
   (-commit [store ops]
     (ec.data.durable/commit!
       (:handle store)
-      (mapv (fn [operation]
-              (let [op (datom.store/checked-op operation)]
-                (if (= (get op 0) :put)
-                  [:put (get op 1) (encode-value (get op 2))]
-                  [:delete (get op 1)])))
-            ops)
+      (encode-ops ops)
       false)
     store))
 
@@ -154,6 +212,10 @@
   DurableDatomStore
   (-default-blobs [store]
     (datom.blob.fs/open (str (:path store) ".blobs"))))
+
+(extend-protocol datom.store/SyncedPrefix
+  DurableDatomStore
+  (-synced? [store] (ec.data.durable/synced? (:handle store))))
 
 (extend-protocol datom.store/Durable
   DurableDatomStore

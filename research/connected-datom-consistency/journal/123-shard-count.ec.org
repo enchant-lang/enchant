@@ -1,0 +1,154 @@
+#+title: 123. Count across independently writable Datom shards
+
+* Ownership and algebra
+At a fixed desk, let L_i be the number of jobs owned by office i
+and R_i its number of slots. A job may match a slot owned by any
+office. The answer is (Σ L_i) × (Σ R_i). Adding local answers would
+lose every cross-office term. With four jobs only in East and three
+slots only in West, both local results are empty and the complete
+result contains twelve matches.
+
+Each independently writable source owns disjoint facts on one history.
+The [[file:../../../packages/datom/src/change/dbsp/product.ec][product module]] represents an origin as a name and epoch. An origin
+contributes a transaction position and two absolute counts. Local
+[[file:122-count-product.ec.org][incremental maintenance]] applies signed transaction reports from the
+source. A trusted host checks the enrolled origin and current view
+and syncs the store before announcing a summary.
+
+A merge keeps the highest position independently for each origin.
+A higher position can lower a count. A gap is safe because the
+message replaces both counts together. On a consistent source history,
+equal positions have equal contents. A detected disagreement at the
+same position is refused. This cannot detect every fork or rollback.
+Within that assumption the operation is a pointwise maximum, hence
+commutative, associative and idempotent. Once each current summary
+arrives at each participant, their answers coincide regardless of
+message order. An offline writer needs durable source history and
+eventual delivery. The application supplies retries or resampling.
+
+* Choosing a shared result
+A private ballot cut-group stores one compact vector per query.
+A publisher merges the incoming summary with the chosen head before
+proposing a successor. A losing publisher can retry the exact same
+message against the new head. Empty slots have a reserved zero position.
+Partial progress is useful for recovery, but =rows= refuses to silently
+under-count a missing shard. Replaying a dominated message adds no
+revision. To require an observed vector to include a known floor,
+check that =(product/combine plan observed floor)= equals =observed=.
+
+One vote makes a whole vector visible. Its components can come from
+different observation times. Moving a job across independent owners
+requires a separate transfer protocol. A mirrored copy of the same
+source cannot be counted again. Binding ownership, scope, history
+and the authorization of summary senders remains a host obligation.
+Only a host trusted for all represented sources can forward combined
+summaries. The origin marker and query digest are consistency checks.
+Neither is an authentication mechanism.
+
+A reader with two voters can obtain the previously chosen answer while
+a source is unavailable. To resume incremental writes on that source,
+one still needs its durable store. The replacement uses committed
+attribute marks to avoid rescanning unchanged factors. A short marker
+lookup and schema checks still occur even when the input page count
+is zero. The summary contains no raw jobs and cannot restore them.
+
+* Tests and counterexamples
+#+begin_src sh
+ec run examples/datom-live/shard-count.ec
+ec test tests/ec/datom/shard_count_test.ec
+#+end_src
+
+The [[file:../../../examples/datom-live/shard-count.ec][example]] starts with 513 jobs and 513 slots. Each office owns 512
+of one kind and one of the other. Removing one of each independently
+gives 512 × 512 = 262,144. Delayed retries of the initial state keep
+both removals. The combined two-office summary encodes to 341 bytes.
+The East worker resumes at [511 1] without reading input pages. Its
+next job adds 512 matches.
+
+The [[file:../../../tests/ec/datom/shard_count_test.ec][test]] checks the three merge laws for 216 triples of six compatible
+states. The first version passed all triples to =model/gen-elements=.
+That generator only enumerates up to 64 elements and reported a
+sample of 200 instead. Three six-element generators with =gen-tuple=
+produced exhaustive bounded evidence for all 216. The test requires
+the exact modality and count. It also checks a competing vote between
+reading the prior state and preparing revision two, incomplete views,
+loss of quorum, stale and conflicting summaries, stale local views,
+ambiguous ownership, epoch mismatch and overflow.
+
+* Size probe
+Each synthetic entry below contains a maximum signed 64-bit position,
+6,000,000 jobs and 8,000,000 slots. These numbers exercise the compact
+format. No corresponding fact population was loaded. Two local durable
+voters used temporary storage in a capped realm. Each row is one sample.
+Wire bytes exclude the outer ballot request and relay framing.
+
+| Origins | Chosen value bytes | Wire value bytes | Publish µs | Read µs |
+|---------+--------------------+------------------+------------+---------|
+|       1 |                347 |              465 |      32271 |    9601 |
+|       2 |                368 |              493 |      30569 |    9574 |
+|      16 |                662 |              885 |      31799 |   15124 |
+|      64 |               1670 |             2229 |      48848 |   20684 |
+|     128 |               3017 |             4025 |      61411 |   28279 |
+
+The vector has three integers per origin, so even partial publication
+costs linear space in the fixed membership. Transducers flatten the
+slots directly into a vector and omit missing slots during decode.
+There is no isolated speedup claim. The time includes validation,
+digesting, encoding and local ballot operations.
+
+#+begin_src enchant
+(require '[datom.change.dbsp.product :as product] '[datom.replica.ballot :as b] '[datom.replica.attributes :as a] '[ec.system.cluster :as wire] '[datom :as d] '[datom.store :as store] '[datom.store.durable :as disk])
+(def root (store/fresh-path ".count-max"))
+(defn open [id] (d/connect-with (disk/open (str root "/" id) {:layout :paged-ranges}) b/schema))
+(def group (b/cut-group "max" ["a" "b" "c"]))
+(def query '[:find (count ?j) :with ?s :where [?j :job 7] [?s :slot 7]])
+(defn trial [dir n]
+  (let [origins (mapv #(vector (str "office-" %) 1) (range n))
+        p (product/plan "pressure" origins query)
+        state {:stream (:stream p) :slots (into {} (map (fn [o] [o [9223372036854775807 6000000 8000000]])) origins)}
+        before (ec.core.time/monotonic-time :microsecond)
+        result (product/publish! dir p state)
+        chosen (ec.core.time/monotonic-time :microsecond)
+        recovered (product/read! dir p)
+        after (ec.core.time/monotonic-time :microsecond)
+        vote (b/latest! dir (:stream p) nil)]
+    (assert (= recovered result state))
+    [n (product/rows p recovered) (ec.data.bytes/size (ec.data.bytes/term-encode vote))
+     (ec.data.bytes/size (wire/encode-wire vote)) (- chosen before) (- after chosen)]))
+(let [ids ["a" "b"] dbs (mapv open ids)]
+  (try
+    (doseq [i [0 1]] (b/enroll! (nth dbs i) group (nth ids i)))
+    (let [dir (b/directory group (mapv b/local dbs ids))]
+      (mapv #(trial dir %) [1 2 16 64 128]))
+    (finally (doseq [db dbs] (d/close! db)) (ec.io.files/rm-rf root))))
+#+end_src
+
+* Three guests and a power cut
+The focused [[file:../../../nix/datom-peers.nix][three-guest test]] at =2f1e84065= exercised the boot, count
+window, retirement, publisher loss and shard recovery sections. West
+published its 1 job and 511 slots to its local voter and a witness
+over a pinned TLS relay. East independently contributed 511 jobs and
+1 slot through its own voter and the same witness. The test suspended
+East immediately after choosing revision two, before returning to its
+caller. The VM was powered off with that process still suspended.
+
+A fresh West process used its local voter and the witness to recover
+the complete count of 262,144. East's store was absent. West reopened
+its source without local query state, checked its factors with no AVET
+input pages and added a slot. Its new result was 262,656.
+The recovery command took 0.52 s including process startup, readback,
+one source transaction and the new majority decision. This single
+measurement excludes detection of failure and the earlier outage.
+The fixture took 127.73 s including boot. This was a focused run of
+the affected VM cases. The entire VM suite was not repeated.
+Result =dkq7d76qw7h716il6if3vfyla7pdsc96-vm-test-run-datom-peers=.
+
+* Package qualification
+The remote builder passed 205 checkout suites in 59.11 s with reported
+VM high water 182.71 MB, five ECVM suites in 0.46 s and 14 installed
+API suites in 16.99 s. The installed runtime loaded 41 namespaces and
+ran the new example. Migration checks, package gate and deep verification
+of =packages/ec/src= passed. The new module, example and test had no lint
+findings. Result =08n1rm61mi78lbf2fd8yp6cnf9min0vq-datom-main-qualification=.
+
+See the [[file:../../../docs/connectors/projection-relay.ec.org#sharded-products][deployment notes]] for eligibility and trust assumptions.

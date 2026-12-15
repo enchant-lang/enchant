@@ -1,5 +1,7 @@
 # One broker for every API
 
+[Build and test a cached API read with Datom](read-harness.ec.org)
+
 **Experimental transport for trusted local programs.** For permission design,
 account selection and the Loom Settings demo, see [Connected apps](connected-apps.md).
 
@@ -88,8 +90,8 @@ when strong application identity is required.
    the decision; the `.edn` around it is a label.
 4. The credential comes out of `credential.store`'s sealed store
    (AES-256-GCM), and OAuth grants renew and write back through
-   `connector/access!`.
-5. The broker makes the request (`connector.transport/request!`) to the
+   `integrations/access!`.
+5. The broker makes the request (`ec.io.http/request!`) to the
    service's base URL plus the requested path, and replies with status,
    headers and body.
 

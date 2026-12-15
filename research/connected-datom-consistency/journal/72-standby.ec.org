@@ -1,0 +1,57 @@
+#+title: Promotion after missed repair rounds
+#+date: 2026-12-14
+
+* One path for data and failure suspicion
+
+West already needs to fetch East's missing edits. Use that same repair
+source to observe availability. A trusted coordinator calls standby's
+step on a supervised cadence. An alive result resets the counter. In
+the example two consecutive failed exchanges cause West to ask the
+voters for the current decision. Suspicion can be wrong. A disconnected
+East could still be running and a busy relay can time out.
+
+Only an unchanged owner, source epoch and tenure permit proposing
+a transfer. A newer cut in that tenure is binding. A stale monitor
+cannot displace the same owner on a later tenure. assign-through!
+rechecks coverage and copy requirements before proposing a successor
+against the exact current revision. A concurrent decision wins or
+loses the same majority slot. Recover current! on uncertain outcomes.
+
+Use a separate failure detector when the repair service can outlive
+the gateway it represents. The example deliberately serves the repair
+loop in East's process. The crash drill arms after the initial repair
+and a coverage confirmation. It exercises loss during ordinary service,
+not bootstrapping after losing the sole source. Earlier partial repair
+can leave a standby unable to acquire the remaining required history.
+
+* Local evidence
+
+=DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec= kills
+East after the first successful monitoring request. The reader was
+waiting for a reply. The supervisor sends West no death notification.
+West won the decision and the reader resumed after 639 ms. A separate
+planned transfer took 493 ms. Both examples ran under a half-core
+limit on work. These are observations from individual runs.
+
+Three focused files passed in 10.55 s, peak 60.9 MB. Lint found no
+issues across four Enchant files. A bounded law checked 24 sequences
+of probe results and thresholds. Durable tests covered incomplete
+repair, loss of quorum, changed ownership with a reused name and epoch,
+withdrawal and refusal to drop an existing copy requirement.
+
+* Remote guests
+
+The remote datom-peers build passed 16 named scenarios in 282.31 s.
+Result 4xh1gagsfpczfpy1iirkb3xd6n1rgc5g-vm-test-run-datom-peers.
+The controller provisions TLS pins and kills the East guest. It no
+longer transports the assignment page or writes a shutdown marker to
+West. West pulls over its authenticated repair channel. After the power
+cut its log records majority promotion and a successful new write. On
+reboot East rejected its old local approval after shared withdrawal.
+
+The controller waited 31.78 s for West to finish following the power
+cut. That interval includes missed network calls, recovery, another
+write and withdrawal. It does not isolate time to first response.
+Probe deadlines and cadence matter when an endpoint silently drops
+traffic. The three guests still share one physical builder. This run
+used the gateway code before the optional local Chromium adapter.

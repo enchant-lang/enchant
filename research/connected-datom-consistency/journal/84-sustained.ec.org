@@ -1,0 +1,78 @@
+#+title: Keep writing while two offices catch up
+#+date: 2026-12-14
+
+* Reproduce
+
+#+begin_src sh
+ec run examples/datom-live/sustained.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-live
+#+end_src
+
+The first runs four rounds. The remote gate runs 64 rounds with
+DATOM_ROUNDS=64. Both use disposable paged stores and direct peer
+handlers in one native runtime. See [[file:82-office-recovery.ec.org][the power-cut rehearsal]] for the
+separate TLS and guest failure test.
+
+* What an office can know
+
+East owns assignments and West owns calendars. Both accept and retry
+every edit locally. Authors alternate one edit and three per round,
+changing the last owner each round. The first round of each eight and
+the midpoint skip both pulls. Otherwise both writers and two pulls
+are scheduled concurrently. East schedules compaction every eighth
+round and at the midpoint. The scheduler determines overlap.
+
+At the end of a round each office has authored n edits. If its local
+head contains h distinct edits, it has received h - n remote edits in
+author order. We can therefore compute the expected join directly from
+two author positions. This shortcut depends on the disjoint ownership
+and ordered delivery in this fixture. Check the private DBSP counts and
+exact cursor at every round boundary, immediately after reopening the
+four stores halfway through, and on each drain step. After the last
+reopen check both complete sets of operation IDs and both counts.
+
+Each direction pulls at most three log records per active round.
+Eventually each peer log contains four new records per round on
+average including echoes. This deliberately supplies too little
+repair capacity. A remote cursor can advance over our own edits
+without filling gaps. Measure missing distinct edits at round
+boundaries and drain until both cursors cover the final total.
+Confirm one more exchange emits no changes.
+
+* Measurement boundaries
+
+Times cover preparing an edit, synced local acceptance and checking
+its duplicate. Percentiles use nearest ranks. The overall timer includes
+opening, both phases, every local query check, the halfway restart,
+drain, confirmation and closing. It excludes the last ID audit.
+The transducers collect timing samples and reduce peak lag and pull
+counts without separate intermediate vectors. No timing gain is
+attributed to them. This closed-loop test waits for each round and
+cannot establish maximum throughput or network availability.
+
+The local smoke test used tmpfs under half a CPU with 220 MiB allowed
+and no swap. Lint was clean. The 16 edits took 4231 ms including a
+1361 ms drain with four pulls each way. Peak lag was four edits.
+
+* Remote results
+
+The headless gate returned xq10yj1xc3q229v9pj4f8hn3m8zp6zsr-datom-live.
+All 125 tests passed in 68.26 s at 181.4 MB peak. The gate also passed
+180 orders, 1260 restarts, both TLS partition modes, I/O failures and
+the 32768-row 1 GiB fixture. The separate 64-edit restart exercise took
+4874 ms to resume and compact over 22 pages each way.
+
+Both offices recovered the same 256 IDs and counts. The 64 rounds
+and drain took 44156 ms, or 5.80 distinct edits/s including checks
+(the example prints the integer quotient). Write plus retry p50, p95,
+p99 and maximum were 74, 295, 378 and 482 ms. Peak missing distinct
+edits at one site reached 35. Drain and confirmation took 10558 ms.
+
+The 110 live pulls allowed 55 pages per direction. Even with full
+pages that covers only 165 of 256 records. The remaining 91 require
+at least 31 rounds, exactly the observed drain. Raising the page
+budget when behind is worth testing before changing storage. Keep a
+byte and time bound and check the effect on foreground p95. Run the
+same schedule with capacity to spare and require lag to fall while
+writers remain active. This run only demonstrated eventual convergence
+after writers stopped. It did not compare storage backends.

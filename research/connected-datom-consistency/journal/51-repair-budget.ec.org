@@ -1,0 +1,75 @@
+#+title: Stop loading repair edits when the next one cannot fit
+#+date: 2026-12-14
+
+* A page can be small after doing a lot of work
+
+A receiver advertises two limits, currently at most 64 edits and 1 MiB
+on the wire. At 6f0640b8b the sender doubled the trial prefix length,
+then bisected an overshoot. With 33 short edits followed by 31 long ones,
+the sender fetched all 64, including their DBSP change fields. Repeated
+serializations of unsuccessful candidates dominated page construction.
+
+The replacement reads the cursor prefix once. A mapping transducer loads
+only the edit and prefix at each candidate position. The reducer returns
+=reduced= on the first edit that cannot fit. No later candidate is loaded
+and partial edits never cross the wire. The ordinary receiver still checks
+the complete frame, canonical envelopes, prefix and membership. Neither
+the wire protocol nor the transaction/receipt rules changed.
+
+* Why the budget is exact
+
+[[file:../../../packages/ec/src/system/cluster.ec][encode-wire]] wraps an external term in padded base64 and appends one newline.
+For a limit B bytes, at most 3 times floor((B − 1) / 4) raw bytes fit.
+Encode the actual header fields, an empty vector and the starting digest.
+Each subsequent digest has the same 64-byte size. The [[file:../../../runtime/src/host_ec.rs][native encoder]] and
+[[file:../../../packages/compiler/wasm-browser/src/wasm_host.rs][browser encoder]] both use a fixed-width small tuple header through 255 items.
+Here 64 is the maximum. A nested edit contributes its standalone encoding
+minus the one external term version byte. Encode the selected frame once
+and check its actual byte count before returning it. Revisit this arithmetic
+if framing, the encoder or the edit ceiling changes.
+
+* Measurements
+
+Native 4p2a89ks, checkout libraries, tmpfs, half a CPU, 10 ms quota period,
+220 MiB, swap disabled for the job. Five timed calls per case. These are
+local medians in microseconds on a shared host. They exclude transport and
+receiver commits. Scheduling introduced several millisecond outliers.
+
+In the isolated test a vector supplies the records. Each short edit puts
+a 100-character string in a register. Long edits use 65536 characters.
+The budget exactly fits the initial short run and the edit limit is 64.
+
+| Short edits | Bytes | Rows before | Rows after | Before µs | After µs |
+|------------+-------+-------------+------------+-----------+----------|
+| 64 | 38721 | 64 | 64 | 654 | 1870 |
+| 33 | 20161 | 64 | 34 | 29768 | 1195 |
+| 1 | 1017 | 2 | 2 | 422 | 443 |
+
+The 33-edit case avoided 30 large lookups. The all-small case was slower.
+Early termination guaranteed the reduction in lookups. The timings also
+include different sizing and field selection, so they cannot separate
+the cost of the transducer itself.
+
+Run =ec run examples/datom-live/repair-budget.ec= for the durable case.
+Nine short updates precede seven 32 KiB updates. Each value also has its
+decimal ordinal. Compare the exact response at a row limit against the
+response at an equivalent byte limit and a 16-row cap.
+
+| Accepted | Bytes | Before µs | After µs |
+|----------+-------+-----------+----------|
+| 1 | 1017 | 7882 | 2971 |
+| 9 | 6541 | 20836 | 16935 |
+| 16 | 316297 | 20413 | 19181 |
+
+The example also commits nine edits, refuses the tenth at the same budget
+without advancing the destination basis, then resumes through sixteen.
+The independent encoding test compares all 64 prefix lengths at exact
+limits, three bytes above, and one byte below for lengths over one. It
+checks order, distinct reads, field selection and the one-edit lookahead.
+Eleven focused test files passed in 28.98 s, 59488 KiB peak RSS. Four
+changed Enchant files passed lint.
+
+This bounds candidate reads on an intact replica. Decoding, projections
+and transient serialization still use additional memory. Retained edit
+storage is unchanged. The remote KVM probe reported 201800 KiB available
+and only 20 KiB free swap, so the multi-guest run remains outstanding.

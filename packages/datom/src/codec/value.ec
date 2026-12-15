@@ -69,16 +69,6 @@
   [n]
   (mapv (fn [i] (rem (ec.core.numbers/shift-right n (* 8 i)) 256)) [0 1 2 3 4 5 6 7]))
 
-(defn- bytes-le->u64
-  "Recover an unsigned 64-bit integer from 8 little-endian bytes.
-
-   `bytes` is a bl vector of 8 byte values (the caller lifts the erlang
-   binary_to_list result into a vector so positional `get` applies)."
-  [bytes]
-  (reduce (fn [acc i] (+ acc (* (get bytes i) (ec.core.numbers/shift-left 1 (* 8 i)))))
-          0
-          [0 1 2 3 4 5 6 7]))
-
 (def TWO-64 18446744073709551616)  ; 2^64
 (def TWO-63 9223372036854775808)   ; 2^63
 
@@ -86,21 +76,6 @@
   "Two's-complement wrap of a signed 64-bit int into unsigned space."
   [n]
   (if (< n 0) (+ n TWO-64) n))
-
-(defn- u64->i64
-  "Interpret an unsigned 64-bit int as signed two's-complement."
-  [u]
-  (if (>= u TWO-63) (- u TWO-64) u))
-
-(defn- encode-i64-le
-  "A signed i64 as a binary of 8 little-endian bytes."
-  [n]
-  (ec.data.bytes/from-iolist (to-list (u64-le-bytes (i64->u64 n)))))
-
-(defn- decode-i64-le
-  "Recover a signed i64 from an 8-byte little-endian binary."
-  [bin]
-  (u64->i64 (bytes-le->u64 (into [] (ec.data.bytes/to-list bin)))))
 
 ;; ── float payload: reuse the BEAM's IEEE bytes ──────────────────────
 
@@ -141,15 +116,28 @@
 ;; order: a comparator is a function, and functions are not data.
 
 (declare ->wire)
-(defn- wire-map [m] (into {} (map (fn [e] [(->wire (key e)) (->wire (val e))])) m))
+(defn- wire-map [m] (into {} (mapv (fn [[k v]] [(->wire k) (->wire v)]) m)))
+
+(defn- plain-fields? [m]
+  ;; Small metadata maps often contain only counters and scalar vectors.
+  ;; ETF already encodes these exactly. Bound the probe so a late nested
+  ;; record in a wide row does not force a second walk of the whole row.
+  (and (<= (count m) 8)
+       (every? (fn [[k v]]
+                 (and (keyword? k)
+                      (or (int? v)
+                          (and (vector? v) (<= (count v) 8)
+                               (every? (fn [x] (or (int? x) (string? x) (keyword? x))) v)))))
+               m)))
 
 (defn- ->wire [v]
   (cond
+    (or (int? v) (keyword? v) (string? v)) v
     (record? v) (assoc (wire-map v) :__ec_record true
                        :__ec_type (:__ec_type (ec.val/raw-meta v)))
     (sorted-map? v) {:__ec_sorted_map (mapv (fn [e] [(->wire (key e)) (->wire (val e))]) v)}
     (sorted-set? v) {:__ec_sorted_set (mapv ->wire v)}
-    (map? v) (wire-map v)
+    (map? v) (if (plain-fields? v) v (wire-map v))
     (vector? v) (mapv ->wire v)
     (set? v) (into #{} (map ->wire) v)
     (seq? v) (apply list (map ->wire v))
@@ -158,6 +146,7 @@
 (declare <-wire)
 (defn- <-wire [v]
   (cond
+    (or (int? v) (keyword? v) (string? v)) v
     (map? v)
     (cond
       (contains? v :__ec_sorted_map)
@@ -170,7 +159,8 @@
         (if (some? (:__ec_type v))
           {:__ec_record true :__ec_type (:__ec_type v)}
           {:__ec_record true}))
-      :else (into {} (map (fn [e] [(<-wire (key e)) (<-wire (val e))])) v))
+      (plain-fields? v) v
+      :else (into {} (mapv (fn [[k x]] [(<-wire k) (<-wire x)]) v)))
     (vector? v) (mapv <-wire v)
     (set? v) (into #{} (map <-wire) v)
     (seq? v) (apply list (map <-wire v))
@@ -253,28 +243,43 @@
     ; a tuple, map, set, list, pid — any BEAM term → the any-term lane.
     :else (esc v)))
 
-;; RESEARCH ONLY: same on-disk bytes, binary-first construction.
-(defn- i64-native [n]
-  (let [b (binary/encode_unsigned (i64->u64 n) :little)]
-    (ec.data.bytes/from-iolist
-      (list b (binary/copy (ec.data.bytes/from-iolist (list 0)) (- 8 (ec.str/byte-size b)))))))
-(defn- tagged [tag body]
-  (ec.data.bytes/from-iolist (list (ec.data.bytes/from-iolist (list tag)) body)))
-(defn encode-binary [v]
+;; Single bytes in an iolist are unsigned integers. Keep the final
+;; conversion so valid UTF-8 retains its existing string representation.
+;; A datom and its value share that conversion. Keep the nested lane
+;; as iolist parts until the complete slot is ready.
+(defn- value-parts [v]
   (cond
-    (nil? v) (tagged LANE-ESC (term->bytes v))
-    (= v true) (ec.data.bytes/from-iolist (list LANE-BOOL 1))
-    (= v false) (ec.data.bytes/from-iolist (list LANE-BOOL 0))
-    (float? v) (tagged LANE-FLOAT (encode-float-le v))
-    (int? v) (if (fits-i64? v) (tagged LANE-LONG (i64-native v))
-                (tagged LANE-ESC (term->bytes v)))
-    (string? v) (tagged LANE-STR v)
-    (keyword? v) (tagged LANE-KEYWORD (str v))
-    :else (tagged LANE-ESC (term->bytes v))))
+    (int? v) (if (fits-i64? v) [LANE-LONG (ec.data.bytes/pack [:i64 v])]
+                [LANE-ESC (term->bytes v)])
+    (string? v) [LANE-STR v]
+    (nil? v) [LANE-ESC (term->bytes v)]
+    (= v true) [LANE-BOOL 1]
+    (= v false) [LANE-BOOL 0]
+    (float? v) [LANE-FLOAT (encode-float-le v)]
+    (keyword? v) [LANE-KEYWORD (str v)]
+    :else [LANE-ESC (term->bytes v)]))
+(defn encode-binary [v]
+  (ec.data.bytes/from-iolist (value-parts v)))
 (defn encode [v]
   (encode-binary v))
 
 ;; ── public: decode a payload back to a value ────────────────────────
+
+(defn- decode-at [payload offset]
+  (let [lane (ec.data.bytes/u8 payload offset)
+        start (inc offset)]
+    (cond
+      (= lane LANE-LONG) (ec.data.bytes/i64 payload start)
+      (= lane LANE-BOOL) (= (ec.data.bytes/u8 payload start) 1)
+      :else
+      (let [body (ec.str/binary-part payload start (- (ec.str/byte-size payload) start))]
+        (cond
+          (= lane LANE-STR) body
+          (= lane LANE-KEYWORD) (text->keyword body)
+          (= lane LANE-FLOAT) (decode-float-le body)
+          (= lane LANE-ESC) (bytes->term body)
+          :else (throw (ex-info (str "unknown value-codec lane: " lane)
+                                {:lane lane})))))))
 
 (defn decode
   "Recover the value from a scheme-C payload. The lane tag in the first
@@ -282,20 +287,7 @@
    payload is self-describing enough to decode, even though the column it
    came from is homogeneous."
   [payload]
-  (let [size (ec.str/byte-size payload)
-        lane (ec.data.bytes/u8 payload 0)
-        rest-bin (if (> size 1)
-                   (ec.str/binary-part payload 1 (- size 1))
-                   (ec.data.bytes/from-iolist (to-list [])))]
-    (cond
-      (= lane LANE-LONG) (decode-i64-le rest-bin)
-      (= lane LANE-BOOL) (= (ec.core.collections.seq/first (ec.data.bytes/to-list rest-bin)) 1)
-      (= lane LANE-STR) rest-bin
-      (= lane LANE-KEYWORD) (text->keyword rest-bin)
-      (= lane LANE-FLOAT) (decode-float-le rest-bin)
-      (= lane LANE-ESC) (bytes->term rest-bin)
-      :else (throw (ex-info (str "unknown value-codec lane: " lane)
-                            {:lane lane})))))
+  (decode-at payload 0))
 
 ;; ── the datom lane: a stored datom, packed field-wise ───────────────
 ;;
@@ -364,12 +356,12 @@
       (esc d))))
 
 (defn encode-datom-binary [d]
-  (let [e (get d 0) a (str (get d 1)) tx (get d 3) n (ec.str/byte-size a)]
+  (let [[e attr value tx op] d a (str attr) n (ec.str/byte-size a)]
     (if (and (fits-i64? e) (fits-i64? tx) (<= n 255))
       (ec.data.bytes/from-iolist
-        (list (ec.data.bytes/from-iolist (list LANE-DATOM)) (i64-native e) (i64-native tx)
-              (ec.data.bytes/from-iolist (list (if (get d 4) 1 0) n)) a (encode (get d 2))))
-      (tagged LANE-ESC (term->bytes d)))))
+        [(ec.data.bytes/pack [:u8 LANE-DATOM :i64 e :i64 tx :u8 (if op 1 0) :u8 n])
+         a (value-parts value)])
+      (ec.data.bytes/from-iolist [LANE-ESC (term->bytes d)]))))
 (defn encode-datom [d]
   (encode-datom-binary d))
 
@@ -377,12 +369,11 @@
   "Recover `[e a v tx op]` from a datom-lane payload."
   [payload]
   (let [a-len (byte-at payload 18)
-        v-start (+ 19 a-len)
-        v-size (- (ec.str/byte-size payload) v-start)]
-    [(decode-i64-le (ec.str/binary-part payload 1 8))
-     (text->keyword (ec.str/binary-part payload 19 a-len))
-     (decode (ec.str/binary-part payload v-start v-size))
-     (decode-i64-le (ec.str/binary-part payload 9 8))
+        v-start (+ 19 a-len)]
+    [(ec.data.bytes/i64 payload 1)
+     (text->keyword (ec.data.bytes/part payload 19 a-len))
+     (decode-at payload v-start)
+     (ec.data.bytes/i64 payload 9)
      (= 1 (byte-at payload 17))]))
 
 (defn datom-v-offset

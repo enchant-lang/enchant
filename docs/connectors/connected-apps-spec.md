@@ -1,8 +1,8 @@
 # Connected apps interface · proposed version 1
 
-[Architecture](connected-apps.md) · [Qualification](connected-apps-plan.md) · [Executable subset](../../src/ec/io/api/access.ec)
+[Architecture](connected-apps.md) · [Qualification](connected-apps-plan.md) · [Executable subset](../../packages/integrations/src/preview.ec)
 
-This document defines the target contract. Only the [fixture subset](../../examples/api-settings/README.md) is executable here. Names in the following examples describe the proposed public interface.
+This document defines the target contract. Run the [Settings fixture](../../examples/api-settings/README.md) or the [broker and Datom read harness](read-harness.ec.org) to exercise the implemented subset. Names in the following examples describe the proposed public interface.
 
 ## 1. Application boundary
 
@@ -20,7 +20,7 @@ This document defines the target contract. Only the [fixture subset](../../examp
 
 `need` inspects current readiness with zero provider traffic, charges or prompts. A host-owned UI action can open a review. `invoke!` repeats every authorization check. A readiness response or receipt grants no authority. A batch preflight resolves a manifest against one catalog and policy basis. Background jobs can return a pending result and signal the local inbox under rate limits.
 
-Use bounded versioned data across VMs. Follow [auth.boundary.protocol](../../priv/lib/auth/boundary/wire.bl) for portable frame restrictions. The external representation uses closed string keys and registered enum values. Decode only known literals to keywords. Reject duplicate keys, unknown fields, excess depth or size and invalid UTF-8. The proposed metadata request limit is 64 KiB. Pass large payloads through a separately authorized bounded stream.
+Use bounded versioned data across VMs. Follow [auth.boundary.protocol](../../packages/auth/src/boundary/protocol.ec) for portable frame restrictions. The external representation uses closed string keys and registered enum values. Decode only known literals to keywords. Reject duplicate keys, unknown fields, excess depth or size and invalid UTF-8. The proposed metadata request limit is 64 KiB. Pass large payloads through a separately authorized bounded stream.
 
 | Field | Rule |
 | --- | --- |

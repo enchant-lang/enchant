@@ -1,4 +1,4 @@
-(ns proc.owned-table-test (:require [proc.table :as table]))
+(ns proc.owned-table-test (:require [clojure.test :refer [deftest is run-ns-report]] [proc.table :as table]))
 
 (defserver initializer
  (init [_] (ok nil))
@@ -34,6 +34,11 @@
         (try (table/hold-owned! (atom nil) owner {:options [:public (tuple :heir owner nil)]}) nil
          (catch e (:kind (ex-data e))))))
    (stop owner)
+   ;; A native stop reply can precede removal from the live process registry.
+   (loop [remaining 1000]
+     (when (and (Process/alive? owner) (pos? remaining))
+       (Process/sleep 1) (recur (dec remaining))))
+   (is (not (Process/alive? owner)))
    (is (= :invalid-table-owner
         (try (table/hold-owned! other owner) nil (catch e (:kind (ex-data e))))))
    (finally (when (Process/alive? owner) (stop owner))))))
@@ -48,3 +53,7 @@
     (is (= 1 (count (distinct tables))))
     (is (= owner (ets/info (first tables) :owner))))
    (finally (stop owner)))))
+
+(let [report (run-ns-report 'proc.owned-table-test)]
+  (assert (pos? (:total report)))
+  (when (seq (:failed report)) (throw (ex-info "Regression" report))))

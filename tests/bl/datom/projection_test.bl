@@ -2,7 +2,8 @@
 ; that says the generator is right for every order of events (gate G1).
 
 (ns datom.projection-test
-  (:require [datom] [datom.change.projection :as pj] [veritas.model :as vm]))
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom] [datom.change.projection :as pj] [veritas.model :as vm]))
 
 (def schema
   (into [{:db/ident :k           :db/valueType :db.type/term :db/unique :db.unique/identity}
@@ -179,3 +180,7 @@
     (println (str "  model: " (:why r)))
     (is (= :witnessed (:modality r)))
     (is (= [] (:unexercised r)))))
+
+(let [r (run-ns-report 'datom.projection-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

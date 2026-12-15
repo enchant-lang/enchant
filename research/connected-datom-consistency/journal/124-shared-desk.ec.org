@@ -1,0 +1,108 @@
+#+title: 124. Equal-value joins over two writable copies of the same jobs
+
+* What information a count loses
+In [[file:123-shard-count.ec.org][123]] each job and each slot belonged to one origin. If two offices
+each report one job, the union can contain one job or two. Exchanging
+the two counts cannot distinguish those histories. Claiming that a
+transaction number, time or larger count proves ownership would silently
+miscount records.
+
+The application knows which case it is in. For disjoint sources it can
+still use the small per-origin vector. For overlapping writable copies
+the source of truth is the existing [[file:../../../packages/datom/src/replica/attributes.ec][replicated register history]]. Each
+subject has a stable ID. A job and a slot each carry a desk value.
+Their current values determine the join. Repair the causal edits and
+process the local changes in register visibility. Each logical field
+contributes at most once, regardless of the number of copies. A
+conflicted register contributes nothing until resolved. This policy
+also applies when independent writes put the same value concurrently.
+A retransmission of one original edit is a duplicate.
+
+* A different DBSP operator in the existing grouped query
+[[file:../../../packages/datom/src/change/dbsp/grouped.ec][grouped/product-plan]] keeps the existing query cursor, fencing, durable
+page receipt, replay and proof of coverage. A separate query digest
+binds the new operation to its policy and two register attributes.
+The original link-to-group operator still uses its old digest and
+payload. A page transducer consumes the signed changes directly into
+a map of [dL dR] by desk. A net zero vector disappears. The projection
+reads [L R] once per changed desk and emits
+
+#+begin_example
+  change = (L + dL) (R + dR) - L R
+         = dL R + L dR + dL dR
+#+end_example
+
+Store changed factors even if the product is unchanged. For example,
+two jobs and one slot can become one job and two slots. The result
+stays at two but deleting one slot next must remove one match. Saving
+only the previous count loses that information.
+
+The source still stores the register versions and edit history, and
+the projection keeps replay records. Only the active pair state is
+constant per label. Input work is linear in the signed changes on a
+page. The transducer avoids retaining a second flattened list. No
+isolated speedup is attributed to it. A user query enumerating every
+actual pair still has output proportional to its result size.
+
+* Subscription arithmetic
+A single edit can touch 64 cells. The original linked-group bound of
+64h counts for h accepted edits remains in force for that operator.
+For equal-value joins, let L and R be total left and right supports.
+Then L + R ≤ 64h. The sum of same-label products is at most LR and
+therefore no more than (32h)². The test includes an actual 64-cell
+edit creating 1,024 matches with one changed projection key.
+
+At the protocol limit of 100 million edits the bound itself exceeds
+signed 64-bit range. [[file:../../../packages/datom/src/change/dbsp/subscription.ec][Validation]] compares in pairs of units. Begin with
+(16h)(32h), subtract the integer half of each count and reserve one
+more pair per two odd remainders, rounding up. The accumulator stops
+on the first negative balance. Each individual count must fit in a
+nonnegative signed long. This is an upper bound on a received result.
+It cannot prove that the sender computed the result from genuine facts.
+
+Previously a wide count change was split into signed 32-bit lanes.
+Expanding a change of 9 × 10^18 would require billions of lanes.
+[[file:../../../packages/datom/src/change/dbsp/totals.ec][Ordered CPU replay]] checks the available range before every addition
+and performs one addition per signed change. The [[file:../../../packages/datom/src/change/dbsp/publication.ec][publisher]] checks
+the resulting vector against the chosen snapshot. Narrow requests use
+the existing CPU or device planner. Explicit GPU requests fail for
+wide values. The large transport test constructs legal synthetic
+totals for three billion jobs and three billion slots and removes one
+slot. It exercises the numeric and replay boundaries without loading
+those billions of inputs.
+
+* Conflict, repair and publication
+#+begin_src sh
+ec run examples/datom-live/shared-desk.ec
+ec test tests/ec/datom/shared_desk_test.ec
+#+end_src
+
+The [[file:../../../examples/datom-live/shared-desk.ec][example]] starts with four North matches and one South match on
+each copy. East and West independently move the same job, add a slot
+and add another job. After both repairs the disputed job is excluded.
+Two North jobs match three slots each. South has one match and
+Remote has zero. West has a different order of edits. It
+follows the existing subscription through the second voter pair and
+uses a repair receipt to prove it includes East's prior publication.
+It then resolves the job and moves a slot in one edit. Repeating
+delivery preserves the final four North and four South matches.
+The offices and the chosen subscription agree.
+
+The [[file:../../../tests/ec/datom/shared_desk_test.ec][bounded check]] enumerates both orders of two concurrent edits at
+page sizes 1, 2 and 8. An independent oracle enumerates visible pairs
+at each tested boundary and checks them against the materialization
+and complete signed output replay. A read requiring an unseen edit
+fails. Wrong-plan reuse, count overflow, unsupported totals and unsafe
+device selection are also checked. Six schedules are finite evidence.
+This exercise uses local durable stores in one process. It does not
+measure VM downtime, WAN delivery, real providers or physical GPU work.
+
+* Qualification
+Remote build =82b6ad533= passed all 206 checkout suites in 53.04 s
+(reported VM high water 182.63 MB), five ECVM suites in 0.42 s and
+14 installed API suites in 11.65 s. The installed runtime loaded 41
+namespaces and ran the shared-desk example. The two migration checks,
+gate and deep verification of =packages/ec/src= passed. Local lint
+found no issues in the six changed Enchant files.
+Result =qfl9fscpiyx0r0ix0xgc0rllqvwpnpjk-datom-main-qualification=.
+The [[file:../../../docs/connectors/projection-relay.ec.org#shared-desks][operator guide]] explains stable identity, conflict policy and handoff.

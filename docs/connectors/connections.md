@@ -1,9 +1,11 @@
 # Connections on Linux
 
+[Build and test a cached API read with Datom](read-harness.ec.org)
+
 Open **Enchant Connections** with `ec api settings`. The desktop surface uses Loom parts, motifs and Loom paint. It needs Wayland, Zenity for masked entry and file selection, and xdg-open for Google. To use this checkout with a matching native build on NixOS, run from the repository root.
 
 ```sh
-nix develop .#connections --command bash -c 'export ENCHANT_CORE_BL="$PWD/priv/boot/core.bl"; exec ./bin/ec api settings'
+nix develop .#connections --command bash -c 'export ENCHANT_CORE="$PWD/runtime/bootstrap/core.ec"; exec ./bin/ec api settings'
 ```
 
 ## Device vault on a development checkout

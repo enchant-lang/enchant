@@ -1,0 +1,135 @@
+* Can a delegated read survive the loss of the approving office?
+14 December 2026 · Enchant 0.68 · =054244216=, =1c88dc1aa= and =81f2e97b6=
+
+The question is who gets the last word. If the owner reserves that right
+on the original ledger, losing contact must clear a new result. That is
+the [[file:106-strict-delivery.ec.org][strict path]]. If the owner delegates disclosure of a fixed query to the
+directory, any two of three voters can continue to authorize it. A
+revocation reaches other hosts when a majority chooses closure. A local
+request in a partition may still be pending. Pick the rule in advance.
+
+** Why the same ballot works
+A dedicated stream has one principal, one policy version and an immutable
+set of possible reads. The [[file:../../../packages/integrations/src/preview.ec][private ledger]] records exact approval generations
+and links the corresponding heads back to the stream in a synced transaction.
+The directory learns a random ID. It never needs the accounts, resources,
+credentials or rows. This replicates permission to disclose the reviewed
+result. Each office separately needs access to the providers it calls.
+
+The [[file:../../../packages/integrations/src/sync/ownership.ec][ownership code]] carries that ID across input advances and ownership changes.
+The serving resolver already needs a majority observation. Checking the ID
+there adds no extra network round per delivery. A new owner must still
+cover the protected prefix. The latest decision is terminal when its owner
+is absent. Competing transfer and closure use the same successor slot in
+[[file:../../../packages/datom/src/replica/ballot.ec][the ballot protocol]]. A transfer that loses must observe the new head.
+A closure that loses retries the current owner. No local provider decision
+can reopen a closed stream.
+
+** What a revocation acknowledges
+1. The owner presents an expected scope and revision. In a serialized turn
+   record =:revoking= and sync. Local reads and new enrollments now fail.
+2. Outside the writer turn, close each dependent stream. Remove its reverse
+   links from all affected heads only after confirmed permanent closure.
+   A partial failure can leave a conservative extra link.
+3. Finish in the ledger after checking the revision and that no links remain.
+   Commit the revoked decision and remove the pending flag together.
+4. On startup or retry use the pending index to repeat outstanding work.
+   Repeating closure recovers an ambiguous reply. Other streams continue
+   to be checked when one cannot reach a majority.
+
+The host must run the recovery pass and supply its trusted route table.
+An old ledger writer can skip the new rule. Upgrade all writers before
+enabling delegation. An operator can withdraw a known stream while East
+is offline. The original ledger still owns the complete dependency list.
+External revocations still have to enter the system. A reply already in
+flight can cross a later withdrawal. Respect client expiry throughout.
+
+The mapping transducer builds the link updates directly from unique
+scopes. The keep transducer emits only links still needing removal.
+Each touches at most 64 scopes per stream. We did not isolate their timing.
+
+** Reproduce
+#+begin_src sh
+ec test tests/ec/api/approved_stream_test.ec
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=approved ec run examples/datom-live/gateways.ec
+nix build -j0 -L --no-link .#datom-peers
+#+end_src
+
+[[file:../../../tests/ec/api/approved_stream_test.ec][The regression]] exercises each two-voter subset, one voter alone, two streams
+using the same approval, admission during revocation, a lost accept reply,
+reopened storage and a fresh grant. While the owner is isolated all three
+pairs may read the prior vote. After confirmed revocation none may release.
+No provider mock calls are needed for these directory checks.
+
+The process rehearsal kills East while a read is pending. West takes over,
+serves a prepared answer and protects a fourth edit. East restarts in
+isolation, records withdrawal intent and dies again. On the next restart
+the pending index drives recovery. West's queued answer clears. Chromium
+checks browser storage again after replacing the worker.
+
+** Power loss over pinned TLS
+The remote three-guest run used =1c88dc1aa= before the pending index was
+added. This run deliberately tested the reverse order. The replacement
+withdrew the stream while East was still powered off. East then rebooted,
+observed the same permanent withdrawal and retired its local grant.
+
+| Phase measured inside one guest | Milliseconds |
+|---------------------------------+--------------|
+| West detects the failed source  |         1314 |
+| West wins the vote              |          155 |
+| First response after the vote   |           90 |
+| Reader gap across the handoff   |         2192 |
+
+These clocks start at different events. The reader gap includes waiting
+before West's first observed failure. Chromium kept the long-lived view,
+expired a separate one-second view and cleared after withdrawal. This
+does not establish a maximum outage or guarantee continuous service.
+
+All 22 VM subtests finished in 438.23 seconds. The run produced
+=63jfhpjm83cwgaqdrvnqr5n1a92126bp-vm-test-run-datom-peers=.
+At =81f2e97b6= the remote 0.68 build passed 194 test files in 54.36 s
+and 14 installed API files in 12.57 s. Both process scenarios ran from
+the installed package. One local browser run exited before the second
+restart completed without forwarding the child error. Both direct harness
+runs passed. The two-restart rehearsal now uses the existing recovery
+receive budget of 12 s. The documented browser command passed with a
+372 ms reader gap on repeat. This does not diagnose the earlier failure.
+
+** Guest publication cost
+The same KVM run rotated three orders of [[file:../../../examples/datom-live/group-commit.ec][group commit]] over 32 edits.
+Times are total microseconds per trial. Every trial recovered all 32 edits.
+
+| Publication | Trial 1 | Trial 2 | Trial 3 | Median | Seals per trial |
+|-------------+---------+---------+---------+--------+-----------------|
+| Original    | 2153158 | 1591005 | 1609072 | 1609072 | 96, 96, 96      |
+| Width 1     | 1330578 | 1205553 | 1145941 | 1205553 | 32, 32, 32      |
+| Width 8     | 1167736 | 1401530 | 1497050 | 1401530 | 16, 21, 16      |
+
+Width one reduced the median by 25 percent against the original. Width
+eight used fewer seals but ran slower than width one in two trials. Keep
+batch width configurable. This measures the replica publication path
+within Enchant. It supplies no new evidence about Fjall.
+
+** Main 0.69
+The 0.69 merge at =917eb45b1= brought in =ec.data.store.read=. Both
+storage engines use the shared tombstone handling, decoding, scans and
+base statistics. A batch supplies a captured page lookup callback, so
+the shared lookup can still reuse checked range pages. The native engine
+retains sealed WAL and range-specific diagnostics. Parity tests exercise
+both cursor contracts and the 4096-edit insertion boundary. The pending
+index now feeds a single Datalog join for scopes and revisions in
+=4bf521d24=, removing repeated entity reads from the recovery loop.
+
+=d/explain-str= on the ledger schema selected AVET for
+=[:access/retiring true]=, then three keyed EAVT reads for the scope,
+decision and revision. It reported no per-row rescan.
+
+On 0.69 the remote suite at =4bf521d24= passed 194/194 files in 51.74 s.
+The installed package passed 14/14 API files in 12.80 s and both gateway
+failure modes. The result is =jfwc7q742yqvag61kzby64z5qhn19lkw-datom-main-qualification=.
+Deep verification covered 50 files in =packages/ec/src=. This is not a
+formal proof of distributed correctness. Lint found no issues in the eight
+edited code files. Migration proposed no edits. The branch retained nine
+similarity and export warnings with zero errors. The two-kill Chromium
+example on the same native build measured a 278 ms reader gap. The KVM
+numbers above belong to the earlier build.

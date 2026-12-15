@@ -20,6 +20,27 @@ part of the key so two sources can safely return an item called "1".
 | integrations.sync | Mirror changes, permissions and projections |
 | gateway.client | Ask the local gateway to make an approved request |
 
+* Follow a read into Datom
+
+Start with =ec run examples/datom-live/connections.ec= and the
+[[file:../../docs/connectors/read-harness.ec.org][read harness]]. The example uses synthetic provider responses.
+
+| Task | Namespace |
+|------+-----------|
+| Declare a finite read and check application consent | =integrations.operation= and =integrations.preview= |
+| Bind Workspace resources and normalize Calendar windows | =integrations.providers.google.workspace= and =integrations.domains.availability= |
+| Cache a scoped observation and follow dependencies | =integrations.sync.connected= and =integrations.sync.planner= |
+| Stage cross-provider counts and recheck the grant before release | =integrations.sync.disclosure= |
+| Verify that the chosen host covers the protected inputs | =integrations.sync.ownership= |
+| Retire a stream automatically after a grant changes | [[file:../../docs/connectors/read-harness.ec.org#retire-a-dedicated-stream-after-a-handoff][bind-grants! and watch-grants!]] in =integrations.sync.ownership= |
+| Withhold counts if the original ledger is unreachable | [[file:../../docs/connectors/read-harness.ec.org#check-original-grants][grant-source and require-grants]] in =integrations.sync.ownership= |
+| Serve through the approving host's loss with explicit delegation | [[file:../../docs/connectors/read-harness.ec.org#majority-approval][approved-directory, approve-stream!, revoke! and resume-revocations!]] in =integrations.sync.ownership= |
+| Track a command whose reply may have been lost | =integrations.sync.effect= |
+
+The broker and the application each check their own permissions.
+Keep account material in the credential store. Give Datom the approved
+projection and use =datom.change.dbsp= for incremental joins.
+
 * Add a provider
 
 This example runs offline. It implements the same operation used by Drive

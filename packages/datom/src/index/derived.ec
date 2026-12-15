@@ -40,7 +40,7 @@
 ; caller compares.
 
 (ns datom.index.derived
-  (:require [datom.db] [datom.store] [datom.blob] [datom.store.file]))
+  (:require [datom.store] [datom.blob] [datom.store.file]))
 
 ;; ── the internal key namespace ───────────────────────────────────────
 ;;
@@ -56,7 +56,7 @@
    ETF-encoded because the identity is structured and only ever read back whole:
    no ordering is required of it, so no ordering is imposed."
   [ident]
-  (ec.data.bytes/from-iolist (to-list [KEY-PREFIX (ec.data.bytes/term-encode ident)])))
+  (ec.data.bytes/from-iolist [KEY-PREFIX (ec.data.bytes/term-encode ident)]))
 
 ;; ── the pointer ──────────────────────────────────────────────────────
 
@@ -66,7 +66,7 @@
    and `load` misses, which is the honest degradation — an artifact cache is
    never the reason a query fails."
   [db]
-  (datom.db/blobs-of db))
+  (:blobs db))
 
 (defn save!
   "Store `parts` (a map of `name → binary`) as the durable payload of artifact
@@ -98,7 +98,7 @@
                              (assoc m name sha)))
                          {}
                          (into [] parts))
-            store (datom.db/store-of db)
+            store (:store db)
             pointer {:parts shas
                      :bytes (reduce (fn [acc e] (+ acc (ec.str/byte-size (get e 1)))) 0 (into [] parts))
                      :meta (get opts :meta)
@@ -117,7 +117,7 @@
   [db ident]
   (let [bs (blobs-of db)]
     (when (some? bs)
-      (let [p (datom.store/-get (datom.db/store-of db) (key-for ident))]
+      (let [p (datom.store/-get (:store db) (key-for ident))]
         (when (some? p)
           (let [parts (reduce (fn [m entry]
                                 (let [name (get entry 0)
@@ -132,7 +132,7 @@
   "The pointer record for `ident`, without fetching the payload — cheap when the
    question is only 'is there one, and from which basis?'. nil when absent."
   [db ident]
-  (datom.store/-get (datom.db/store-of db) (key-for ident)))
+  (datom.store/-get (:store db) (key-for ident)))
 
 (defn forget!
   "Drop the artifact's POINTER (the payload blob stays until a blob GC sweeps
@@ -140,14 +140,14 @@
    this: a stale pointer to an invalid basis is rejected by the caller's
    validity check, and a caller that has none must not use this namespace."
   [db ident]
-  (datom.store/-delete (datom.db/store-of db) (key-for ident))
+  (datom.store/-delete (:store db) (key-for ident))
   :ok)
 
 (defn stats
   "What this store holds under the derived namespace: the artifact count and
    their total payload size, read from the pointers alone (no blob reads)."
   [db]
-  (let [store (datom.db/store-of db)
+  (let [store (:store db)
         hi (ec.data.bytes/from-iolist (to-list [KEY-PREFIX 255]))
         rows (datom.store/range-keys store KEY-PREFIX hi)
         ; only ARTIFACTS carry an `:ident`; the small records beside them (the

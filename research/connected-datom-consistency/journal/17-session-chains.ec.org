@@ -1,0 +1,200 @@
+#+title: Carrying a confirmed session between writable replicas
+#+date: 2026-12-14
+
+* What does the next worker need to know?
+
+Suppose I assign an owner and then book a meeting. If a replacement
+can see the meeting, can it still miss the assignment? An independent
+counter increment presents the same problem even when the computed
+answer happens to be unchanged. Checking the answer cannot establish
+which inputs the worker has processed.
+
+The original outbox kept every confirmed edit ID. It required a lookup
+for each one and stopped admitting requests at 4096 confirmed plus
+pending. We can keep just the last ID if the replica itself enforces
+the ordering. Writers with separate sessions can keep making progress
+on different replicas. Each outbox needs one durable serialization point.
+There is no global sequencer.
+
+* Protocol and argument
+
+- With =attributes/causal-plan=, =routing/stage-next!= persists the
+  intent and its immediate predecessor together, then syncs before
+  delivery. A queued edit follows the queue tail. The first edit after
+  a drain of the queue follows the last confirmation.
+- The predecessor is included in the hashed bytes and size check.
+  A replica accepts an edit only after finding its parent under the same
+  policy in its own accepted log, inside the serialized write. Duplicate
+  delivery adds no new slot. Repair can fetch a missing parent.
+- Induct on the local slot. The root has no prerequisite. Each later
+  admission preserves all prior slots and points to an earlier one if
+  it has a parent. Consequently any complete prefix containing the tip
+  contains all its ancestors. Each replica can interleave unrelated
+  writes differently. Positions are local.
+- Delivery checks distinct host-supplied failure domains in the pinned
+  membership, then replaces the floor and removes the request in one
+  transaction. A lost reply leaves an idempotent retry. Both ordinary
+  reads and grouped DBSP reads must cover the floor. A worker must
+  have consumed the relevant local slot, even for a zero output delta.
+- Order is separate from observation. Only the observed cell tags may
+  be retired. Callers supply other dependencies explicitly on reads.
+  This does not propagate every cross-session read into future writes.
+
+This assumes trusted admission, stable session identity, a non-forked
+outbox and retained receipts. Hashes do not authenticate a peer. A
+replica missing a required edit must decline service. Availability
+depends on reachable eligible replicas. Keep the policy, session name
+and requested copies stable. Use separate histories for the new policy.
+An ordinary writer cannot interpret it. Replay into an isolated history
+remaps both observations and parents, rejects a causal downgrade and
+currently admits at most 4096 input edits. Outstanding receipts remain
+bound to their original history.
+
+* Counterexamples and regression checks
+
+Two sessions both numbered their first +1 request one. Both got
+confirmation but the original wire identity collapsed the result to
+one. The wire nonce now hashes the policy-scoped session, which includes
+the copy count, with the local nonce. Both contributions survive. A
+retry in one session reuses its stored observations and rejects a
+changed intent. Callers constructing envelopes themselves must still
+supply globally unique nonces.
+
+Repeated set insertion used to accumulate a tag on every insertion.
+A synthetic 2048-tag cell made a removal exceed 131072 bytes. Under
+=attributes.causal.v2= a fresh insertion retires up to 16 observed tags
+for that same member and adds its own. Twenty sequential refreshed
+insertions leave one live tag. An unseen concurrent addition survives
+a removal. High concurrent fan-in can still exceed the atomic removal
+budget. Oversize operations fail before mutation. Historical storage
+still grows.
+
+The session chain test compares six permutations of a three-edit
+history plus redelivery with a separate order model. The set test checks
+all six orders of two siblings and a removal against a prefix oracle.
+These are bounded checks. Audit independently checks parent order.
+The projection test covers absent and retracted fields, pinned reads,
+tracking, and loss of the projection across checkpoint and reopen.
+
+* Representation experiment
+
+Byte sizes from =ec.data.bytes/term-encode= on an empty pending queue,
+fixed one-node membership and synthetic SHA-256 IDs in the REPL.
+
+| Confirmed | Ordinary state | Causal state |
+|-----------+----------------+--------------|
+|         1 |            389 |          389 |
+|         8 |            872 |          389 |
+|        64 |           4736 |          389 |
+|       256 |          17987 |          389 |
+|      1024 |          70979 |          389 |
+|      4096 |         282947 |          389 |
+
+The request ledger, WAL, indexes and event history are excluded.
+Pending entries still cost a vector rewrite and are capped at 4096.
+
+* Measuring the actual path
+
+Even with one ID, generic entity materialization visited old versions
+of frequently rewritten fields. =datom.change.current/lookup-fields= resolves
+a unique reference once and reads selected single-valued fields using
+the projection only when its epoch and marker cover the snapshot.
+Missing coverage and dependency tracking take the exact EAVT path.
+Outbox, source head, cells, repair cursor, replica fence and DBSP group
+state now use this path.
+
+On work, one process capped at half a core and 220 MiB ran the same
+instrumented counter loop. The first 64 confirmations took 20274 ms
+before and 6470 then 4800 ms after. Sampling at index 60 showed
+154 ms staging and 417 ms delivery before, 21 and 49 ms on the last
+run. The last run peaked at 52400 KiB. These are short, noisy wall
+times. On build the first 256 synced confirmations took 203073 ms
+at 06ec06d40 and 35759 ms at c05074875. The slow run was stopped
+after the independent VM and recovery checks finished. The comparison
+is between Enchant revisions. There is no Fjall session baseline here.
+
+* Repeat
+
+#+begin_src sh
+ec run examples/datom-live/session-chain.ec
+ec run examples/datom-live/session-history.ec
+# Extended check requires a configured remote builder
+nix build -j0 -L --no-link .#datom-session
+#+end_src
+
+* Reading
+
+- [[https://www.cs.utexas.edu/~dahlin/Classes/GradOS/papers/SessionGuaranteesPDIS.pdf][Terry et al., Session Guarantees for Weakly Consistent Replicated Data]]
+  separates read-your-writes from ordered writes. This is why the
+  outbox and the read selector each have an obligation.
+- [[https://arxiv.org/abs/1210.3368][Bieniusa et al., An Optimized Conflict-free Replicated Set]] motivates
+  tracking what a removal observed. This implementation retains its
+  own edit history and caps retirement per insertion.
+- [[https://arxiv.org/abs/2605.31569][A Datalog Framework for Conflict-Free Replicated Data Types]] motivates
+  checking materialized results against an independent interpretation
+  of operations and their contexts.
+
+* Recovery and handoff measurements
+
+At c05074875 the remote live gate passed 91/91 files in 73.33 s
+(181.6 MB peak), recovered at 77 crash points, reported and recovered
+from 32 injected IO errors and fenced all three layouts on sync failure.
+The 1 GiB fixture loaded 32768 rows in 14.487 s, updated in 40 ms
+with 8869 checkpoint bytes and verified every row in 8.109 s.
+The ordinary VM attribute test took 75.15 s within a 158.57 s run.
+Outputs were lr7pxr6ymsbn5dx23lkilnvpr9h9ynch-datom-live and
+cd48akzsz6x47zi8yqfqm4ki836fwhwh-vm-test-run-datom-peers.
+
+On work the capped 0.61.10 / 0.61.6 transition and rollback passed
+24 two-copy writes, 24 foreground reads, six lost replies and six
+overlapping conflicts. There were 155 verified reads during recovery.
+The largest foreground completion gap including restart was 577.51 ms,
+with 121.97 ms foreground p99. This measures the ordinary protocol.
+It says nothing about a mixed-version causal writer. Both new examples
+ran locally at about 51 MiB peak each.
+
+At 9b76600c9 the updated ordinary fixture still passed the TLS
+mid-page kill, partition, replacement and replay checks on build
+(9p25fsrq8prn69pa2inz07spjbz6k8dm-datom-ordinary-repair).
+
+* Beyond the old limit
+
+Remote result zgpqrawqdfzbpm4xf2qyqjxbhvldak0q-datom-session at
+c05074875 used one local replica and a durable outbox, with serial
+staging and delivery, no batching and no network. The first 4096
+confirmations and final checks took 286960 ms (14.27/s). The source
+and outbox then closed and reopened. The final confirmation, checks
+and retry of the oldest nonce took 67 ms inside the reopened loop,
+excluding open and close. The counter and sequence reached 4097.
+The first request remained idle on retry. Encoded session state
+remained 389 bytes at each sample.
+
+Cumulative milliseconds at 256-confirmation intervals were
+35759, 52724, 71197, 86382, 104794, 120771, 139165, 155192,
+170935, 190426, 206061, 223098, 239970, 255169, 272343 and 286952.
+After the first interval the median interval took 16872 ms, range
+14609 to 19491. The last interval was the shortest in this run.
+This is encouraging for hot fields but leaves queue depth, disk
+growth, remote quorum latency and sustained concurrent load open.
+
+* Power loss inside a causal session
+
+At 9b76600c9 the remote two-guest run passed in 154.99 s. Its
+attribute phase took 73.84 s. Each VM owned an independent disk, TLS
+identity, local one-copy session and writable replica. Both accepted
+edits while disconnected. B synced an additional +8 into its outbox
+before losing power. On restart its counter still read 2 and one
+request was pending. Delivery produced 10 and the exact ID saved
+before the outage. Pending fell to zero. A retry left the total at 10.
+After bidirectional repair both peers agreed on the edit IDs and the
+recomputed result, including a register conflict and its resolution.
+A then lost power. B still read 63 and A recovered its own confirmed
+ID and the shared result on restart. Reproduce with
+=nix build -j0 -L --no-link .#datom-peers=. The output was
+in8vgn83yp5g8dz9dv20h8jb2d4asml0-vm-test-run-datom-peers.
+
+Both guests ran on the same physical builder. This checks restart
+with intact persistent disks. Losing a disk containing the only copy
+of an offline request can still lose that request. The next experiment
+should require two independent physical hosts for confirmation and
+measure gaps while partitions and repair compete with foreground work.

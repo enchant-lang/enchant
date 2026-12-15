@@ -212,7 +212,7 @@ move, and the old watch missed that too.
 ### 3.2 · The fix, and the axis it adds — LANDED 2026-09-22 (BUG-100, W0)
 
 Two parts, the second being the reusable one. Both are in the tree
-(`priv/lib/datom/change/watch.bl`, `priv/lib/compiler/datalog/relation.bl`); the tests that
+(`packages/datom/src/change/watch.ec`, `packages/compiler/src/datalog/relation.ec`); the tests that
 pin them are `datom.change.watch.test/a-watch-over-a-rule-and-a-not-join-reads-the-whole-query`
 (the §3.1 probe, now firing `{:added #{["…" "x"]}}`), `…-inside-not-fires`,
 `…-inside-or-fires`, `…-inside-a-rule-body-fires`,
@@ -321,8 +321,8 @@ Semantics, each one a sentence a test pins:
   `(queue {…})` takes a literal map: the declaration stays inspectable, the runtime
   values are resolved where they exist.
 
-Placement: `priv/std/proc/reconcile.bl`, registered with `extend-clause!` next to
-`queue`, and required by the one door `priv/std/proc.bl` exactly as FUP-107 did
+Placement: `packages/dev/lib/proc/reconcile.ec`, registered with `extend-clause!` next to
+`queue`, and required by the one door `packages/dev/lib/proc.ec` exactly as FUP-107 did
 for `proc.queue` (BUG-082's rule: a clause no image has loaded is an "unknown
 clause").
 

@@ -123,7 +123,7 @@ Unlinked principals: in `:mirror` mode they read **nothing** from that scope
 
 ### 4.1 Directory discovery (who exists at the source) — built
 
-Built (2026-10-04): `connector.microsoft.graph/directory-fn` (on every feed with `:tenant`), `connector.google.gdrive/directory-fn` (feed opts `{:domain d}`); fakes: `fake-graph` `GET /v1.0/users` (403 until command `:grant-directory`; seeds a guest and a disabled user), `fake-drive` `/admin/directory/v1/users` (`grant-directory!`, `add-user!`). Opts `{:group gid}` scopes Graph to one group. People come back as `{:id :key :email :name :title :enabled? :guest?}`. Tests: test/bl/connector/directory_test.bl.
+Built (2026-10-04): `connector.microsoft.graph/directory-fn` (on every feed with `:tenant`), `connector.google.gdrive/directory-fn` (feed opts `{:domain d}`); fakes: `fake-graph` `GET /v1.0/users` (403 until command `:grant-directory`; seeds a guest and a disabled user), `fake-drive` `/admin/directory/v1/users` (`grant-directory!`, `add-user!`). Opts `{:group gid}` scopes Graph to one group. People come back as `{:id :key :email :name :title :enabled? :guest?}`. Tests: tests/bl/connector/directory_test.bl.
 
 The same identities feed member discovery: the firm's directory is just the
 set of `:person` identities a provider can enumerate. A feed MAY add
@@ -209,7 +209,7 @@ Drive: `:acl` = `permissions.list` with `fields=permissions(id,type,role,emailAd
 `grants-tx`, `members-tx`, the two relations, `reads-verdict`, `coverage`);
 `connector.keep` (`{:acl? true}`, `refresh-acls!`); feeds `:acl`/`:members` in
 `graph.bl` (`(feed drive base {:tenant :client-id :site-id})`) and `gdrive.bl`
-(`(feed ns {:acl? true})`). Tests: `test/bl/connector/acl_test.bl`.
+(`(feed ns {:acl? true})`). Tests: `tests/bl/connector/acl_test.bl`.
 
 **Item-level facts live on the mirrored item** (`:acl.item/complete?`,
 `:acl.item/as-of`), group-level on the group identity (`:member/complete?`,

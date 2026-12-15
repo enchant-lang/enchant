@@ -1,0 +1,116 @@
+#+title: 118. Bound replay after losing a count worker
+
+* State and history
+A count is a poor checkpoint for a join. A key with 96 left rows and
+no right rows has the same count as an empty key. The very next right
+row distinguishes them. A new worker needs the input bags, totals,
+prefix identity and the last batch for a safe immediate retry.
+
+[[file:117-quorum-counts.ec.org][The original quorum stream]] stores every chosen input for replay.
+At =af351e180= [[file:../../../packages/datom/src/replica/ballot.ec][ballot/count-group]] adds a separate membership type
+for state consumers. It shares the existing quorum transport, slot
+recovery and fixed three-voter directory. The window and membership
+are pinned at enrollment. Existing ballot groups keep their meaning.
+
+For width w and positive head h, use the base
+=w * floor((h - 1) / w)=. A base of zero means start empty. Otherwise
+the decision carries the digest, byte length and prefix of the chosen
+base. A fresh cache needs between one and w batches beyond it. Each
+voter has w + 1 rotating slots and a separate head. The extra slot
+leaves room for an uncommitted proposal.
+
+* Before reusing a slot
+At a boundary the [[file:../../../packages/datom/src/change/dbsp/publication.ec][coordinator]] first observes the chosen prefix and
+verifies its local pin. It freezes that prefix on one worker with
+device-specific execution flags normalized. Each piece of up to
+8,192 bytes must sync on two voters. Only then may the coordinator
+propose the next batch naming this checkpoint. A crash before the
+vote leaves the previous selection intact. A partial acceptance can
+become chosen during normal ballot recovery.
+
+Checkpoint numbers alternate between two sets of keys. Staging base
+2w leaves w available. Reusing the keys for w at 3w is safe because
+2w was already selected by a previous decision. Each piece refuses
+older writes and conflicting retries at the same position. An old
+reader racing reuse may need to restart from a newer head.
+
+Any pair intersects the pair that stored each piece, even if different
+pairs acknowledged different pieces. The reader selects by position
+and digest and checks the assembled digest before decoding. The
+[[file:../../../packages/datom/src/change/dbsp/counts.ec][existing seed operation]] checks the join and prefix and installs the
+base atomically. The same ballot relay handles the pieces. The 8 KiB
+ballot value limit, including metadata, still applies to input batches.
+
+* Verification
+#+begin_src sh
+ec run examples/datom-live/quorum-counts.ec
+ec test tests/ec/datom/quorum_window_test.ec
+ec run examples/datom-live/quorum-retention.ec
+DATOM_TIMINGS=1 ec run examples/datom-live/quorum-retention.ec
+nix build -j0 -L .#datom-peers
+#+end_src
+
+At =f0ebcac24= the [[file:../../../tests/ec/datom/quorum_window_test.ec][window test]] drops one acknowledgement path while
+staging a checkpoint. The old base remains recoverable. After wrapping
+several times, a stale write fails. With width two, one-piece images
+and a single stream, each active voter gained six keys and stayed at
+six additional keys through revision 11. After checkpoint, compaction
+and reopen, =dev.verify.model/forall= exercised recovery through all
+three voter pairs. The bound covers those three cases. Another stream
+interrupts the second piece and retries with a different worker count.
+Changing one piece on read fails before the destination advances.
+
+The focused [[file:../../../nix/datom-peers.nix][three-guest test]] at =af351e180= ran for 97.98 s. The
+permanent-loss case took 7.72 s including launch and control commands.
+East lost power after the second choice and before updating its cache.
+West recovered an 11,333-byte checkpoint at one, replayed two and
+moved a slot to the other desk. The original four matches became two
+on desk one and the 96 previously unmatched tasks gained a match each.
+Result =b51rnnvyky3p2v7mmk3zfcbdnvxgbxp7-vm-test-run-datom-peers=.
+
+* Work measured
+The [[file:../../../examples/datom-live/quorum-retention.ec][retention example]] at =fb1da4b95= changes the task ID on every
+batch. One task and two slots remain live. Both modes reached the
+same receipt and two matches. East and the witness publish. A fresh
+worker on West uses West and the witness to rebuild. These are local
+calls to separate durable stores on a remote builder, with no TLS in
+the timed section. The VM power cut above tests the network separately.
+
+| 128 edits | Full history | Window of four |
+|-----------+--------------+----------------|
+| Batches replayed | 128 | 4 |
+| Publish µs | 9,728,513 | 7,995,880 |
+| Recovery µs | 1,041,648 | 72,110 |
+| Added East voter keys | 2,820 | 8 |
+| Added East voter WAL bytes | 942,517 | 314,330 |
+
+In this run recovery with the checkpoint was 14.45 times faster (72.11 ms versus 1,041.65 ms). The default 16-edit run
+added 356 and 8 keys respectively. Key counts exclude setup and
+the separate worker caches. The window uses direct store metadata,
+whereas full history also updates temporal indexes. This one ordered
+comparison does not isolate a runtime optimization. No new transducer
+was needed. The existing join still uses one to combine worker results.
+
+The window bounds replay at a sampled head. It does not bound the
+size of either live input bag. The piece keys in each set scale with
+the largest image ever staged there. Shrinking an image can leave old
+tail pieces until overwritten. Live keys are not a physical disk
+measurement. WAL, obsolete pages and caches need independent maintenance.
+Both ends still hold a complete image in memory. This example gives
+no evidence of a terabyte working set.
+
+* Qualification
+The remote checkout passed 201/201 files in 72.11 s and 5/5 ECVM files.
+The installed package loaded all 40 new namespaces and passed 14/14 API
+files in 12.38 s. Both migration checks, the manual comparison, package
+gate and deep verification of =packages/ec/src= passed. The final
+six-file lint had no findings. Result
+=nd5rgvq05hk26z931hki4m4siicrmccc-datom-main-qualification=.
+
+The full three-guest suite at =af351e180= passed 27 checks in 478.25 s.
+West restored the same image and recovered all matches. The permanent
+loss case took 9.35 s including setup. The separate Chromium reader
+saw a 2,115 ms interval between frames when the old gateway lost power.
+West measured detection at 1,310 ms, promotion at 150 ms and delivery
+at 89 ms. Continuous delivery remains open.
+Result =1pdmr35pwbxsh8svwdypslhs3h2hdwf8-vm-test-run-datom-peers=.

@@ -1,0 +1,35 @@
+#+title: Bounded voter state for gateway handoffs
+#+date: 2026-12-14
+
+* Why two slots suffice
+
+The gateway reads the current decision and checks a complete assignment
+fence. A coordinator must learn that decision before proposing its
+successor. Keep two revision-tagged slots so preparing the successor
+cannot erase the current slot. Keep the latest acceptance separately
+because a voter can miss many revisions and prepare far ahead. A stale
+proposal needs two votes. At least one voter in any pair participated
+in the newer decision for that slot and refuses the older tag.
+
+This relies on trusted coordinators, fixed membership and durable
+non-rollback voter state. The bound covers logical keys per stream.
+WAL bytes, the number of streams and assignment history are separate.
+For audit retain an independent log. Provision gateway-group on new
+streams only. The digest and enrollment pin separate this mode from
+count subscriptions and existing full-history groups.
+
+* Checks
+
+Four focused files passed in 15.61 seconds at 59.3 MB peak. The test
+in tests/ec/api/gateway_test.ec compares key counts at decisions 2 and 9.
+C misses eight decisions. B persists decision 9 and loses its reply.
+A rejects a stale prepare. B and C recover the current owner and the
+returning owner gets a different token. A and C withdraw. After all
+stores reopen each voting pair returns the same withdrawal.
+
+The disk-loss example recovered four edits from surviving copies.
+With DATOM_GATEWAY_FAIL=1 the gateways example measured 503 ms between
+snapshots and the reopened East refused its old approval. These local
+examples ran sequentially with a half-core ceiling. The remote VM
+results in journal 69 predate this new provisioning mode. A reader
+still needs automatic reconnection across the gap.

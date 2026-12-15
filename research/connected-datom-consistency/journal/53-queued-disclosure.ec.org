@@ -1,0 +1,57 @@
+#+title: Can a worker still deliver a result after losing ownership?
+#+date: 2026-12-14
+
+* The race
+
+[[file:44-disclosure.ec.org][Projection checks]] can succeed just before a dashboard stalls.
+While the result waits, another process can take over, a calendar can
+be disconnected or the oldest dependency can expire. A lease checked
+only when scheduling work leaves all three cases open.
+
+* One pending result per stream
+
+[[file:../../../packages/integrations/src/sync/disclosure.ec][queued-selection and queued-counts]] keep private rows on the host.
+Stage returns a local reference. A later stage supersedes it. Delivery
+consumes it once under the stream lock. Superseded and duplicate tickets
+produce no frame and consume no position. This is suitable for replaceable
+views. A consumer needing every transition should read the durable log.
+
+The resolver must cover both the grant revision and current ownership.
+Different revisions retire the stream. Missing evidence withdraws the
+view. Delivery checks authority around another graph read with zero
+provider budgets, compares rows and proof, checks the current database
+basis and retains the earlier expiry. Projection runs once per stage.
+The next successful count after withdrawal is a snapshot.
+
+Use a trusted clock and a fresh authenticated stream on takeover.
+Send immediately after delivery. Rechecking cannot retract bytes already
+sent or close the interval between a resolver read and a network write.
+The browser enforces expiry independently. The stream lock covers only
+one local channel. The ownership check comes from Datom.
+
+* Experiment
+
+#+begin_src sh
+ec run examples/datom-live/authorized-work.ec
+DATOM_COUNTS=1 DATOM_BROWSER_TEST=1 ec run examples/datom-live/authorized-work.ec
+#+end_src
+
+The mock graph joins tasks, people and a calendar. East stages counts.
+West catches up using [[file:49-paged-rebuild.ec.org][paged replay]] and takes ownership. East's ticket
+then yields a clear. West publishes a snapshot and a delta, recovers
+with a snapshot, and loses calendar access while its next result waits.
+Chromium verified replay, gap recovery, expiry and withdrawal across
+restarts. The combined run took 4.37 s with 265568 KiB reported peak RSS.
+The warm graph made zero provider calls. The transducer flattens and
+deduplicates paths in one pass. Its individual cost was not measured.
+
+The bounded checks vary permission at five reads across two channels
+and two revision outcomes. A second check compares two private values
+across both channels and eight delivery conditions, including resolver
+errors, time reversal, changed basis and changed proof. These checks
+cover the enumerated observations. They do not establish timing privacy
+or independent-host failover.
+
+All 18 focused files passed under a half-core quota in 78.17 s with
+109528 KiB peak RSS. The default example withdrew both tasks during
+projection in a 2.14 s run. Lint found no issues in three Enchant files.

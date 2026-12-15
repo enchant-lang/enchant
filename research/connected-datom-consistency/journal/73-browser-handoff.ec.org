@@ -1,0 +1,37 @@
+#+title: A live browser across a gateway failure
+#+date: 2026-12-14
+
+* Observable contract
+
+Run =DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=1 ec run examples/datom-live/gateways.ec=
+with Node 22 and Chromium on Unix. Remove DATOM_GATEWAY_FAIL for the
+planned transfer. An Enchant reader forwards only the public frame
+and a test completion flag to a local Node adapter. Chromium runs the
+repository's projection worker against a temporary origin. A poll
+finishes only after the worker reports transaction completion.
+
+The first adapter sent a literal backslash and n in acknowledgements.
+A receive timeout exposed the framing error. The adapter now returns
+the applied poll number with a newline, checked by the reader.
+
+The browser sees three full replacements. Totals grow from two to
+three assignments, then the visit changes owner. Injecting East's
+old answer after West's first snapshot gets a position mismatch.
+A separate read verifies that West's counts remain. The crash case
+requires a clear during the interruption. After explicit withdrawal
+the adapter terminates the worker, starts it again, checks the missing
+view and tries the same stale snapshot again.
+
+* Measurements
+
+| Run | Last East to first West at reader | Polls | Total elapsed |
+|-----+----------------------------------+-------+---------------|
+| SIGKILL during a pending read | 637 ms | 63 | 8.86 s |
+| Planned owner replacement | 459 ms | 68 | 8.66 s |
+
+The earlier counts example also passed replay, expiry, gap and
+withdrawal checks in 3.86 s. The runs were sequential and capped at
+half a CPU and 760 MiB with swap disabled. The times above are single
+reader observations, including time spent waiting for browser responses.
+They do not measure pixels on screen or WAN latency. The adapter is
+test-only. No browser received grants or a private task store.

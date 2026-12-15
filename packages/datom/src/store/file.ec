@@ -57,7 +57,8 @@
 (defn file?
   "Whether `v` is a file value (staged or at rest)."
   [v]
-  (instance? DFile v))
+  ;; DFile is a map-backed record. Avoid class resolution for scalar facts.
+  (and (map? v) (instance? DFile v)))
 
 (defn staged?
   "Whether `v` is a file value still carrying its bytes."

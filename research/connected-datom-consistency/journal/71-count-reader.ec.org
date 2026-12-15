@@ -1,0 +1,53 @@
+#+title: Following a gateway change from a live counts reader
+#+date: 2026-12-14
+
+* Why positions belong to the reader
+
+West can serve a newer replacement at position one than East served
+at position eight. Browser workers discard lower positions. A single
+count-reader therefore serializes polls and allocates one public position
+per result. It asks for complete replacements and keeps the upstream
+positions private. A clear advances the same sequence. A reader restart
+or new grant needs a fresh browser stream.
+
+Only a confirmed transport outage permits trying another gateway in
+the same poll. An explicit denial, an interrupted reply or a malformed
+snapshot clears that poll. The reader checks the exact slot set, count
+bounds and expiry. The gateway must still verify principal, scope,
+coverage and current ownership at delivery. The caller pins the meaning
+of the slots and must prevent cached or replayed upstream replies.
+The sum uses a mapping transducer to avoid a separate collection of
+counts. No speedup has been measured for these small frames.
+
+* Experiment
+
+Run =ec run examples/datom-live/gateways.ec= locally. Repeat with
+=DATOM_GATEWAY_FAIL=1= in the environment. The Python supervisor starts
+a separate Enchant reader. Only the gateways consult the voters. The
+reader knows two private Unix socket names and receives public frames.
+It polls every 25 ms after a response and receives no promotion signal.
+
+The first version closed the East listener before killing East. This
+left mid-request failure untested. The revised crash drill waits for
+East to accept a second read and kills it before sending a reply. The
+reader must observe an interrupted receive, clear, then apply West's
+replacement, a subsequent change and the explicit withdrawal.
+
+| Local run | Last East to first West at reader | At gateways | Process elapsed |
+|-----------+-----------------------------------+-------------+-----------------|
+| SIGKILL   |                            460 ms |      461 ms |          6.75 s |
+| Planned   |                            677 ms |      672 ms |          7.35 s |
+
+These are single observations under a shared half-core limit. Polling
+clears during unavailable intervals. Neither run demonstrates continuous
+availability. The local fixture serves selected snapshots on one-shot
+listeners with mocked provider accounts. The VM branch still exercises
+the gateway side only. Automatic owner promotion, physical site loss,
+real browser continuity and independently authenticated network reads
+remain separate checks.
+
+Three focused files passed in 10.46 s, peak 60.8 MB. The disclosure
+test checks all 36 pairs of six endpoint outcomes with model/forall,
+including whether the second endpoint was called. Additional tests
+cover repeated positions, malformed slots, expiry, loss of both peers
+and recovery. Lint reported zero findings across three Enchant files.

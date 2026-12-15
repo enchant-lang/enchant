@@ -9,7 +9,8 @@
 
    Returns `{:changed-eids #{...} :changed-attrs #{...} :applied k}` on every
    transaction so downstream views skip work in O(1) when `:changed-attrs` does
-   not intersect their statically inferred `:read-set`.")
+   not intersect their statically inferred `:read-set`."
+  (:require [datom.change.dbsp.join :as join]))
 
 (defn create-stream
   "Create an incremental DBSP stream over `entities` with columnar `schema`
@@ -194,7 +195,7 @@
         l-by-k (reduce (fn [m l]
                          (let [k (get l left-fk)
                                lid (get l left-id-kw)]
-                           (assoc m k (conj (or (get m k) #{}) lid))))
+                           (assoc m k (assoc (or (get m k) {}) lid true))))
                        {}
                        left-entities)
         l-map (reduce (fn [m l] (assoc m (get l left-id-kw) l)) {} left-entities)
@@ -211,34 +212,13 @@
      :right-pk right-pk
      :state (atom {:r-by-k r-by-k :l-by-k l-by-k :l-map l-map :joined joined})}))
 
+(def join-step join/join-step)
+
 (defn apply-join-left-deltas!
-  "Update equi-join in O(Delta) when left entities change."
+  "Compatibility entry point for left changes only."
   [jn changed-lids left-by-id]
-  (let [left-fk (:left-fk jn)]
-    (:joined
-      (swap! (:state jn)
-             (fn [{:keys [r-by-k l-by-k l-map joined]}]
-               (reduce
-                 (fn [{:keys [r-by-k l-by-k l-map joined]} lid]
-                   (let [old-l (get l-map lid)
-                         l-by-k1 (if old-l
-                                   (let [ok (get old-l left-fk)]
-                                     (assoc l-by-k ok (disj (or (get l-by-k ok) #{}) lid)))
-                                   l-by-k)
-                         new-l (get left-by-id lid)]
-                     (if new-l
-                       (let [nk (get new-l left-fk)
-                             r (get r-by-k nk)]
-                         {:r-by-k r-by-k
-                          :l-by-k (assoc l-by-k1 nk (conj (or (get l-by-k1 nk) #{}) lid))
-                          :l-map (assoc l-map lid new-l)
-                          :joined (if r (assoc joined lid [new-l r]) (dissoc joined lid))})
-                       {:r-by-k r-by-k
-                        :l-by-k l-by-k1
-                        :l-map (dissoc l-map lid)
-                        :joined (dissoc joined lid)})))
-                 {:r-by-k r-by-k :l-by-k l-by-k :l-map l-map :joined joined}
-                 changed-lids))))))
+  (let [changes (reduce (fn [m id] (assoc m id (get left-by-id id))) {} changed-lids)]
+    (:joined (swap! (:state jn) (fn [s] (:state (join-step jn s changes {})))))))
 
 ;; ============================================================================
 ;; Ecosystem Bridge: `datom.conn/listen!` -> O(Delta) DBSP Stream

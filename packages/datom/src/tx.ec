@@ -47,13 +47,13 @@
 
 ;; ── expansion ───────────────────────────────────────────────────────
 
-(defn- map-form->ops
+(defn- prepend-map-ops
   "Expand `{:db/id e :attr v …}` into `[:db/add e :attr v]` operations.
 
    A cardinality-many attribute may carry a VECTOR of values, each
    becoming its own assertion — `{:person/friend [-1 -2]}` asserts two
    facts rather than one fact whose value is a vector."
-  [schema m]
+  [schema out m]
   (let [e (get m :db/id)]
     (if (nil? e)
       (throw (ex-info "a transaction map needs a :db/id" {:map m}))
@@ -62,10 +62,10 @@
                       v (val entry)]
                   (if (= a :db/id)
                     acc
-                    (if (and (datom.schema/many? schema a) (vector? v))
+                    (if (and (vector? v) (datom.schema/many? schema a))
                       (into acc (mapv (fn [each] [:db/add e a each]) v))
                       (conj acc [:db/add e a v])))))
-              []
+              out
               (seq m)))))
 
 (def TX-SELF
@@ -86,13 +86,15 @@
   "Normalize transaction data into a flat vector of `[:db/add e a v]` and
    `[:db/retract e a v]` operations."
   [schema tx-data]
-  (reduce (fn [acc form]
-            (cond
-              (map? form) (into acc (map-form->ops schema form))
-              (vector? form) (conj acc form)
-              :else (throw (ex-info "unrecognised transaction form" {:form form}))))
-          []
-          tx-data))
+  ;; Prepend into one list across forms. Restore the original assertion
+  ;; order once, including the vector members of many-valued attributes.
+  (let [ops (reduce (fn [acc form]
+                      (cond
+                        (map? form) (prepend-map-ops schema acc form)
+                        (vector? form) (conj acc form)
+                        :else (throw (ex-info "unrecognised transaction form" {:form form}))))
+                    '() tx-data)]
+    (vec (reverse ops))))
 
 ;; ── transaction functions (:db/fn) ──────────────────────────────────
 ;;
@@ -345,15 +347,12 @@
    own answer, and it is the one a caller reasons with."
   [store a v]
   (let [hits (datom.index/scan store :avet a v)]
-    (reduce (fn [found d]
-              (if (some? found)
-                found
-                (let [e (datom.index/-e d)]
-                  (if (some (fn [cur] (= cur v)) (current-values store e a []))
-                    e
-                    nil))))
-            nil
-            hits)))
+    (when (seq hits)
+      ;; An old store can contain multiple owners. Inspect each candidate
+      ;; once, even when it has a long assertion/retraction history.
+      (datom.index/sole-owner a
+        (filterv (fn [e] (some (fn [cur] (= cur v)) (current-values store e a [])))
+                 (distinct (mapv datom.index/-e hits)))))))
 
 (defn- identity-claims
   "The `[attr value]` pairs by which `tempid` claims an identity."
@@ -569,12 +568,12 @@
    that attribute currently holds. Without that retraction the entity
    ends up with two values for an attribute declared to have one, and
    every read has to guess which is current."
-  [store schema tx op pending]
+  [before schema tx op pending]
   (let [kind (get op 0)
         e (get op 1)
         a (get op 2)
         v (get op 3)
-        held (current-values store e a pending)
+        held (datom.change.current/apply-pending (before e a) (get pending [e a] []))
         ; `(set held)` allocates; skip it when `held` is empty (the fresh-load
         ; case current-values fast-paths to `[]`), where holds-v? is trivially
         ; false. Only build the set when there is something to check.
@@ -644,7 +643,7 @@
    transaction combined, and superlinear at ~4x per doubling. The work
    is the same; doing it once with a plain `reduce` over an indexed
    vector is what makes it linear."
-  [store datoms]
+  [before datoms]
   (let [n (count datoms)
         ; Pass 1: the LAST position each fact appears at, and the set of
         ; `[e a]` pairs whose pre-transaction state we will need.
@@ -662,7 +661,7 @@
         ; `[e a]` rather than one per datom.
         held (reduce (fn [acc k]
                        (assoc acc k (set (mapv datom.index/value-key
-                                               (current-values store (get k 0) (get k 1) [])))))
+                                               (before (get k 0) (get k 1))))))
                      {}
                      (into [] (keys (get scan 1))))]
     ; Pass 3: keep a datom only if it is the last word on its fact AND
@@ -681,16 +680,16 @@
                    (conj out d)
                    out)))))))
 
-(defn realize
+(defn realize-with-reader
   "Every datom implied by `ops`, in order.
 
    Threads the datoms produced so far into each step, so an operation
    sees the transaction's own earlier effects, then reduces the result to
    the transaction's NET effect (see `net-datoms`)."
-  [store schema tx ops]
+  [before schema tx ops]
   (let [result (reduce
                  (fn [acc op]
-                   (let [produced (realize-op store schema tx op (get acc :index))]
+                   (let [produced (realize-op before schema tx op (get acc :index))]
                      ; `conj` each datom rather than `into`-ing the batch.
                      ; `into` COPIES the accumulator, so calling it once
                      ; per operation is quadratic in the transaction's
@@ -712,7 +711,45 @@
                                      produced)}))
                  {:datoms [] :index {}}
                  ops)]
-    (net-datoms store (get result :datoms))))
+    (net-datoms before (get result :datoms))))
+
+(defn realize [store schema tx ops]
+  (realize-with-reader (datom.change.current/transaction-reader store) schema tx ops))
+
+(defn fresh-groups
+  "Return [datoms grouped] for the writer. One assertion per [e a] proves
+   uniqueness without hashing any values. Repeated pairs still require
+   full Datom value identity and last-occurrence order."
+  [tx ops]
+  (let [datoms (mapv (fn [op]
+                       (let [[kind e a v] op]
+                         (cond
+                           (not= kind :db/add)
+                           (throw (ex-info "load-facts!: only assertions can be bulk-loaded; :db/retract, :db/retractEntity and :db/cas need the general pipeline"
+                                           {:op op}))
+                           (tempid? e)
+                           (throw (ex-info "load-facts!: tempid in a bulk load — ids must be real and already allocated (transact! allocates them)"
+                                           {:op op :tempid e}))
+                           (not (or (int? e) (= e TX-SELF)))
+                           (throw (ex-info "load-facts!: entity id must be an integer"
+                                           {:op op :entity e}))
+                           (datom.store.file/file? v)
+                           (throw (ex-info "load-facts!: a file value needs its bytes staged, which only transact! does"
+                                           {:op op}))
+                           :else
+                           (datom.index/datom (if (= e TX-SELF) tx e) a v tx true))))
+                     ops)
+        grouped (datom.change.current/by-pair datoms)]
+    (if (= (count datoms) (count (first grouped)))
+      [datoms grouped]
+      (let [[_ kept] (reduce (fn [[seen out] d]
+                               (let [k (fact-key d)]
+                                 (if (contains? seen k) [seen out]
+                                   [(conj seen k) (conj out d)])))
+                             [#{} '()] (reverse datoms))]
+        (if (= (count kept) (count datoms)) [datoms grouped]
+          (let [unique (vec kept)]
+            [unique (datom.change.current/by-pair unique)]))))))
 
 (defn realize-fresh
   "The datoms of a BULK FACT LOAD — `ops` whose entities are NEW in this
@@ -744,108 +781,60 @@
    already true — is the caller's warrant and is not checked, because
    checking it IS the per-operation store scan this path exists to avoid."
   [tx ops]
-  (let [n (count ops)
-        parsed (loop [i 0 datoms [] last-at {}]
-                 (if (>= i n)
-                   [datoms last-at]
-                   (let [op (get ops i)
-                         kind (get op 0)
-                         e (get op 1)
-                         a (get op 2)
-                         v (get op 3)]
-                     (cond
-                       (not= kind :db/add)
-                         (throw (ex-info "load-facts!: only assertions can be bulk-loaded; :db/retract, :db/retractEntity and :db/cas need the general pipeline"
-                                         {:op op}))
-                       (tempid? e)
-                         (throw (ex-info "load-facts!: tempid in a bulk load — ids must be real and already allocated (transact! allocates them)"
-                                         {:op op :tempid e}))
-                       (not (or (int? e) (= e TX-SELF)))
-                         (throw (ex-info "load-facts!: entity id must be an integer"
-                                         {:op op :entity e}))
-                       (datom.store.file/file? v)
-                         (throw (ex-info "load-facts!: a file value needs its bytes staged, which only transact! does"
-                                         {:op op}))
-                       :else
-                         (let [e (if (= e TX-SELF) tx e)
-                               k [e a (datom.index/value-key v)]]
-                           (recur (+ i 1)
-                                  (conj datoms (datom.index/datom e a v tx true))
-                                  (assoc last-at k i)))))))
-        datoms (get parsed 0)
-        last-at (get parsed 1)]
-    ; Second pass because the survivor of a repeated fact is its LAST
-    ; occurrence, and which position that is is only known once the batch has
-    ; been read. Keeping the FIRST would be one pass and a different order in
-    ; `:tx-datoms` than the general path's.
-    (loop [i 0 out []]
-      (if (>= i n)
-        out
-        (let [d (get datoms i)
-              k (fact-key d)]
-          (recur (+ i 1)
-                 (if (= i (get last-at k)) (conj out d) out)))))))
+  (first (fresh-groups tx ops)))
 
 ;; ── validation ──────────────────────────────────────────────────────
 
-(defn- uniqueness-violation
-  "A `:db.unique/value` conflict for `op`, or nil.
+(defn check-identity-owners!
+  "A resolved id can bypass tempid upsert. Check the net assertions against
+   each other and against the prior holder, including same-turn releases."
+  [store schema datoms]
+  (let [claims (reduce
+                 (fn [m [e a v _ added?]]
+                   (if (and (datom.schema/identity-attr? schema a)
+                            (not= a :db/ident) (nil? (datom.schema/tuple-attrs schema a)))
+                     (let [k (claim-key [a v]) prior (get m k)
+                           owner (:owner prior)]
+                       (when (and added? owner (not= owner e))
+                         (throw (ex-info "transaction rejected by schema"
+                                  {:problems [{:error :unique-value-conflict-within-transaction
+                                               :attr a :value v :claimed-by [owner e]}]})))
+                       (assoc m k (if added?
+                                    (assoc (or prior {}) :owner e :value v)
+                                    (assoc (or prior {}) :released e))))
+                     m))
+                 {} datoms)]
+    (doseq [[[a _] claim] claims]
+      (when-let [owner (:owner claim)]
+        (let [v (:value claim) held (current-holder store a v)]
+          (when (and held (not= owner held) (not= held (:released claim)))
+            (throw (ex-info "transaction rejected by schema"
+                     {:problems [{:error :unique-value-conflict :attr a :value v :held-by held}]}))))))))
 
-   `:db.unique/value` promises the value appears at most once in the
-   database, and asserting a duplicate is an ERROR — that is the whole
-   difference from `:db.unique/identity`, which UPSERTS instead. The
-   schema declared the distinction from the start but nothing enforced
-   it, so two entities could hold the same unique value with no
-   complaint: a database violating its own schema, silently."
-  [store schema ops op]
-  (let [e (get op 1)
-        a (get op 2)
-        v (get op 3)]
-    (if (and (= (get op 0) :db/add)
-             ; :db.unique/value always conflicts on a duplicate. A plain
-             ; :db.unique/identity attribute UPSERTS at tempid resolution, so it
-             ; is NOT re-checked here (that would reject the idempotent schema
-             ; re-install, where `:db/ident` is identity and the op's entity is
-             ; the existing holder). The exception is a DERIVED TUPLE identity
-             ; (`:db/tupleAttrs`): its value is computed AFTER resolution, so two
-             ; distinct already-resolved entities can carry the same tuple with
-             ; no chance to merge — that IS a conflict, caught here.
-             ;
-             ; :db/ident too: it names an ATTRIBUTE, and a resolved id that
-             ; claims an ident another entity holds is a second definition of
-             ; that attribute, not an upsert (tempids still upsert). That hole
-             ; let runtimes through db92b849 duplicate the schema on each boot.
-             (or (= :db.unique/value (datom.schema/unique schema a))
-                 (= :db/ident a)
-                 (and (datom.schema/identity-attr? schema a)
-                      (some? (datom.schema/tuple-attrs schema a)))))
-      (let [holder (current-holder store a v)
-            ; The OTHER entities claiming this same value in THIS
-            ; transaction. Checking the store alone let two new entities
-            ; in one transaction both claim it: neither existed yet, so
-            ; neither saw a conflict, and the database ended up holding
-            ; a duplicate of a value declared unique. A schema violated
-            ; by the very transaction that was validated against it.
-            claimants (into [] (distinct
-                                 (filterv some?
-                                          (mapv (fn [o]
-                                                  (if (and (= (get o 0) :db/add)
-                                                           (= (get o 2) a)
-                                                           (= (get o 3) v))
-                                                    (get o 1)
-                                                    nil))
-                                                ops))))
-            others (filterv (fn [x] (not (= x e))) claimants)]
+(defn- unique-claims
+  "Index claimants once. Plain identities are checked against net datoms."
+  [schema ops]
+  (reduce (fn [m [op e a v]]
+            (if (and (= op :db/add) (some? e)
+                     (or (= :db.unique/value (datom.schema/unique schema a))
+                         (= :db/ident a)
+                         (and (datom.schema/identity-attr? schema a)
+                              (some? (datom.schema/tuple-attrs schema a)))))
+              (update-in m [a (datom.index/value-key v)] (fn [ids] (conj (or ids []) e)))
+              m))
+          {} ops))
+
+(defn- uniqueness-violation [store claims [op e a v]]
+  (when-let [by-value (and (= op :db/add) (get claims a))]
+    (when-let [ids (get by-value (datom.index/value-key v))]
+      (let [holder (current-holder store a v)]
         (cond
-          ; A tempid has no id yet, so any existing holder is a conflict.
-          ; For a real id, re-asserting the entity's OWN value is fine.
-          (and (some? holder) (not (= holder e)))
-            {:error :unique-value-conflict :attr a :value v :held-by holder}
-          (seq others)
-            {:error :unique-value-conflict-within-transaction
-             :attr a :value v :claimed-by (into [e] others)}
-          :else nil))
-      nil)))
+          (and (some? holder) (not= holder e))
+          {:error :unique-value-conflict :attr a :value v :held-by holder}
+
+          (some (fn [id] (not= id e)) ids)
+          {:error :unique-value-conflict-within-transaction
+           :attr a :value v :claimed-by (into [e] (distinct (filterv (fn [id] (not= id e)) ids)))})))))
 
 (defn- entity-id-problem
   "An unusable entity id in `op`, or nil.
@@ -936,21 +925,14 @@
    Takes the store because uniqueness is not a property of a value in
    isolation — it is a question about the rest of the database."
   [store schema ops]
-  ; ONE pass, one accumulator. The previous form built THREE full vectors
-  ; (`mapv` value-checks, `mapv` id-checks, `mapv` uniqueness-checks) then
-  ; `into`+`filterv`'d them — 4 allocations of an ops-sized collection and 3N
-  ; lambda calls to usually produce `[]`. On the compiler's 11k ops that was
-  ; ~2s of pure allocation. Folding the three checks into a single reduce that
-  ; conj's only the actual problems keeps the same semantics (all violations
-  ; collected, not thrown one at a time) at one pass and one allocation.
-  (reduce
-    (fn [problems op]
-      (let [vp (datom.schema/validate-value schema (get op 2) (get op 3))
-            ip (entity-id-problem op)
-            up (uniqueness-violation store schema ops op)]
-        (cond-> problems
-          (some? vp) (conj vp)
-          (some? ip) (conj ip)
-          (some? up) (conj up))))
-    []
-    ops))
+  (let [claims (unique-claims schema ops)]
+    (reduce
+      (fn [problems op]
+        (let [vp (datom.schema/validate-value schema (get op 2) (get op 3))
+              ip (entity-id-problem op)
+              up (uniqueness-violation store claims op)]
+          (cond-> problems
+            (some? vp) (conj vp)
+            (some? ip) (conj ip)
+            (some? up) (conj up))))
+      [] ops)))

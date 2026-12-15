@@ -30,7 +30,7 @@
    {:files
     {:list {:path "/files"
             :query [["pageSize" 100]
-                    ["fields" "nextPageToken,files(id,name,mimeType,modifiedTime,size,md5Checksum,owners(displayName))"]]
+                    ["fields" "incompleteSearch,nextPageToken,files(id,name,mimeType,modifiedTime,size,md5Checksum,owners(displayName))"]]
             :items "files"
             :next "nextPageToken"
             :as {:relation :~file/files :mode :ff}}
@@ -79,7 +79,7 @@
    ONE request per page — the metadata is in the listing."
   [c {:keys [limit query]}]
   (let [r (conn/walk c (str (:base-url descriptor) "/files")
-                     (concat [["fields" (str "nextPageToken,files(" FILE-FIELDS ")")]]
+                     (concat [["fields" (str "incompleteSearch,nextPageToken,files(" FILE-FIELDS ")")]]
                              (if (nil? query) [] [["q" query]]))
                      "files" "nextPageToken" {:limit limit})]
     (if (= :error (first (keys r)))
@@ -112,7 +112,7 @@
   (conn/with-query (str BASE "/files")
     [["q" (str "'" folder-id "' in parents and trashed = false")]
      ["pageSize" 1000] ["pageToken" page-token]
-     ["fields" (str "nextPageToken,files(" FILE-FIELDS ")")]]))
+     ["fields" (str "incompleteSearch,nextPageToken,files(" FILE-FIELDS ")")]]))
 
 (defn file-url [file-id]
   (conn/with-query (str BASE "/files/" file-id) [["fields" FILE-FIELDS]]))
@@ -218,24 +218,40 @@
   {:provider :gdrive
    :namespace namespace
    :start-token (fn [http-get] (let [r (http-get (start-token-url))]
-                            (if (contains? r :ok) {:ok (get-in r [:ok "startPageToken"])} r)))
+                            (if (contains? r :ok)
+                              (let [token (get-in r [:ok "startPageToken"])]
+                                (if (and (string? token) (seq token)) {:ok token} {:error :invalid-cursor}))
+                              r)))
    :changes (fn [http-get token]
               (let [r (http-get (changes-url token))]
                 (if (contains? r :ok)
-                  (let [b (:ok r)]
-                    {:ok {:items (mapv (fn [ch]
-                                         (if (= true (get ch "removed"))
-                                           {:key [:gdrive namespace (get ch "fileId")] :removed true}
-                                           (file-map namespace (get ch "file"))))
-                                       (into [] (or (get b "changes") [])))
-                          :next (get b "nextPageToken")
-                          :cursor (get b "newStartPageToken")}})
+                  (let [b (:ok r) changes (get b "changes")]
+                    (if-not (and (vector? changes)
+                                 (every? (fn [ch]
+                                           (let [id (get ch "fileId")]
+                                             (and (string? id) (seq id)
+                                                  (or (= true (get ch "removed"))
+                                                      (and (= id (get-in ch ["file" "id"]))
+                                                           (string? (get-in ch ["file" "mimeType"])))))))
+                                         changes))
+                      {:error :incomplete-changes}
+                      {:ok {:items (mapv (fn [ch]
+                                           (if (= true (get ch "removed"))
+                                             {:key [:gdrive namespace (get ch "fileId")] :removed true}
+                                             (file-map namespace (get ch "file")))) changes)
+                            :next (get b "nextPageToken")
+                            :cursor (get b "newStartPageToken")}}))
                   r)))
    :children (fn [http-get parent-key page]
                (let [r (http-get (children-url (nth parent-key 2) page))]
                  (if (contains? r :ok)
-                   {:ok {:items (mapv (fn [f] (file-map namespace f)) (into [] (or (get-in r [:ok "files"]) [])))
-                         :next (get-in r [:ok "nextPageToken"])}}
+                   (let [files (get-in r [:ok "files"])]
+                     (if (or (get-in r [:ok "incompleteSearch"]) (not (vector? files))
+                             (not (every? #(and (string? (get % "id")) (seq (get % "id"))
+                                                (string? (get % "mimeType"))) files)))
+                       {:error :incomplete-listing}
+                       {:ok {:items (mapv (fn [f] (file-map namespace f)) files)
+                             :next (get-in r [:ok "nextPageToken"])}}))
                    r)))
    :item (fn [http-get key]
            (let [r (http-get (file-url (nth key 2)))]

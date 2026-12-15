@@ -1,0 +1,232 @@
+#+title: A switch can outlive its coordinator
+#+date: 2026-12-14
+
+* Lost retirement reply
+
+The [[file:24-bounded-history.ec.org][bounded history]] work can seed a new store while the current publisher
+continues to serve. A host still has to decide which store to open on
+restart. If the old fence change succeeded and its reply was lost,
+assuming the old publisher is still active can yield a permanent outage.
+Guessing that the replacement owns the stream can allow two histories.
+
+Run =ec run examples/datom-live/generation.ec=. The old store serves
+one count, the replacement imports it and the source accepts a calendar
+update. The example interrupts the switch after the retirement reply
+would have been synced. Close all stores and reopen. Recovery selects B,
+A's token is refused and output two moves one appointment to busy.
+
+* Authority and state
+
+[[file:../../../packages/datom/src/change/dbsp/generation.ec][datom.change.dbsp.generation]] uses one trusted, durable local directory
+for ordered subscription routing. Independent writable sources still
+accept edits. A host can switch several independent feeds without a
+single global ordering among their outputs. Each feed has one chosen
+publisher, one stream name and one serialized directory history.
+
+The directory uses the existing command log. Revision one identifies
+the initial store and cursor. Each attempt adds a proposal and a
+decision. The revision is the command position and unique operation
+ID. A competing decision at that position must match the existing entry
+exactly. Only equality with the latest synced state authorizes use.
+The stored path digest catches an incorrect local mapping. The host
+still controls disk identity, membership, independent copies, policy
+and enrollment. Never give untrusted consumers a directory decision
+or a connection map.
+
+1. Check the active route's cursor, the two tips and the worker's
+   coverage. The candidate must have room for an additional output.
+   Persist the old and staged identities, tokens and matching cut.
+2. Reserve the replacement by rotating its importer at that position.
+   The resulting token stays private until the decision commits.
+3. Retire the active token at the same position. Both fence changes
+   have deterministic owner names bound to the proposal. Retry uses
+   the same position and prior token. An identical successful change
+   re-syncs and returns the same token.
+4. Publish the active member and retained floor in the directory.
+   Verify its fence and retained history before returning it.
+   The next startup needs only this member and the directory.
+
+No writer turn waits on another connection. Each local commit can
+survive independently. When a position changes before its fence
+rotation, the old route wins and the candidate can be discarded.
+The other outcomes, including ambiguous sync errors and unavailable
+stores, require recovery. Never interpret a timeout as a failed fence.
+
+* Why the timed races matter
+
+Assume the directory and both stores are durable, positions only grow,
+the host exclusively manages the fences and no one publishes with the
+reserved token. An append that races retirement is ordered by the old
+store. If it commits first, retirement cannot succeed at the earlier
+position. The old owner keeps its history. If retirement commits first,
+the old append fails its fence check. The same argument at the candidate
+prevents an intervening import from being silently activated. A helper
+that encounters a completed fence rotation gets the same token. Only
+one final decision fits the next directory position.
+
+A pending intent still permits private reads of retained history on A.
+=read!= checks the caller's decision before projection and again before
+returning the result. A changed decision forces retry. A projection
+must have no external effects. Confirmation and authorization still
+apply. This check cannot recall an answer released before the switch.
+
+A host with a previously saved decision can supply it to =recover!=
+or =status!=. A missing revision or a different entry at that revision
+is refused. The saved decision must be protected independently.
+Restoring every disk and the caller's pin together defeats this check.
+The directory does not authenticate a remote membership authority or
+prove continuity after all local evidence has been lost.
+
+* Executable evidence
+
+[[file:../../../tests/ec/datom/generation_test.ec][The regression]] enumerates seven restart cases. Lose the reply to
+intent, reservation, retirement or final decision in a normal transfer.
+With a late publication, interrupt after reservation or decision.
+With a late import only the decision can follow the failed reservation.
+Every case closes and reopens the stores, resolves the pending choice,
+compares against uninterrupted replay and retries the next publication.
+It also checks a competing proposal, a missing store, a misdirected
+name, an aliased disk, a stale revision and a read crossing activation.
+The five focused test files passed in 20.32 s reported test time,
+26.04 s wall, 60380 KiB peak on work.
+
+A separate live probe pauses one recovery call before and after each
+of the two fence changes. A helper finishes the same intent and
+publishes the first output while the first caller is paused. Both
+must return revision three. The native verifier returned
+={:modality :proven-bounded, :tried 4}= in 7.94 s wall, 54376 KiB peak.
+This is a deterministic interleaving test of the actual implementation.
+It does not cover arbitrary failures within a storage transaction.
+
+#+begin_src enchant
+(require '[datom.change.dbsp.subscription :as sub] '[datom.replica.repair :as r] '[datom.replica.apply :as log] '[datom.replica.attributes :as a] '[datom.change.dbsp.grouped :as g] '[datom :as d] '[datom.store :as store] '[datom.store.durable :as disk])
+(require '[datom.change.dbsp.transfer :as t])
+(require '[datom.change.dbsp.generation :as route])
+(def root (store/fresh-path ".switch"))
+(defn open [name schema]
+  (d/connect-with (disk/open (str root name) {:layout :paged-ranges}) schema))
+(def policy (a/causal-plan "desk" {:owner :register :status :register}))
+(def query (g/plan policy "availability" :owner :status))
+(def feed (sub/plan query "counts" ["busy" "free"]))
+
+(defn run! [work]
+  (let [src (open "events" a/schema) view (open "view" g/schema)
+        directory (open "directory" route/schema)
+        stores {"a" (open "a" sub/schema) "b" (open "b" sub/schema)}]
+    (try (work src view directory stores)
+         (finally (doseq [c [src view directory (get stores "a") (get stores "b")]] (d/close! c))))))
+
+(require '[dev.verify.model :as model])
+(defn interleave! [pause]
+  (run!
+    (fn [src view directory stores]
+      (let [old (get stores "a") fresh (get stores "b")
+            writer (log/handoff! old "counts" 0 nil "old")
+            shadow (log/handoff! fresh "counts" 0 nil "copy")
+            start (route/start! directory feed "a" old writer)
+            intent (route/prepare! directory feed start stores "b" shadow src view [] nil)
+            handoff log/handoff!
+            winner (atom nil)
+            help! (fn [step]
+                    (when (and (= pause step) (nil? @winner))
+                      (reset! winner :running)
+                      (let [done (route/recover! directory feed stores intent)]
+                        (assert (= 1 (sub/advance! fresh (get-in done [:active :token]) feed src view [] nil)))
+                        (reset! winner done))))]
+        (with-redefs [log/handoff!
+                      (fn [out stream n token owner]
+                        (let [reserve (= token shadow)]
+                          (help! (if reserve :before-reserve :before-retire))
+                          (let [t (handoff out stream n token owner)]
+                            (help! (if reserve :after-reserve :after-retire))
+                            t)))]
+          (let [outer (route/recover! directory feed stores start)]
+            (assert (= outer @winner (route/status! directory feed)))
+            (assert (= 3 (:revision outer)))
+            (assert (= 1 (log/position (d/db fresh) "counts")))
+            true))))))
+
+(let [check (fn [step]
+              (try (interleave! step)
+                   (finally
+                     (doseq [name ["events" "view" "directory" "a" "b"] ext ["" ".blobs"]]
+                       (ec.io.files/rm-rf (str root name ext))))))
+      cases [:before-reserve :after-reserve :before-retire :after-retire]]
+  (select-keys (model/forall (model/gen-elements cases) check {}) [:modality :tried :counterexample]))
+#+end_src
+
+* Measuring the switch
+
+Run =ec run examples/datom-live/switch-cost.ec=. Six successive local
+switches use a fixed one-output history. After the sixth, the directory
+is at revision 13. Only the final store is supplied to the last recovery,
+which must still recognize the original revision. The timer omits
+enrollment, copying the output, later assertions and cleanup. Preparation
+includes worker verification and the intent write. Completion includes
+the two durable fences, the decision and verification. Retry measures
+re-reading the committed route with a saved prior revision.
+
+| Trial | Prepare µs | Finish µs | Retry µs |
+|-------+------------+-----------+----------|
+| 1 | 64184 | 88353 | 16904 |
+| 2 | 61239 | 70889 | 17907 |
+| 3 | 64735 | 75364 | 11203 |
+| 4 | 68456 | 72133 | 11852 |
+| 5 | 49670 | 77001 | 18512 |
+| 6 | 51469 | 73650 | 10175 |
+| Median | 62711.5 | 74507 | 14378 |
+
+The runnable example took 2.97 s wall and 51968 KiB peak on work under
+half a CPU, 10 ms quota period, nice 15 and a 220 MiB cap. A separate
+REPL run took 6.91 s with substantially longer phases. These samples
+include scheduling, durable sync and language overhead. They cannot
+predict client downtime. A replicated confirmation and end-user
+disclosure may require additional work outside the switch.
+
+* Remote evidence
+
+The runtime and test changes were built at f2af8761e. The separate
+timing example at 3765f32bf ran on work. The headless and VM jobs
+ran serially on build. The local command wrapper exited during crash
+injection. The original systemd job remained active. Its report was
+checked before starting the previously selected VM derivation.
+
+- Live output =8q3gvnsf7xb8xn4vzwwfhxl3nwr6g45d-datom-live= passed all
+  100 test files in 62.68 s with 181.8 MB reported peak. The independent
+  replay oracle covered 180 edit orders and 1260 restart cases. Both
+  window and generation ran in the examples tour.
+- Same-version rolling tests verified 24 two-copy writes, 24 reads,
+  six lost replies and 171 verified reads during recovery. Foreground
+  p99 was 76.21 ms. The longest gap between foreground completions
+  including restart was 422.37 ms.
+- The store recovered at 77 crash points and handled 32 injected I/O
+  errors. A failed sync fenced and reopened all three layouts. The
+  1 GiB fixture loaded 32768 rows in 16.331 s. The update took 39 ms
+  and wrote 8869 checkpoint bytes. A full read verified all rows in
+  8.393 s.
+
+The KVM script passed in 158.23 s. Output was
+=ml6pbxmm2wp6y6v26mvd6nnqk1938pig-vm-test-run-datom-peers=. The
+controller observed the retirement marker, verified the service was
+still active and forced a guest power cut. After reboot the directory
+had to contain the pending cut at one. The recovery command reopened
+the directory, both output stores, source and grouped view. It verified
+that B won, that repeating recovery returned the same decision, that
+A's token was fenced and that the waiting edit produced exactly the
+expected second change. This command took 0.56 s excluding boot.
+The independent attribute power loss and repair phase took 73.73 s.
+
+* Limits and next experiments
+
+Both output stores and the directory were on the same guest for the
+power cut. The two guests ran on one physical builder. This tests
+recovery after interruption with retained disks. It cannot establish
+continued availability after losing a store required by a pending
+switch, a lost directory, or independent physical-host loss.
+
+A deployment needs an independently protected membership decision.
+Test acknowledged route replication, stale restore and loss of the host
+that recorded retirement. Reject a second authority during partitions.
+Measure progress of confirmed readers while a switch is pending.
+Retain required historical decisions for pinned callers. The directory
+currently grows by two log records per resolved switch.

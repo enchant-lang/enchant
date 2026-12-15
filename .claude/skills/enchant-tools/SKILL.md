@@ -236,3 +236,8 @@ Verify anytime with `$EC mcp --self-test` and `$EC daemon --self-test`.
 2. **Gate commits with `ec verify --deep --strict`:** Catches unguarded divisions (`DIV_BY_ZERO`), dynamic atom interning (`DYNAMIC_ATOM_INTERN`), unbounded `swap!` growth (`MONOTONE_STATE_GROWTH`), and nested `swap!` lock re-entry (`LOCK_REENTRY_RISK`).
 3. **Prefer stackless fibers (`ec.actor/start-server` / `ec.proc/spawn-actor`) for message-driven concurrency** and tagged vectors/tuples in `receive` for O(1) mailbox dispatch.
 4. **Repo hygiene:** Never commit `.enchant-cache/`; pipe `ec` output freely (`SIGPIPE` is reset to `SIG_DFL`); prefer `.ec` / `.ec.org` with `#+begin_src enchant`.
+
+## Review structural edits
+
+Use `ec review commands FILE CELL` to inspect an addressed notebook cell. A model can choose from this menu with `gen.harness.review/propose!`. Keep decisions and writes in `dev.review`. Inspect `ec review show ID --json` and preview the answer at its exact token. Only record approval when authorized. A separate `ec review run ID` applies the approved edit.
+Use `ec review --help` for all choices and `docs/review.ec.org` for the end-to-end example.

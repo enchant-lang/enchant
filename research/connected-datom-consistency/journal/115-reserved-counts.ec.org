@@ -1,0 +1,75 @@
+#+title: 115. Read the reserved count while retirement is uncertain
+
+* Why a separate read
+A source can sync the retirement fence and lose power before committing
+the directory vote. To another machine that looks just like failure
+immediately before retirement. Publishing a new batch from the
+destination in either case could create two histories. A confirmed read
+has a weaker requirement. The source’s offer and the destination’s
+reservation already agree on the same count prefix.
+
+At =f1640b1cc= [[file:../../../packages/datom/src/change/dbsp/generation.ec][generation/reserved-counts!]] checks the decision before
+and after the read, verifies the destination store and uses
+[[file:../../../packages/datom/src/change/dbsp/counts.ec][counts/confirmed-totals!]] to check the writer fence, pinned head and
+restored state on one synced snapshot. Only the prefix, group order
+and totals escape. Neither the join inputs nor a commit function is
+part of the reply. A route change requires another read. A stable
+prefix need not be the newest edit accepted on another host.
+
+This is a private host operation. Browser delivery still requires
+a current grant and ownership check. The read needs a directory
+majority. A publisher with an uncertain retirement still requires
+recovery of its own disk. Permanent disk loss in this interval can
+leave writes paused indefinitely.
+
+* Verification
+#+begin_src sh
+ec run examples/datom-live/recover-counts.ec
+ec test tests/ec/datom/count_rotation_test.ec tests/ec/datom/count_window_test.ec tests/ec/datom/separate_hosts_test.ec
+nix build -j0 -L .#datom-peers
+#+end_src
+
+The [[file:../../../examples/datom-live/recover-counts.ec][example]] kills the original process after the retirement sync, reads
+12 matches from its successor and rejects promotion. Retrying retirement
+after reopening East verifies the old writer is fenced. The replacement
+then commits batch 13 twice and sees 13 matches. The local process run
+took 8.21 s at 55,000 KiB peak RSS before restricting voter provisioning
+to initial setup.
+
+The [[file:../../../tests/ec/datom/count_rotation_test.ec][race test]] completes retirement between reconstruction and the
+second directory check. The reader discards the answer. The tests also
+reject an offer alone, a different store, a stale token, a changed
+prefix and a superseded decision. All three files passed in 8.81 s.
+Lint reported no findings across seven files and migration reported
+no changes. The branch retained nine smell warnings and no errors
+against published main. No new findings appeared against =4e7d53520=.
+This path performs a bounded restore and two ordered quorum observations.
+No transducer change was needed.
+
+* Power loss with independent disks
+The focused remote fixture used the boot, checkpoint transfer, witness
+and final power-cut sections from [[file:../../../nix/datom-peers.nix][datom-peers]] at =f1640b1cc= with
+the guests' initial peer certificates. It ran for 92.30 s including
+29.64 s for retirement. The destination reported 12 confirmed matches
+and refused promotion while East was powered off. East reopened its
+disk, confirmed the stale fence and completed the vote with the witness.
+We cut East's power again before the new host opened the selected store
+and published 13. The destination had no East store. The driver moved
+only control metadata and the checkpoint came over pinned TLS.
+Result =i7rnw5pyafxxyaf8r58w6lhz2pljcack-vm-test-run-datom-peers=.
+
+The full suite at =b1b850c60= (before adding the read) passed all
+25 VM checks in 465.18 s with the new power cut taking 30.79 s.
+The separate Chromium run measured a 2,284 ms interval between frames.
+The old relay closed first. Detection on West took 1,312 ms, promotion
+196 ms and delivery 79 ms. The reader and West are on separate clocks.
+We kept the full confirmation probe to tolerate a slow live owner.
+This run provides no evidence of uninterrupted browser updates.
+Result =i5kqkh9b9mswg0ld3d3kszwqrk1nc3in-vm-test-run-datom-peers=.
+
+At =f1640b1cc= the remote checkout passed 199/199 files in 56.11 s
+and 5/5 ECVM files. The installed package loaded all 40 new namespaces,
+ran the recovery example including the read and passed 14/14 API files
+in 12.51 s. Browser and software Vulkan examples passed along with
+the package gate, deep check of =packages/ec/src= and manual comparison.
+Result =4w38bn9nc9jprlv13h9g8p5v20pwqrh2-datom-main-qualification=.

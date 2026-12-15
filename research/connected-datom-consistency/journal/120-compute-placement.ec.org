@@ -1,0 +1,69 @@
+#+title: 120. Move computed relationships while the voters stay put
+
+* Placement
+A desk query has two independent placement decisions. Its stream ID
+selects the durable history. The compute pool selects who should handle
+the next call. Mixing these decisions would turn a routine worker
+change into a voter migration.
+
+[[file:../../../packages/datom/src/change/dbsp/publication.ec][worker-router]] ranks eligible sites by a digest of the stream and site
+name. Equal digests break ties by name. Adding a site preserves every
+old pairwise order, so every changed winner must be the new site.
+Removing a site leaves every other winner intact. Reordering the input
+has no effect. The bounded =dev.verify.model/forall= test exercises
+addition and reordering on 32 stream identities. Ranking costs one hash
+per site and a sort per requested range. No placement table needs
+replication. The operator supplies eligible compute sites and a resolver.
+This is uniform placement. Load, hardware affinity and hot keys still
+require operator choices.
+
+Only absence or lag triggers fallback. For each candidate, the caller
+sets a page budget. If no candidate catches up, fail the request. A
+wrong plan or group fails immediately. In particular, a routing change
+cannot change the majority required to accept a proposal. An old route
+can still submit work to the original majority. Use the existing receipt
+and position checks when advancing the stream.
+
+* One complete sample
+=replace-partitions!= checks that the set of requested ranges matches
+the complete input map before resolving any site. Each range needs both
+bags. Empty vectors intentionally retract. A transducer builds the set of
+range starts directly from requested keys. It avoids an intermediate
+collection. I did not measure a speedup attributable to it.
+
+The first example implementation ran a second follow after every
+replacement. An intervening write could appear in that later read. The
+final implementation feeds each confirmed replacement directly into
+the existing two-pass read. This avoids one follow per range and
+validates the exact pins returned by the proposals. A competing write
+between an unchanged first range and the second range now causes
+=:route-changed=. The test retries from a fresh complete sample.
+
+The check gives a common point for the returned results. It does not
+roll back a committed prefix if the second worker fails. A separate
+reader could still observe a transfer in progress. The disclosure
+channel checks the source graph, assignment basis, grant and expiry
+independently. Replaying an old snapshot against newly fetched pins
+can overwrite newer inputs, so refresh the source before retrying.
+
+* Experiment
+#+begin_src sh
+ec run examples/datom-live/partitioned-desk.ec
+ec test tests/ec/datom/count_partitions_test.ec tests/ec/datom/quorum_counts_test.ec tests/ec/datom/quorum_window_test.ec
+#+end_src
+
+The [[file:../../../examples/datom-live/partitioned-desk.ec][dispatcher]] removes West from the eligible pool at positions [3 2].
+East already hosts Lin. It seeds Ada at position two from the voters,
+follows the tail and accepts the next reassignment. West rejoins at
+position three and follows to four. Lin ends at three. No extra write
+appears on rejoin. The mock People and Calendar services receive four
+calls total. Site removal here changes pool membership in one process.
+The separate [[file:119-partitioned-counts.ec.org][VM power cut]] exercised recovery with explicit placement.
+
+* Qualification
+Remote build of =6fa777c9f= passed 202 checkout suites in 51.26 s
+(reported VM high water 182.79 MB), five ECVM suites in 0.93 s and
+14 installed API suites in 11.53 s. All 40 namespace imports passed,
+as did the installed dispatch example, gate and deep verification of
+=packages/ec/src=. Result
+=kddlf70g460gg3fvy59kjfgyhagsg6h7-datom-main-qualification=.

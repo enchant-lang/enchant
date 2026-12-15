@@ -20,6 +20,7 @@ use std::{
 
 pub struct Report {
     pub ok: bool,
+    can_add_deps: bool,
     pub text: String,
 }
 #[derive(Default)]
@@ -65,6 +66,7 @@ impl Audit {
             ],
         )?;
         Ok(Report {
+            can_add_deps: result.map_get(&Value::keyword("can-add-deps")).is_truthy(),
             ok: result.map_get(&Value::keyword("ok")).is_truthy(),
             text: cli::val_to_string(&result.map_get(&Value::keyword("text"))),
         })
@@ -280,6 +282,7 @@ struct Module {
     ns: String,
     line: usize,
     uses: Set<String>,
+    references: Set<String>,
     exports: Map<String, Set<String>>,
     aliases: Map<String, String>,
 }
@@ -360,6 +363,13 @@ fn module(s: &Source, owner: &str) -> Module {
             }
         }
     }
+    // Declared providers already appear in uses. A local alias such as
+    // str/join is not a dependency on a second namespace called "str".
+    for &root in &s.roots {
+        uses(s, root, &mut m.references);
+    }
+    m.references.remove(&m.ns);
+    m.references.retain(|ns| !qualified.contains_key(ns.as_str()));
     m
 }
 
@@ -621,12 +631,7 @@ fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
             }
         };
         let m = module(&s, owner);
-        let mut qualified = Set::new();
-        for &id in &s.roots {
-            uses(&s, id, &mut qualified);
-        }
-        qualified.remove(&m.ns);
-        referenced.extend(qualified);
+        referenced.extend(m.references.iter().cloned());
         let pkg = owner.strip_prefix("packages/");
         let mut expected = rel.replace('/', ".");
         if let Some(n) = pkg.filter(|_| root == "src") {
@@ -735,19 +740,19 @@ fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
     cycles(&imports, &mut a);
     cycles(&owners, &mut a);
     for (path, m) in &modules {
-        if !changed(path) {
-            continue;
-        }
+        // Boundary errors apply to every module. Only advice is diff-scoped.
         a.modules.push(Value::vec(vec![
             Value::string(path),
             Value::int(m.line as i64),
             Value::string(&m.ns),
-            Value::int(m.exports.len() as i64),
+            Value::vec(m.exports.keys().map(|n| Value::string(n)).collect()),
             Value::bool(public(&m.ns)),
             Value::bool(
                 referenced.contains(&m.ns) || exposed.contains(&(m.ns.clone(), path.clone())),
             ),
             Value::bool(m.owner.starts_with("apps/")),
+            Value::bool(changed(path)),
+            Value::vec(m.uses.union(&m.references).map(|n| Value::string(n)).collect()),
         ]));
     }
     for group in shapes.values().filter(|g| g.len() > 1) {
@@ -864,22 +869,13 @@ fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
 // checked by Smell and the same edit journal as fix and migrate.
 pub(super) fn dependency_edits() -> Result<Map<String, (String, String)>, String> {
     let tree = Tree::read(None)?;
-    let audit = inspect(&tree, false)?;
+    let mut audit = inspect(&tree, false)?;
     let mut edits = Map::new();
-    if audit.rows.iter().any(|(rule, _, _, _)| {
-        matches!(
-            rule.as_str(),
-            "cycle"
-                | "duplicate-provider"
-                | "source"
-                | "namespace-path"
-                | "package-app"
-                | "private-import"
-        )
-    }) {
+    let missing = std::mem::take(&mut audit.missing);
+    if missing.is_empty() || !audit.render(&tree.base, false)?.can_add_deps {
         return Ok(edits);
     }
-    for (owner, deps) in audit.missing {
+    for (owner, deps) in missing {
         let path = format!("{owner}/env.ec");
         if !tree.files.contains(&path)
             || !deps.iter().all(|dep| {

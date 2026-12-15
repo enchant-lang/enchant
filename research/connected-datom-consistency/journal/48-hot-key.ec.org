@@ -1,0 +1,80 @@
+#+title: Read the heads of a changing register without replaying its life
+#+date: 2026-12-14
+
+* Isolate the long first read
+
+[[file:47-continuous-reader.ec.org][The rolling test]] saw seconds of delay in an otherwise fast read loop.
+Reproduce with a single process on tmpfs, one paged store, no sockets,
+one key. For each decimal string from 1 through 192 use it as both
+nonce and value, with the preceding edit as sole parent. Confirm the
+edit, then time nine snapshots requiring its ID. Verify the returned
+value each time. Use native 4p2a89ks with checkout libraries, 50% of a
+CPU, a 10 ms quota period, 220 MiB memory and no swap.
+
+In a separate decomposition after write 96, capturing the basis took
+2 µs, syncing an already synced WAL took 6 µs, loading the edit by
+hash took 351 µs and loading the entity by register key took 39985 µs.
+The two subsequent reads took 500 and 393 µs. The key entity changes
+every turn. Its first read at a new basis folded every earlier assertion
+and retraction of the heads and visible value. Cached repeats hid the cost.
+
+* Use the projection Datom already maintains
+
+Read only the heads when taking a snapshot or offering edits to a peer.
+A writer also needs the current value for retraction and the entity ID.
+=datom.change.current/lookup-fields= checks the pair epoch and transaction
+against the captured basis. On missing coverage, an intervening write
+or a tracked read, use the historical index for that field. Keep the
+immutable edit hash checks, floor validation and sync barrier intact.
+No new cache, storage format, checkpoint or protocol is needed.
+
+| Edits | First read before, µs | First read after, µs |
+|-------+-----------------------+----------------------|
+|  16   | 8581                  | 980 |
+|  96   | 39526                 | 1045 |
+| 192   | 83070                 | 1091 |
+
+Single observations, with scheduler jitter. The entire probe went from
+12.51 s to 6.05 s. Repeated warm reads typically moved from about
+0.4 ms to 0.65 ms because they now check the projection. The expensive
+step was selecting past rows. A transducer over those rows would still
+have to visit them.
+
+Run =ec run examples/datom-live/hot-key.ec= to compare a verified read
+and a full entity read on the same current data. The example adds a
+deletion and recreation and checks actual values. It has no time gate.
+
+The example measured 1025 / 8647 µs at 16 edits, 1228 / 31109 µs at
+deletion and 1002 / 87662 µs after 192 edits (verified / full).
+
+* Rolling results
+
+With this change on all three peers, =DATOM_ROLLING= set to =extended=,
+native laq6a226, 60% of one CPU throughout, 370 MiB, no swap for the
+test and tmpfs, the test finished in 246.26 s. It passed 100 replacements,
+1,000 two-copy writes, 9,000 foreground reads, 100 lost replies and
+100 concurrent resolutions. On restart each store verified 1,200 edits.
+All 9,015 recovery probes passed. The independent reader saw 171 conflicts
+in 8,347 samples. Its maximum response gap was 160.40 ms. The foreground
+driver gap including orchestration was 2949.36 ms.
+
+| Operation | Median ms | p99 ms | Max ms |
+|-----------+-----------+--------+--------|
+| Read | 1.13 | 15.30 | 59.40 |
+| Independent reader | unrecorded | 38.78 | 140.31 |
+| Lost reply write | 51.00 | 100.70 | 131.30 |
+| Peer offline write | 28.20 | 47.22 | 77.70 |
+| Catch-up write | 45.26 | 171.10 | 188.67 |
+
+The previous run used mixed builds and a changing CPU quota. Compare the
+isolated probe for the code effect. Separately, six replacements including
+rollback to c2q31yrj passed at 50% of a CPU with all 36 edits recovered
+on each peer. The older libraries still read the whole entity. This test
+does not establish a tail bound during a real deployment.
+
+The concurrent, replica projection and current values tests passed together
+in 10.52 s. The regression refuses whole-key entity reads and historical
+field fallback while the projection is covered. It then removes a projected
+pair and requires the correct deleted head from history. An earlier fetcher
+must still serve only its pinned edits. Four changed Enchant files passed
+lint. Both the handoff and hot-key examples ran successfully.

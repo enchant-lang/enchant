@@ -30,6 +30,9 @@
   "Start a horizontally sharded multi-node TCP `ec.system.cluster` where each shard in
    `shard-ids` owns a `shard-size`-element `compute.gpu.mirror` VRAM partition."
   [shard-ids shard-size init-scale init-bias]
+  (when-not (and (seq shard-ids) (= (count shard-ids) (count (set shard-ids)))
+                 (int? shard-size) (pos? shard-size))
+    (throw (ex-info "Invalid GPU shard layout" {})))
   (let [init-buf (mapv (fn [i] (double (rem i 32))) (range shard-size))
         nodes    (mapv (fn [sid] (cl/start-node! sid)) shard-ids)
         mirrors  (reduce (fn [acc sid]
@@ -39,7 +42,8 @@
                          {}
                          shard-ids)
         recorder (cdbg/new-recorder shard-ids 256)]
-    {:shard-ids  (vec shard-ids)
+    {:writer     (ec.system.process/lock)
+     :shard-ids  (vec shard-ids)
      :shard-size shard-size
      :scale      init-scale
      :bias       init-bias
@@ -47,7 +51,7 @@
      :mirrors    mirrors
      :recorder   recorder}))
 
-(defn transact-sharded!
+(defn- submit!
   "Execute a cross-shard 2PC transaction over global `[global-idx new-val]` pairs,
    routing each update to its owning shard's `compute.gpu.mirror` VRAM partition via
    O(|Delta|) `patch-dirty-indirect!` and recording the HLC causal DAG."
@@ -62,10 +66,11 @@
                            [:add (keyword (str "ent-" (first pair))) :val (double (second pair))])
                          global-pairs)
         tx-res     (cl/transact-2pc! (:nodes cluster) tx-id datoms)
-        applied    (mapv (fn [pair]
+        applied    (if (not= :committed (:status tx-res)) []
+                    (mapv (fn [pair]
                            (let [gid   (first pair)
                                  val   (double (second pair))
-                                 sidx  (rem (quot gid shard-size) (count shard-ids))
+                                 sidx  (quot gid shard-size)
                                  local (rem gid shard-size)
                                  sid   (nth shard-ids sidx)
                                  m     (get mirrors sid)
@@ -77,12 +82,23 @@
                                          (+ (* val (:scale cluster)) (:bias cluster)))]
                              {:shard sid :global-idx gid :local-idx local
                               :val got :groups (:groups rep) :dispatch-us (:dispatch-us rep)}))
-                         global-pairs)]
+                         global-pairs))]
     {:status  (:status tx-res)
      :tx-id   tx-id
      :applied applied
      :snaps   (cdbg/snapshot-cluster (:nodes cluster))
      :dag     (cdbg/stitch-causal-dag rec)}))
+
+(defn transact-sharded!
+  "Serialize decisions and device writes. Only acknowledged commits patch mirrors."
+  [cluster tx-id global-pairs]
+  (let [limit (* (:shard-size cluster) (count (:shard-ids cluster)))]
+    (when-not (every? (fn [p] (and (vector? p) (= 2 (count p))
+                                    (int? (first p)) (<= 0 (first p)) (< (first p) limit)
+                                    (number? (second p)))) global-pairs)
+      (throw (ex-info "Invalid GPU update" {})))
+    (ec.system.process/with-lock (:writer cluster)
+      (fn [] (submit! cluster tx-id global-pairs)))))
 
 (defn stop-cluster!
   "Stop all GPU VRAM mirrors and TCP cluster nodes cleanly."
@@ -167,11 +183,13 @@
                       sum-bi (reduce (fn [a w] (+ a (nth w 1))) 0.0 locals)
                       avg-sc (safe-div sum-sc (double n-shards))
                       avg-bi (safe-div sum-bi (double n-shards))
-                      _      (cl/transact-2pc!
+                      decision (cl/transact-2pc!
                                nodes (keyword (str "fed-round-" r))
                                [[:add :model/global :round r]
                                 [:add :model/global :scale avg-sc]
                                 [:add :model/global :bias  avg-bi]])]
+                  (when-not (= :committed (:status decision))
+                    (throw (ex-info "Unconfirmed training round" (select-keys decision [:tx-id :status]))))
                   (recur (+ r 1) avg-sc avg-bi))))
             snaps (cdbg/snapshot-cluster nodes)
             dag   (cdbg/stitch-causal-dag rec)

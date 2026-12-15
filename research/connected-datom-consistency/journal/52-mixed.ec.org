@@ -1,0 +1,101 @@
+#+title: What survives a synced update, a change of valid date and a reopen?
+#+date: 2026-12-14
+
+* Mixed workload
+
+#+begin_src sh
+ec run examples/datom-live/mixed.ec
+DATOM_COMMITS=128 DATOM_TRIALS=3 ec run examples/datom-live/mixed.ec
+#+end_src
+
+Start each run with 32 zero scores and pin that snapshot. In transaction
+i, write i to the shared total and −i to job 1 + (7i mod 31). Use checked
+transactions and sync after each. Read the two scores at the new basis.
+The field path tries =current/projected-values= and falls back to the
+historical attribute reader if coverage is missing. The entity path
+reconstructs the full entity. Assert both scores every time. Outside
+the timed loop check that both scores are still zero on the pinned view,
+close, reopen and compare every row from a fresh query with the expected
+relation. Neither stack gets to omit the reads, syncs or assertions.
+
+Time the write including sync and the pair of reads including snapshot
+acquisition. The loop includes verification and excludes preparation,
+initial load, pinned reads, close, reopen and the final query. Report
+the upper middle observation, element floor(0.99(n−1)) and maximum from
+each sorted latency vector. The optional three trials begin with a
+four-commit warmup for each mode and alternate the mode order.
+
+Use the [[file:34-wal-replay.ec.org][same SDK adapter]] as the ingestion comparison. Translate the storage
+namespace to =datom.store.fjall=, use one-argument open, replace the
+clock and cleanup functions with =erlang/monotonic_time= and =File/rm_rf!=
+and substitute the two environment settings as string literals. No
+workload changes. SDK 4kvn4qam with a single ordinary scheduler and one
+of each dirty scheduler. Native 4p2a89ks with checkout libraries. Scratch
+directories on the same local Btrfs NVMe volume, one job at a time,
+50% CPU with 10 ms period, Nice 18, idle I/O priority, IOWeight 10,
+swap disabled for both jobs. Memory caps 220 MiB native and 740 MiB SDK.
+These are application stack measurements on a busy shared host.
+
+* A cached missing fact crossed valid-time boundaries
+
+With one immutable basis, ask for the same item at 900, 1000, 1300,
+1500 and 1700. Its first price of 100 is valid on [1000,1500) and its
+second price of 120 begins at 1500. In the live probe at 74c19e0b2 the
+first missing price was served five times and again for the current
+view. Batch hydration returned the correct sequence. A tracked entity
+cache hit recorded zero dependencies.
+
+Reuse the existing =db/view-key= including schema and both valid-time
+selectors. On a hit record the same whole-entity dependency as an EAVT
+read. A missing lookup reference depends on its AVET attribute. Rotate
+the entity map before exceeding 256 keys or 1 MiB of charged entries.
+Use the shared footprint estimator and skip unknown or oversized entries.
+The charge covers the lookup, resolved ID and result. It excludes the
+view key and runtime overhead and is not a process memory cap.
+
+The live probe now returns [nil 100 100 120 120], current price 120 and
+the whole-store dependency. Regression checks cover both ID forms,
+valid intervals, schema cardinality, tracked misses, forced eviction,
+unknown size and a 300-ID negative lookup walk.
+
+* Measurements
+
+Microseconds. The first column of timings gives all three elapsed loop
+times for 128 commits. Other timings are medians of the three per-trial
+statistics, including each trial's own p99. Order of runs was original
+native, packaged SDK, then fixed native.
+
+| Stack | Read | Loop trials | Loop median | Write median | Write p99 | Pair median | Pair p99 | Reopen median |
+|-------+------+-------------+-------------+--------------+-----------+-------------+----------+---------------|
+| Native 74c19e0b2 | Field | 1465895 2027640 4125268 | 2027640 | 11298 | 32328 | 212 | 381 | 89326 |
+| Native 74c19e0b2 | Entity | 2224691 2447102 2378736 | 2378736 | 10999 | 27464 | 4717 | 15525 | 88180 |
+| SDK Fjall | Field | 7544519 3625161 4511569 | 4511569 | 32678 | 92588 | 164 | 747 | 364140 |
+| SDK Fjall | Entity | 4188854 4263827 4132939 | 4188854 | 29502 | 55426 | 825 | 5954 | 230021 |
+| Native fixed | Field | 1554781 3685595 4166396 | 3685595 | 11140 | 192800 | 205 | 373 | 85147 |
+| Native fixed | Entity | 2586798 2525630 2574256 | 2574256 | 11914 | 53429 | 4812 | 13989 | 90739 |
+
+SDK divided by fixed native median elapsed time gives 1.22 for fields
+and 1.63 for entities. Faster checked writes paid for slower reads.
+The SDK had faster median read pairs in both modes, especially for whole
+entities. A first read still folds that entity's past assertions. Prefer
+projected fields when they suffice. The projection had faster median
+reads yet a worse overall native loop median because of write stalls.
+
+The slowest measured native write with sync took 1937773 µs. The SDK
+maximum was 1353282 µs. Peak RSS was 50148 KiB for the original native
+run, 538860 KiB for the SDK and 49200 KiB for fixed native. The latter
+process took 119.24 seconds including a long wait on filesystem reads
+before the first trial. The variation and shared storage pressure preclude
+attributing differences between native runs to the cache fix. These are
+small, sequential hot-update loops. They do not establish a throughput
+bound under distributed load, a tail guarantee or a large working-set win.
+
+* Checks
+
+The initial combined run passed 13 of 17 files. Four legacy files lacked
+the test imports and stopped at an unknown =is=. Add the explicit test
+imports and report checks used by the current-values suite, preserving
+the assertions. Include all four in the durable qualification command.
+The combined rerun passed 17 of 17 files in 42.15 s with 110436 KiB
+peak RSS. Lint reported zero findings in seven files. The complete
+release qualification matrix remains outstanding.

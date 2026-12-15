@@ -1,0 +1,215 @@
+#+title: From provider operations to live Datom queries
+#+date: 2026-12-13
+
+* Delivery goal
+
+A developer starts with ordinary facts and a question. The same question
+can become a maintained relation, run near its data and feed a browser.
+A permission check still belongs at disclosure. A projection has a basis,
+a reason to believe it and a way to withdraw it. An external command has
+its own intent and outcome.
+
+Use a private ignored mock organization to exercise a million synthetic
+entities including people, opportunities, messages, documents, calendar
+entries and links. Keep the public examples tiny and provider independent.
+Run intensive experiments on build. Defer the populated terabyte exercise.
+
+* Milestones on both tracks
+
+| Phase | Connections | Datom | Demonstration |
+|-------+-------------+-------+---------------|
+| 1 | Reviewed operation definitions and deterministic fixtures | Measure bulk ingestion, indexes and memory | Import, reopen and verify randomized reads |
+| 2 | Discoverable catalog, quota and cache diagnostics | Cardinality and query costs | Explain a plan before dispatch |
+| 3 | Multi-stage dependent operations | Incremental Datalog | Change a shared dependency and check the signed edits |
+| 4 | Change feeds, invalidation and revocation | Durable materializations | Reproduce a historical answer after restart |
+| 5 | Private CRM pressure test | Packed columns, physical GPU and browser persistence | Offline edits and correction after resync |
+| 6 | Bounded provider scheduling | Partitioned computation and recovery | Interrupt a worker and compare the recovered result |
+
+* Examples to leave behind
+
+1. Subscribe to a Datalog query and maintain it over additions and retractions.
+2. Count provider requests saved by a warm plan.
+3. Trace the observations that explain a result.
+4. Reproduce a computed relationship at a historical basis.
+5. Replicate just an approved projection.
+6. Reuse a materialized answer when its dependencies are unchanged.
+7. Revoke a grant and withdraw the disclosure.
+8. Compare CPU, partitioned execution and device results.
+9. Replay a provider conversation with synthetic data.
+10. Compare every optimized update to independent recomputation.
+
+* Measurement discipline
+
+Record the input size, transaction shape, runtime, remote calls, time,
+memory and verification method. Distinguish actual measurements from
+targets. The previous checked import took 36.754 seconds for 8,192
+entities. Loading known-new rows exercises a different contract. Preserve
+ordinary transaction validation for untrusted input. Keep authorization,
+coverage and visibility independent from fast local query execution.
+
+* What shipped
+
+Start at [[file:../../../examples/datom-live/README.ec.org][the runnable tour]]. From the checkout root run
+=ec run examples/datom-live/tour.ec= for the command-line examples. The other two
+are =ec run examples/datom-live/browser.ec= and
+=ec run examples/datom-live/dashboard.ec=.
+The dashboard shows why a move can change nothing. A completed job is
+outside the query, even when its owner changes. Reopening it contributes
+points to the new owner. Every step compares the maintained result with
+a new query.
+
+[[file:open-work.png]]
+
+** A. The useful unit of reuse is an authorized observation
+
+The [[file:09-provider-boundaries.ec.org][provider boundary]] already owns credentials and the HTTP call.
+=integrations.operation/read-spec= takes the reviewed request and projection,
+checks every finite request, and uses Veritas for the resource and answer
+domains. =describe= lists operations and account labels for the host.
+It leaves out credentials, scopes, resource values and URLs.
+
+The [[file:../../../examples/datom-live/connections.ec][connections example]] extends the [[file:02-dependent-reads.ec.org][dependent read experiment]].
+Two tasks share an owner and calendar slot. The graph checks possible
+inputs up front. Each of at most 16 stages reads the root or an earlier
+answer. A plan can branch. Up to 64 roots share work. With a one-call
+task budget the first tick pauses and releases no rows. Resume makes
+three more calls. A warm tick uses all four receipts and makes zero calls.
+A calendar event invalidates one observation. One call corrects both
+answers. The old basis still explains the previous answer. Revocation
+withdraws both rows without calling the provider again.
+
+The final example connects this graph to a private in-memory Datom query.
+The host updates two local readiness flags and keeps the calendar details
+out of the task table. Three hours plus five become schedulable. On
+withdrawal the same query emits a retraction of eight hours. Both edits
+are compared with full recomputation. Old snapshots can retain facts,
+so this private working database stays inside the trusted process.
+
+Keep the trace inside the host. An old answer can explain an old decision.
+It cannot authorize disclosure today. Provider budgets apply per run.
+The application must arrange shared quotas across hosts and deliver
+provider events. The fixture substitutes synthetic account decisions
+and replies. External OAuth grants and webhook delivery remain deployment
+checks. The diagnostics are host APIs. There is no new settings screen.
+
+** B. Keep the ordinary query as the specification
+
+For a query Q and successive snapshots A and B, the signed change must
+equal Q(B) minus Q(A). This is the starting point of [[https://docs.feldera.com/vldb23.pdf][DBSP]]. The [[file:../../../packages/datom/src/query/live.ec][live query]]
+keeps supporting bindings so losing one witness need not retract an
+answer. Changed facts bind variables on both sides of a transaction.
+Only affected groups need a new aggregate. The plan samples up to 128
+entity groups per pattern and uses available index paths. Sampling can
+misestimate skew. A changed high-fanout key can still do substantial work.
+
+=query= demonstrates joins, exclusion and sums. =cache=
+exercises reuse and a minimum acceptable basis. =restart= recovers a
+missed withdrawal from retained history. Notifications only wake the
+reader. History catch-up may scan relevant attributes. Saved views
+include private supporting facts. Rebuild after excision, history loss
+or schema changes. =paths= handles cycles and losing an alternate path
+using a dedicated reachability operator. Arbitrary rule compilation and
+arbitrary federated Datalog are outside this implementation.
+
+The regression suite compares four maintained queries against ordinary
+Datalog across 48 deterministic transactions. It also exercises unrelated
+writes, restore and mismatched queries. The provider graph is explicit.
+The application decides which approved results to turn into stored facts.
+
+** Where work runs
+
+=workers= partitions signed rows by ID and reduces integer amounts.
+The coordinator needs all expected replies at the correct basis.
+Identical retries are harmless. Conflicting replies fail. A separate
+process test kills a worker before delivery and retries its work via
+serialized cluster frames. This assumes trusted workers. The [[file:08-live-transfer.ec.org][two-VM
+transfer]] tests replication separately. Neither test proves a general
+multi-host query scheduler.
+
+The native realm lacked the task_exec bridge for proc.task/async-nolink
+during exploration. The implementation uses bounded Task/async jobs
+(up to 32). Vulkan can reuse an immutable dimension table across batches,
+look up the group and sum the signed amounts in one dispatch. Safe integer
+ranges and valid addresses are checked first. The automatic 4,096-row
+threshold is a heuristic. The device checks establish agreement with CPU
+answers. They do not establish a speedup.
+
+=browser= stores a scoped projection and offline draft in IndexedDB in a
+Web Worker. It demonstrates restart, correction, gaps and a revocation
+tombstone. The host decides which data may go offline. Revocation takes
+effect when delivered. Same-origin code can access storage. The projection
+has a 4,096-ID limit and string values. Browser WASM joins and native
+Vulkan each have their own tests.
+
+* Storage experiments on build
+
+The index writer reuses encoded tags, adjacent entity fields, attribute
+bytes and transaction fields. An initial 10,000-row fresh load went from
+14,426 to 12,706 ms. A separate 2,048-row checked write regressed from
+7,251 to 7,709 ms. In an interleaved A B B A A B comparison the medians
+of three runs per version were as follows.
+
+| Workload | Baseline ms | Candidate ms |
+|----------+-------------+--------------|
+| 6,000 known-new rows | 13,194 | 8,158 |
+| 1,536 checked rows with unique IDs | 6,270 | 5,313 |
+
+The shared builder was noisy. Baseline fresh times alone ranged from
+10,137 to 16,053 ms. Keep the checked path for untrusted data. These
+measurements do not predict steady-state production throughput.
+
+** Private synthetic workload
+
+The ignored mock repository produced two real million-entity runs on
+build. Each used 16 independent stores with 62,500 entities and three
+domain facts per entity. Each worker wrote batches of 500 known-new
+entities and checkpointed every 12,500. Each reopened store had to match
+128 deterministic record checks and a full paged count by kind. This
+covers three million domain facts and 2,048 exact reads across all stores.
+It is a single-builder experiment with independent writers.
+
+The first run used four concurrent workers and peaked at 99,824 KiB per
+worker. The second run used up to six workers with runtime 071926ff1.
+It added a 32-opportunity queue with eight owners to each reopened store.
+One transaction moved an opportunity and changed its score. We compared
+both answers with ordinary Datalog and the updated four-worker totals with
+an independent fold. The timed edit covers live/advance only. Transaction
+commit, reduction, verification and rendering are outside that timer.
+
+All 16 partitions passed. Peak RSS was 101,360 KiB per worker. The
+median initial materialization took 190 ms (93–230). The median advance
+took 35.5 ms (20–122). Every edit visited two bindings, one old and one
+new. This counter measures matching bindings, not physical index reads.
+The selective queue does not measure maintaining a million output rows.
+The private workload, coverage checker and results are in d23fd73.
+
+* Qualification record
+
+=scripts/qualify-datom --live= at 2340afc55 ran the intensive gates
+on build. No terabyte probes ran. The native package was
+nk6274yryp5mwm5lsi6ql1dd1mfzh3ri and the headless report was
+xy4a4xv5yr00sv01cmdxk8yj00mwp505.
+
+- All 20 compiler checks, 63 integrated files (101.61 s, 151 MB peak)
+  and 11 reactive files passed. The interrupted worker recovered.
+- The model checked 180 orders and 1,260 restart cases. The storage
+  checks recovered after 77 interrupted operations, 32 injected I/O
+  failures and 16 process kills across four publisher operations.
+  Offline restore, actual disk exhaustion and guest power cuts passed.
+- Two guests rejected unauthorized peers, restarted a follower during
+  delivery, rotated trust and finished from verified frames after loss
+  of the source.
+- The 1 GiB fixture loaded in 19,542 ms. The update took 26 ms and
+  wrote 8,869 checkpoint bytes. Full readback verified 32,768 rows
+  in 7,876 ms.
+- Small device checks passed locally. Two reactive tests ran alongside
+  Chromium WASM, worker persistence, the interactive board, Vulkan
+  group reductions, a reusable dimension join and an aborted update.
+  The board showed 13/3, 5/11, 5/3, 5/3 and 13/3 in order.
+
+After the integrated run, f2bbd87ae extended only the Connections
+example and its guide with the eight-hour query. The complete command-line
+tour passed again on build (fjhwfkmz6r6cp5vdw6mihk0v6jd3a0z9).
+The large workload preceded the final worker input guards. Live provider
+approval, independent physical hosts and sustained production loads
+remain unqualified.

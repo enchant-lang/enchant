@@ -1,4 +1,4 @@
-.TH "EC" "1" "" "Enchant 0.71.0" "Enchant User Manual"
+.TH "EC" "1" "" "Enchant 0.74.0" "Enchant User Manual"
 .SH NAME
 ec \- Enchant native runtime, verifier, and code\-intelligence CLI
 .SH SYNOPSIS
@@ -251,6 +251,52 @@ Examples:
 .nf
   ec watch src/ \-\-run
   ec watch \-\-git HEAD app.ec
+.fi
+.RE
+.TP
+.B ec review commands FILE CELL | run ID [FILE CELL OP] | show ID | preview ID CHOICE [CELL OP] | answer ID CHOICE [CELL OP] [OPTIONS]
+Run with a file to try an editor command on an explicit cell ID in an .ec.org notebook. Check the examples and inspect the before and after text. Copy the decision token from show. Approval records a decision. Run again with just the ID to apply the approved edit. No model or provider is required.
+.RS
+.TP
+.B commands FILE CELL
+List the structural edits offered by the editor
+.TP
+.B run ID [FILE CELL OP]
+Propose thread, thread\-last or unthread, or resume a review by ID
+.TP
+.B show ID
+Inspect the current review and available choices
+.TP
+.B preview ID CHOICE [CELL OP]
+Try approve, abandon or revise CELL OP without saving
+.TP
+.B answer ID CHOICE [CELL OP]
+Record one offered choice at \-\-at TOKEN
+.RE
+.RS
+.TP
+.B \-\-at <TOKEN>
+Exact token printed for the pending decision, required for preview and answer
+.TP
+.B \-\-by <NAME>
+Reviewer label, required for approval
+.TP
+.B \-\-dir <DIR>
+Datom review directory (default .enchant/reviews)
+.TP
+.B \-\-json
+Print the complete review, including evidence and history
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec review commands notes.ec.org ticket
+  ec review run fare notes.ec.org ticket thread
+  ec review show fare \-\-json
+  ec review preview fare revise ticket thread\-last \-\-at TOKEN
+  ec review answer fare approve \-\-at TOKEN \-\-by me
+  ec review run fare
 .fi
 .RE
 .SS DISCOVER • explore code without running it
@@ -631,7 +677,7 @@ Examples:
 .RE
 .TP
 .B ec smell [\-\-git REV] [\-\-all] [\-\-json] | ec smell \-\-fix [\-\-check | \-\-apply] [paths...]
-Read project sources without executing them. Errors block a merge. Warnings suggest cleanup. Review items need human judgment. Compare edits with HEAD or choose a Git revision. Run from the project root. Use \-\-fix to preview conditional simplifications and missing local dependencies. Explicit paths limit repairs to source simplifications. Review hints always require judgment.
+Read project sources without executing them. Errors block a merge. Warnings suggest cleanup. The review\-boundary and review\-surface rules keep the agent separate from approval and publication. Review items need human judgment. Compare edits with HEAD or choose a Git revision. Run from the project root. Use \-\-fix to preview conditional simplifications and missing local dependencies. Explicit paths limit repairs to source simplifications. Review hints always require judgment.
 .RS
 .TP
 .B \-\-fix
@@ -941,8 +987,8 @@ Read a token from standard input
 .B register google FILE
 Import a Google desktop client
 .TP
-.B login google [\-\-env FILE]
-Sign in to Google Calendar
+.B login google [\-\-env FILE]|google\-drive|gmail
+Sign in to Calendar, Drive metadata or Gmail metadata
 .TP
 .B disconnect NAME
 Remove a local credential

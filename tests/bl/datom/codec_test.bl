@@ -15,7 +15,8 @@
 ; and would have to be rewritten every time the codec is tuned.
 
 (ns datom.codec.test
-  (:require [datom.codec]))
+  (:require [clojure.test :refer [deftest is testing run-ns-report are]]
+           [datom.codec]))
 
 (defn- before?
   "Whether `a` encodes to bytes that sort before `b`'s."
@@ -174,3 +175,7 @@
   (is (before? -1.0 0.0) "the sign bit makes negatives look large")
   (is (before? 0.0 0.5))
   (is (before? -0.5 0.5)))
+
+(let [r (run-ns-report 'datom.codec.test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

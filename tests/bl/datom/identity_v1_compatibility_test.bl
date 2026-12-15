@@ -1,5 +1,6 @@
 (ns datom.identity-v1-compatibility-test
- (:require [datom.schema.identity :as identity] [credential.seal :as seal] [interop]))
+ (:require [clojure.test :refer [deftest is testing run-ns-report]]
+           [datom.schema.identity :as identity] [credential.seal :as seal] [bl.json :as json]))
 
 (def cases
  {"empty-list" (list) "empty-vector" []
@@ -18,7 +19,7 @@
 (def plain "Datom identity v1 compatibility fixture")
 
 (defn golden []
- (interop/json-> (File/read! "tests/fixtures/datom/identity-v1-golden.json")))
+ (json/decode (File/read! "tests/fixtures/datom/identity-v1-golden.json")))
 (defn unhex [value] (binary/decode_hex (String/upcase value)))
 
 (deftest retained-v1-identities-keep-their-exact-digests
@@ -33,7 +34,8 @@
        envelope {:format :credential.seal/v2 :key-id key-id
                  :iv (unhex (get stored "iv")) :ct (unhex (get stored "ct"))
                  :tag (unhex (get stored "tag"))}]
-  (is (= plain (seal/open key key-id context envelope)))
+  (is (= (ec.data.bytes/to-list plain)
+         (ec.data.bytes/to-list (seal/open key key-id context envelope))))
   (is (thrown? (seal/open key key-id (assoc context :tenant "other") envelope)))
   (is (thrown? (seal/open key "other-key" context envelope)))
   (is (thrown? (seal/open key key-id context (assoc envelope :format :credential.seal/unknown))))
@@ -42,3 +44,7 @@
   ;; equality changes. A new context contract needs its own envelope version.
   (is (thrown? (seal/open key key-id
                 (assoc context :items [1 [2 9007199254740994]]) envelope)))))
+
+(let [r (run-ns-report 'datom.identity-v1-compatibility-test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

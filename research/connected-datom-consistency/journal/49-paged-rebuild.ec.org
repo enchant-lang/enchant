@@ -1,0 +1,75 @@
+#+title: Resume a replica rebuild at its last synced slot
+#+date: 2026-12-14
+
+* Keep the old replica available
+
+[[file:42-compact-copy.ec.org][Compact copy]] works when the full replacement fits in a single transaction.
+A larger replacement can retain each immutable edit, its prefix and signed
+change, yet write the latest state of each touched cell only once per page.
+A DBSP view can stop inside such a page. Its cursor counts slots. A Datom
+snapshot pinned to an old transaction ID still needs the original store.
+
+Run =ec run examples/datom-live/rebuild.ec=. The example closes and reopens
+the destination after each page. It copies four edits, writes another on
+the live source, finishes the original ten using the newer snapshot, then
+catches up to eleven. The saved cursor at slot three recovers eight changes.
+The source has 21 local state datoms and the replacement seven.
+
+* Recovery protocol
+
+Start with an empty private store and an authenticated cut of an intact,
+synced source. Call =datom.replica.audit/rebuild-page!= with the source
+database value, plan, cut, destination connection and edit limit. Resume
+against the same cut or a longer verified prefix. The durable destination
+head is the only progress record. A retry following a lost reply can
+advance the next page. After completion a repeat writes nothing.
+
+Check the source prefix at the requested and completed positions. For each
+new slot verify its envelope, ordinal, digest chain and uniqueness. Resolve
+parents against earlier page edits or the accepted destination prefix.
+Recover live set tags from the stored member index. Apply the independent
+audit reducer in edit order and compare the exact signed changes before
+writing. Preserve conflicts, deletion and later resurrection. Carry the
+old cell value for a required retraction at the page boundary.
+
+Prepare outside the destination writer turn. Reject a changed destination
+basis, then commit the log rows, touched cells and head together and sync.
+A newer source can serve the remaining slots of an earlier cut. Uncached
+entity hydration prevents a pinned source basis from retaining every
+completed page. The existing transaction machinery handles indexing.
+
+* What passed
+
+- Six large register edits exceed the single-copy budget. A six-edit page
+  also failed without advancing the basis. Three two-edit pages preserved
+  the head and exact change stream.
+- A grouped worker stopped at slot one continued on a replacement where
+  the first two slots shared a transaction. The free count fell to zero
+  and the busy count rose to one.
+- A conflicting write during preparation survived. The page failed, and
+  retry refused a divergent prefix. A changed delta aborted the whole page.
+- A simulated lost sync reply resumed after reopen. A separate process
+  drill killed the writer after sync before the first reply. Reopen found
+  three committed edits. Recovery fetched only slots four through six.
+  Full audit and signed changes matched the original.
+- Five test files passed in 13.07 s of reported test time, 45.30 s wall
+  time and 87124 KiB peak RSS. The offline restore and SIGKILL drill took
+  3.57 s. Lint found no issues across six files. The example took 3.51 s.
+  Native 4p2a89ks, tmpfs, 50% CPU, 220 MiB, no swap for the unit.
+
+* Limits
+
+Each page admits 1–64 edits, at most 4096 transaction rows, and separate
+1 MiB budgets for term-encoded prior cells and transaction rows. A smaller
+page can resolve aggregate overflow. An oversized individual cell or
+change can still prevent progress. These budgets exclude transient
+decoding, index maintenance, storage caches and WAL growth. The existing
+100 million slot admission ceiling still applies. Logical edits remain
+retained. No single run established that scale.
+
+Keep the destination isolated until the authenticated cut is complete.
+Its prior prefix must be intact. Resuming does not audit arbitrary existing
+destination data. The independent full audit still covers up to 4096 edits.
+Use a fresh replica identity and restore [[file:46-carry-coverage.ec.org][required observation evidence]]
+before routing sessions. No peer enrollment, automatic retirement, old
+transaction migration or physical power-loss qualification is implied.

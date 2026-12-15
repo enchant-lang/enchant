@@ -10,13 +10,7 @@
 ;;   1. Include `(gen.harness/pending-fds)` in your `ec.pty/poll` extra-fds list.
 ;;   2. For each ready fd in `(gen.harness/pending-fds)`, call `(gen.harness/drain-fd! fd)`.
 
-(ns ^:native gen.harness
-  (:require [datom]
-            [datom.store.ec :as store-ec]
-            [gen.harness.mesh :as mesh]
-            [gen.harness.bus :as bus]
-            [gen.harness.cap :as cap]
-            [gen.harness.stream :as stream]))
+(ns ^:native gen.harness)
 
 (def *pending-fds* (atom {}))
 
@@ -448,82 +442,3 @@
           (append-org! doc-path "model" (str reply res-txt))
           {:ok {:reply reply :cells cells :results results :executed? exec?}})
         res))))
-
-;; ── Harness v2: Datom-Backed Task Mesh Facade ────────────────────────────────
-
-(defn mesh-schema
-  "Combined Datom schema for `gen.harness.mesh`, `gen.harness.bus`, and `gen.harness.cap`."
-  []
-  (vec (concat mesh/schema bus/schema cap/schema)))
-
-(defn open-mesh!
-  "Open a native Datom-backed Task Mesh with `mesh`, `bus`, and `cap` schemas installed.
-
-   `opts`:
-     :dir         — optional directory path for durable `datom.store.ec` storage
-                    (omitting `:dir` opens a fast in-memory Datom connection)
-     :stream-opts — optional map passed to `gen.harness.stream/open!`
-
-   Returns `{:conn conn :store store-or-nil :dir dir-or-nil :stream stream-or-nil}`."
-  ([] (open-mesh! {}))
-  ([opts]
-   (let [dir (:dir opts)
-         store (when (and (string? dir) (> (count dir) 0))
-                 (store-ec/open dir))
-         conn (if store
-                (datom/connect-with store)
-                (datom/connect))]
-     (mesh/install! conn)
-     (bus/install! conn)
-     (cap/install! conn)
-     (let [st (when (:stream-opts opts)
-                (stream/open! conn (:stream-opts opts)))]
-       {:conn conn :store store :dir dir :stream st}))))
-
-(defn close-mesh!
-  "Cleanly close a Task Mesh handle returned by `open-mesh!`."
-  [m]
-  (when (:stream m)
-    (try ((:close! (:stream m))) (catch _ nil)))
-  (when (:store m)
-    (try (store-ec/checkpoint! (:store m)) (catch _ nil)))
-  (when (:conn m)
-    (try (datom/close! (:conn m)) (catch _ nil)))
-  :ok)
-
-(defn run-task!
-  "Execute `task-id` inside a native capability-scoped control loop.
-
-   Each iteration:
-     1. Runs `mesh/step-check!` (kill-switches, epoch fencing, lease TTL, budget).
-     2. Reads unread messages & mid-flight `:steer` instructions from `gen.harness.bus`.
-     3. Invokes `(step-fn ctx)` where `ctx` carries `:task`, `:step`, `:epoch`,
-        `:budget`, `:state`, `:runner` (`gen.harness.cap` scoped runner — zero
-        ambient host eval), `:inbox`, `:steers`, and `:blackboard`.
-
-   `opts`: `:profile`, `:policy`, `:gateway-fn`, `:ecvm-vm`, `:ecvm-fn`,
-           `:publish-fn`, `:audit-gateway?`, `:holder`, `:epoch`, `:init`."
-  ([conn task-id step-fn] (run-task! conn task-id step-fn {}))
-  ([conn task-id step-fn opts]
-   (let [t (mesh/task conn task-id)]
-     (if-not t
-       {:status :halted :halt :task-not-found :details {:task-id task-id}}
-       (let [loop-id (:task/loop t)
-             role (:task/role t)
-             runner (cap/make-runner conn (merge opts {:task-id task-id :loop-id loop-id}))
-             cursor (atom 0)]
-         (mesh/run-step-loop!
-          conn
-          task-id
-          (fn [ctx]
-            (let [after @cursor
-                  msgs (bus/inbox conn {:loop loop-id :to task-id :role role :after-seq after})
-                  st-msgs (vec (filter #(= :steer (:msg/kind %)) msgs))
-                  max-seq (reduce max after (map #(or (:msg/seq %) 0) msgs))]
-              (reset! cursor max-seq)
-              (step-fn (assoc ctx
-                              :runner runner
-                              :inbox msgs
-                              :steers st-msgs
-                              :blackboard (bus/blackboard conn loop-id)))))
-          opts))))))

@@ -1,0 +1,669 @@
+#+title: Datom performance under a desktop resource budget
+#+date: 2026-12-14
+
+* Matched workload
+
+Run =ec run examples/datom-live/throughput.ec=. Each sample creates an
+isolated store, writes 96 new entities with three attributes, synchronizes
+every transaction, closes, reopens, checks sixteen deterministic entity
+reads and verifies the full count by query. Compare batches of 16 and 96.
+Use the checked path for normal transactions and the known-new path only
+for prevalidated fresh facts. Report the time from the first write until
+the last sync, then reopen and sixteen reads independently. Create inputs
+outside the timers. The total process memory includes startup.
+
+The warm trial uses an eight-entity warmup and three repetitions. For
+the pre-cutover SDK use its packaged Fjall namespace, one-argument open,
+erlang/monotonic_time and File/rm_rf!. The workload body stays identical.
+The SDK image is 4kvn4qam1lh1a6jc8l5jnzqsxg068i69, with one normal
+scheduler, one async thread and one dirty scheduler of each kind.
+Native runs use the 0.61.10 runtime j8i65nx3fii3780frk1jvcp804i4fq9b
+and worktree sources. The two runtime stacks differ. These are
+application-level comparisons. They cannot isolate engine costs.
+
+On work, run one timed process at once with CPUQuota 75% of one core,
+10 ms period, MemoryMax 768 MiB, MemorySwapMax 64 MiB, IOWeight 10,
+Nice 15 and a 180-second timeout. Both use separate paths in /tmp on
+the same NVMe filesystem. Quota stalls and other work affect wall time.
+Keep the raw elapsed measurements. No extrapolated saturation rates.
+
+* B-tree experiment
+
+Baseline 5684716bb. Profiling a 256-entity fresh transaction attributed
+108 of 343 ms to the durable write including B-tree mutation. An initial
+implementation that sorted hexadecimal strings regressed, so discarded
+it. The retained variant uses normalized byte buffers, partitions edits
+by child and sorts the unique keys per touched leaf. Grouping by key
+keeps the last value for repeated keys. Original separators remain the
+lower bound of each replacement run. Only siblings introduced by a split
+need a new fence. A 4096-operation window bounds temporary construction.
+Keep original operation order in the WAL. Replay uses the same tree logic.
+
+A 1024-key synthetic pass took 2.2 ms in an empty tree against 19 ms
+for point insertion, then 5.3 ms against 17.9 ms for mixed new and old
+keys. These are single microbenchmarks. The 16-row end-to-end case
+regressed from a median 150 ms to 178 ms in the first trial, so the
+writer retains direct inserts below 256 physical operations.
+
+The storage group passed 7/7 with reported peak 34.9 MiB. The new test
+compared both scan directions through two levels of interior nodes
+and replayed 4102 ordered operations with a mixed text/byte duplicate key.
+Use canonical byte buffers inside this helper. Public store normalization
+ensures equivalent text and buffers merge before tree construction.
+
+Fjall's three-run median write times for 96 entities were 82.82 and
+47.28 ms for fresh batches of 16 and 96, 450.83 and 352.50 ms for
+checked transactions. The whole reference process peaked at 542716 KiB.
+The shared machine was noisy, especially on reads. These samples inform
+optimization priorities rather than capacity estimates.
+
+* Transaction and placement results
+
+Group a transaction by entity and attribute once for both current
+projections. Reuse the first pass of fresh fact realization whenever
+the typed fact keys are distinct. Keep last-occurrence order on duplicates.
+Discarded experiments with adjacent value reuse and inline index encoding.
+They added branches without a convincing application-level improvement.
+
+Median milliseconds, three measured runs after warmup. Each row has
+96 entities. Reopen and read columns are for the final native run.
+
+| Path    | Batch | Native baseline | Native final | Fjall SDK | Reopen | 16 reads |
+|---------+-------+-----------------+--------------+-----------+--------+----------|
+| Fresh   |    16 |          150.01 |       153.12 |     82.82 |  31.61 |     3.92 |
+| Fresh   |    96 |          110.29 |        92.37 |     47.28 |  27.77 |     3.99 |
+| Checked |    16 |          206.59 |       201.86 |    450.83 |  31.72 |     4.22 |
+| Checked |    96 |          169.85 |       143.18 |    352.50 |  28.31 |     5.73 |
+
+Final native peak 51108 KiB. Checked transactions lead on both batch
+sizes. Fresh writes remain behind and the small-batch native result
+did not improve. In a separate instrumented 256-row fresh sample,
+the durable step cost 96 ms of 283 ms, including 40 ms in the tree.
+Improving only tree mutation cannot close the measured gap by itself.
+
+Run =ec run examples/datom-live/placement.ec=. The example alternates
+execution order and checks each result against an independent sum.
+For one worker reuse the packed edits and execute inline. Skip the
+i32 magnitude bound on CPU while retaining slot and input validation.
+Median microseconds per dispatch including transfer and readback.
+
+| Changes | CPU before | CPU after | Vulkan after |
+|---------+------------+-----------+--------------|
+|     256 |       2919 |       716 |         4190 |
+|    1024 |       8496 |      2529 |         9718 |
+|    4096 |      28926 |     12853 |        27718 |
+|   16384 |     113472 |     54842 |        99998 |
+
+Building the largest plan separately cost 99 ms. These are 32 groups
+with one worker and a shared desktop device. Auto now prefers CPU
+through 16384 edits. Larger GPU selection remains a heuristic. Measure
+resident batches separately before inferring a crossover for other hosts.
+
+* Serving repair pages
+
+The original server read each new row twice, once for the edit and once
+for the prefix. For a page of 64 it encoded the empty page followed by
+every successively longer prefix. Reuse each entry and probe lengths
+1, 2, 4, 8, 16, 32, 64. Bisect after an overshoot. A nonempty tail must
+fit at least one edit. The response still carries the digest at the
+selected boundary. All digests have equal width and appending an edit
+increases the wire size.
+
+=ec test tests/ec/datom/repair_pages_test.ec= compares the resulting
+bytes to directly encoded variable-size pages for all 64 boundaries.
+One byte less must select the previous prefix or refuse the first
+edit. The read trace must contain no duplicate positions. The test
+also covers a short tail, an empty tail and a non-power-of-two limit.
+The durable repair tests and both TLS replacement cases passed again.
+
+Isolated probe on work, 45% of a core with a 10 ms period, preformed
+counter edits, synthetic in-memory entries, start 0, limit 64, budget
+1048576, same 30017-byte frame. Median of seven after a warm call per
+group, alternating order within one process. The old handler at
+396f39caf took 17516 and 18196 microseconds in the outer groups, the
+new one 357 and 474 in the inner groups. Quota stalls affect wall time
+asymmetrically. The portable improvement is seven encodings instead of
+65 and 64 entries read instead of 128 on this input. The probe excludes
+disk, TLS, receiving and checkpoint sync. Do not apply this ratio to
+end-to-end replication.
+
+* Fixed-width value slots
+
+Use Enchant's existing =ec.data.bytes/pack= for the little-endian datom
+header. Keep the final iolist conversion. In the REPL, packing a small
+integer directly into a byte buffer gave the same byte list but a
+different equality result for valid UTF-8. Read entity, transaction and
+integer values at their offsets with =ec.data.bytes/i64=. The original
+codec remains a test oracle. A new test covers signed limits, unaligned
+integer offsets, a multibyte attribute, both assertion flags and both
+input representations. Nine codec, admission and offline checks passed.
+
+An in-process comparison against b4ed78147 encoded and decoded 1024
+datoms with integer and text payloads, first warming each version and
+then using three ABBA cycles. Verify equal payloads and round trips.
+Median of six samples at 75% CPU quota, in milliseconds:
+
+| Operation | Before | After |
+|-----------+--------+-------|
+| Encode    | 17.228 | 5.333 |
+| Decode    | 29.702 | 15.082 |
+
+Repeated the end-to-end durable workload under high IO contention.
+Fresh 16 and 96 medians changed from 393.61 and 129.29 ms to 328.06
+and 125.60 ms. Checked 16 and 96 changed from 535.68 and 201.78 ms
+to 470.37 and 216.70 ms. A single reopen took 626 ms in the latter
+run. The workload includes synchronization on the shared filesystem.
+These numbers do not establish a durable speedup or a new Fjall result.
+
+* Bounded WAL assembly
+
+Keep the existing record layout. Construct a flat list of segments per
+operation, each holding a fixed header plus references to the existing
+key and optional value. Use =ec.data.bytes/concat= to gather at most
+256 operations per chunk. Avoid appending to a growing persistent
+vector in a loop. A transient reduce also performed badly here and
+was discarded. The encoding and WAL CRC coverage stay unchanged.
+
+An isolated 2048-operation experiment used 38-byte binary keys,
+49-byte binary values and a deletion every ninth operation. Checked
+equality against the old bytes after every sample. In six samples at
+75% CPU quota, the old loop took a median 10.27 ms and the grouped
+segments 2.93 ms. This measures construction only. CPU quota stalls
+and shared host contention were visible. Do not infer commit latency.
+
+Extended the parity fixture to cover invalid UTF-8, multibyte strings,
+empty values, deletions and both sides of 128 and 256 operations. The
+oracle uses a separate flat field pack and compares the old and new
+engines to it byte for byte.
+
+All seven storage test files passed under a 45% CPU quota and 384 MiB
+limit, with reported peak 35.6 MiB. The process took 177 seconds while
+the host was under severe IO and memory pressure. Deferred repeating
+the full comparison until those measurements are meaningful again.
+
+* Remote checks on a03e044de and 2d1ce05a9
+
+The remote Nix builder became reachable via its daemon. Ran
+=nix build -j0 -L --no-link --print-out-paths .#datom-live .#datom-runtime .#datom-relay=.
+Outputs were 9i01pps42cm9xkrv4970gm0bahy9wn1n-datom-live,
+f9shly3vj4nbbq61qkgg6m9qzsb2c6gv-datom-runtime and
+mbylc5agdhc68dzvjf2p97a5cnqw591i-datom-relay. These predate
+the grouped query and extended VM scenario.
+
+The 80 headless and 11 runtime test files passed. The replay harness
+covered 180 orders and 1260 restart cases. Both attribute TLS scenarios
+passed. The short rolling register test confirmed 24 two-copy writes
+and 24 reads through six lost replies, plus 191 verified reads during
+recovery (maximum 1.74 ms rounded up). The maximum gap including a
+restart was 472 ms rounded up. Upgrade and rollback were disabled.
+
+The paged-range workload loaded 32768 synthetic 32 KiB values with a
+16 MiB WAL budget and a final checkpoint in 16.420 seconds. Individual
+batches used sync=false. A single subsequent synced update was followed
+by a 40 ms checkpoint writing 8869 bytes. Reopen took 1 ms, sampled
+lookups 67 ms and verifying every row took 7.671 seconds. This is a
+storage test, separate from the synced Datom and Fjall workload.
+
+The subsequent VM build with the grouped query passed the publisher
+power controls (7zjvlq2cipxiwfab0v20kslf0h1317hj-datom-publisher-power).
+The controller recorded SIGKILL of QEMU and same-disk reboot under
+writeback for spend, refresh, replica and handoff. The full disk fixture
+(1f5bx86x4qnnipqmqmmnqgk35rcwgv65-datom-full-disk) reopened both range
+layouts after ENOSPC during compaction and vacuum. The first extended
+peer run refused the initial attribute pull during TLS verification.
+The preceding scenario had replaced the certificates. The new relay
+still pointed at the original pin. Changed its peer file to allowed.pem,
+the same rotated pin used by the existing concurrent relay.
+
+* Independent recovery at 0753e738c
+
+The corrected KVM test passed. Two machines with independent disks and
+TLS identities each lost power in turn. The attribute writers repaired
+in both directions after isolation. That subtest took 66.17 seconds
+in a 147.27 second VM script. Output was
+=0d0z97b61nqxy7rqz345hnkvdrdg3fzh-vm-test-run-datom-peers=.
+The machines share a physical builder. This tests lost guests and
+partitions. It leaves physical host loss and cross-region timing open.
+Runtime passed 11/11 files and headless passed 81/81.
+
+* Key and value construction at d60869206
+
+Reran the matched workload above with runtime
+=1sshy1z8fz31ybrc0pxvbmrpid20mad2=, worktree sources at 0753e738c
+and d60869206, and the same packaged Fjall SDK. Times below are
+medians in milliseconds over three trials, on a shared host. The
+reopen and read columns are for d60869206. No data was reused.
+
+| Mode    | Batch | Before | After | Fjall | Reopen | 16 reads |
+|---------+-------+--------+-------+-------+--------+----------|
+| Fresh   |    16 | 160.54 | 106.83| 85.94 |  36.09 |     5.99 |
+| Fresh   |    96 |  82.54 |  51.43| 37.88 |  23.67 |     4.81 |
+| Checked |    16 | 205.49 | 169.35|467.69 |  30.55 |     5.87 |
+| Checked |    96 | 128.46 |  96.27|306.33 |  29.22 |     4.79 |
+
+Peak process RSS was 51588 KiB for Enchant and 542712 KiB for the
+SDK including runtime startup. At batch 96 the checked path took
+31% of the SDK time. The fresh path still needs to shed 13.55 ms to
+tie. The checked SDK batch 16 samples ranged from 414 to 1143 ms.
+The medians are useful for choosing the next experiment, insufficient
+to bound tail latency or establish sustained ingest rates.
+
+Skipped record class lookup on scalar facts, avoided lazy map traversal
+when encoding projection rows, and assembled tagged scalar keys and
+ordered index components as vectors. For 1024 pre-encoded tuples
+cycling through all four index orders, five paired runs verified all
+bytes equal. Median assembly fell from 10.56 to 2.85 ms. This excludes
+field encoding and I/O. Nested typed maps, staged file descriptors,
+signed offsets and fallback lanes have regression checks.
+
+** A test uncovered two independent file bugs
+
+The file suite lacked a test import. Running its assertions exposed
+a legacy positional read failing on a three-chunk disk blob. Use
+=ec.io.fd/pread= with at most 65536 bytes and close in finally on each
+step. Leave generation-owned readers on their existing custody path.
+Next, closure failed even with =ets/info= returning =:undefined=.
+The compatibility maps/get lookup returned nil for the table in this
+runner. Read the handle with =get= and retain the exact closure check.
+The suite now explicitly rejects a live handle before testing deletion
+and repeated close. Added the file suite to the headless gate. All
+13 focused files passed in 9.67 s, including all 21 file tests with
+their existing conditional Fjall cases.
+
+* Extended rolling benchmark at 0753e738c
+
+The remote builder returned =a8fw4yy45p3s5p3rh8z385441kj85xsy-datom-rolling=
+and =6c4263kn1zr24ql9sbib93yw3v2g1yff-datom-runtime=. These runs precede
+the file and encoding changes. Three separate processes each kept a
+private disk store. A reply was lost after sync in each of 100 turns.
+The other two stores acknowledged 1000 writes and served 9000 reads.
+Every reinstated process refused a read above its prefix and recovered
+the same version after replay. The combined foreground p99 was 426.35 ms,
+maximum 1117.96 ms. Between foreground completions, including the wait for
+a peer to restart and catch up, the maximum gap was 8580.40 ms.
+
+A separate loop served 30203 verified reads from a healthy peer during
+recovery, maximum 19.65 ms. That loop sampled reads every 10 ms plus
+request time. It gives no bound between samples, and the main driver
+waited for replay before writing again. The test used one software
+version. Cross-version upgrades and rollback remain separate checks.
+
+The same build ran the grouped and query handoff tour, recovered at
+77 crash points and reported and recovered 32 injected I/O failures.
+With the earlier 1 GiB settings the load took 15.502 seconds, the
+single update and checkpoint took 53 ms with 8869 checkpoint bytes,
+sampled reads took 77 ms and all 32768 rows verified in 7.809 seconds.
+
+* Separate recovery phases at 74ee851be
+
+Move the final foreground write of each turn until after the restarted
+process has proved it is behind. Confirm that write on the other two,
+check the stale node still fences the new version and replay every
+missed command. Report individual categories so slow operations are
+visible even with many cheap reads.
+
+Under a 60% CPU cap and 320 MiB ceiling on work, six replacements
+passed with 24 two-copy writes, 24 reads, six lost replies and 264
+additional probes. Median milliseconds were 4.63 for reads, 101.90
+for writes losing a reply, 50.46 with one process down and 50.79 with
+the third process back but stale. The slowest probe took 20.06 ms
+rounded up. Six samples per exceptional phase support a functional
+smoke check. Actual writes overlapping simultaneous replay are still
+a separate question.
+
+For reproducibility, =DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec=
+now runs the warm trial above. The default remains one round. Checked
+all twelve printed median fields against independent Python calculations
+from the raw lines. This verification used 40% CPU and 180 MiB, so
+its times should be kept separate from the 75% comparison.
+
+* Remote confirmation of the new file suite and replacement protocol
+
+The local headless run hit its five-minute limit at half a core.
+The remote build from 74ee851be passed 82/82 headless files in 61.74 s
+and 11/11 runtime files in 8.69 s. The additional warm trial example
+was validated locally. Builder outputs were
+=nzvh92gq475q5a5ba1hmf0mnb9qbg0g7-datom-live= and
+=mlvvvv7wqwnjr53ncxqiwadg8z1qx7zp-datom-runtime=.
+
+The 299-value integer oracle, directory corruption and reuse, restore
+including two blobs and WAL, 180 orders and 1260 restart checks, TLS
+partition and conflict resolution, signed replay, interrupted responses
+and repartition passed. Each of the six reinstated peers refused a new
+version acknowledged while it was stale. Median ms for writes with a
+lost reply, an offline third store and a stale third store were 73.49,
+33.12 and 32.58. The slowest of 196 verified recovery reads took
+1.55 ms rounded up. The 77 crash points and 32 injected errors passed.
+The 1 GiB test loaded in 16.792 s, updated and checkpointed in 28 ms
+and verified all 32768 rows in 7.580 s.
+
+* A writer can return with work of its own
+
+The new rolling fixture starts the lost peer, replays the acknowledged
+first command and one new edit, and checks its local prefix. At a barrier
+the returning peer writes against this partial history and continues
+replay. Concurrently the two survivors acknowledge the last foreground
+write. Check that neither side claims to know the other's edit. Deliver
+in opposite orders and compare both heads and both values on all stores.
+Only an explicit choice naming both parents resolves the conflict. Retry
+the losing edit and verify it cannot resurrect the branch. Finally kill
+and reopen all stores, requiring reads above both parent and merge floors.
+
+For the mixed test set ROLLING_PREVIOUS_BIN to the absolute binary path
+in an older Enchant package. The fixture copies that package's libraries
+to a temporary project using the current env and wire fixture. The older
+runtime rejected symlinked project paths. ROLLING_PREVIOUS can override
+the library root for an unpackaged binary. The old package was
+816k5v619rv9w2vm2yzmdx6rgqjrlzsr (0.61.6) and current was
+wh6yyn4kda7rjzzsp6g4lkiiqcc7ncy1 (0.61.10).
+
+Under a 60% CPU limit and 320 MiB on work, three forward replacements
+and three rollbacks passed. Each turn saw overlapping client request
+intervals (median 80.58 ms), six reconciliations, 24 two-copy writes,
+24 reads and 221 additional reads on survivors. Slowest probe 47.78 ms.
+An earlier run before adding the final reopen measured 507.70 ms. Neither
+is a latency guarantee. Overlapping requests do not imply simultaneous
+disk commits. The replay and reconciliation are outside the foreground
+timer and the maximum foreground gap including that work was 1196.42 ms.
+
+* Assemble a complete slot once
+
+The old datom encoder flattened an embedded scalar or ETF value and
+immediately traversed it again beside the header. Return the tag and
+body as iolist parts. Flatten only at the boundary for either a whole
+datom or a standalone value. Preserve the final representation for
+valid UTF-8. Five paired REPL runs on 1200 records (two integers for
+each string) checked equal bytes and reduced median assembly time
+from 35.17 ms to 19.44 ms. In a separate 2400-value normalization
+probe, calling the existing part and size primitives directly took
+about 3 ms versus 8.5 ms through wrappers. Keep the exact operations
+on raw keys and values. A concat variant required extra copies.
+
+Ran the same three-trial workload at 75% CPU, reducing the native
+memory ceiling to 192 MiB, runtime wh6yyn4kda7rjzzsp6g4lkiiqcc7ncy1.
+The baseline shared machine saw a 600 ms outlier for the fresh batch
+16 case. Treat the differences as observations. The Fjall values come
+from the preceding SDK run, at a different time with more RAM.
+
+| 96 entities | Batch | Before | Slot only | Slot and raw bytes | Earlier Fjall |
+|-------------+-------+--------+-----------+--------------------+---------------|
+| Fresh       |    16 | 137.34 |    131.71 |             170.84 |         85.94 |
+| Fresh       |    96 |  58.15 |     46.53 |              45.86 |         37.88 |
+| Checked     |    16 | 208.42 |    177.32 |             153.44 |        467.69 |
+| Checked     |    96 | 155.25 |    101.91 |              94.10 |        306.33 |
+
+Twelve focused files passed after the slot change. Eleven files then
+passed together with raw normalization, including all seven data
+suites, binary compatibility, integer storage, grouped queries and
+the twelve interrupted histories. Peak memory was 55.1 MB for that
+gate. The six-commit fresh path still needs work.
+
+* Fencing failed sync and qualifying the latest storage changes
+
+Before 906bcb926 an injected EIO on an explicit fdatasync yielded
+failure, success, success for sync, retry and a new synced write.
+The second sync cannot certify what happened to the first write.
+The handle now raises reopen-required for subsequent operations.
+The regression injects EIO after a successful earlier write, checks
+that sync, read, write and checkpoint all refuse, then closes. A new
+process checks the first write survives, the uncertain batch is whole
+or absent, a forbidden later key is absent, and writing works again.
+Local and remote checks passed for legacy, ranges and paged-ranges.
+
+At 5c67628a4 the KVM suite passed in 145.70 s. Two-way attribute
+recovery after separate power losses took 66.65 s. Outputs were
+=gm2hamw6kncn57vn1xmwz0r7hqbr0ql2-vm-test-run-datom-peers= and
+=8700k2k8fbb6ckz72j1gdnzrxc8x1c58-datom-live=. This was the new
+repair protocol before the additional storage optimizations.
+
+At 906bcb926 the remote gate passed 83/83 files in 61.94 s and
+11/11 runtime files in 8.89 s. Outputs were
+=hpf4783yfgvk31166wd4js4i8yaj2x7d-datom-live= and
+=ck8sviiamwxwngfzk77m8jc07f9r2zvz-datom-runtime=. Verified 77 crash
+points, 32 checkpoint and vacuum faults and three explicit sync faults.
+The 1 GiB workload loaded in 16.305 s, updated and checkpointed in
+30 ms, wrote 8869 checkpoint bytes and verified every row in 7.633 s.
+The same-version test recorded six overlapping intervals and six
+reconciliations, plus 184 recovery reads with a 4.96 ms maximum.
+The subsequent shared join function has separate native and device
+test evidence in journal 14.
+
+Reran the six-turn mixed fixture locally with old package 816k5v61
+and new 0ss1ia5j (0.61.10). All six conflicts survived overlapping
+requests and reconciliation. The final forced reopen verified all
+three stores. Measured 162 recovery probes, slowest 29.54 ms rounded
+up. Foreground p99 was 134.90 ms and maximum completion gap 562.19 ms.
+These are register protocol measurements. They do not exercise every
+schema through downgrade or guarantee uninterrupted availability.
+
+* One durable append for known-new data
+
+At 604b832eb the writer groups by entity and attribute once. Current
+values, text indexes and coverage use the same transaction data. An
+attribute with disabled text indexing still invalidates old evidence.
+The transaction timestamp stays in the indexes and out of the data
+marks. The regression checks a held snapshot, a replacement, invalidated
+tuple coverage and reopen. Remote checks passed 84/84 and 11/11 files.
+
+A syscall trace of six small loads found two syncs per load, roughly
+3.8 ms each on this run. Reserving an ID has to precede work that might
+expose it. A validated fresh load has no such callback. At 314dcb4df the
+direct durable store can conditionally append the ID, indexes, marks and
+projections in one synced WAL frame. The writer proposes a number locally.
+Inside the append lock the previous counter bytes must match. A missing
+key and an encoded nil are distinct. Publish the in-memory attribute marks
+after success. A failed pre-commit validation can now leave the proposed
+ID available. Wrappers without this capability and ordinary transactions
+keep the original allocation protocol.
+
+A successful sync covers the unchanged WAL prefix on this handle. An
+unsynced append clears that evidence. Open starts unconfirmed. A failed
+sync still fences the handle until recovery. Repeated sync calls before
+a new unsynced write did not hide the injected error in any layout.
+The trace showed one WAL frame per load and later explicit sync calls
+taking 40–429 microseconds. This is local durability. A peer receipt
+requires another independent store and an acknowledgement protocol.
+
+The counter race test inserts a competing reservation between observing
+the counter and acquiring the append lock. Only the competitor appears
+in the log. No rejected facts or cache marks leak. The next write
+preserves the gap through reopen. At 0cd239775 a separate writer dies
+by SIGKILL just after returning a successful fresh load, before any
+external sync or close. The next process checks both entities, AEVT,
+current projections, the persisted marks and counter, then writes at
+the next ID. Process death leaves the kernel page cache intact, so
+this test alone cannot establish power loss durability.
+
+** Timed probes
+
+Write medians in ms from successive three-trial worktree runs with
+the 0ss1ia5j runtime and a 245 MiB limit. The last row predates the
+final counter step validation. These samples inform optimization and
+do not isolate the causal effect of each change on a shared host.
+
+| Code | Fresh 16 | Fresh 96 | Checked 16 | Checked 96 |
+|------+----------+----------+------------+------------|
+| 2f22e7e33 | 135.091 | 53.644 | 166.464 | 101.446 |
+| 604b832eb | 110.804 | 49.711 | 166.743 | 105.354 |
+| Conditional append prototype | 81.865 | 47.851 | 142.629 | 96.945 |
+
+Matched rerun at 314dcb4df with the 8phvbdj8 runtime and SDK above,
+each capped at 768 MiB, sequential, Fjall first. Both explicitly sync
+every batch. Times in ms are the median of three per stage. Peak process
+RSS was 51,756 KiB native and 542,484 KiB for the SDK.
+
+| Stack | Mode | Width | Write | Reopen | 16 reads |
+|-------+------+-------+-------+--------+----------|
+| Native | Fresh | 16 | 99.62 | 39.16 | 4.92 |
+| Fjall | Fresh | 16 | 125.79 | 387.15 | 199.29 |
+| Native | Fresh | 96 | 50.05 | 30.15 | 6.53 |
+| Fjall | Fresh | 96 | 49.76 | 225.59 | 227.86 |
+| Native | Checked | 16 | 204.77 | 45.14 | 5.30 |
+| Fjall | Checked | 16 | 609.10 | 437.84 | 77.43 |
+| Native | Checked | 96 | 109.37 | 30.88 | 6.23 |
+| Fjall | Checked | 96 | 411.75 | 334.91 | 106.47 |
+
+The wide fresh write is a tie within the observed noise. Native samples
+were 47–55 ms and Fjall samples 41–60 ms rounded outwards. A previous
+Fjall median was 37.88 ms. Do not infer a universal speed advantage.
+
+At 314dcb4df the remote runs passed 85/85 files in 66.84 s and 11/11 in
+9.31 s. The 77 crash points, 32 injected failures and three sync faults
+passed. The 1 GiB fixture loaded in 15.166 s, updated and checkpointed in
+48 ms with 8,869 checkpoint bytes and verified 32,768 rows in 7.678 s.
+Six conflicting intervals reconciled, including 161 verified recovery
+reads with maximum 2.35 ms rounded up. Two KVM guests on one host
+survived separate power losses and repaired in both directions in 66.53 s.
+Outputs were 70r9v7iimlwn1csv7qwd4idrvc22ajw4-datom-live,
+jj7qmg098yxkmm0mqw5vshybh56qyysz-datom-runtime and
+0axqh0ydrdr8y8ilgdzrg6rkwvp81xph-vm-test-run-datom-peers.
+
+** Encoding current values
+
+An instrumented 96-row transaction produced 578 datom slots and 294
+other operations. The latter took about 10 ms to encode. Caching
+adjacent slots with a transient loop or a volatile made the overall
+encoder slower. At 06bb99970 small plain maps with keyword keys and
+integer or scalar-vector fields can use the existing ETF representation
+directly. The test compares bytes against recursive conversion and
+checks nested record and sorted collection types. The plain probe is
+bounded to eight fields and eight elements per vector. The other
+operations took 3.2–6.5 ms in a repeat probe. This isolated timing
+excludes disk and should not be added to the end-to-end results.
+
+** Reverse-order comparison after 06bb99970
+
+Repeated the same workload, this time native first. Both processes had
+the 768 MiB limit and 75% of one CPU, serially. Runtime ic41b002vd30ax1xvcvqmkqpn6k9w0k1
+with worktree libraries versus Fjall SDK 4kvn4qam. Peak RSS was 51,372
+and 542,704 KiB respectively. These include very different runtime costs.
+
+All times below are microseconds. Each stage shows its own median.
+Sum is the median of each trial's write plus reopen plus 16 reads.
+That sum excludes initial setup, close, verification queries and cleanup.
+
+| Mode | Width | Stack | Raw writes | Write | Reopen | Read 16 | Sum |
+|------+-------+-------+------------+-------+--------+---------+-----|
+| Fresh | 16 | Native | 83034, 76140, 101838 | 83034 | 40814 | 3389 | 129483 |
+| Fresh | 16 | Fjall | 106120, 109775, 100566 | 106120 | 153979 | 198280 | 461945 |
+| Fresh | 96 | Native | 42796, 49847, 47115 | 47115 | 27728 | 3239 | 80245 |
+| Fresh | 96 | Fjall | 41016, 41646, 37255 | 41016 | 232113 | 47415 | 314259 |
+| Checked | 16 | Native | 169967, 156633, 184795 | 169967 | 31777 | 3256 | 205112 |
+| Checked | 16 | Fjall | 1179304, 519401, 483221 | 519401 | 277856 | 140656 | 968434 |
+| Checked | 96 | Native | 105678, 95960, 93128 | 95960 | 32542 | 5155 | 131693 |
+| Checked | 96 | Fjall | 332614, 314905, 359078 | 332614 | 193878 | 31134 | 567791 |
+
+All four sums favor Enchant. Checked write medians improved by factors
+of 3.06 and 3.47 relative to the SDK. Fresh writes in six batches took
+22% less time. In one batch they took 15% more, with Fjall ahead in
+every sample. A 6.099 ms gap remains on that workload. Three trials do
+not establish a tail bound. A new comparison should rotate the order
+and preserve both the individual stages and the durability contract.
+
+** Recovery through a rollback
+
+At cd6970544 the rolling fixture owns the fresh writer crash test.
+It kills the writer immediately after success, reopens with the
+previous libraries and binary, verifies both facts and appends a third.
+The current runtime then reads all three and writes a fourth at the
+expected ID. Both the same-version case and the 0.61.10 to 0.61.6
+to 0.61.10 transition passed. This specifically exercises the new
+counter frame and the old reservation protocol on the same directory.
+
+In the same invocations the independent register replicas accepted
+24 two-copy writes, served 24 foreground reads, recovered six lost
+replies and merged six overlapping conflicts apiece. With the previous
+runtime present, 155 reads during recovery passed, maximum 27.83 ms
+rounded up. Foreground p99 was 106.27 ms and the largest gap between
+completions including restart was 554.04 ms. Same-version results
+were 158 reads, 27.23 ms maximum, 99.37 ms p99 and 555.61 ms gap.
+The workload verified progress and session floors. A finite run cannot
+guarantee uninterrupted service under arbitrary partitions or load.
+
+** Final remote checks for the runtime changes
+
+At 06bb99970, before moving the kill check into the rolling fixture,
+remote checks passed 85/85 files in 66.68 s and 11/11 in 9.74 s. The
+crash gate verified the fresh acknowledgement plus 77 crash points,
+32 injected failures and three sync faults. Two guests recovered from
+separate power losses and repaired in both directions in 65.20 s.
+The full VM test took 140.74 s. Both guests used one physical host.
+
+The 1 GiB storage fixture loaded 32,768 rows in 15.367 s, updated and
+checkpointed in 14 ms with 8,869 checkpoint bytes written and verified
+all rows in 7.670 s. This measures raw storage separately from the
+small indexed entity transactions. No terabyte trial was run.
+
+Outputs were i6167iysll4qklgrvsh9ma9x665b97cr-datom-live,
+2qaa2djvw72j8y3irr6ix9ilsnjrrgqw-datom-runtime and
+almra5ihds32bl468v9kb375ba3h3z5s-vm-test-run-datom-peers.
+
+* Reuse evidence of uniqueness
+
+At 362068dc5, fresh loads parse assertions before grouping them by
+entity and attribute. One assertion per pair proves there are no duplicate
+facts. The projection can reuse the groups. On repeated pairs scan in
+reverse order and keep the last assertion for each Datom fact key.
+Rebuild groups only if a duplicate was removed. An isolated comparison
+against the preceding implementation checked 1,728 inputs from twelve
+integer, floating, string, keyword, sequential, set, map, Boolean and nil
+values. Compare serialized report datoms and the groups used for current
+values. The 289-assertion probe ran six iterations per sample. Old times
+ranged from 3.78 to 5.03 ms for distinct pairs, new from 1.83 to 3.18 ms.
+
+Four additional legacy test files used an =is= assertion unavailable
+in the native runner. They did not pass. Added native durable-store
+regressions for the relevant bulk-load admission paths including guard
+refusal, counter corruption, redacted errors and format mismatch.
+The native commit metadata test also exercises text indexing. This
+does not qualify the old Fjall, ETS or map test combinations.
+
+** Nine trials
+
+#+begin_src sh
+DATOM_TRIALS=9 ec run examples/datom-live/throughput.ec
+#+end_src
+
+One eight-row warmup, then nine repetitions of the four cases above in
+the same order in both runtimes. The SDK uses nine iterations of the
+same four-case loop. Keep explicit sync after every batch, then close,
+reopen, verify the entity samples and check the full query cardinality.
+Keep the same single-process 75% CPU and 768 MiB cap.
+
+The first pair used the SDK first, followed by ic41b002 with 362068dc5.
+The second pair used the final ID checks at 6cabf5fe3 with 9kqximixa3nvckcx4d240f039r1fzl5y
+first, then the same SDK. These are separate comparisons on a shared
+workstation. They cannot isolate the cost of checking ID ownership.
+
+| Pair | Native RSS KiB | SDK RSS KiB | Native elapsed s | SDK elapsed s |
+|------+----------------+-------------+------------------+---------------|
+| First | 52340 | 543024 | 6.61 | 42.08 |
+| Second | 52408 | 541976 | 7.03 | 46.07 |
+
+The following raw writes and stage medians use microseconds.
+
+| Pair | Stack | Mode | Width | Raw writes | Write | Reopen | Read 16 |
+|------+-------+------+-------+------------+-------+--------+---------|
+| 1 | Fjall | Fresh | 16 | 78359, 103833, 105970, 75688, 85568, 84689, 83609, 94329, 77238 | 84689 | 184482 | 89772 |
+| 1 | Fjall | Fresh | 96 | 37934, 37796, 42175, 51522, 35912, 36439, 36476, 37626, 36828 | 37626 | 242412 | 147580 |
+| 1 | Fjall | Checked | 16 | 1045188, 426422, 456079, 445036, 475238, 405466, 561707, 409439, 396059 | 445036 | 321388 | 96813 |
+| 1 | Fjall | Checked | 96 | 315331, 330071, 339890, 267175, 289317, 425847, 334415, 285798, 288850 | 315331 | 223398 | 148394 |
+| 1 | Native | Fresh | 16 | 82600, 67985, 69856, 71897, 71366, 77849, 66224, 73855, 71401 | 71401 | 30901 | 3821 |
+| 1 | Native | Fresh | 96 | 41743, 39517, 30577, 34521, 34444, 43653, 33952, 36687, 35756 | 35756 | 25653 | 6427 |
+| 1 | Native | Checked | 16 | 146461, 140659, 144405, 149547, 147700, 164241, 141447, 170414, 170909 | 147700 | 30336 | 5087 |
+| 1 | Native | Checked | 96 | 85285, 85303, 86780, 86155, 88816, 104085, 87003, 88482, 94316 | 87003 | 25435 | 5941 |
+| 2 | Native | Fresh | 16 | 83289, 72647, 72438, 159174, 70776, 65241, 82215, 70595, 68521 | 72438 | 29273 | 5185 |
+| 2 | Native | Fresh | 96 | 38344, 36589, 41755, 37758, 34144, 40774, 40669, 37099, 38005 | 38005 | 25478 | 7013 |
+| 2 | Native | Checked | 16 | 149393, 161549, 146267, 161765, 156801, 158706, 145020, 144075, 142683 | 149393 | 30475 | 3816 |
+| 2 | Native | Checked | 96 | 92139, 95115, 94040, 99016, 93626, 121037, 93306, 105297, 87744 | 94040 | 27471 | 3550 |
+| 2 | Fjall | Fresh | 16 | 94343, 92767, 93697, 112671, 94466, 83644, 76969, 89059, 86212 | 92767 | 191788 | 252033 |
+| 2 | Fjall | Fresh | 96 | 48217, 41474, 37127, 41010, 36807, 36420, 48696, 41972, 37313 | 41010 | 222997 | 240253 |
+| 2 | Fjall | Checked | 16 | 1194926, 465530, 514912, 422898, 454259, 406522, 415939, 414098, 367622 | 422898 | 346381 | 236480 |
+| 2 | Fjall | Checked | 96 | 393930, 338694, 306146, 294238, 314168, 318767, 280307, 287820, 356870 | 314168 | 239256 | 233590 |
+
+The native write medians led in both comparisons. In the final pair,
+checked writes took 2.83 and 3.34 times as long on the SDK. The single
+fresh batch is still close, with a 3.005 ms lead and overlapping ranges.
+One six-batch native sample took 159 ms. These are workload medians,
+not latency guarantees or backend-only measurements. No large-scale
+comparison with Fjall was attempted.

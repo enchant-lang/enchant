@@ -12,6 +12,10 @@ installation as a package. The broker process has its own lifecycle.
 - =gateway.client= sends requests for integrations and other callers.
 - =gateway= runs the server. =gateway.cli= implements the command line.
 - =gateway.catalog= describes upstream routes and authentication schemes.
+- =gateway.enrollment.google= shares one desktop registration across
+  Calendar, Drive metadata and Gmail metadata. Each has a separate grant.
+- =credential.connection= coordinates refresh through =credential.session=.
+  =dev.connections= provides the account and permission screens.
 - =gateway.protocol= is the internal contract shared by client and server.
 - =integrations= owns domain schemas and adapters. It depends on the gateway.
 - =gen.chat= accepts a gateway service name, for example

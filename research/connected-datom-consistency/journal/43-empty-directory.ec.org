@@ -1,0 +1,64 @@
+#+title: Remember a directory that withdraws every route
+#+date: 2026-12-14
+
+* Reproduction and contract
+
+At 36c6cf8d1 a reader used epoch 1, saw epoch 2 with an explicit empty
+node vector and was offered epoch 1 again. The live probe returned
+
+#+begin_example
+["old" :bad-membership [1 [["old" "a"]]] "old"]
+#+end_example
+
+The second directory was rejected before recording its epoch. A later
+stale sample could consequently release an answer from the removed
+node. The same probe with the change returned
+
+#+begin_example
+["old" :unavailable [2 []] :membership-regression]
+#+end_example
+
+An authenticated empty vector now means withdrawal. Pin it in the same
+durable session record as every other change. With no eligible node
+there is no read answer. Outstanding writes keep their original IDs and
+stay pending with no confirmed domains. A populated directory needs a
+strictly higher epoch to reopen routing. Missing or malformed membership
+is still an error. A host that cannot fetch a directory should report a
+failure. Never invent a withdrawal or a new epoch on timeout.
+
+This is a fence for the session that observed the directory. It cannot
+undo an earlier write or revoke a response already released. Clients
+which have not observed the withdrawal still rely on authoritative
+membership and independent access checks at their endpoints.
+
+* Verification
+
+#+begin_src sh
+ec run examples/datom-live/rolling.ec
+ec test tests/ec/datom/membership_fence_test.ec
+#+end_src
+
+The bounded model covers three operations, three dispatch positions
+and two newer directory shapes. All 18 cases passed including reopen
+and rejection of stale callbacks. Additional cases withdraw membership
+after the final write and read callbacks. A write landed before the
+withdrawal. Its later retry produced one contribution. A discarded
+read did not advance the saved observation. Six focused test files
+passed in 13.08 s with 73556 KiB peak RSS. Lint was clean.
+
+A three-process probe staged a pending counter edit under the new
+libraries, pinned [2 []], closed and opened with packaged c2q31yrj
+libraries. Both populated epoch 1 and populated epoch 2 were refused
+without applying the edit. Reopening with the current libraries
+confirmed the write once at epoch 3. The packaged client understands
+an existing pin but rejects an empty sample before it can create one.
+Upgrade all routing clients before using empty membership to withdraw
+routes. This probe used a write session without read tracking.
+
+The separate mixed-library rolling drill ran in 22.66 s on tmpfs with
+half a CPU and 49196 KiB peak RSS. It completed 24 two-copy writes,
+24 reads, six lost replies and six overlapping conflicts. During
+recovery it verified 189 reads with a maximum of 38.88 ms. The largest
+operation gap including restarts was 591.15 ms. This is local process
+evidence. Both remote KVM capacity probes failed at SSH connection
+setup. No VM test ran during this pass.

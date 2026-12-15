@@ -1,0 +1,150 @@
+#+title: Review a structural edit across a restart
+#+options: toc:nil
+
+Run =./bin/ec run examples/harness-review.ec.org= from the checkout.
+Append =-- /tmp/fare-review.ec.org= to keep a page you can replay offline.
+The example works on a private copy of [[file:../docs/enchant-edit/one-change.ec.org][the fare notebook]].
+
+* A model gets exactly the alternatives for one cell
+
+Enchant Edit supplies the before and after forms. The local stand-in speaks
+the same JSON contract as =gen.harness/ask-json!=. Try returning a different
+operation or extra fields and inspect the resulting proposal.
+
+#+begin_src enchant :id menu
+(require '[datom :as d] '[datom.store.ec :as disk] '[dev.review :as review]
+         '[dev.mcp.notebook :as notebook] '[ec.core.conditions :as conditions]
+         '[gen.harness.document :as document] '[gen.harness.review :as agent])
+(def source (ec.io.files/read "docs/enchant-edit/one-change.ec.org"))
+(def menu (notebook/query source {"action" "commands" "cell" "ticket"}))
+(def goal "Put the fare in thread-first order")
+(defn choose [op]
+  (agent/propose! (fn [_] {:ok {"operation" op}}) goal menu))
+(doseq [option (:options menu)] (println (:op option) (:after option)))
+(assert (= :invalid-choice (:error (choose "publish"))))
+#+end_src
+
+* Offer the same choices in a condition handler
+
+The database stores the question and its evidence. A client can rebuild these
+short-lived functions from any open question. The workspace card uses the same
+map with =dev.workspace/run-with-ui-restarts!= and =:inspect= on timeout.
+
+#+begin_src enchant :id restarts
+(defn ask-reviewer [c question]
+  (let [choices (into {:inspect (fn [_] question)}
+                  (map (fn [k] [k #(review/answer! c question (assoc % :choice k))])
+                       (:choices question)))]
+    (conditions/with-restarts choices
+      #(conditions/signal-condition {:type :review/decision :question question}))))
+#+end_src
+
+* Close the store and try two futures
+
+The first suggestion uses =->>=. Both examples pass. We want =->=.
+Compare abandonment with a revision and commit the revision through a
+restart. An approval schedules one separate publishing turn.
+
+#+begin_src enchant :id decide
+(def finished
+  (let [dir (str (ec.sys/tmp-dir) "/review-" (ec.sys/pid) "-" (ec.sys/unique-id))
+        path (str dir ".ec.org") id "fare"
+        open (fn [] (d/connect-with (disk/open dir)))]
+    (try
+      (ec.io.files/write path source)
+      (let [first-conn (open)
+            initial (try (review/run! first-conn {:id id :file path :goal goal :proposal (choose "thread-last")})
+                         (finally (d/close! first-conn)))
+            c (open)]
+        (try
+          (let [q (review/view (d/db c) id)
+                change {:proposal (choose "thread") :reason "Start with the fare calculation"}
+                revised (review/preview c q (assoc change :choice :revise))
+                abandon (review/preview c q {:choice :abandon})]
+            (assert (= initial q (review/view (d/db c) id)))
+            (assert (= [:prepare :rejected] [(:status revised) (:status abandon)]))
+            (println "Possible answers" (:choices q))
+            (assert (= revised
+                      (conditions/with-condition-handler (fn [_ _] [:invoke :revise change])
+                        #(ask-reviewer c q))))
+            (let [next (review/run! c {:id id}) approval {:choice :approve :by "local-example"}]
+              (assert (= :awaiting-approval (:status next)))
+              (assert (not= (:digest initial) (:digest next)))
+              (assert (= :stale-decision (:error (review/answer! c q approval))))
+              (assert (= :publish (:status (review/answer! c next approval))))
+              (assert (= source (ec.io.files/read path)))
+              (let [result (review/run! c {:id id})]
+                (assert (= :published (:status result)))
+                (assert (= initial (review/view (d/as-of (d/db c) (:basis initial)) id)))
+                (assert (= (get-in result [:publish-result :receipt])
+                           (:basis (notebook/query (ec.io.files/read path) {"action" "outline"}))))
+                (println "Selected" (get-in result [:candidate :receipts 0 :after]))
+                result)))
+          (finally (d/close! c))))
+      (finally (ec.io.files/rm path) (ec.io.files/rm-rf dir) (ec.io.files/rm-rf (str dir ".blobs"))))))
+#+end_src
+
+* Save the evidence as an executable page
+
+The page embeds the initial text and the decisions as EDN. The fixed program
+checks the event chain, reconstructs both candidates, verifies their digests
+and undoes the edits. It binds the recorded approval to the final candidate
+and checks the local receipt. This checks consistency. Anyone sharing a
+page should review the included source, file path and reviewer label.
+
+#+begin_src enchant :id projection
+(defn review-page [source result]
+  (let [events (:events result)
+        summary (fn [{:keys [t event facts]}]
+                  (let [detail (case event
+                                 :prepared (get-in facts [:candidate :receipts 0 :after])
+                                 :revise (:reason facts)
+                                 :approve (get-in facts [:approval :by])
+                                 :confirmed (get-in facts [:publish-result :receipt])
+                                 nil)]
+                    (str "- " t " " (name event) " " (document/safe-prose :org (str detail)) "\n")))
+        facts (str "(require '[clojure.edn :as edn] '[datom.schema.identity :as identity]\n"
+                   "         '[dev.workspace.document :as doc] '[dev.source.ops :as ops])\n"
+                   "(def record (edn/read-string "
+                   (pr-str (pr-str {:source source :events events :target (:target result)})) "))")
+        check "(assert (= :confirmed (:event (last (:events record)))))
+(reduce (fn [[previous candidate approval] {:keys [after t event facts]}]
+          (assert (= previous after))
+          (case event
+            :prepared
+            (let [c (:candidate facts)
+                  trial (doc/trial (:source record) (:edits c))]
+              (assert (= (dissoc c :edits) (dissoc trial :source)))
+              (assert (= (:digest facts) (identity/digest c)))
+              (doseq [{:keys [before after inverse]} (:receipts c)]
+                (assert (= before (ops/apply-change after inverse))))
+              (println t (get-in c [:receipts 0 :after]))
+              [t c nil])
+            :revise [t nil nil]
+            :approve
+            (let [a (:approval facts)]
+              (assert (= (:target record) (:target a)))
+              (assert (= (:digest a) (identity/digest candidate)))
+              (assert (every? #(= :proven (:verdict %)) (:witnesses candidate)))
+              [t candidate a])
+            :confirmed
+            (do (assert (and approval (= (:result candidate) (get-in facts [:publish-result :receipt]))))
+                (println t :confirmed (:by approval))
+                [t candidate approval])
+            [t candidate approval])) [nil nil nil] (:events record))"]
+    (str "#+title: A reviewed fare calculation\n"
+         (document/heading :org "Goal") (document/safe-prose :org (:goal result)) "\n"
+         (document/heading :org "Decisions") (apply str (map summary events))
+         (document/heading :org "Recorded evidence") (document/cell-block :org "facts" facts)
+         (document/heading :org "Reproduce the edits") (document/cell-block :org "check" check))))
+
+(def review-document (review-page source finished))
+(assert (= 2 (count (filter #(= :cell (:kind %)) (document/parts review-document :org)))))
+(when-let [out (first (ec.sys/argv))]
+  (when (ec.io.files/exists? out) (throw "Choose a new output file"))
+  (ec.io.files/write out review-document)
+  (println "Review saved" out))
+#+end_src
+
+Run the page with =./bin/ec run /tmp/fare-review.ec.org=. It needs the
+Enchant libraries. The original source, database and model can be offline.

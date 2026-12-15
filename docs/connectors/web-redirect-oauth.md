@@ -1,6 +1,6 @@
 # The web-redirect OAuth flow — contract for app cutover
 
-`priv/lib/credential/flow.bl` now carries two ways to run the same
+`packages/auth/lib/credential/flow.ec` now carries two ways to run the same
 authorization-code + PKCE dance:
 
 | | who answers the callback | halves joined by |
@@ -165,7 +165,7 @@ the safe side of the distinction.
 
 ## 5 · What is proved offline, and what still needs production
 
-Proved by `test/bl/credential/flow_test.bl` with a fake `post!` and no network:
+Proved by `tests/bl/credential/flow_test.bl` with a fake `post!` and no network:
 valid callback end-to-end (including the cross-request S256 relation), wrong /
 missing / replayed / expired state, wrong firm and wrong principal, changed
 client and changed redirect, provider refusal and provider error, a
@@ -180,7 +180,7 @@ returned failure.
 - the app's route wiring, session resolution at the callback, and the
   `finish-web!` failure branches in the UI — app-side, deliberately not edited.
 
-The pending store's contract is proved by `test/bl/credential/pending_test.bl`:
+The pending store's contract is proved by `tests/bl/credential/pending_test.bl`:
 20 concurrent `-take`s of one state yield exactly one record, 20 concurrent
 puts of distinct states lose nothing, an attempt outlives the process that put
 it, and repeated puts cannot accumulate expired state.  The sealed-at-rest file

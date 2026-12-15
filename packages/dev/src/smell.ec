@@ -9,6 +9,8 @@
    "undeclared-dependency" ["error" "Missing package dependency" "Preview ec smell --fix or declare the dependency in env.ec."]
    "package-app" ["error" "A package imports an application" "Move the reusable operation into a package."]
    "private-import" ["error" "Import crosses an internal boundary" "Use the owner's public API or expose a narrow operation."]
+   "review-boundary" ["error" "Review ownership crossed" "Keep proposals local to their menu. Give the host sole ownership of decisions and effects."]
+   "review-surface" ["error" "Extra public review operation" "Keep propose! in gen.harness.review and run!, view, preview and answer! in dev.review. Put helpers under internal."]
    "api-break" ["error" "Public API changed without a migration" "Restore the contract or add a working Smell migration and a downstream test."]
    "cli-drift" ["error" "CLI documentation is out of sync" "Rebuild ec and run ./bin/ec man -o docs/man/man1/ec.1."]
    "markdown" ["error" "New Markdown document" "Write the document as .ec.org and use Enchant source cells."]
@@ -39,11 +41,28 @@
 (defn- count-label [n word]
   (str n " " word (if (= n 1) "" "s")))
 
+(defn- review-rules [[file line ns exports public? _ _ _ refs]]
+  (let [client (= ns "gen.harness.review")
+        host (= ns "dev.review")
+        child (or (starts-with? ns "gen.harness.review.") (starts-with? ns "dev.review."))
+        allowed (cond client #{"propose!"} host #{"run!" "view" "preview" "answer!"}
+                      (and child public?) #{})
+        extra (when allowed (remove #(contains? allowed %) exports))
+        forbidden (cond
+                    (or client (starts-with? ns "gen.harness.review.")) (remove #{"clojure.string" "ec.str"} refs)
+                    (or host (starts-with? ns "dev.review."))
+                    (filter #(or (= "gen" %) (starts-with? % "gen.")) refs)
+                    (or (= ns "gen.harness") (starts-with? ns "gen.harness."))
+                    (filter #(or (= "dev.review" %) (starts-with? % "dev.review.")) refs))]
+    (filterv some?
+      [(when (seq extra) ["review-surface" file line (str ns " exports " (ec.str/join ", " extra))])
+       (when (seq forbidden) ["review-boundary" file line (str ns " → " (ec.str/join ", " forbidden))])])))
+
 (defn- advice [[file line name exports public? referenced? application?]]
   (let [parts (split name ".")]
     (filterv some?
-      [(when (and public? (> exports 40))
-         ["wide-api" file line (str name " exports " exports " names")])
+      [(when (and public? (> (count exports) 40))
+         ["wide-api" file line (str name " exports " (count exports) " names")])
        (when (> (count parts) 5)
          ["deep-name" file line name])
        (when (and (not referenced?) (not application?) (> (count parts) 1)
@@ -55,7 +74,8 @@
 (defn report
   "Render all findings in JSON and a compact preview in a terminal."
   [rows modules files base json? color]
-  (let [items (mapv finding (concat rows (mapcat advice modules)))
+  (let [items (mapv finding (concat rows (mapcat review-rules modules)
+                                    (mapcat advice (filter #(nth % 7) modules))))
         group (fn [level] (filterv (fn [f] (= (:severity f) level)) items))
         errors (group "error") warnings (group "warning") reviews (group "review")
         ordered (vec (concat errors warnings reviews))
@@ -65,6 +85,8 @@
         more (- (count ordered) (count shown))
         counts {:errors (count errors) :warnings (count warnings) :reviews (count reviews)}]
     {:ok ok
+     :can-add-deps (not-any? #(contains? #{"cycle" "duplicate-provider" "source" "namespace-path"
+                                          "package-app" "private-import" "review-boundary"} (:rule %)) errors)
      :text
      (if json?
        (ec.data.json/encode {:schema 1 :ok ok :base base :files files :counts counts :findings ordered})

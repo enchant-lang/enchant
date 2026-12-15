@@ -56,7 +56,7 @@
     :immune/deploy-gate
     {:approve-patch (fn [pkg]
                       (let [r (cl/transact-2pc! nodes (:tx-id pkg) (:datoms pkg))]
-                        {:deployed true :status (:status r) :tx-id (:tx-id pkg)}))
+                        {:deployed (= :committed (:status r)) :status (:status r) :tx-id (:tx-id pkg)}))
      :abort-patch   (fn [_] {:deployed false :status :aborted})}
     :abort-patch
     timeout-ms

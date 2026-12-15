@@ -1,0 +1,62 @@
+#+title: Probe quickly, confirm with a full repair round
+#+date: 2026-12-14
+
+* What counts as evidence
+
+The [[file:100-main-packages.ec.org][previous guest run]] spent 2,062 ms detecting the loss of the repair
+source. Two 1,000 ms exchanges and one 50 ms scheduling interval account
+for most of that time. Shortening both budgets would also let a slow
+healthy peer miss both.
+
+In =integrations.sync.ownership/standby= the last poll can use a different
+function. The caller still invokes a single step per tick. With a threshold
+of two, a missed short poll schedules a normal repair round on the next
+tick. A good reply from either clears suspicion. With threshold one the
+confirmation runs immediately. Unchanged callers use the original function
+for every poll. The votes still compare the live tenure and validate the
+latest data cut and required placement. Only the owner can publish.
+
+The [[file:../../../nix/datom-peers.nix][KVM fixture]] points both local pull relays at the same source, identity,
+stream and query protocol. Catch-up and confirmation have 1,000 ms for
+network I/O and 1,500 ms for a local receive. The short poll uses 250 and
+500 ms respectively. This keeps the local confirmation off the abandoned
+poll's queue. Scheduling, remote serialization and DNS can still add time.
+A page is still checked and applied using ordinary repair.
+
+* Experiments
+
+#+begin_src sh
+DATOM_BROWSER_TEST=1 DATOM_GATEWAY_FAIL=slow ec run examples/datom-live/gateways.ec
+DATOM_GATEWAY_FAIL=stall ec run examples/datom-live/gateways.ec
+ec test tests/ec/api/gateway_test.ec tests/ec/api/gateway_copies_test.ec
+nix build -j0 -L --no-link .#datom-peers
+#+end_src
+
+In the local slow case East delays each post-warm reply by 330 ms.
+Two 200 ms receives timed out. Each was followed by a healthy 1,000 ms
+confirmation. West checked the original assignment before the controller
+killed East. Chromium followed the handoff. The 1,649 ms gap includes the
+deliberate slow replies before the kill. A dead process on a local Unix
+socket can refuse immediately, so its timing does not predict a network cut.
+
+The bounded model checks all 16 combinations of constant short and full
+outcomes and thresholds one through four. It checks the order of calls,
+three healthy cycles or the first proposal. The existing 24 cases also
+cover varying outcomes on a single probe. These are bounded checks with
+mock decision functions. Actual voting and power loss run separately.
+
+* On the three-guest network
+
+| Observer and interval (ms) | Previous | With confirmation |
+|----------------------------+----------+-------------------|
+| West detects failure       |     2062 |              1311 |
+| West wins ownership        |      163 |               449 |
+| West delivers              |       77 |                76 |
+| Reader gap over TLS        |     2935 |              2535 |
+
+The detector saved 751 ms. The end-to-end gap dropped 400 ms. Promotion
+took longer this time. The browser expired its short view and recovered
+the normal view with no supervisor notification. Each column represents
+one guest power cut. Both the local stall case (1,310 ms detection) and
+the KVM run confirm the expected timer scale. Neither establishes a
+production timeout, a bound on tail latency or a false-positive rate.

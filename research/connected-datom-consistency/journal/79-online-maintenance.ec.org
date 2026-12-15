@@ -1,0 +1,122 @@
+#+title: Let writes continue while Datom copies a range snapshot
+#+date: 2026-12-14
+
+* What the old measurement missed
+
+[[file:78-maintenance.ec.org][Journal 78]] timed the maintenance caller. The append lock spanned
+the entire copy, so any writer needing that lock would wait for the
+remaining copy time. An explicit range checkpoint or compaction now
+captures the immutable snapshot and delta under the append lock,
+releases it while staging files, and takes it again to publish.
+Another publisher and close wait on the maintenance lock. The legacy
+layout continues to serialize its checkpoint with appends.
+
+* Recovery argument
+
+Denote the old snapshot by S, the captured log by P and the appended
+tail by T. The staged snapshot represents apply(S, P). Every log
+operation assigns an absolute value or deletes a key. Compare-and-set
+and guarded batches log only accepted assignments. Replaying P twice
+therefore leaves every key at the same value as replaying it once.
+
+#+begin_example
+apply(S, P ++ T) = apply(apply(S, P), P ++ T)
+#+end_example
+
+The maintenance lock excludes log truncation by another publisher.
+A successful append strictly increases the byte count. A failed one
+poisons the handle and publication checks that before proceeding.
+If the count changed, keep the full log and delta. Sync any unsynced
+tail before replacing the root. Recovery can see either root with
+the retained log. When the count is unchanged, publish and sync the
+new root before draining the log. This uses the existing file format.
+The identity depends on absolute assignments. Replaying raw increments
+or DBSP weights this way would be incorrect.
+
+This costs extra replay and can retain an already applied prefix in
+memory until the next quiet checkpoint. A writer exceeding the log
+budget releases the append lock, waits for maintenance, then reacquires
+the append lock and rechecks its guard and budget. If still necessary
+it performs a synchronous drain before appending. A single frame may
+exceed the target as before. Publication and budget drains can still
+block writers. Each store directory still has one filesystem owner.
+Independent writable replicas retain their own directories.
+
+* Verification
+
+The focused test holds a staged root while a different task performs
+a successful CAS, a refused CAS, a guarded delete and insert, and an
+unsynced put. Both directory formats and both maintenance operations
+must retain four WAL records, reopen correctly, and drain on a quiet
+checkpoint. A second test forces a budget wait and changes the guarded
+key before resumption. It checks rejection and a later oversized write.
+All three focused test files passed. Lint found no issues in the four
+changed Enchant source, test and example files.
+
+In a separate process-death test an acknowledged tail deletes a new
+key, restores a deleted key and inserts another. A local strace showed
+the first rename, sixth fsync and second fdatasync at root replacement,
+directory sync after replacement, and WAL close respectively. Killing
+at each point for each format recovered all expected values in six
+runs. These test process death, not loss of device power.
+
+* Timing an actual transaction
+
+#+begin_src sh
+ec run examples/datom-live/online-maintenance.ec
+#+end_src
+
+Start the task at the beginning of a 512-entity copy. The timed
+transaction changes one score, syncs, and checks that score. Each
+trial has five compactions, a pinned read, reopen and quiet drain.
+Three trials per version ran in order old, new, new, old, old, new
+on /tmp with half a CPU, idle I/O, nice 18, 220 MiB and no swap.
+The baseline uses ec86fef46. Values below pool 15 samples per version.
+
+| Version | Finished before return | Median transaction µs | Max transaction µs | Median compaction µs |
+|---------+------------------------+-----------------------+--------------------+----------------------|
+| Old | 0/15 | 232884 | 310349 | 173049 |
+| Online | 14/15 | 181549 | 227807 | 236580 |
+
+Sharing a capped CPU increased the median compaction duration by 37%.
+Median transaction latency fell by 22%. The timing includes task-side
+Datom work and a read. It does not isolate lock wait. With 128 entities
+in an earlier tmpfs trial the copy finished first all five times. The
+example reports overlap without asserting scheduler timing. A transducer
+counts completions without building an intermediate vector. The locking
+change accounts for the newly permitted overlap.
+
+* Repeat of the durable mixed workload
+
+Reused [[file:77-leaf-counts.ec.org][journal 77]]'s unchanged fixture, runtime pair, SDK adapter, order,
+trial settings, /tmp volume and resource limits. These short application
+loops sync every commit and do not compact during the timed portion.
+The native process took 14.99 s, peak 49824 KiB. The SDK process took
+55.41 s, peak 541372 KiB. The table uses medians across three 128-commit
+trials except for the worst individual write. All times are µs.
+
+| Runtime and mode | Loop | Median write | Worst write | Median read pair |
+|------------------+------+--------------+-------------+------------------|
+| Native field | 1622862 | 11022 | 37601 | 202 |
+| SDK Fjall field | 3814336 | 29562 | 159636 | 147 |
+| Native entity | 1763863 | 11045 | 213399 | 983 |
+| SDK Fjall entity | 4226080 | 29955 | 143604 | 791 |
+
+The SDK loops took 2.35 and 2.40 times as long. The SDK still had
+lower median paired read latencies. Native entity write p99 varied
+from 19188 to 133249 µs across trials. No attribution for that spike
+is established. A sustained comparison with overlapping maintenance
+and bounded log drains remains open.
+
+* Remote qualification
+
+The remote nix build -j0 .#datom-live returned
+fkbpr63i9sf5dpz420zr4adx12023fwr-datom-live. The 125 tests passed
+in 66.23 s at 181.6 MB peak. The gate included both partition-write
+modes, 180 orders, 1260 restarts, all six new kill points, I/O fault
+recovery and the 1 GiB fixture. The 512-commit sequential maintenance
+example preserved pinned, current and reopened values. All five online
+transactions finished before compaction returned on this builder.
+Median transaction and compaction times were 56087 and 98252 µs.
+This headless test makes no independent physical host, GPU or browser
+availability claim.

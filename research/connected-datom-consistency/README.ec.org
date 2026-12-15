@@ -8,7 +8,132 @@
 :END:
 Research monograph · 13 December 2026 · Enchant at =f393de101= · Design proposal and reproducible experiments
 
-*Follow-up* --- [[file:processes.ec.org][A Datom process can outlive its PID]] explores a hypothetical CRM workload and distributed execution. The CRM is a separate mock pressure test. HighLevel-style requests below are connector fixtures.
+Start with the [[file:journal/13-six-milestones.ec.org][six milestones]], the
+[[file:journal/14-implementation.ec.org][implementation and measured limits]],
+the [[file:journal/15-performance.ec.org][native, Fjall and device measurements]]
+and the [[file:../../examples/datom-live/README.ec.org][runnable examples]].
+The [[file:../formal-logic/pr73-admission.ec.org][PR 73 journal]] records how
+the verifier decides which claims it can check.
+
+Follow the later work on [[file:journal/18-membership-fences.ec.org][membership]],
+[[file:journal/19-parallel-repair.ec.org][parallel repair]], [[file:journal/20-shared-prefix.ec.org][shared histories]],
+[[file:journal/21-query-subscriptions.ec.org][worker handoff]],
+[[file:journal/22-output-mirrors.ec.org][output mirrors]],
+[[file:journal/23-mirror-confirmation.ec.org][confirmed delivery]],
+[[file:journal/24-bounded-history.ec.org][bounded history]],
+[[file:journal/25-generation-switch.ec.org][durable publisher switches]],
+[[file:journal/26-directory-votes.ec.org][recovering decisions by majority]],
+[[file:journal/27-separate-hosts.ec.org][separate publication hosts]],
+[[file:journal/28-majority-publication.ec.org][majority publication]],
+[[file:journal/29-voter-windows.ec.org][bounded voter storage]],
+[[file:journal/30-verified-replay.ec.org][verified device replay]],
+[[file:journal/31-browser-counts.ec.org][authorized browser counts]],
+[[file:journal/32-batched-history.ec.org][batched voter reads]],
+[[file:journal/33-atomic-replay.ec.org][atomic follower replay]],
+[[file:journal/34-wal-replay.ec.org][WAL replay]],
+[[file:journal/35-indexed-writes.ec.org][indexed writes and the larger Fjall comparison]],
+[[file:journal/36-dense-batches.ec.org][dense batches and durable comparisons]],
+[[file:journal/37-monotonic-reads.ec.org][monotonic reads across a move]],
+[[file:journal/38-tracked-reads-and-transducers.ec.org][durable observations and transducers]],
+[[file:journal/39-physical-keys.ec.org][guarding physical index keys]],
+[[file:journal/40-scalar-keys.ec.org][ordered scalar keys and a fresh Fjall comparison]],
+[[file:journal/41-restore.ec.org][restoring an independent replica]],
+[[file:journal/42-compact-copy.ec.org][compacting replica state]],
+[[file:journal/43-empty-directory.ec.org][withdrawing every route]],
+[[file:journal/44-disclosure.ec.org][retiring disclosure channels]],
+[[file:journal/45-causal-recovery.ec.org][recovering queued TLS writes]],
+[[file:journal/46-carry-coverage.ec.org][carrying read evidence across compaction]],
+[[file:journal/47-continuous-reader.ec.org][continuous reads during replacement]],
+[[file:journal/48-hot-key.ec.org][reading a frequently changed key]],
+[[file:journal/49-paged-rebuild.ec.org][a restartable replica rebuild]],
+[[file:journal/50-retire-changes.ec.org][retiring acknowledged changes]],
+[[file:journal/51-repair-budget.ec.org][stopping repair reads at the byte budget]],
+[[file:journal/52-mixed.ec.org][mixed durable traffic and entity caching]],
+[[file:journal/53-queued-disclosure.ec.org][checking queued results at delivery]],
+[[file:journal/54-adaptive-rebuild.ec.org][shrinking rebuild pages automatically]],
+[[file:journal/55-register-replay.ec.org][replaying wide register edits]],
+[[file:journal/56-entity-seeks.ec.org][seeking over entity history]],
+[[file:journal/57-durable-mixed.ec.org][comparing synced updates with Fjall]],
+[[file:journal/58-partitioned-query.ec.org][following a query through a partition]],
+[[file:journal/59-query-crash.ec.org][recovering a query across two process deaths]],
+[[file:journal/60-movable-cut.ec.org][rejecting stale device results with equal counts]],
+[[file:journal/61-browser-round-trip.ec.org][resuming a browser checkpoint on Vulkan]],
+[[file:journal/62-packed-edits.ec.org][packing retained edit envelopes]],
+[[file:journal/63-offline-dispatch.ec.org][joining offline assignments to provider availability]],
+[[file:journal/64-dispatch-recovery.ec.org][recovering dispatch across revocation]],
+[[file:journal/65-rolling-dispatch.ec.org][serving dispatch reads during worker replacement]],
+[[file:journal/66-gateway-ownership.ec.org][coordinating gateway ownership]],
+[[file:journal/67-gateway-guests.ec.org][power loss between gateways]],
+[[file:journal/68-gateway-coverage.ec.org][protecting a full assignment history]],
+[[file:journal/69-confirmed-copies.ec.org][confirming independent assignment copies]],
+[[file:journal/70-gateway-window.ec.org][bounding gateway voter state]],
+[[file:journal/71-count-reader.ec.org][following a gateway change from a live reader]],
+[[file:journal/72-standby.ec.org][promoting after missed repair rounds]],
+[[file:journal/73-browser-handoff.ec.org][applying live handoffs in Chromium]],
+[[file:journal/74-recovery-time.ec.org][measuring gateway recovery phases]],
+[[file:journal/75-live-drain.ec.org][draining a live owner]],
+[[file:journal/76-shared-readers.ec.org][sharing a projection across readers]],
+[[file:journal/77-leaf-counts.ec.org][measuring lookup work against Fjall]],
+[[file:journal/78-maintenance.ec.org][measuring repeated maintenance]],
+[[file:journal/79-online-maintenance.ec.org][allowing writes during compaction]],
+[[file:journal/80-checkpoint-tail.ec.org][limiting repeat writes after a checkpoint]],
+[[file:journal/81-pinned-catchup.ec.org][resuming a query at an exact version]],
+[[file:journal/82-office-recovery.ec.org][recovering a query across a VM power cut]],
+[[file:journal/83-placement.ec.org][measuring CPU and Vulkan placement]],
+[[file:journal/84-sustained.ec.org][editing during repair]],
+[[file:journal/85-repair-budget.ec.org][sizing pulls from a durable peer cursor]],
+[[file:journal/86-page-spans.ec.org][copying unchanged rows together at checkpoint]],
+[[file:journal/87-point-reads.ec.org][sharing page reads within a transaction]],
+[[file:journal/88-writer-time.ec.org][measuring writer waits and encoding index values once]],
+[[file:journal/89-retry-receipts.ec.org][confirming durable retries while a writer is busy]],
+[[file:journal/90-lost-reply.ec.org][delivering a durable outbox over TLS]],
+[[file:journal/91-two-outboxes.ec.org][losing both guests before confirmation]],
+[[file:journal/92-sealed-wal.ec.org][recovering a published WAL prefix]] and
+[[file:journal/93-group-commit.ec.org][sharing durable publication across callers]],
+[[file:journal/94-prepared-handoff.ec.org][preparing a standby's private join before ownership changes]],
+[[file:journal/95-peer-deadline.ec.org][sharing a probe deadline across peer addresses]],
+[[file:journal/96-confirmed-exit.ec.org][following a confirmed gateway exit in Chromium]],
+[[file:journal/97-successor.ec.org][following the next quorum decision without a supervisor signal]],
+[[file:journal/98-network-reader.ec.org][following a guest power cut over TLS in Chromium]] and
+[[file:journal/99-quiet-expiry.ec.org][expiring displayed counts during a silent handoff]].
+See also [[file:journal/100-main-packages.ec.org][the package cutover and measurements]] and
+[[file:journal/101-revoked-successor.ec.org][revoking a prepared result during takeover]].
+Follow the [[file:journal/102-confirmation.ec.org][slow-peer confirmation experiment]] and
+[[file:journal/103-grant-withdrawal.ec.org][withdrawal by a former owner]].
+See [[file:journal/104-matched-guest.ec.org][the six-trial native and Fjall comparison]] for results in both orders.
+See [[file:journal/105-automatic-withdrawal.ec.org][recovering a revocation after a gateway crash]] for the former owner and Chromium rehearsal.
+See [[file:journal/106-strict-delivery.ec.org][per-delivery grant checks during a partition]] for the revised process test and four-reader benchmark.
+See [[file:journal/107-majority-approval.ec.org][majority approval, power loss and durable withdrawal]] for delegated disclosure.
+See [[file:journal/108-shared-read-benchmark.ec.org][the 0.69 matched benchmark]] for the entity result that changed with run order.
+See [[file:journal/109-supervised-recovery.ec.org][supervised recovery]] for automatic restart, cursor recovery and shutdown measurements.
+
+*[[file:journal/01-datom-and-connections.ec.org][Datom and Enchant Connections journal]]* covers both tracks, the shared acceptance tests and a runnable observation history probe.
+
+[[file:journal/02-dependent-reads.ec.org][Cross-provider reads and DBSP]] follows a contact preference into Calendar, tests revocation and measures join fan-out.
+
+[[file:journal/03-production-qualification.ec.org][Production qualification]] records failure injection, credential renewal, device tests and the range layout.
+
+[[file:journal/04-storage-integrity.ec.org][Storage integrity and import profiling]] covers signed values, ownership, independent byte tests and checking a copy before upgrade.
+
+[[file:journal/05-paged-directory.ec.org][Paged checkpoints and recovery]] measures scattered changes, restore and directory scale.
+
+[[file:journal/06-publisher-recovery.ec.org][Publisher recovery]] follows a reviewed tick through ownership transfer, cluster replay, VM shutdown and a full guest disk.
+
+[[file:journal/07-follower-histories.ec.org][Comparing follower histories]] tests equal positions with divergent histories and authenticated delivery across two guests.
+
+[[file:journal/08-live-transfer.ec.org][Live transfer]] connects a running writer to a follower through pinned TLS and rehearses key rotation and crash recovery.
+
+[[file:journal/09-provider-boundaries.ec.org][Provider response boundaries]] traces incomplete replies from the socket to the observation cache and gives the split qualification command.
+
+[[file:journal/10-live-queries.ec.org][Live query milestones]] follows both tracks from bulk import to incremental, distributed and browser execution.
+
+[[file:journal/11-multi-writer.ec.org][Writable peers and process handoff]] explains how concurrent edits, read floors and durable retries fit together.
+
+[[file:journal/12-formal-admission.ec.org][Verifier admission experiments]] records the PR 73 probes, including two model binding failures and a successful finite Datom check.
+
+[[file:journal/13-six-milestones.ec.org][Six proposed milestones]] lists the research, implementation sequence, examples and acceptance criteria for review.
+
+*Follow-up* — [[file:processes.ec.org][A Datom process can outlive its PID]] explores a hypothetical CRM workload and distributed execution. The internal CRM lives in a separate mock pressure test. Its opportunity and contact records exercise the same dependency pattern as messages and Calendar slots.
 
 A salesperson changes the contact on an opportunity. A browser still displays the old name. A webhook arrives twice. A GPU finishes counting opportunities by contact. Meanwhile the administrator disconnects the account. Which answers may we show, which should we keep for replay, and which must we refuse?
 
@@ -77,14 +202,14 @@ The following are observations about specific paths at the revision above. They 
 |--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | [[../../packages/ec/src/system/concurrent/actor.ec][Actor server]] and [[../../packages/ec/src/system/memory/scope.ec][memory scope]]                                                                | Serialized actor transitions, reply references, supervised work, scoped disposal                                        | A lost reply leaves the business outcome unknown. A borrowed cell cannot safely escape into asynchronous work.                                                                |
 | [[../../packages/ec/src/data/durable.ec][Durable store]]                                                                                                                                      | CRC-framed WAL, sparse index, positional reads, pinned generations                                                      | Full snapshot verification at open and rewrite at checkpoint. The compatibility format has a 32-bit snapshot entry count.                                                     |
-| [[../../packages/datom/src/conn.bl][Connection listener]] and [[../../packages/datom/src/dbsp.bl][DBSP adapter]]                                                         | Listener supplies basis and transaction datoms. Adapter normalizes plus/minus facts.                                    | Subscription happens inside a spawned process. The adapter drops the source basis and vector transaction field. No resumable handoff is evident in this path.                 |
-| [[../../enchant-native/src/reactive/dbsp.rs][Native join and sum]]                                                                                                                   | Integer weights, indexed rows, group reassignment                                                                       | One group per key. Moving a key sums its rows. The cost depends on fanout.                                                                                                    |
-| [[../../packages/ec/src/system/concurrent/distribution.ec][Distribution façade]], [[../../packages/ec/src/system/cluster/sync.ec][sync]], [[../../packages/ec/src/system/cluster/trace.ec][trace]]           | Version 2 proposals check parent, operation reuse, stale bases and overlapping writes. Traces carry clocks and parents. | Overlapping writes cover only some invariants. Trace order and in-memory acknowledgements do not provide durable failover.                                                    |
+| [[../../packages/datom/src/conn.ec][Connection listener]] and [[../../packages/datom/src/change/dbsp.ec][DBSP adapter]]                                                         | Listener supplies basis and transaction datoms. Adapter normalizes plus/minus facts.                                    | Subscription happens inside a spawned process. The adapter drops the source basis and vector transaction field. No resumable handoff is evident in this path.                 |
+| [[../../packages/datom/native/reactive/dbsp.rs][Native join and sum]]                                                                                                                   | Integer weights, indexed rows, group reassignment                                                                       | One group per key. Moving a key sums its rows. The cost depends on fanout.                                                                                                    |
+| [[../../packages/dev/src/cluster.ec][Distribution façade]], [[../../packages/ec/src/system/cluster/sync.ec][sync]], [[../../packages/ec/src/system/cluster/trace.ec][trace]]           | Version 2 proposals check parent, operation reuse, stale bases and overlapping writes. Traces carry clocks and parents. | Overlapping writes cover only some invariants. Trace order and in-memory acknowledgements do not provide durable failover.                                                    |
 | [[../../packages/compute/src/gpu/place.ec][Placement]] and [[../../packages/compute/src/gpu/mirror.ec][mirror]]                                                                                  | CPU, parallel CPU and Vulkan options. Memoization includes transaction, shader, parameters and read range.              | Placement thresholds depend on hardware. Mutable shared buffers need exclusive ownership through completion. Extend identity across stores and scopes before sharing results. |
-| [[../../packages/dev/src/connections/components.ec][Connections UI]], [[../../packages/gateway/src/client.ec][API]], [[../../packages/gateway/src/gateway.ec][broker]], [[../../packages/integrations/src/sync/connected.ec][connector]] | Broker checks policy and credentials even for scoped reads. Provider projections can be persisted separately.           | A session lock spans fetches. Grant generation comes from the host. Scope availability depends on credential backend.                                                         |
+| [[../../packages/dev/src/connections/components.ec][Connections UI]], [[../../packages/gateway/src/client.ec][API]], [[../../packages/gateway/src/gateway.ec][broker]], [[../../packages/integrations/src/sync/connected.ec][integrations]] | Broker checks policy and credentials even for scoped reads. Provider projections can be persisted separately.           | A session lock spans fetches. Grant generation comes from the host. Scope availability depends on credential backend.                                                         |
 | [[../../packages/integrations/src/sync/observation.ec][Observations]] and [[../../packages/integrations/src/sync/relationships.ec][relationship]]                                                            | Pure opportunity → contact resolution at a basis with two supporting IDs                                                | Latest scans and sorts matching history by observation time and entity ID. The rule returns no row for several kinds of uncertainty. It is evaluated on demand.               |
 
-The connection paths above are the merged layout. There is no separate =priv/lib/ec/api= tree at this revision. Keep one policy and credential authority in the broker. The connector owns provider semantics. Datom owns admitted observations. A UI, worker or alternate client should use those same decisions.
+=gateway= mediates provider calls under program grants. =credential.connection= owns refresh through =credential.session=. =integrations= owns provider semantics and admission. Datom stores admitted observations. A UI, worker or alternate client should use those same decisions.
 
 A subtle temporal detail matters for debugging. If basis 20 contains observations from 10:00 and 10:05, asking the current resolver to evaluate at 10:03 selects the later observation first and then rejects it as future. It does not search backwards. To replay what was known at 10:03, retain the corresponding basis. To ask a valid-time question across later corrections, build a separate interval query. Ordering by arrival clock also needs a rule for late responses and clock rollback.
 
@@ -100,7 +225,7 @@ In the checkout realm, two identical calls to =ec.data.views/delta!= on a fresh 
   (v/set-group! x 101 1)
   (println (v/delta! x 1 101 500 1) (v/delta! x 1 101 500 1))
   (v/drop! x))
-(require '[datom.dbsp :as d])
+(require '[datom.change.dbsp :as d])
 (println (d/tx-datoms->deltas [[7 :x 1 41 true] [7 :x 1 42 true]]))
 #+end_src
 
@@ -217,7 +342,7 @@ I would keep this coordinator as a protocol testbed. Co-locate writes that share
 :PROPERTIES:
 :CUSTOM_ID: a-reproduced-abort-violation
 :END:
-[[../../packages/ec/src/system/cluster/gpu.ec][The sharded GPU path]] calls =transact-2pc!=, then evaluates the mirror patch loop regardless of the returned status. I added a vetoing participant to a disposable one-shard cluster and read the same mirror before and after. The [[file:veto.ec][live probe]] returned the following observation, with dispatch timing omitted.
+[[../../packages/compute/src/cluster/gpu.ec][The sharded GPU path]] calls =transact-2pc!=, then evaluates the mirror patch loop regardless of the returned status. I added a vetoing participant to a disposable one-shard cluster and read the same mirror before and after. The [[file:veto.ec][live probe]] returned the following observation, with dispatch timing omitted.
 
 #+begin_src text
 device true    before [0.0]    status :aborted
@@ -286,9 +411,9 @@ Replace the session-wide network critical section in stages. Under the owner, co
 
 Protect against responses that are syntactically valid but semantically wrong. Bound bytes, nesting, page count and elapsed time. Validate resource IDs, location, schema, requested interval and pagination progress. A signed event establishes origin under the signing assumptions. Neither signature nor cache freshness establishes that the upstream source is complete or truthful. Track provider claims separately from local decisions.
 
-- *HighLevel-style relationships.* The [[https://marketplace.gohighlevel.com/docs/webhook/WebhookIntegrationGuide/][webhook guide]] describes retries. Authenticate before admitting invalidation, deduplicate within the provider's identity scope and re-fetch canonical state when ordering is ambiguous. A contact rename should update dependent names without refreshing unrelated opportunities. A changed opportunity pointer must remove its old dependency.
+- *Internal CRM relationships.* As an example of delivery behavior, the [[https://marketplace.gohighlevel.com/docs/webhook/WebhookIntegrationGuide/][webhook guide]] describes retries. Authenticate before admitting invalidation, deduplicate within the provider’s identity scope and re-fetch canonical state when ordering is ambiguous. A contact rename should update dependent names without refreshing unrelated opportunities. A changed opportunity pointer must remove its old dependency.
 - *Calendar.* The [[https://developers.google.com/workspace/calendar/api/v3/reference/freebusy/query?hl=en][freeBusy response]] can contain errors per calendar or group. A successful HTTP response with one failed calendar cannot establish availability across the requested set. Include normalized interval, calendars and relevant options in the query key. Only complete coverage can justify a negative busy result.
-- *Drive.* Follow [[https://developers.google.com/workspace/drive/api/guides/manage-changes][Drive change pagination]]. The [[../../priv/lib/connector/keep.bl][existing keeper]] takes a token before seeding and commits the final page with its cursor. Earlier pages can be visible and newly arrived subtrees are seeded after the page transaction. A crash after the final cursor but before subtree completion is a specific recovery test. Persist pending subtree work atomically with that cursor or delay publishing coverage until it finishes. Treat loss of visibility separately from deletion.
+- *Drive.* Follow [[https://developers.google.com/workspace/drive/api/guides/manage-changes][Drive change pagination]]. The [[../../packages/integrations/src/sync/keep.ec][existing keeper]] takes a token before seeding and commits the final page with its cursor. Earlier pages can be visible and newly arrived subtrees are seeded after the page transaction. A crash after the final cursor but before subtree completion is a specific recovery test. Persist pending subtree work atomically with that cursor or delay publishing coverage until it finishes. Treat loss of visibility separately from deletion.
 
 *** Trust and external effects
 :PROPERTIES:
@@ -309,8 +434,8 @@ Run from the worktree root using its built checkout binary. The two Enchant clus
 #+begin_src sh
 python3 research/connected-datom-consistency/replay.py
 ./bin/ec run research/connected-datom-consistency/veto.ec
-./bin/ec test test/ec/reactive/native_dbsp_test.ec test/ec/reactive/dbsp_and_choreography_test.ec test/ec/reactive/local_first_sync_test.ec test/ec/runtime/distributed_cluster_test.ec
-./bin/ec repl -p src -p packages/datom/src -p priv/lib -p priv/std
+./bin/ec test tests/ec/reactive/native_dbsp_test.ec tests/ec/reactive/dbsp_and_choreography_test.ec tests/ec/reactive/local_first_sync_test.ec tests/ec/runtime/distributed_cluster_test.ec
+./bin/ec repl
 #+end_src
 
 Paste the section 3 forms into the REPL. At the reviewed revision, all four focused tests passed. The separate veto probe printed =:abort-preserved? false=. Its exit status indicates that the investigation ran. Inspect the printed invariant to judge the result.

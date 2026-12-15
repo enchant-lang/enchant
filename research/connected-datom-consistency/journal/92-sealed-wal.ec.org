@@ -1,0 +1,148 @@
+#+title: Recover only the published prefix of a Datom log
+#+date: 2026-12-14
+
+* Why add a boundary?
+
+[[file:91-two-outboxes.ec.org][Journal 91]] removed unnecessary writes to an idle outbox. A genuine
+unsynced write can still leave zero-filled or malformed bytes on disk
+after power loss. A broken frame by itself cannot tell us whether the
+writer promised a later record to a client. Skipping it risks silently
+losing an acknowledged write. Refusing every such tail loses availability.
+
+The new opt-in =:wal-mode :sealed= records how far the writer has
+published. A restarted reader validates the published prefix and
+discards all bytes beyond it, including well-formed records. This is a
+change in crash semantics. A successful ordinary unsynced write can be
+visible to the current process and disappear after a restart.
+
+#+begin_src sh
+ec run examples/datom-live/sealed-wal.ec
+DATOM_TIMINGS=1 ec run examples/datom-live/sealed-wal.ec
+ec run examples/datom-live/lost-reply.ec
+ec test tests/ec/data/sealed_wal_test.ec
+nix build -j0 -L --no-link --print-out-paths .#datom-peers
+#+end_src
+
+* Publication order
+
+[[file:../../../packages/ec/src/data/durable.ec][ec.data.durable]] reserves the first 4096 bytes of ec.wal. At offset
+zero it writes ECW2, a little-endian 64-bit physical end and a CRC-32
+over those twelve bytes. The first ordinary ECWL record begins at
+4096. The budget and WAL byte statistics count only records. A synced
+ec.sealed file identifies the format even if the header is damaged.
+
+1. Append ordinary frames under the existing per-store lock. All
+   writers to a particular local store already serialize this step.
+   Independent replica stores continue writing concurrently.
+2. Sync the file data. Write the new end, then sync again. Only now
+   may a caller rely on the write. A lost reply leaves the outcome
+   uncertain. Reuse the same envelope to retry.
+3. Reopen under the writer lock. Validate the header, bounds, every
+   frame and exact alignment with the published end. Only then truncate
+   the suffix and sync that truncation. Reopening never infers a fresh
+   durable receipt for a new client from the file's presence.
+4. Before replacing the range root, publish the entire pending log.
+   Otherwise an older prefix replayed over a newer root could overwrite
+   a newer value. If concurrent appends raced the checkpoint, retain
+   the whole log. Otherwise sync the root and its directory, publish
+   the empty boundary, then truncate and sync. A death between those
+   last operations leaves obsolete bytes outside the published prefix.
+
+A failed sync fences the handle. Closing it must release the writer
+lock without publishing more bytes. A successful close publishes
+outstanding writes. The protocol assumes working storage sync and
+directory durability. A torn header, a bad protected frame or a short
+published prefix causes refusal. There is one header, so damage there
+still requires recovery from another copy. CRC detects accidental
+corruption and does not authenticate a store or detect a stale image.
+
+* Compatibility
+
+The original WAL mode remains the default. For a new store enable
+=:wal-mode :sealed= in the options passed to datom.store.durable/open.
+A fresh store creates an empty range root before enabling the new
+format. To upgrade an existing database, quiesce users, retain a
+verified backup, checkpoint it with the range or paged range layout,
+close it, then reopen with sealing enabled. The writer rejects a
+nonempty original log or a legacy snapshot at activation. Activation
+persists across subsequent opens. Keep all files together. Do not
+downgrade or mix binaries against this directory.
+
+The installed 0.61.10 runtime embeds an older ec.data.store. In a
+disposable test it treated an unfamiliar log header as a torn tail
+and truncated the file. Requiring a real range root protects against
+this reader because it refuses ec.ranges. The updated reader also
+rejects ec.sealed and checks the header under lock. This rehearsal
+exposed a separate issue in get-many. A missing key in an empty paged
+root sent the reader looking for a nonexistent directory leaf. The
+batch reader now returns nil for a miss when there are zero blocks.
+
+* Checks
+
+The [[file:../../../tests/ec/data/sealed_wal_test.ec][bounded suffix test]] enumerates twelve combinations of layout
+selection and unpublished tail. It covers intact, zero-filled, short
+and damaged final records. Additional checks corrupt the header,
+frame payload and length, shrink the protected file, interrupt
+publication and retirement, and race an append with a checkpoint.
+The checks exercise finite cases and do not constitute a proof for
+all possible device failures.
+
+Eight storage and replication files passed on work in 8.13 seconds
+at 56.2 MB peak. The extended publication and retirement cases then
+passed in the sealed WAL file in 363 ms. The loopback TLS example
+also passed with sealed stores. No transducer is needed for the
+boundary update. Replay retains the existing bounded batch reducer.
+
+* Guest power loss and measured cost
+
+The KVM gate passed all 19 subtests in 348.93 seconds. Result
+=/nix/store/89z0ahaymnibi9p8wjp948ap68w8mms7-vm-test-run-datom-peers=.
+The two-office scenario took 62.33 seconds including two boots.
+All four published logs matched their pre-crash lengths and hashes.
+Both offices agreed on the two edit IDs, ten hours and zero pending.
+
+In parallel a fifth store on the receiving guest published three
+hours, then overwrote that value with ten and deleted the stage field
+in one unpublished group. The process observed ten before power loss.
+After reboot the reader found three and the original stage. A retry
+confirmed ten and survived a second open. This exercises the result of
+a guest crash. The synthetic tests separately force particular kinds
+of partial tail, since a virtual disk may retain all or none of it.
+
+The same guest then used a temporary directory on its virtual disk
+for three alternating trials per condition. Time covers 64 small
+puts and the specified syncs in microseconds. Open, close and the
+subsequent check for 64 keys are outside the interval. The sealed
+store starts with an empty range root. The original store creates
+its first root only at checkpoint.
+
+| Sync group | WAL      | Trials (us)          | Median (us) |
+|------------+----------+----------------------+-------------|
+|          1 | Original | 251795 269811 261509 |      261509 |
+|          1 | Sealed   | 383741 371615 385872 |      383741 |
+|          8 | Original | 41902 41815 43429    |       41902 |
+|          8 | Sealed   | 57485 55619 56561    |       56561 |
+
+The median cost rose 46.7% with individual syncs and 35.0% with
+groups of eight. Grouping amortizes both barriers. A group may only
+receive confirmation after the second sync succeeds. This is a small
+single-writer comparison inside a VM, with no Fjall measurement.
+Keep the format opt-in. Test group publication under contention and
+compare equivalent durability guarantees before selecting defaults.
+
+* Wider regression gate
+
+The remote live gate returned
+=/nix/store/h5x0v27wshwrx4bkq04bfwnfx1b8lb5l-datom-live=.
+All 129 files passed. It also checked 180 orders, 1260 restarts,
+the two sealed examples and a full read of 32768 rows from 1079304140
+bytes in 7473 ms. The original storage fault matrix reported and
+recovered 32 injected failures. That matrix still covers the original
+WAL. The new format has separate interrupted-publication tests and
+the VM cut described above.
+
+The separate sustained example still uses the original WAL. Traced
+retry p95 fell from 93.502 to 9.998 ms. Total traced time rose from
+30.523 to 43.861 seconds with first-write p95 reaching 461 ms. The
+untraced pair took 31.100 and 32.207 seconds. No sustained throughput
+improvement is established. Gateway response gaps were 391 and 861 ms.

@@ -1,0 +1,97 @@
+#+title: 129. Observe a result through publisher loss without participating in recovery
+#+date: 2026-12-14
+
+* Why another read operation
+[[file:128-copy-preference.ec.org][128]] timed the publisher. That cannot tell us whether an independent
+reader gets the old value, a new one, a gap or a regression while a
+standby takes over. Existing =ballot/latest!= can finish a partial
+proposal. Using it to measure the outage could change the outcome.
+
+In =bfa475c8b= [[file:../../../packages/datom/src/replica/ballot.ec][ballot/observed!]] only issues head requests. Two distinct
+voters must return the same revision, accepted ballot number and
+value. A prepare changes a promise without changing the acceptance,
+so the promise is deliberately absent from this comparison. If the
+first pair agrees the operation stops. Otherwise it asks a third
+voter when supplied. No prepare, acceptance or cache append follows
+a split. An unavailable member is never counted.
+
+[[file:../../../packages/datom/src/change/dbsp/publication.ec][publication/state-reader]] pins one group and subscription. It verifies
+the existing replacement row, returns the cursor and totals together
+and keeps only the last cursor. A lower position or different prefix
+at the same position fails. The caller can skip intermediate decisions
+when reading state. A consumer that needs every change should follow
+the log. This is a private read, without provider authorization or a
+bound on the age of the underlying facts.
+
+* An edge case from the example
+Run =ec run examples/datom-live/shared-desk.ec=. The initial pair
+can prove the first result. West and the witness initially disagree.
+The reader refuses that sample. A coordinator recovers the decision.
+When East comes back it can reaccept the resolution on a different
+pair. Two voters can now agree on the value under different ballot
+numbers. The first version of the example tried just those two and
+got =:unconfirmed=. Passing all three routes lets the passive reader
+find the matching pair. It still refuses ambiguity.
+
+* Checks
+The [[file:../../../tests/ec/datom/publication_window_test.ec][bounded model]] exhausts 64 triples of replies including absence,
+different revisions and different acceptances at the same revision.
+The durable test checks an empty stream, a split pair, recovery via a
+third voter, loss of quorum after a good read, a jump past a wrapped
+window and refusal of an old matching pair. The focused test took
+3.49 seconds at 58.1 MiB.
+
+* Measurement
+In the [[file:../../../nix/datom-peers.nix][three-VM test]] the West voter and [[file:../../../examples/datom-live/shared-peer.ec][reader]] have separate processes
+from the replacement publisher. A coordinator aligns West's voter
+with the witness before the first poll. The reader asks West over a
+private Unix socket and the witness over a pinned relay. It never
+opens a publisher cache or a source store. These channels are trusted
+coordinator channels. The read function limits its own requests. It
+does not restrict an untrusted caller with direct channel access.
+
+The observer waits 100 ms between calls. It checks every returned
+vector against the expected revision and requires nondecreasing
+positions. It records refusals and the longest time between good
+samples. After cutting power the controller writes a marker on West
+used only by the observer. The reader starts its elapsed timer at
+the first poll that sees the marker. The time from actual power loss
+to that poll is outside the measurement. This clock measures how
+long an old result remained observable during recovery. It cannot
+measure the age of a provider response.
+
+* One observed power cut
+| Reader measurement | Result |
+|--------------------+--------|
+| Successful polls, including before the outage | 208 |
+| Revision 1 / 2 / 3 | 204 / 3 / 1 |
+| Refused polls | 0 |
+| Incorrect vectors or backwards positions | 0 |
+| Longest call | 73 ms |
+| Longest gap between successful replies | 174 ms |
+| First changed answer after seeing the marker | 3627 ms |
+| Resolved answer after seeing the marker | 3984 ms |
+
+The standby measured 2367 ms from the start of the first missed
+probe to suspicion and 4126 ms from that start through local
+materialization. Those timestamps have a different origin from the
+reader measurements. The reader saw the disputed state and then the
+resolution, with no observed interruption. It kept seeing the earlier
+chosen result while the new data was being repaired. A poll that
+straddles two different heads can still be refused. A single
+successful run cannot establish uninterrupted service.
+
+The existing bounded voter scan stops when two votes match. The
+observer collects only counters and maxima, so there was no
+intermediate result sequence to remove using transducers.
+
+- Focused VM output =4a1zxmv8l50lyh1f7gh1x031azgrgb3g-vm-test-run-datom-peers=.
+- Remote checkout and installed output =7xr8ii8r96zzir4a7n9v3p45ll6klq6i-datom-main-qualification=
+  passed migration, deep verification, 207/207 checkout files in
+  60.88 s, 5/5 ECVM files, 41 installed namespace imports and 14/14
+  installed API tests in 12.85 s.
+
+The next boundary is an authorized consumer. A private reader may
+keep returning a chosen result long after its original provider grant
+or freshness budget expires. Exercise a real browser through a handoff
+and withdrawal, checking what disappears as well as what remains.

@@ -892,6 +892,9 @@
       (map? v) (str "{" (join-with ", " (sort (mapv (fn [[k val]] (str (sub k) " " (sub val))) v))) "}")
       :else (pr-str v))))
 
+(ns filename)
+(defn basename [p] (ec.io.path/basename p))
+
 (ns Path)
 (defn join
   ([parts] (ec.io.path/join parts))
@@ -1224,6 +1227,10 @@
     (if (= v :__ets_miss__)
       '()
       (list (if (tuple? v) v (tuple k v))))))
+(defn take [tab k]
+  (if-let [v (ec.table/take tab k)]
+    (list (if (tuple? v) v (tuple k v)))
+    '()))
 (defn member [tab k]
   (not= :__ets_miss__ (ec.table/get tab k :__ets_miss__)))
 (defn delete
@@ -1858,7 +1865,7 @@
         r (ec.data.store/page h start after hi limit rev? max-bytes)
         rows (apply list (map (fn [e]
                                 (let [d (datom.codec.value/decode-slot (nth e 1))]
-                                  (if pairs? (tuple (nth e 0) d) d)))
+                                  (if pairs? [(nth e 0) d] d)))
                               (:entries r)))]
     {"n" (count (:entries r)) "last" (:last r) "datoms" rows "pairs" rows
      "bytes" (:bytes r) "byte-limited" (:byte-limited? r) "opaque-value" false}))
@@ -1922,41 +1929,60 @@
     (or (list? opts) (vector? opts) (seq? opts))
     (some (fn [o] (when (and (tuple? o) (= :name (elem o 0))) (elem o 1))) opts)
     :else nil))
+(defn- agent-entry [initial]
+  {:state (atom initial) :lock (ec.system.process/lock)})
+(defn- registry-lock []
+  (let [key [:agent/registry-lock]]
+    (or (ec.table/get :__ec_agents__ key nil)
+        (do (ec.table/put-new :__ec_agents__ key (ec.system.process/lock))
+            (ec.table/get :__ec_agents__ key nil)))))
+(defn- start-agent [nm entry]
+  (if-let [existing (when nm (ec.system.process/whereis nm))]
+    (tuple :error (tuple :already_started existing))
+    (let [pid (ec.system.process/spawn (fn [] (receive [:__ec_agent_stop__] :ok)))]
+      ;; Publish the cell before the name. Resolving either name or pid must
+      ;; enter the same lock, even during the first concurrent connect.
+      (ec.table/put :__ec_agents__ pid entry)
+      (when nm (ec.system.process/register nm pid))
+      (tuple :ok pid))))
 (defn start_link
   ([f] (start_link f nil))
   ([f opts]
-   (let [nm (opts-name opts)
-         existing (when nm (ec.system.process/whereis nm))]
-     (if existing
-       (tuple :error (tuple :already_started existing))
-       (let [a (atom (f))
-             pid (ec.system.process/spawn (fn [] (receive [:__ec_agent_stop__] :ok)))]
-         (ec.table/put :__ec_agents__ pid a)
-         (when nm
-           (ec.system.process/register nm pid)
-           (ec.table/put :__ec_agents__ nm a))
-         (tuple :ok pid))))))
+   (let [nm (opts-name opts)]
+     (if nm
+       (ec.system.process/with-lock (registry-lock)
+         (fn []
+           (if-let [existing (ec.system.process/whereis nm)]
+             (tuple :error (tuple :already_started existing))
+             (start-agent nm (agent-entry (f))))))
+       (start-agent nil (agent-entry (f)))))))
 (defn start
   ([f] (start_link f nil))
   ([f opts] (start_link f opts)))
 (defn- resolve-agent [a]
-  (let [found (ec.table/get :__ec_agents__ a nil)]
-    (cond
-      found found
-      (keyword? a)
-      (let [na (atom {})]
-        (ec.table/put :__ec_agents__ a na)
-        na)
-      :else a)))
-(defn get [a f & _rest] (f @(resolve-agent a)))
-(defn update [a f & _rest] (swap! (resolve-agent a) f) :ok)
+  (let [id (if (keyword? a) (or (ec.system.process/whereis a) a) a)]
+    (or (ec.table/get :__ec_agents__ id nil)
+        (when (keyword? id)
+          (ec.table/put-new :__ec_agents__ id (agent-entry {}))
+          (ec.table/get :__ec_agents__ id nil))
+        (throw (ex-info "Agent unavailable" {})))))
+(defn- with-agent [a f]
+  ;; Agent callbacks may commit external writes. Never run one in a
+  ;; retrying atom update or release the lock between read and publication.
+  (let [entry (resolve-agent a)]
+    (ec.system.process/with-lock (:lock entry) (fn [] (f (:state entry))))))
+(defn get [a f & _rest]
+  (with-agent a (fn [cell] (f @cell))))
+(defn update [a f & _rest]
+  (with-agent a (fn [cell] (reset! cell (f @cell)) :ok)))
 (defn get_and_update [a f & _rest]
-  (let [cell (resolve-agent a)
-        res (f @cell)
-        ret (if (tuple? res) (elem res 0) (first res))
-        next-st (if (tuple? res) (elem res 1) (second res))]
-    (reset! cell next-st)
-    ret))
+  (with-agent a
+    (fn [cell]
+      (let [res (f @cell)
+            ret (if (tuple? res) (elem res 0) (first res))
+            next-st (if (tuple? res) (elem res 1) (second res))]
+        (reset! cell next-st)
+        ret))))
 (defn stop [a & _rest]
   (let [pid (if (keyword? a) (ec.system.process/whereis a) a)]
     (when pid
@@ -2666,17 +2692,40 @@
           (do (ec.table/put tab k-g (tuple k-g new-v)) 1)
           0))
       0)))
+(defn- matches-row? [pat row]
+  (cond
+    (= :_ pat) true
+    (tuple? pat)
+    (and (tuple? row)
+         (= (ec.core.collections.tuple/size pat) (ec.core.collections.tuple/size row))
+         (every? (fn [i] (matches-row? (elem pat i) (elem row i)))
+                 (range (ec.core.collections.tuple/size pat))))
+    :else (= pat row)))
+
 (defn select_delete [tab spec]
+  ;; Support the repository's literal tuple patterns and expiry guard.
+  ;; Refuse other guards before deleting anything. A concurrent replacement
+  ;; between enumeration and removal must survive the sweep.
   (let [clause (ec.core.collections.seq/first spec)
         pat (elem clause 0)
-        want-arity (when (tuple? pat) (ec.core.collections.tuple/size pat))
-        rows (ec.table/entries tab)]
+        guards (elem clause 1)
+        guard (ec.core.collections.seq/first guards)
+        expiry? (and (= pat (tuple :_ :"$1" :_)) (= 1 (count guards))
+                     (tuple? guard) (= 3 (ec.core.collections.tuple/size guard))
+                     (= :"=<" (elem guard 0)) (= :"$1" (elem guard 1)) (int? (elem guard 2)))]
+    (when-not (and (= 1 (count spec))
+                   (or (= (list true) (elem clause 2)) (= (list :true) (elem clause 2)))
+                   (or (empty? guards) expiry?))
+      (throw (ex-info "Unsupported select_delete match specification" {})))
     (reduce (fn [cnt pair]
               (let [k (elem pair 0) v (elem pair 1)]
-                (if (or (nil? want-arity) (and (tuple? v) (= want-arity (ec.core.collections.tuple/size v))))
-                  (do (ec.table/delete tab k) (inc cnt))
-                  cnt)))
-            0 rows)))
+                (if (and (if expiry?
+                           (and (tuple? v) (= 3 (ec.core.collections.tuple/size v))
+                                (int? (elem v 1)) (<= (elem v 1) (elem guard 2)))
+                           (matches-row? pat v))
+                         (some? (ec.table/take tab k v)))
+                  (inc cnt) cnt)))
+            0 (ec.table/entries tab))))
 (defn match_delete [tab pat] (select_delete tab (list (tuple pat '() '(true)))))
 (defn select [tab _spec] (tab2list tab))
 
@@ -2779,6 +2828,7 @@
        (if (and (false? sync?) (or (= stream-mode :self)
                                    (and (tuple? stream-mode) (= :self (elem stream-mode 0)))))
          (ec.http/stream-start {:method m-str :url url :body (or body "") :headers hdrs :timeout-ms timeout-ms
+                                :max-body-size (opt-val opts :max_body_size nil)
                                 :once (and (tuple? stream-mode) (= :once (elem stream-mode 1)))})
          (let [res (ec.http/request {:method m-str :url url :body (or body "") :headers hdrs :timeout-ms timeout-ms})
                st (or (:status res) 200)

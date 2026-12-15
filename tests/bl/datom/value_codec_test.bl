@@ -11,7 +11,8 @@
 ; the Rust NIF will read (a known lane tag + a fixed or raw-utf8 body).
 
 (ns datom.codec.value.test
-  (:require [datom.codec.value]))
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+           [datom.codec.value]))
 
 ; encode chooses its lane from the value's RUNTIME TYPE now, so the tests
 ; pass the value alone; the `_` marks where a caller's dtype used to sit,
@@ -195,3 +196,6 @@
          (datom.codec.value/byte-at (datom.codec.value/encode-slot 42) 0)))
   (is (= "s" (datom.codec.value/decode-slot (datom.codec.value/encode-slot "s")))))
 
+(let [r (run-ns-report 'datom.codec.value.test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

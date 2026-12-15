@@ -30,7 +30,8 @@
 ;   · a read the buffer DOES touch must still see the speculative datoms.
 
 (ns datom.wrapper.capability.test
-  (:require [datom.conn] [datom.db] [datom.index] [datom.store]
+  (:require [clojure.test :refer [deftest is testing run-ns-report]]
+            [datom.conn] [datom.db] [datom.index] [datom.store]
             [datom.store.ets] [datom.store.overlay] [datom.query.engine]))
 
 ;; ── a substrate that declares every capability, and logs ─────────────
@@ -277,3 +278,7 @@
     (is (= 1 (count (into #{} [(datom.store/identity-of o)
                                (datom.store/identity-of base)])))
         "a wrapper and its base are ONE cache identity")))
+
+(let [r (run-ns-report 'datom.wrapper.capability.test)]
+  (assert (pos? (:total r)))
+  (when (seq (:failed r)) (throw (ex-info "Datom regression" r))))

@@ -1,0 +1,84 @@
+#+title: Sharing one computation across dashboard views of a single grant
+#+date: 2026-12-14
+
+* What can be shared
+
+A dispatcher has several views on the exact same authorized workload.
+A worker can compute its private DBSP result once. Permission, source
+freshness and expiry are properties of each delivery. One slow view
+may remain in the queue when ownership changes. A host that copied
+the previous public frame into that queue would skip those checks.
+
+The new :stage-readers! on queued-counts and queued-workload retains
+one staged result and up to 64 local references. Deliver consumes a
+reference under the channel lock, checks the current grant, graph,
+ledger, input and time, then emits a full replacement or clear.
+Release the lock before transport. A newer stage discards all older
+references. A replay or superseded ticket yields nil. Each view's
+count-reader maps nil to a clear and maintains its own order. Delivery
+order on the shared handle stays private. Never group different grants
+or change the authorized population when adding a view.
+
+The limit bounds pending references per handle. It does not bound the
+number of open handles or the time an authority check takes. A slow
+network consumer need not hold the lock. A slow recheck still can.
+
+* Exercise
+
+#+begin_src sh
+ec run examples/datom-live/readers.ec
+DATOM_READERS_BENCH=1 ec run examples/datom-live/readers.ec
+#+end_src
+
+Four local Enchant tasks use independent polling state. Three request
+East's result while the fourth waits. After a different voter pair
+promotes West, the late East delivery clears. All four receive the
+merged result on West. Three observe a later move. Withdrawal clears
+the fourth reader's outstanding result and the other three on their
+next poll. There were three materializations, ten snapshot deliveries
+and eight mock API calls across two offices. The default rehearsal
+took 2.76 s with a peak of 64,624 KiB. This is a process-local test
+using temporary durable stores. Journal 75 separately exercised a
+single Chromium reader across processes.
+
+* Warm-host measurement
+
+Compare four single stages against one four-ticket stage. In both
+cases use the same warm West handle, deliver four full replacements
+in order, check every answer and exclude network transport. Alternate
+the order of the two modes. Half a CPU on work, 220 MiB maximum,
+no swap and temporary stores in shared memory.
+
+| Trial | Separate µs | Shared µs |
+|-------+-------------+-----------|
+| 1 | 461469 | 221489 |
+| 2 | 472536 | 217335 |
+| 3 | 499693 | 239489 |
+
+Median elapsed time fell by 53%. The 2.13 ratio is for this small
+mocked workload. The same transducer classifies authorized paths in
+both cases. The saved work comes from fewer stage calls. Rechecking
+each delivery limits the gain.
+
+* Verification
+
+The first attempt at one generated domain returned sampled evidence.
+gen-elements enumerates at most 64 entries. Split the domain into
+four faults, each with all six reader orders and four intervention
+points. The resulting four exhaustive checks each assert 24 cases
+and compare two private inputs. A thrown assertion refutes the law.
+The faults change the grant, expire the view, change the assignment
+cut or supersede the staged batch. A separate race has four tasks
+attempt to consume the same ticket from a batch of 64. Exactly one
+succeeds. Local disclosure tests passed and lint reported no issues.
+
+* Remote qualification
+
+The remote datom-live gate passed. Nix result
+j8lziag1hkcvb6zqwcn6y2k7ydwd74g6-datom-live. The first test command
+passed 124/124 in 67.02 s, peak 181.3 MB. The remainder included 180
+replay orders, 1,260 restart cases, partition recovery, fault injection
+and a 1 GiB fixture that verified all 32,768 rows. The planned and stalled
+gateway examples passed with reader gaps of 644 and 811 ms respectively.
+The new four-reader example passed with three materializations and eight
+provider calls. This headless gate runs no browser or physical GPU test.

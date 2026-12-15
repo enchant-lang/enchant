@@ -1,21 +1,30 @@
 (ns ec.data.durable
   "A durable, ordered key/value store, written in Enchant over `ec.io.fd`.
 
-   On disk, a store directory holds the legacy files and a rebuildable index checksum:
+   The default layout retains the legacy files and adds a rebuildable index checksum:
 
-     ec.wal   append-only log of CRC-32 framed records since the last checkpoint
+     ec.wal   append-only log of CRC-32 framed records since the last drain
      ec.snap  sorted snapshot: header, entries, CRC-32 trailer
      ec.idx   sparse index: the byte offset of every 64th snapshot entry
 
-   In memory, the mutations since the last checkpoint live in a persistent
+   In memory, the mutations since the last drain live in a persistent
    B-tree (`ec.data.sorted`, the delta); a tombstone records a delete. Reads merge the delta over
    the snapshot. Open verifies its CRC in bounded chunks. A lookup searches
    the sparse index with pread and fetches only the matching payload.
 
+   With :layout :ranges, the first checkpoint writes an ECR1 directory
+   and an immutable page pack. Old binaries reject this layout. Subsequent
+   opens recognize it automatically. Payload verification happens on access
+   or via verify-ranges!. Compact explicitly to reclaim dead pages.
+   :paged-ranges opts into ECR2 at checkpoint. It stores the directory
+   in immutable checked nodes and reuses unchanged subtrees. Opening ECR1
+   with this option upgrades its directory on the next checkpoint.
+
    Keys order by bytes. Strings and byte buffers compare by their bytes, so a
    caller may use either."
   (:require [ec.data.sorted] [ec.data.store.format :as wal]
-            [ec.data.store.read :as reads]))
+            [ec.data.store.read :as reads] [ec.data.sorted.batch :as batch]
+            [ec.data.ranges :as ranges]))
 
 ;; ── formats ─────────────────────────────────────────────────────────────────
 
@@ -52,8 +61,6 @@
 (defn- above-lo? [k lo] (ec.data.sorted/above-lo? k lo))
 (defn- below-hi? [k hi] (ec.data.sorted/below-hi? k hi))
 (defn- empty-range? [lo hi] (ec.data.sorted/empty-range? lo hi))
-(defn- lbound [ks k] (ec.data.sorted/lower-index ks k))
-(defn- ubound [ks k] (ec.data.sorted/upper-index ks k))
 (defn- tree-put [t k v] (ec.data.sorted/put t k v))
 (defn- tcur-seek [t bound fwd?] (ec.data.sorted/seek t bound fwd?))
 (defn- tcur-key [c] (ec.data.sorted/cursor-key c))
@@ -92,12 +99,13 @@
     [(checked-read (:fd snap) (+ pos 8) kl) start vl]))
 
 (defn- row-value [snap row]
-  (checked-read (:fd snap) (nth row 1) (nth row 2)))
+  (if (:generation snap) (ranges/value row)
+    (checked-read (:fd snap) (nth row 1) (nth row 2))))
 
 (defn- snap-key-at [snap off]
   (first (row-at snap off (:body-end snap))))
 
-(defn- read-block [snap blk]
+(defn- legacy-block [snap blk]
   (let [end (block-end snap blk)]
     (loop [pos (offset-at snap blk) out []]
       (if (= pos end)
@@ -106,28 +114,52 @@
           (when (>= (count out) BLOCK-STRIDE) (corrupt! :invalid-index))
           (recur (+ (nth row 1) (nth row 2)) (conj out row)))))))
 
+(defn- read-block [snap blk]
+  (if (:generation snap) (ranges/rows snap blk) (legacy-block snap blk)))
+
 (defn- block-count-below
-  "How many blocks start with a key that `below?` accepts (a binary search
-   over the sparse index; each probe reads one key)."
-  [snap below?]
-  (loop [lo 0 hi (:blocks snap)]
-    (if (< lo hi)
-      (let [mid (quot (+ lo hi) 2)]
-        (if (below? (snap-key-at snap (offset-at snap mid)))
+  "Count blocks starting below k, including equality when requested."
+  [snap k inclusive?]
+  (if (:dir-root snap)
+    (ranges/count-below snap k inclusive?)
+    (loop [lo 0 hi (:blocks snap)]
+      (if (< lo hi)
+        (let [mid (quot (+ lo hi) 2)
+              c (if (:generation snap) (ranges/compare-first snap mid k)
+                  (cmp (snap-key-at snap (offset-at snap mid)) k))]
+          (if (if inclusive? (<= c 0) (neg? c))
+            (recur (inc mid) hi)
+            (recur lo mid)))
+        lo))))
+
+(defn- row-index
+  "First key at least k, or strictly greater for an upper bound."
+  [rows k upper?]
+  (loop [lo 0 hi (count rows)]
+    (if (= lo hi) lo
+      (let [mid (quot (+ lo hi) 2)
+            c (cmp (first (nth rows mid)) k)]
+        (if (or (neg? c) (and upper? (zero? c)))
           (recur (inc mid) hi)
-          (recur lo mid)))
-      lo)))
+          (recur lo mid))))))
+
+(defn- lookup-view [snap]
+  ;; Reuse one verified directory leaf within this access only.
+  (cond-> snap (:dir-root snap) (assoc :dir-window (volatile! nil))))
 
 (defn- snap-row [snap k]
   (when (and snap (pos? (:blocks snap)))
-    (let [n (block-count-below snap (fn [fk] (<= (cmp fk k) 0)))]
+    (let [snap (lookup-view snap) n (block-count-below snap k true)]
       (when (pos? n)
-        (let [blk (dec n) end (block-end snap blk)]
+        (if (:generation snap)
+          (let [rows (ranges/rows snap (dec n)) i (row-index rows k false)]
+            (when (and (< i (count rows)) (zero? (cmp k (first (nth rows i))))) (nth rows i)))
+          (let [blk (dec n) end (block-end snap blk)]
           (loop [pos (offset-at snap blk)]
             (when (< pos end)
               (let [row (row-at snap pos end) c (cmp (first row) k)]
                 (cond (zero? c) row
-                      (neg? c) (recur (+ (nth row 1) (nth row 2))))))))))))
+                      (neg? c) (recur (+ (nth row 1) (nth row 2)))))))))))))
 
 (defn- snap-get [snap k]
   (when-let [row (snap-row snap k)] (row-value snap row)))
@@ -225,23 +257,17 @@
 (defn- scur-seek [snap bound fwd?]
   (when (and snap (pos? (:blocks snap)))
     (let [nblocks (:blocks snap)
-          blk (cond
-                fwd?
-                (if (nil? bound)
-                  0
-                  (let [k (nth bound 0) incl? (nth bound 1)]
-                    (max 0 (dec (block-count-below
-                                 snap (fn [fk] (let [c (cmp fk k)] (if incl? (neg? c) (<= c 0)))))))))
-                (nil? bound) (dec nblocks)
-                :else (max 0 (dec (block-count-below
-                                   snap (fn [fk] (<= (cmp fk (nth bound 0)) 0))))))
+          blk (if (nil? bound)
+                (if fwd? 0 (dec nblocks))
+                (max 0 (dec (block-count-below snap (nth bound 0)
+                                                (not (and fwd? (nth bound 1)))))))
           rows (read-block snap blk)
           i (if (nil? bound)
               (if fwd? 0 (dec (count rows)))
-              (let [ks (mapv first rows) k (nth bound 0) incl? (nth bound 1)]
+              (let [[k incl?] bound]
                 (if fwd?
-                  (if incl? (lbound ks k) (ubound ks k))
-                  (dec (if incl? (ubound ks k) (lbound ks k))))))]
+                  (row-index rows k (not incl?))
+                  (dec (row-index rows k incl?)))))]
       (scur-fix snap {:blk blk :rows rows :i i} fwd?))))
 
 (defn- scur-entry [c] (nth (:rows c) (:i c)))
@@ -255,7 +281,7 @@
   [st lo hi rev? f]
   (when-not (empty-range? lo hi)
     (let [fwd? (not rev?)
-          snap (:snap st)
+          snap (lookup-view (:snap st))
           tree (:delta st)
           start (if fwd? lo hi)
           inside? (if fwd? (fn [k] (below-hi? k hi)) (fn [k] (above-lo? k lo)))
@@ -266,6 +292,10 @@
               dk (when d (let [k (tcur-key d)] (when (inside? k) k)))]
           (cond
             (and (nil? se) (nil? dk)) nil
+
+            ;; No later snapshot key can shadow the remaining delta.
+            ;; A forward capped count can finish by walking its leaves.
+            (and (nil? se) (:count-tail st)) ((:count-tail st) d)
 
             (or (nil? dk) (and se (before? (cmp (nth se 0) dk))))
             (when (cond
@@ -299,29 +329,96 @@
 
 ;; ── the write-ahead log ─────────────────────────────────────────────────────
 
+;; Let the native byte concatenation walk header/key/value segments.
+;; Bound the number of segment vectors while preserving WAL order.
+(defn- pack-row [[k v]]
+  (if (not= v TOMB)
+    [(ec.data.bytes/pack [:u8 OP-PUT :u32 (ec.data.bytes/size k) :u32 (ec.data.bytes/size v)]) k v]
+    [(ec.data.bytes/pack [:u8 OP-DEL :u32 (ec.data.bytes/size k) :u32 0]) k]))
+
+(defn- edit-payload [ops]
+  (let [n (count ops) head (ec.data.bytes/pack [:u32 n])]
+    (if (<= n 256)
+      (cat-bytes [head (mapv pack-row ops)])
+      (loop [i 0 chunks [head]]
+        (if (= i n) (cat-bytes chunks)
+          (let [end (min n (+ i 256))
+                rows (mapv pack-row (subvec ops i end))]
+            (recur end (conj chunks (cat-bytes rows)))))))))
+
+(def ^:private batch-window 4096)
+
+(defn- apply-ops [tree edits]
+  (let [n (count edits)]
+    (cond
+      (< n 256) (reduce (fn [t [k v]] (tree-put t k v)) tree edits)
+      (<= n batch-window) (batch/put-batch tree edits)
+      :else
+      (loop [t tree i 0]
+        (if (= i n) t
+          (let [end (min (+ i batch-window) n)]
+            (recur (batch/put-batch t (subvec edits i end)) end)))))))
+
+;; Prepend while decoding. Reverse each window exactly once before
+;; applying it, so the last write wins within and across windows.
 (defn- apply-batch [tree payload]
   (let [len (size payload) n (u32 payload 0)]
-    (loop [i 0 p 4 t tree]
+    (loop [i 0 p 4 t tree edits '()]
       (if (= i n)
-        (if (= p len) t (corrupt! :batch-trailer))
+        (if (= p len) (batch/put-batch t (reverse edits)) (corrupt! :batch-trailer))
         (let [ks (+ p 9)
               _ (when (> ks len) (corrupt! :batch-header))
               kind (u8 payload p) kl (u32 payload (+ p 1)) vl (u32 payload (+ p 5))
               end (+ ks kl vl)]
           (when (> end len) (corrupt! :batch-length))
-          (recur (inc i) end
-                 (tree-put t (part payload ks kl)
-                           (cond (= kind OP-PUT) (part payload (+ ks kl) vl)
-                                 (and (= kind OP-DEL) (zero? vl)) TOMB
-                                 :else (corrupt! :batch-op)))))))))
+          (let [v (cond (= kind OP-PUT) (part payload (+ ks kl) vl)
+                        (and (= kind OP-DEL) (zero? vl)) TOMB
+                        :else (corrupt! :batch-op))
+                pending (conj edits [(part payload ks kl) v])]
+            (if (zero? (mod (inc i) batch-window))
+              (recur (inc i) end (batch/put-batch t (reverse pending)) '())
+              (recur (inc i) end t pending))))))))
 
 (def ^:private MAX-FRAME 67108864)
 
-(defn- replay [wal]
-  ;; Only a physically incomplete tail can be discarded. A complete bad
-  ;; record may precede acknowledged writes, so refuse to open on corruption.
-  (let [len (ec.io.fd/size wal)]
-    (loop [pos 0 n 0 t EMPTY-TREE]
+;; ECW2 reserves the first page for the published end of the WAL.
+;; Keep payload writes off the header page. Frame offsets in stats and
+;; budgets remain relative to the first payload byte.
+(def ^:private SEAL-PAGE 4096)
+(defn- seal-bytes [end]
+  (let [body (pack [:bytes "ECW2" :u64 end])]
+    (cat-bytes [body (pack [:u32 (ec.data.bytes/crc32 body 0)])])))
+
+(defn- sealed-end [wal len]
+  (when (< len SEAL-PAGE) (corrupt! :short-sealed-wal))
+  (let [header (checked-read wal 0 16)
+        end (u64 header 4)]
+    (when-not (and (<= SEAL-PAGE end len) (same? header (seal-bytes end)))
+      (corrupt! :invalid-wal-seal))
+    end))
+
+(defn- publish-end! [wal end]
+  (ec.io.fd/write-at wal 0 (seal-bytes end))
+  (ec.io.fd/sync wal))
+
+(defn- sync-log! [st]
+  (let [wal (:wal st)]
+    (ec.io.fd/sync wal)
+    (when (:sealed? st)
+      (publish-end! wal (+ SEAL-PAGE (:wal-bytes st))))))
+
+(defn- drain-log! [st]
+  ;; Only after the new snapshot and its directory entry are durable.
+  ;; Retire the old prefix before shrinking the file it describes.
+  (let [wal (:wal st)]
+    (when (:sealed? st) (publish-end! wal SEAL-PAGE))
+    (ec.io.fd/truncate wal (if (:sealed? st) SEAL-PAGE 0))
+    (ec.io.fd/sync wal)))
+
+(defn- replay [wal start len]
+  ;; Report the last complete frame. For a sealed WAL the caller requires
+  ;; exact coverage of the published prefix, even on a short final record.
+  (loop [pos start n 0 t EMPTY-TREE]
       (if (> (+ pos 9) len)
         [t n pos]
         (let [head (checked-read wal pos 9)
@@ -342,7 +439,7 @@
                          (tree-put t (part payload 4 kl) (part payload (+ 4 kl) (- plen 4 kl))))
                        (= op OP-DEL) (tree-put t payload TOMB)
                        (= op OP-BATCH) (apply-batch t payload)
-                       :else (corrupt! :invalid-operation))))))))))
+                       :else (corrupt! :invalid-operation)))))))))
 
 ;; ── handles ─────────────────────────────────────────────────────────────────
 
@@ -355,9 +452,9 @@
       (throw (ex-info "ec.data.durable: closed store handle" {:reason :closed :dir (:dir h)})))
     st))
 
-(defn- raw-bytes [x] (part x 0 (size x)))
+(defn- raw-bytes [x] (ec.data.bytes/part x 0 (ec.data.bytes/size x)))
 
-(defn- checkpoint-locked! [h]
+(defn- legacy-checkpoint! [h]
   (let [st (live! h)
         dir (:dir h)
         snap-path (path dir "ec.snap")
@@ -403,29 +500,108 @@
       (let [snap (snap-open snap-path (path dir "ec.idx") false)]
         (sync-dir! dir)
         (try
-          (ec.io.fd/truncate (:wal st) 0)
-          (ec.io.fd/sync (:wal st))
+          (drain-log! st)
           (catch e (swap! (:state h) assoc :failed? true) (throw e)))
         (swap! (:state h) assoc :snap snap :delta EMPTY-TREE :wal-records 0 :wal-bytes 0))
       {:entries (:i a) :bytes total})))
 
-(defn- write-locked! [h op payload sync? apply-fn]
-  (when (> (size payload) MAX-FRAME) (corrupt! :oversize-frame))
-  ;; Checkpoint before accepting the next frame so a failed checkpoint
-  ;; cannot turn an acknowledged append into a reported failed write.
-  (let [before (live! h)
-        budget (or (:wal-budget h) MAX-FRAME)
-        _ (when (and (pos? (:wal-bytes before))
-                     (> (+ (:wal-bytes before) 13 (size payload)) budget))
-            (checkpoint-locked! h))
-        st (live! h)
+;; Persist evidence of the format before dropping WAL coverage. A pack
+;; alone is ambiguous because a first checkpoint may die before publication.
+(defn- mark-ranges! [dir]
+  (let [marker (path dir "ec.ranges")]
+    (when-not (ec.io.files/file? marker)
+      (let [fd (ec.io.fd/open marker :rw)]
+        (try (ec.io.fd/sync fd) (finally (ec.io.fd/close fd))))
+      (sync-dir! dir))))
+
+(defn- range-layout? [h st]
+  (or (contains? #{:ranges :paged-ranges} (:layout h)) (:generation (:snap st))))
+
+(defn- stage-ranges! [h st compact?]
+  (let [old (:snap st) dir (:dir h)
+        generation (:generation old)
+        rebuild? (or compact? (nil? generation))
+        locate (fn [snap k] (max 0 (dec (block-count-below snap k true))))
+        result (ranges/stage! dir old (:delta st) TOMB locate
+                 (fn [emit] (visit-state st nil nil false emit)) rebuild? (= :paged-ranges (:layout h)))]
+    (sync-dir! dir)
+    result))
+
+;; The maintenance lock excludes other publishers and close. The append
+;; lock protects only the cut and publication during explicit maintenance.
+(defn- publish-ranges! [h cut result]
+  (let [st (live! h) dir (:dir h) root (path dir "ec.snap")
+        generation (:generation (:snap cut))
+        changed? (not= (:wal-bytes st) (:wal-bytes cut))]
+    (when (and changed? (nil? (:staged-tail st))) (corrupt! :missing-staged-tail))
+    (try
+      ;; A racing append keeps the entire WAL. Reapplying the
+      ;; prefix is idempotent (absolute puts and deletes, including CAS).
+      ;; Sync it before publishing so a torn prefix cannot mask the tail.
+      (when (and (or changed? (:sealed? st)) (not (:wal-synced? st))) (sync-log! st))
+      (ok! (ec.io.files/rename (path dir "ec.snap.tmp") root) "publish range directory")
+      (sync-dir! dir)
+      (let [snap (ranges/load-root dir root)]
+        (mark-ranges! dir)
+        (when-not changed?
+          (drain-log! st))
+        (reset! (:state h)
+                (cond-> (assoc (dissoc st :staged-tail) :snap snap :wal-synced? true
+                               :delta (if changed? (:staged-tail st) EMPTY-TREE))
+                  (not changed?) (assoc :wal-records 0 :wal-bytes 0))))
+      (catch e (swap! (:state h) assoc :failed? true) (throw e)))
+    (when (and generation (not= generation (:generation result)))
+      ;; Open readers retain the old inode.
+      (ec.io.files/rm (path dir (str "ec.pages." generation))))
+    result))
+
+(defn- with-maintenance [h f]
+  (ec.system.process/with-lock (:maintenance h) f))
+
+(defn- maintain! [h compact?]
+  (with-maintenance h
+    (fn []
+      (let [cut (ec.system.process/with-lock (:lock h)
+                  (fn []
+                    (let [st (live! h)]
+                      ;; The original delta remains visible until publication.
+                      ;; Mirror only subsequent edits for the next snapshot.
+                      (when (range-layout? h st)
+                        (swap! (:state h) assoc :staged-tail EMPTY-TREE))
+                      st)))]
+        (cond
+          (range-layout? h cut)
+          (try
+            (let [result (stage-ranges! h cut compact?)]
+              (ec.system.process/with-lock (:lock h) #(publish-ranges! h cut result)))
+            (catch e
+              ;; Discard only the mirror. The full delta includes all appends.
+              (ec.system.process/with-lock (:lock h) #(swap! (:state h) dissoc :staged-tail))
+              (throw e)))
+          compact? (throw (ex-info "Open with :layout :ranges to convert a legacy snapshot" {}))
+          :else (ec.system.process/with-lock (:lock h) #(legacy-checkpoint! h)))))))
+
+(defn compact-ranges!
+  "Stream a pinned cut into a fresh pack while appends continue within
+   the WAL budget. Requires space for both generations."
+  [h]
+  (maintain! h true))
+
+(defn- raw-get [st k] (reads/raw-get st k TOMB snap-get))
+
+(defn- append-locked! [h op payload sync? apply-fn]
+  (let [st (live! h)
         fr (wal/frame op payload)
-        next-state (-> st (update :delta apply-fn)
-                        (update :wal-records inc)
-                        (update :wal-bytes + (size fr)))]
+        ;; Publish this flag only with the completed append below.
+        ;; Every unsynced append invalidates the previous receipt.
+        next-state (cond-> (-> st (assoc :wal-synced? (boolean sync?))
+                                (update :delta apply-fn)
+                                (update :wal-records inc)
+                                (update :wal-bytes + (size fr)))
+                     (:staged-tail st) (update :staged-tail apply-fn))]
     (try
       (ec.io.fd/append (:wal st) fr)
-      (when sync? (ec.io.fd/sync (:wal st)))
+      (when sync? (sync-log! next-state))
       (reset! (:state h) next-state)
       :ok
       (catch e
@@ -433,13 +609,70 @@
         (swap! (:state h) assoc :failed? true)
         (throw e)))))
 
-(defn- write! [h op payload sync? apply-fn]
-  (ec.system.process/with-lock (:lock h)
-    (fn [] (write-locked! h op payload sync? apply-fn))))
+(defn- guarded-write! [h op payload sync? apply-fn guard]
+  (let [attempt
+        (fn [exclusive?]
+          (let [st (live! h)
+                full? (and (pos? (:wal-bytes st))
+                           (> (+ (:wal-bytes st) 13 (size payload)) (or (:wal-budget h) MAX-FRAME)))]
+            (cond
+              (and guard (not (same? (raw-get st (nth guard 0)) (nth guard 1)))) nil
+              (> (size payload) MAX-FRAME) (corrupt! :oversize-frame)
+              (and full? (not exclusive?)) :retry
+              :else
+              (do
+                (when full?
+                  (if (range-layout? h st)
+                    (publish-ranges! h st (stage-ranges! h st false))
+                    (legacy-checkpoint! h)))
+                (append-locked! h op payload sync? apply-fn)))))
+        result (ec.system.process/with-lock (:lock h) #(attempt false))]
+    ;; Never wait for maintenance while holding the append lock. Recheck
+    ;; both guard and budget after waiting, before accepting the frame.
+    (if (= :retry result)
+      (with-maintenance h
+        (fn [] (ec.system.process/with-lock (:lock h) #(attempt true))))
+      result)))
 
-(defn try-open
-  "Return nil on writer contention. All other failures raise."
-  [dir]
+(defn- write! [h op payload sync? apply-fn]
+  (guarded-write! h op payload sync? apply-fn nil))
+
+(defn- recover-log! [dir wal range?]
+  (let [len (ec.io.fd/size wal)
+        marker (path dir "ec.sealed")
+        marked? (ec.io.files/file? marker)
+        header? (and (>= len 4) (same? (checked-read wal 0 4) (pack [:bytes "ECW2"])))
+        sealed? (or marked? header?)]
+    (when (and sealed? (not range?)) (corrupt! :missing-range-root))
+    (let [physical len
+          start (if sealed? SEAL-PAGE 0)
+          end (if sealed? (sealed-end wal physical) physical)
+          [tree n valid] (replay wal start end)]
+      (when (and sealed? (not= valid end)) (corrupt! :incomplete-sealed-frame))
+      (when (and sealed? (not marked?))
+        (let [fd (ec.io.fd/open marker :rw)]
+          (try (ec.io.fd/sync fd) (finally (ec.io.fd/close fd))))
+        (sync-dir! dir))
+      ;; Never modify the file until the entire protected prefix passed.
+      (when (> physical valid)
+        (ec.io.fd/truncate wal valid)
+        (when sealed? (ec.io.fd/sync wal)))
+      {:delta tree :wal-records n :wal-bytes (- valid start) :sealed? sealed?})))
+
+(defn- activate-seal! [h layout]
+  ;; Even older ec.data.store runtimes refuse the range marker. Without
+  ;; it they could truncate the unfamiliar header as an incomplete tail.
+  (let [st (live! h) wal (:wal st)]
+    (when (or (pos? (:wal-bytes st))
+              (and (:snap st) (not (:generation (:snap st)))))
+      (corrupt! :checkpoint-before-sealing))
+    (when-not (:snap st) (maintain! (assoc h :layout layout) false))
+    (ec.io.fd/truncate wal SEAL-PAGE)
+    (publish-end! wal SEAL-PAGE)
+    (let [log (recover-log! (:dir h) wal true)]
+      (swap! (:state h) merge log {:wal-synced? false}))))
+
+(defn- open-locked [dir requested-layout]
   (when (wal/legacy-fjall? dir)
     (throw (ex-info (str "refusing to open legacy BEAM fjall store in place at `" dir
                          "` (no ec.wal); migrate a snapshot first")
@@ -447,35 +680,53 @@
   (ok! (ec.io.files/mkdir-p dir) "mkdir")
   (sync-dir! (ec.io.path/dirname (ec.io.path/expand dir)))
   (let [wal-path (path dir "ec.wal")
+        marked? (ec.io.files/file? (path dir "ec.ranges"))
+        _ (when (and (or marked? (ec.io.files/file? (path dir "ec.sealed"))) (not (ec.io.files/file? wal-path))) (corrupt! :missing-wal))
         wal (ec.io.fd/open wal-path :rw)]
     (if-not (ec.io.fd/try-lock wal)
       (do (ec.io.fd/close wal) nil)
       (try
         (let [_ (sync-dir! dir)
               snap-path (path dir "ec.snap")
-              snap (when (ec.io.files/file? snap-path) (snap-open snap-path (path dir "ec.idx") true))
-              r (replay wal)
-              valid (nth r 2)]
-          (when (> (ec.io.fd/size wal) valid)
-            (ec.io.fd/truncate wal valid))
-          {:ec.data.durable/dir dir
-           :dir dir
-           :lock (ec.system.process/lock)
-           :state (atom {:open? true :wal wal :snap snap :delta (nth r 0)
-                         :wal-records (nth r 1) :wal-bytes valid})})
+              snap (when (ec.io.files/file? snap-path)
+                     (let [fd (ec.io.fd/open snap-path :read)
+                           magic (try (ec.data.bytes/to-string (pread fd 0 4))
+                                      (finally (ec.io.fd/close fd)))]
+                       (if (ranges/range-root? magic) (ranges/load-root dir snap-path)
+                         (snap-open snap-path (path dir "ec.idx") true))))
+              _ (when (and marked? (nil? (:generation snap))) (corrupt! :missing-range-root))
+              _ (when (:generation snap) (mark-ranges! dir))
+              log (recover-log! dir wal (:generation snap))
+              h {:ec.data.durable/dir dir
+                 :dir dir
+                 :maintenance (ec.system.process/lock)
+                 :lock (ec.system.process/lock)
+                 :state (atom (assoc log :open? true :wal wal :snap snap))}]
+          (when (and requested-layout (not (:sealed? log)))
+            (activate-seal! h requested-layout))
+          h)
         (catch e
           (ec.io.fd/close wal)
           (throw e))))))
 
+(defn try-open
+  "Return nil on writer contention. All other failures raise."
+  [dir] (open-locked dir false))
+
 (defn open
   "Single writer. Checkpoint before the WAL would exceed :wal-budget
-   (64 MiB by default). A single atomic frame may exceed that target."
+   (64 MiB by default). A single atomic frame may exceed that target.
+   :wal-mode :sealed requires a fresh store or a drained range WAL. It discards
+   unpublished frames on restart, including valid unsynced writes. Sync or
+   close before relying on a write. Never downgrade to a legacy reader."
   ([dir] (open dir {}))
   ([dir opts]
    (let [budget (or (:wal-budget opts) MAX-FRAME)]
+     (when-not (contains? #{nil :ranges :paged-ranges} (:layout opts)) (corrupt! :invalid-layout))
      (when-not (and (int? budget) (pos? budget)) (corrupt! :invalid-budget))
-     (if-let [h (try-open dir)]
-       (assoc h :wal-budget budget)
+     (when-not (contains? #{nil :sealed} (:wal-mode opts)) (corrupt! :invalid-wal-mode))
+     (if-let [h (open-locked dir (when (= :sealed (:wal-mode opts)) (or (:layout opts) :paged-ranges)))]
+       (assoc h :wal-budget budget :layout (:layout opts))
        (throw (ex-info "Store is already open" {:reason :store-already-open :path dir}))))))
 
 (defn alive?
@@ -487,19 +738,19 @@
   "Sync and close the store, releasing its writer lock. Idempotent."
   [h]
   (when (alive? h)
-    (ec.system.process/with-lock (:lock h)
+    (with-maintenance h
       (fn []
-        (let [st @(:state h)]
-          (when (:open? st)
-            (try
-              (ec.io.fd/sync (:wal st))
-              (finally
-                (ec.io.fd/close (:wal st))
-                ;; Readers own snapshot handles until their last reference drops.
-                (swap! (:state h) assoc :open? false :delta EMPTY-TREE :snap nil))))))))
+        (ec.system.process/with-lock (:lock h)
+          (fn []
+            (let [st @(:state h)]
+              (when (:open? st)
+                (try
+                  (when-not (:failed? st) (sync-log! st))
+                  (finally
+                    (ec.io.fd/close (:wal st))
+                    ;; Readers own snapshot handles until their last reference drops.
+                    (swap! (:state h) assoc :open? false :delta EMPTY-TREE :snap nil))))))))))
   :ok)
-
-(defn- raw-get [st k] (reads/raw-get st k TOMB snap-get))
 
 (defn- lookup [h k default]
   (reads/value-or (raw-get (live! h) k) default))
@@ -510,6 +761,38 @@
   "The value at key `k`, or `default` (nil)."
   ([h k] (lookup h k nil))
   ([h k default] (lookup h k default)))
+
+(defn- batch-snap-get [page snap k]
+  (cond
+    (not (:generation snap)) (snap-get snap k)
+    (zero? (:blocks snap)) nil
+    :else
+    (let [prior @page
+          rows (if (and (seq prior) (<= (cmp (ffirst prior) k) 0)
+                        (<= (cmp k (first (peek prior))) 0))
+                 prior
+                 (let [view (lookup-view snap)
+                       n (block-count-below view k true)]
+                   (when (pos? n)
+                     (vreset! page (ranges/rows view (dec n))))))
+          i (row-index rows k false)]
+      (when (and (< i (count rows)) (zero? (cmp k (first (nth rows i)))))
+        (ranges/value (nth rows i))))))
+
+(defn get-many
+  "Read up to 64 keys from one captured state in order. Missing keys
+   produce nil slots. Decline the entire batch with nil above 1 MiB
+   of value bytes. Only reuse a verified page within this call."
+  [h ks]
+  (when-not (and (vector? ks) (<= (count ks) 64))
+    (throw (ex-info "Expected at most 64 point keys" {:reason :invalid-batch})))
+  (let [st (live! h) lookup-page (partial batch-snap-get (volatile! nil))]
+    (loop [i 0 left 1048576 out []]
+      (if (= i (count ks)) out
+        (let [v (reads/raw-get st (nth ks i) TOMB lookup-page)
+              remaining (if (nil? v) left (- left (size v)))]
+          (when (<= 0 remaining)
+            (recur (inc i) remaining (conj out (reads/value-or v nil)))))))))
 
 (defn put!
   "Write `v` at `k`; with `sync?`, fsync the WAL before returning."
@@ -527,20 +810,17 @@
   "Write `new-v` at `k` only when its current value equals `expected` (nil
    meaning absent). Durable before returning. Returns whether it wrote."
   [h k expected new-v]
-  (ec.system.process/with-lock (:lock h)
-    (fn []
-      (let [st (live! h)]
-        (if (same? (raw-get st k) expected)
-          (do (write-locked! h OP-PUT (wal/put-payload k new-v) true (fn [t] (tree-put t (raw-bytes k) (raw-bytes new-v)))) true)
-          false)))))
+  (boolean (guarded-write! h OP-PUT (wal/put-payload k new-v) true
+                           (fn [t] (tree-put t (raw-bytes k) (raw-bytes new-v))) [k expected])))
 
 (defn- op-form
-  "[:put k v] or [:delete k nil] from a vector or tuple operation."
+  "Normalize once for WAL encoding and tree insertion. Values are always
+   byte buffers, so the private tombstone cannot collide with a put."
   [op]
   (let [n (count op) tag (when (pos? n) (nth op 0))]
     (cond
-      (and (= tag :put) (>= n 3)) [:put (raw-bytes (nth op 1)) (raw-bytes (nth op 2))]
-      (and (contains? #{:del :delete} tag) (>= n 2)) [:delete (raw-bytes (nth op 1)) nil]
+      (and (= tag :put) (>= n 3)) [(raw-bytes (nth op 1)) (raw-bytes (nth op 2))]
+      (and (contains? #{:del :delete} tag) (>= n 2)) [(raw-bytes (nth op 1)) TOMB]
       :else (corrupt! :invalid-operation))))
 
 (defn commit!
@@ -552,17 +832,9 @@
   ([h ops sync?] (commit! h ops sync? nil))
   ([h ops sync? guard]
    (let [ops (mapv op-form ops)]
-     (ec.system.process/with-lock (:lock h)
-       (fn []
-         (let [st (live! h)]
-           (if (and guard (not (same? (raw-get st (nth guard 0)) (nth guard 1))))
-             nil
-             (do
-               (write-locked! h OP-BATCH (wal/batch-payload ops) sync?
-                       (fn [t] (reduce (fn [t op]
-                                         (tree-put t (nth op 1) (if (= :put (nth op 0)) (nth op 2) TOMB)))
-                                       t ops)))
-               (count ops)))))))))
+     (when (guarded-write! h OP-BATCH (edit-payload ops) sync?
+                           (fn [t] (apply-ops t ops)) guard)
+       (count ops)))))
 
 (defn visit
   "Call (f k v) on each live entry between `lo` and `hi` in key order, or
@@ -614,9 +886,12 @@
   [h lo hi limit]
   (if (<= limit 0)
     {:count 0 :capped true}
-    (let [n (volatile! 0)]
-      (visit-state (assoc (live! h) :keys-only? true) (when (some? lo) [lo true]) (when (some? hi) [hi true]) false
-             (fn [_ _] (vswap! n inc) (< @n limit)))
+    (let [n (volatile! 0)
+          tail (fn [cursor]
+                 (vswap! n + (batch/count-through cursor hi (- limit @n) TOMB)))]
+      (visit-state (assoc (live! h) :keys-only? true :count-tail tail)
+                   (when (some? lo) [lo true]) (when (some? hi) [hi true]) false
+                   (fn [_ _] (vswap! n inc) (< @n limit)))
       {:count @n :capped (>= @n limit)})))
 
 (defn- excl-bound [k] (when (some? k) [k false]))
@@ -676,18 +951,50 @@
   [h start after stop limit rev? max-bytes]
   (reads/page scan h (page-bounds start after stop rev?) limit rev? max-bytes true))
 
-(defn sync!
-  "Fsync the WAL."
+(defn synced?
+  "True only when the currently published state has completed sync.
+   Capture a read basis before asking. The next append can invalidate
+   this evidence for newer reads. A reopened WAL needs a fresh sync."
   [h]
-  (ec.system.process/with-lock (:lock h) (fn [] (ec.io.fd/sync (:wal (live! h)))))
+  (true? (:wal-synced? (live! h))))
+
+(defn sync!
+  "Ensure the current WAL prefix is synced. Under the same append lock,
+   reuse a completed sync only until the next write. Reopened files always
+   start unconfirmed. Close and recover after an IO failure."
+  [h]
+  (ec.system.process/with-lock (:lock h)
+    (fn []
+      (let [st (live! h)]
+        (when-not (:wal-synced? st)
+          (try
+            (sync-log! st)
+            (swap! (:state h) assoc :wal-synced? true)
+            (catch e
+              (swap! (:state h) assoc :failed? true)
+              (throw e)))))))
   :ok)
 
 (defn checkpoint!
-  "Compact the WAL into a new snapshot and index, then empty the WAL."
+  "Publish a snapshot of the captured cut. Range layouts retain the WAL
+   if writes overlap staging. A quiet checkpoint drains it."
   [h]
-  (ec.system.process/with-lock (:lock h) (fn [] (checkpoint-locked! h))))
+  (maintain! h false))
 
 (defn stats
   "{:keys :wal-records :wal-bytes :dir}"
   [h]
-  (reads/stats (live! h) live-count (:dir h)))
+  (let [st (live! h)]
+    (cond-> (reads/stats st live-count (:dir h))
+      (:sealed? st) (assoc :wal-mode :sealed)
+      (get-in st [:snap :generation])
+      (assoc :layout (if (get-in st [:snap :dir-root]) :paged-ranges :ranges) :pages (get-in st [:snap :blocks])
+             :reclaimable-bytes (- (get-in st [:snap :pack-end]) (get-in st [:snap :live])
+                                   (or (get-in st [:snap :dir-live]) 0))))))
+
+(defn verify-ranges!
+  "Verify the current on-disk range snapshot without applying the WAL delta."
+  [h]
+  (let [snap (:snap (live! h))]
+    (when-not (:generation snap) (corrupt! :no-range-snapshot))
+    (ranges/verify! snap)))

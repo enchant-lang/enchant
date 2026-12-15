@@ -1,0 +1,524 @@
+#+title: Delivering the six milestones
+#+date: 2026-12-13
+
+* 1. Replicated attributes
+
+The proof admission changes and PR review are recorded in
+[[file:../../formal-logic/pr73-admission.ec.org][the verifier journal]]. The independent Loom reviewer found additional
+guard, resource-bound and replay gaps. The PR head passed 107 tests
+after supplying Chromium and fonts in the remote environment.
+
+Run =ec run examples/datom-live/attributes.ec=. A private policy maps
+keywords to registers, observed-remove sets or additive counters.
+A subject is a stable string, including when it occurs as a member
+of a relationship. Local IDs never cross the wire. The explicit
+prepare/accept interface keeps ordinary d/transact! behaviour intact.
+It rejects unsupported or duplicate cells before writing. Accept the
+same prepared envelope on every replica. Repreparing a command against
+new observations can denote another operation.
+
+Observed contributions are content addressed. Deletes name only known
+tags. Concurrent insertions survive. Registers hide conflicts and
+counter replays are deduplicated by the durable edit record. Emit signed
+withdrawals and additions for the touched cells in one transaction.
+A full query on each prefix agreed with integrated changes and an
+independent reference for all six orders of three concurrent edits.
+A checkpoint and reopen retained the results on build.
+
+One scope admits up to 100 million distinct edits with counter magnitude
+at most one million each, keeping the sum within signed 48-bit range.
+A batch has at most 64 cells and a 128 KiB encoded payload. Extremely
+wide conflicts or sets require sharding before these limits. Enroll
+new policy versions in separate scopes and replay validated inputs on
+a copy. Changing a policy in place fails. Retain the old scope until
+verification and rollback windows close. No automatic schema conversion
+or replica-wide uniqueness is implied.
+
+* 2. Supervised repair
+
+Run =ec run examples/datom-live/repair.ec=. Three stores accepted
+independent counter contributions while partitioned. Recreated workers
+resumed from durable cursors. Totals went from [1 2 3] to [6 6 6] and
+a subsequent round transferred no edits. The example uses in-process
+authenticated endpoint substitutes and the real cluster wire codec.
+
+Pull bounded pages from a synced append log in dependency order. Prefix
+hashes detect divergent history at the saved cursor. Incoming changes
+commit before advancing the cursor. Failure can repeat a prefix. Exact
+receipts make a retry safe. A tested one-edit reply took 885 bytes and
+an idle reply 417 bytes in the small probe. A 512-byte limit exposed a
+bug where the source sent an empty page with work pending. It now fails
+explicitly when one edit cannot fit. Tests also cover stale epochs,
+mid-exchange revocation and corrupt prefixes.
+
+The timer and membership resolver belong to the host. A restart loses
+only backoff. Use stable endpoint handles, authenticated bounded IO and
+rotate the membership epoch on replacement. Each round handles at most
+64 peers, 64 edits and 1 MiB per peer. Work is sequential. A slow peer
+can delay the next until its transport deadline. Keep history. This is
+exact ordered repair with per-source cursors. ConflictSync's compact
+set sketches remain an experiment for a different traffic distribution.
+
+* 3. Session handoff
+
+=ec run examples/datom-live/rolling.ec= loses an acknowledgement for a
+three-hour contribution. The outbox admits +request once and retracts it
+only after two distinct configured domains confirm identical bytes in
+one stable membership epoch. Persist that removal and the read floor
+together. Replay through a reconstructed client. The stale replacement
+loses to the surviving store, then serves exactly three hours. The build
+test also refused a forged hash, a same-domain pair, a stale-only route
+and a fresh request after drain. A retry of an existing intent stays legal.
+
+Use one dispatcher per durable session. Route callbacks must authenticate,
+enforce deadlines and expose a monotone authoritative epoch including
+identity changes. A host must preserve the outbox, overlap eligible stores
+and transfer the floor before rotating a full 4096-request session.
+The floor covers confirmed writes plus caller observations. Membership
+changes do not license deletion or permit ordered commands. An unavailable
+outbox pauses that session. Other clients can keep writing independently.
+
+* 4. Moving the cut
+
+=ec run examples/datom-live/move-query.ec= checks a one-to-three worker
+handoff. The immutable 1197-byte sample contains the indexed bags,
+aggregate, version and a common sealed position for both inputs. Pin its
+digest separately, keep the source live and replay the same tail on both.
+The host atom checks the old value during switch. A stale switch failed.
+The switch emits nothing. A repeated tail emits nothing. A gap refuses.
+Persist the returned bytes and pin in trusted storage before retiring
+a worker. The local atom is only a publication fence inside one host.
+
+DBSP differentiation gives dL R + (L + dL) dR. The first simultaneous
+edit would give zero without the cross term and must give six. Checked
+40 further cuts against independent full bags with repeated repartition.
+A hot key with 1024 pairs took 5 ms to initialize on build. A withdrawal
+touched 32 rows in under the millisecond timer resolution. A full rebuild
+took 3 ms. Single observations, unsuitable for selecting a crossover.
+Injected device failure replayed on CPU. GPU results here are checked
+against CPU before use. Browser, recursion, negation and indexed device
+joins keep their existing dedicated tests and plans.
+
+The worker interface seals both sides together. No asynchronous watermark
+inference. Admission limits are 32 changed keys, 256 distinct values per
+side per key and support 10000. Fall back to fresh evaluation outside the
+qualified subset. The snapshot is whole-state, so its cost scales with the
+view. The join is movable independently of the underlying database.
+
+* 5. Rechecking the right to see the result
+
+=ec run examples/datom-live/authorized-work.ec= uses the existing broker
+binding, scoped operation catalog and receipt graph. One owner per channel
+binds an authoritative policy token including coverage. A projection runs
+between checks. Repeat the exact graph with dispatch budgets of zero and
+check proofs, rows, policy and current basis before returning only selected
+public root identifiers. Send differences plus a full replacement for gap
+recovery. Keep the watermark through offline expiry. Use a fresh authenticated
+channel for a new principal or policy. A stale resolver breaks this contract.
+A disconnected reader can retain bytes it previously obtained.
+
+The first fixture was busy and the expectation was free. That mismatch
+failed. With a free slot, both tasks appeared with four calls, zero warm
+and one refresh. Revocation during projection withdrew both before release.
+PR 73 finite paired-secret checks passed for the returned frame with a
+fixed clock. A seeded debug field leaked and was detected. Time and traffic
+remain out of scope. The ignored CRM replay separately passed 24 histories,
+its failing control and a four-way restart join. Keep external writes on
+integrations.sync.effect and reconcile uncertain outcomes independently.
+
+* 6. Release evidence
+
+=ec run examples/datom-live/evidence.ec= replays 7 and shrinks to 1.
+A reservation of eight from one remaining slot violates the guard.
+Correct the guard and recheck just one of two obligations. Withdraw its
+policy binding and it blocks again. The emitted signed relation removes
+the entire prior receipt before adding its replacement. A separate
+promotion audit reconstructs the workspace and judgments from the
+reviewed manifest. A changed certificate and an empty manifest failed.
+The test measured 19 ms for the small full check and below 1 ms for a
+no-op on build. The existing workspace still rebuilds its graph on file
+changes. Only the rechecking of obligations is incremental.
+
+This is a narrow source profile. The exact guard and integer translation
+must match. The term lives in the reviewed manifest. Version strings bind
+dependencies and do not attest to deployment state. Use trusted immutable
+revisions. A removed definition, alias wrapper, recursive cycle or
+unavailable assumption cannot earn this certificate. Compared incremental
+and clean results for each. The ordinary transaction path calls no solver.
+The release gate includes the five PR suites. Keep sampled evidence,
+observed executions and kernel judgments distinguishable.
+
+A separate transition table matched the observed session trace from
+stage through retries, drain and confirmation. Truncating it gave
+incomplete coverage. Injecting an early confirmation was refuted.
+
+* Recovery experiments on build
+
+For 12 edits, fetching one per round took 12 pages, 10576 response bytes
+and 816 ms. A single batch took 5961 bytes and 419 ms. After rotating
+the authorized epoch, the previous endpoint was rejected. Replaying
+all twelve into the fast replica left the value unchanged. A late
+negative edit brought the value to zero in 889 bytes and 58 ms. Ran the
+timer loop until one observation. This measures the in-process transport
+and durable stores. TLS and WAN delay require separate measurements.
+
+For the mixed runtime test, set ROLLING_PREVIOUS to a checkout with the
+previous packaged libraries and ROLLING_PREVIOUS_BIN to its native binary.
+Run tests/scripts/durable/rolling.py in the new checkout. Start all three
+workers on 0.61.6, replace one at a time with 0.61.10, then reverse
+the replacements. Same fault fixture and environment file for both.
+Each worker loses a reply after syncing. Check stale-read refusal,
+replay and catch-up before the next failure. The register path passed
+24 two-copy writes, 24 foreground reads and 242 additional reads on a
+survivor during recovery. Maximum additional read time was 60.30 ms.
+This tests compatible journal formats on one builder with isolated
+directories. Distinct disks, machines and partitions have different risks.
+
+* Browser and hardware
+
+The device section of qualify-datom passed independently with the
+0.61.10 binary and checkout sources. Both reactive tests passed.
+Chromium recovered an offline proposal, detected a conflicting server
+correction and rejected a revoked stream. The dashboard reported
+13/3, 5/11, 5/3, 5/3 and 13/3. Two grouped Vulkan updates and the indexed
+join agreed with their references. Four mirror transitions passed.
+Aborting a device update preserved the previous buffer.
+
+Then connected disclosure to the browser worker's frame format. Only
+stable numeric slots and the public readiness flag cross this adapter.
+Tested an empty withdrawal against the actual mock calendar graph.
+Chromium applied a withdrawal, restarted, hid the rows and rejected the
+old availability frame. The browser check uses synthetic projection data
+and the same adapter, separately from the provider fixture.
+
+With the device test extended to the new join, both original and
+repartitioned aggregate dispatches reported Vulkan. The checked result
+matched CPU after simultaneous additions and removals. A separate tiny
+native smoke test on work killed one worker holding a single pending
+two-attribute intent and a private join shadow. The restarted worker
+reopened the drained outbox, confirmed the original write once and
+reconstructed its shadow. Another process compared results, switched
+and replayed the tail without a second publication.
+
+* Reproducing the gates
+
+For the quick live gate use =scripts/qualify-datom --live= from the
+checkout root. It delegates intensive work to the remote builder and
+runs the browser and GPU probes on the device host. To include the
+100-replacement exercise in the headless gate run
+
+#+begin_src sh
+nix build -j0 -L --no-link --print-out-paths .#datom-rolling
+#+end_src
+
+Both select the non-sparse fixture. The extended driver checks every
+response, including the additional recovery reads. It reports foreground
+latency and the gap between foreground completions separately. The
+30-second bound applies to a logical operation, including retries.
+A slow restart can still delay the next foreground submission.
+
+* Syntax matters at the proof boundary
+
+A REPL probe returned true for equality between a quoted call to +
+and a literal vector with the same elements. A sequence comparison alone
+could bind a counter theorem to a function returning data. Added explicit
+call and parameter shape checks. The workspace now counts definitions
+for every qualified name to keep a second definition from silently
+replacing the reviewed source. In native smoke tests both literal
+mutations and a duplicate definition blocked admission. The original
+counter still passed. The obligations remain source-level judgments.
+
+* Qualification matrix, 14 December
+
+| Question | Evidence | Scope |
+|----------+----------+-------|
+| Does the admitted transition preserve nonnegative integers? | Checked original obligation plus independent feasibility check | Guarded translation only |
+| Did all replicas agree? | Six enumerated histories, independent query at each prefix | Named attribute corpus |
+| Can repair resume? | Measured cold pages, rotation, corruption, timer, partition and reconnect | Private authenticated endpoint substitutes |
+| Does the context survive replacement? | Lost reply, domain collapse, stale-only route, one interrupted outbox and shadow | Synthetic local stores |
+| Does the runtime roll back? | 0.61.6 to 0.61.10 and back, 242 survivor reads | Same builder, register path |
+| Does the join migrate? | 40 generated cuts, skew, negative weights, stale switch, device failure | Bounded integer equijoin |
+| Can an old permission release a row? | Grant change inside projection, finite paired secrets, leaked field detected | Mock accounts and fixed observation model |
+| Can an old frame restore a withdrawn row? | Chromium rejected replay after restart | Cooperative client |
+| Can a changed proof survive promotion? | Fresh audit and corrupted certificate control | Reviewed manifest and supported source form |
+| Does the extended run pass? | First run reached 80 replacements and 8000 operations before loss of builder connection | Incomplete |
+| Do the full VM, disk, power and headless suites pass on this revision? | Remote SSH failed before the integrated build | Unqualified |
+
+The previous two-guest results in journal 11 belong to their recorded
+revision. They cannot substitute for a fresh gate. Do not promote on this
+matrix. After the builder is available, rerun the two commands above.
+Retain the old deployment and its histories through qualification. Do
+not compact old scopes on the strength of an application receipt.
+
+* Membership and read races
+
+The initial router sampled the directory at entry and exit. A restarted
+client could accept a consistently old directory. Persist the greatest
+authenticated epoch with its sorted identity and failure-domain bindings
+in the outbox before sending. An older epoch or a changed binding at
+the same epoch is refused before the endpoint sees the read floor.
+Reordering the same peers remains legal. Callback identity replacement
+and revocation still require authoritative epoch changes at the host.
+
+A second test pinned a read, confirmed a different key inside its read
+callback and returned the old snapshot. The new exit check suppressed
+the stale success. The next read covered both keys. The routing example,
+the focused race test and the one-intent cross-process smoke passed.
+
+* Operation-context reference and migration
+
+Expanded the small-history oracle into explicit operation, observed
+parent, live contribution and conflict relations. A tag is withdrawn
+per cell. Compute the projection from the retained events without reading
+materialized state, then compare to fresh Datom queries. Rechecked all
+six orders with this additional oracle. The example exposes five live
+contributions and one conflicted owner before review.
+
+The isolated migration rehearsal accepts additive policy changes only.
+For a pinned source cut, rewrite observed hashes into the target version
+in log order. Check the already written prefix exactly on retry. Resume
+a one-event prefix, append four edits, then replay with zero new writes.
+A deletion raced with an assignment, equal counter contributions both
+counted and a late sibling reopened the resolved conflict. The old cut
+remained readable. Injecting a doubled counter into the copy failed the
+fresh check. This audit helper is limited to 4096 edits on dedicated
+stores. It retains a remapping table and is unsuitable for bulk migration.
+
+* Closing the notification gap
+
+An edit could commit just before the process died. Its exact replay
+deliberately produced no delta. A consumer relying on notifications
+alone could miss that batch forever. Store the signed batch in the same
+transaction as the original edit, scope prefix and cell state.
+=datom.replica.attributes/changes!= reads a bounded local prefix.
+Save its through cursor atomically with the resulting view. Do not
+transfer a cursor across independent delivery orders. A replica with
+an incompatible prefix refuses it. Rebuild at a fresh snapshot when
+old entries lack the new change attribute. Install the additive schema
+on a copy before rolling forward. Retain the original for rollback.
+
+A native crash smoke test now recovers a two-field change from the first
+store after the original acknowledgement disappears. Two pages of two
+and three batches integrated to exactly the fresh audit projection.
+Removing all negative weights failed that comparison as intended.
+The byte budget counts encoded batches and excludes framing. Storing
+changes increases write volume and retention, especially for wide sets.
+
+* Proof scope
+
+A nonempty target label alone was too permissive. Require the exact
+supported target, assumption and verifier revision. Reject unrecognized
+claims. Negative tests for Vulkan i32, arbitrary signed inputs, an
+unreviewed verifier and an extra linearizability claim all blocked.
+A device agreement test cannot convert an integer theorem into a proof
+of machine arithmetic.
+
+* A missing tail cannot prove catch-up
+
+A source advertised three edits. A consumer accepted two. A synthetic
+second response correctly echoed the accepted prefix and claimed the
+log now ended at two. Without a remembered upper bound the consumer
+could have reported zero lag. Persist the maximum observed high position
+with the cursor. Refuse regression within the authenticated epoch.
+A replacement source must use a new epoch and replay retained history.
+
+The repair example now maintains one progress row per discovered peer.
+Unchanged samples emitted zero changes. Waiting replaced a prior zero
+lag with unknown progress. Removal retracted the peer. An empty discovery
+set supplies no evidence of catch-up. These rows describe sampled peer
+logs only. They cannot establish global quiescence or authenticate a peer.
+
+* Attribute repair across process boundaries, 2026-12-14
+
+Use one =scripts/datom-relay --attributes= pair per authorized source.
+Set =--stream= at both ends to =(repair/endpoint policy name epoch)=.
+This binds the policy digest, name and incarnation. It is public routing
+data. Each relay separately requires the pinned peer certificate and
+negotiates =datom-attributes/1=. A source serves =exchange/serve-page!=
+with its =repair/serve= handler and a Unix listener inside a private
+directory. At the receiver, register one stable =exchange/page-client=
+closure per authorized socket in the resolver. Remove it on revocation.
+Both peers need a pull direction to exchange independent work.
+
+The relay checks a fixed request grammar, limit, budget and stream at
+both ends. The source checks the cursor prefix before returning a page.
+Only the receiver interprets the encoded reply after transport framing.
+These are trusted replica peers. A pinned peer can still lie. Keep API
+callers outside this boundary and apply disclosure before replication
+into a less privileged scope.
+
+Run =python3 tests/scripts/durable/attribute_peer.py= with openssl in PATH.
+On work, A wrote 1 and 2, B wrote 4. A wrong pin stopped repair and B
+remained at 4. With the correct pin B reached 5, then died by SIGKILL
+inside the page before saving the cursor. Replaying brought B to 7.
+A pulled back in two pages, then an empty page. Both stores reopened
+at 7. The capped run took 3.22 seconds. Expected refusal logs include
+the two TCP readiness probes and the deliberate certificate mismatch.
+This exercises process loss and loopback TLS on one kernel and disk.
+Independent host loss, sustained live writes through rotations and
+recovery during a real network partition still require qualification.
+
+* Bidirectional repair during process replacement
+
+Extended =tests/scripts/durable/attribute_peer.py= to keep both writers
+serving requests while they also pull. Both saw a shared team membership.
+With the links down, one writer removed it and the other independently
+inserted it again. They set different owners. Each confirmed a failed
+pull and still answered locally. B was killed, A accepted a further edit
+and B recovered its own branch. Both wrote again during catch-up.
+
+Two consecutive quiet rounds were followed by explicit checks of the
+accepted edit IDs, a rebuild from the operations and a fold of each
+store's signed changes from empty. Both retained the concurrent team
+insertion, summed six contributions to 63 and surfaced an owner conflict.
+B resolved the conflict, both verified the same eight edits, A died,
+B answered during the gap and the replacement A recovered the same cut.
+
+The combined TLS fixture took 18.43 s at 45% of a core under a 384 MiB
+group cap. The private command channel is strictly a test driver.
+Clients deliberately use a survivor. This does not measure automatic
+client rerouting or bound production downtime.
+
+* Do not forget an advertised tail after failure
+
+A regression test interrupted repair after edit one of two. On reopening
+the original receiver, an empty reply at position zero was accepted as
+caught up. The receiver had stored the applied edit and forgotten the
+source's higher position. The failing assertion was =:source-regressed=.
+
+Check page shape and envelope integrity before recording any floor.
+On a higher advertised position persist that observation at the old
+cursor before accepting edits. This costs one extra synced write when
+the sampled high water increases. Keep checking the resolver before
+each acceptance. Even an empty reply must recheck the cursor and floor
+in the local writer turn. A delayed empty response now fails after a
+concurrent pull advances the cursor. The checkpoint binds the received
+prefix and highest observed length. It cannot authenticate unsent content.
+
+The interrupted-reopen, delayed-response, malformed-envelope and existing
+repair tests passed. Both TLS scenarios passed again in 19.35 seconds at
+45% CPU quota. These tests include a deliberate wrong certificate.
+
+* Count a join after an offline interval
+
+Run =ec run examples/datom-live/grouped.ec=. The scenario joins each
+task's owner to that person's calendar status and counts tasks per
+status. The local mock uses private replicated registers. When the
+calendar changes while the destination is closed, reopening and
+consuming the signed log yields free -2 and busy +2 for one key.
+
+For each join key retain the number of incoming links and its current
+group, including absent groups. The contribution of a key is its link
+count times the indicator for the group. Subtract the old contribution
+and add the new one after integrating both sides of a page. This includes
+the product of the two changes. The method is a specialization of the
+DBSP join rule in the monograph. No task list, worker heap snapshot or
+scan of another owner's tasks is needed to move a group.
+
+=datom.change.dbsp.grouped/advance!= consumes =attributes/changes!= from one
+local order. A destination uses =replica.apply= to commit touched keys,
+group totals, the source prefix, position and signed output together.
+A second replica with another delivery order needs a separate cursor.
+Queries may agree on the final result while their intermediate prefixes
+differ. A stale publisher token fails. =next-change!= replays one
+durable result. Save its cursor atomically with downstream effects.
+A read floor is local to that history. Keep counts private until a
+separate disclosure check. This adapter supports two register attributes
+and counts, with the existing bounded source page and durable record
+limits. Receipts require a retention policy for indefinite operation.
+
+The Veritas finite enumerator checked 144 transitions with 0 to 3 links
+on each side and three possible group states. The storage test covered
+reordered concurrent edits, conflicting owners of a status, recovery
+after checkpoint, lost output, role transfer and an 80-task group move
+visiting one key. The local run used TMPDIR=/dev/shm under host pressure.
+It demonstrates logical reopen and replay. Physical persistence and
+cross-kernel loss require additional tests.
+
+* Read a materialized answer across replicas
+
+Two replicas can both be at position 2 while only one knows about a
+particular edit. The same applies to a source and a query worker.
+Use =grouped/read-after!= to require a list of edit IDs on the source
+prefix covered by the query. =attributes/check-cut!= checks the digest
+at the consumed position in one immutable source snapshot and uses
+each durable edit slot to test membership in that prefix. This does
+not require scanning history. A source with the same edits but a
+different order requires its own local materialization.
+
+=routing/read-view!= tries the enrolled nodes, skips a worker missing
+confirmed edits, then rechecks the session floor and membership epoch.
+The host supplies a trusted private query reader per node. A cursor
+alone does not authorize a response to an external user. An explicit
+floor gives read-your-writes for that set of edit IDs. A caller needing
+additional dependencies must include them. This does not promise a
+globally latest or linearizable view.
+
+Run =ec run examples/datom-live/query-handoff.ec=. Both stores accepted
+a single edit. With neither projection caught up the read failed closed.
+West served after applying the edit. A membership change during the
+next read invalidated the answer. Retrying on east gave the same result.
+The local example used tmpfs under a 25% CPU quota. The grouped tests
+also rejected a cursor at the same ordinal in another order.
+
+* Interrupted page repair must bind every applied edit
+
+On 2026-12-14 the live REPL exposed a gap. Receive +1 from a two-edit
+page, lose authorization, then reconnect to a different store serving
++10 and +20 under the same source name and epoch. Both report height 2.
+Before 5c67628a4 the cursor remained at zero. The second pull reported
+success and the counter became 31. Tracking height alone did not bind
+the part of the page actually applied.
+
+Split the attribute transaction plan from its commit. Under the local
+store writer, compare the expected source position, plan the local
+edit and commit it together with the advancing source hash, ordinal
+and observed height. Even an edit already seen from another source
+advances the peer cursor. Only new local edits add signed rows. Network
+IO remains outside the writer turn. The receiver validates every
+envelope before applying the first. A final position check also covers
+an empty page racing a second worker. A failed round may have made
+durable progress. Consume the local signed log for downstream effects.
+
+The exact REPL trace now returns revoked, diverged, 1. Run
+=ec run examples/datom-live/resume.ec= for restart, fork rejection
+and successful continuation to 3 with the original endpoint. The
+six focused test files passed. The native Veritas enumerator also
+checked 12 real-store histories in 8.06 seconds under a 38% CPU cap.
+For each interruption after positions 1, 2 or 3, deliver none or
+one of the three contributions early. Reopen, try a reversed source
+with identical events and sum, then resume the original. Check every
+signed withdrawal and insertion against an independent running sum.
+This is bounded evidence. It assumes an authenticated handler that
+checks the supplied prefix against its store. It cannot detect a
+malicious peer inventing a continuation, repair an old unbound prefix
+retroactively, or make an expired authorization valid again.
+
+* Sharing the grouped count rule across targets
+
+The durable grouped view and Chromium now use the same
+=datom.change.dbsp.join/group-step= definition. It only sees the link
+multiplicity, the current right-side value and signed changes for one
+join key. The host keeps history, policy and membership decisions.
+The browser exercised adding a link while moving two earlier links,
+the inverse update, zero cancellation, invalid support, invalid weights,
+duplicate group and mismatched retraction. It ran Enchant in Chromium
+WASM. No provider data was disclosed in this synthetic test.
+
+Run =ec run examples/datom-live/grouped.ec= with DATOM_GROUPED_GPU=1
+to require Vulkan for the second update. Consume the first committed
+output on CPU, then the signed changes at the next cursor with two
+dense slots. Verify the result against the reopened durable view.
+Free went from 2 to 0 and busy went from 0 to 2. The default CPU
+path and separate forced NVIDIA and Intel driver runs all agreed.
+Device selection used VK_DRIVER_FILES with the NVIDIA and Intel ICDs
+individually. These two tiny updates establish correctness. They do
+not justify placing small work on a GPU by default.
+
+Six focused tests passed on the new shared function, including 144
+bounded native transitions, 512 join ticks, movable computation,
+totals, disclosure and interrupted history checks. The query handoff
+example served west then east. The Chromium and Vulkan gate verified
+four mirror steps and checked device repartition. The browser test
+covers the pure update function with synthetic inputs. It does not
+enroll the browser as an authenticated private source replica.

@@ -1,0 +1,62 @@
+#+title: 125. Can a replacement recompute a chosen count after losing its publisher?
+#+date: 2026-12-14
+
+* Failure under test
+The [[file:124-shared-desk.ec.org][overlapping replica example]] had both offices available for repair.
+Consider East failing immediately after a majority chose a result.
+Voters can restore the counts. They cannot reconstruct the jobs and
+slots behind them. Even knowing that both logs have two entries says
+nothing about whether their second edits agree.
+
+* Require coverage at the point of proposal
+[[file:../../../packages/datom/src/change/dbsp/publication.ec][publish-covered!]] in =ca4d84cfb= runs inside the existing proposal
+builder. It takes the high position and prefix digest from the
+immutable row after sampling and validation. It reuses the authenticated
+[[file:../../../packages/datom/src/replica/repair.ec][repair exchange]] on a dedicated endpoint for the origin and receiver
+incarnations. A missing receipt, transport failure or wrong response
+prevents this builder from proposing the page. A competing writer can
+still win. Follow the chosen history after an unknown outcome.
+
+The extra cost is one request per changed output. A single row has no
+intermediate sequence to fuse with a transducer. The vote format,
+DBSP operators and follower caches stay unchanged. The change follows
+[[file:100-main-packages.ec.org][main's package split]] through =752775c73=. No migration or new broker
+dependency is needed.
+
+* Checks
+- Run =ec run examples/datom-live/shared-desk.ec=. Equal positions with
+  incompatible edits and a malformed reply left the voter head empty.
+  After repair the disputed job was excluded. One decision delivered
+  twice produced North 4, South 4 and Remote 0.
+- Run =ec test tests/ec/datom/shared_desk_test.ec=. In =65889c39e= a
+  write and a query refresh occur inside the reply callback. Revision
+  one contains one match. The old reply fails on revision two, which
+  contains two matches after a new repair. The file includes the six
+  bounded schedules from 124. One capped checkout run took 5.21 s
+  and peaked at 59.4 MiB.
+- A focused run of [[file:../../../nix/datom-peers.nix][the three-guest test]] exercised count windows,
+  independent factors, partition recovery and [[file:../../../examples/datom-live/shared-peer.ec][shared records]]. West
+  pulled the initial page, wrote a competing edit, pulled East's edit
+  and answered on a separately pinned coverage channel. East and the
+  witness voted. We cut power before East wrote its cache. West reopened
+  its store and followed revision one with the witness. It recovered
+  (3,2,0), refused continuation without the repair origin, then published
+  (6,1,0) and (4,4,0). Repeating the resolution produced no extra vote.
+  The shared recovery subtest took 1.32 s including process startup.
+  That excludes detection, routing and intervening test work.
+  Output =kf7kzaay6qbszn6hkdbqhyxk6fbjrkaj-vm-test-run-datom-peers=.
+- Remote checkout and installed qualification at =ca4d84cfb= passed
+  migration, package gate and deep verification, 206/206 checkout files
+  in 60.43 s, 5/5 ECVM files, 41 installed namespace imports and 14/14
+  installed API tests in 16.86 s. Output
+  =awy2h5pfwv554qlw0fbxmbdjrb8rq95v-datom-main-qualification=.
+  The later race test above ran separately. No terabyte workload.
+
+* What remains
+The check trusts a durable receiver that cannot silently roll back.
+The ballot format does not enforce use of the checked entry point.
+After East goes offline West deliberately uses ordinary publication
+with the witness. That protects the result while leaving the only
+surviving inputs on West. A deployment requiring two data copies must
+wait for a replacement before publishing more. Next, restore a second
+copy during live edits and measure the interval without redundancy.

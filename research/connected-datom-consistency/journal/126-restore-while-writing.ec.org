@@ -1,0 +1,97 @@
+#+title: 126. Restore a spare while writers stay active
+#+date: 2026-12-14
+
+* The gap in 125
+In [[file:125-covered-publication.ec.org][125]] losing East left one data copy on West. A majority could still
+choose a result, but the only remaining edits were on West. Requiring
+two copies would have held all new publications until someone copied
+the data manually. The same gap existed in the API promotion example.
+
+* Let the exact missing prefix drive repair
+[[file:../../../packages/datom/src/replica/repair.ec][repair/serve-restoring]] accepts the existing coverage request on a
+trusted channel. It first checks a synced snapshot. When missing
+history is the reason for refusal, it pulls at most one page from
+the configured origin on a separate channel. The receiver picks the
+route and page budget. No address comes from the caller.
+
+Let i be the durable source cursor, n the requested position and B
+the page limit. A pull asks for at most min(B, n-i) edits. The source
+can have advanced to m greater than n. A successful nonempty page
+decreases the remaining distance to n by at least one. This argument
+assumes a stable source incarnation, an available route, space for
+each edit and continued retries. It does not promise a bound for a
+caller that replaces n on every retry.
+
+The response must report a head at least as high as both n and the
+previously observed source head. If the page reaches n, its chain
+must match the requested digest before admission. After admission,
+the normal proof path checks a fresh synced snapshot. Existing
+consumers recognize only an exact positive response. A pending frame
+cannot authorize a vote, assignment or API release.
+
+* An interleaving worth keeping
+The first version in =5f1cdf96c= calculated remaining work using a
+snapshot and then called =round!=, which acquired a second snapshot.
+If another pull advanced the cursor between the reads, the limit
+could extend beyond n. =bdac6e045= shares a private implementation
+with =round!=. It uses one immutable snapshot for the cursor and the
+limit. A concurrent winner invalidates a stale admission.
+
+[[file:../../../tests/ec/datom/repair_test.ec][The regression]] adds a local event on the spare, requests a prefix
+of three, copies two and reopens. A fourth source event arrives.
+A false final hash and a claim beyond the source head both fail
+before writing. Another repair advances the cursor during resolution.
+The request from offset two asks for one, fails with =:cursor-changed=
+and can then confirm without another fetch. Repeating the confirmation
+also needs no fetch. Only a request for four pulls the last event.
+The five visible increments include the spare's independent edit.
+The focused test ran in 4.43 seconds with a 53.1 MiB peak.
+
+* Reproduce
+Run =ec run examples/datom-live/disk-loss.ec=. After deleting East's
+temporary stores, the API gateway attempts promotion on West. Its
+first request restores two of four edits to the spare. The gate
+stays closed. The second request restores the remainder and the
+dashboard can include the offline task. See the [[file:../../../docs/connectors/read-harness.ec.org#require-a-second-durable-copy-before-releasing-progress][operator guide]].
+
+* Three-guest power cut
+In [[file:../../../nix/datom-peers.nix][datom-peers]] the [[file:../../../examples/datom-live/shared-peer.ec][shared-record test]] kills East after a majority
+votes and before the cache append. West follows the result and runs a
+reverse page server. A separate spare store on the witness guest
+receives the coverage requests. The two pinned relay routes have
+separate stream IDs. The spare starts with no inputs.
+
+| Source edits copied | What happened |
+|---------------------+---------------|
+| 2 | First publication refused. Voters still at revision one. |
+| 3 | West already wrote a fourth edit. The spare covers exactly the disputed state. Revision two can publish. |
+| 4 | The resolution can publish. Retrying it creates no duplicate. |
+
+After closing both workers, a fresh process reopened the spare,
+built a view from scratch and checked North 4, South 4, Remote 0.
+No East data store or publisher cache was copied into West.
+
+The broader run at =5f1cdf96c= measured 624 ms from the first
+publication attempt through successful publication of the disputed
+state. The focused run after the cursor fix at =bdac6e045= measured
+583 ms. These are individual guest measurements including the first
+refusal, voter check, local edit and retry. The latter recovery
+subtest took 9.86 s including service setup, relays and reopening.
+Neither measures outage detection or the total interval without
+redundancy. The controller explicitly provisions the spare.
+
+- Broader VM output =vgw770qpl82xhyzvflzjid7zxihklhkp-vm-test-run-datom-peers=.
+- Focused VM output =v6qd9g4xxj748m1ln7y4xlhnn1vffgz6-vm-test-run-datom-peers=.
+- Remote checkout and installed output at =bdac6e045= was
+  =3878b9l7d12677700asqpakmn7af8m4q-datom-main-qualification=.
+  Migration, package gate and deep verification passed. Checkout
+  passed 206/206 files in 71.58 s, ECVM 5/5, installed API 14/14
+  in 14.49 s. The installed check imported 41 package namespaces.
+
+* Limits
+Local edits can still be lost if the last holder fails before copying.
+Keep the requirement for two independent copies on every protected
+publication. Operator placement, detection and retries remain external.
+This changes the trigger for existing paged repair. It does not reduce
+the amount of history a blank spare needs. No new collection pipeline
+or transducer was needed. No terabyte workload was run.

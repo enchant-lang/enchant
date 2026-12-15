@@ -1,0 +1,101 @@
+#+title: From private relationships to resumable browser counts
+#+date: 2026-12-14
+
+* What can safely move?
+
+The browser needs two totals. Replaying the host log there would also
+reveal which tasks share a person, which providers changed, and when
+unrelated records were written. Keep those facts on the host. Allocate
+a public counter for each authorized stream and send one numeric slot
+per approved label, including zeros. A change in a count can itself
+identify someone in a small population. Authorize this exact population,
+the labels and their change history before opening the channel.
+
+At b8342b354 the host computes one label per private root, checks the
+result against the materialized totals, and checks the graph again with
+zero provider dispatch budget. It rechecks the authorization revision,
+dependency proof, ledger basis and observation expiry after the work.
+Only independently computed values pass. Any uncertainty clears the
+projection. The bounded disclosure test varies two private values under
+three failures (stale totals, revoked permission during work, deferred
+read). It passed in 1.36 s. This checks specific traces. It gives no
+general proof about timing or traffic analysis.
+
+* Reproduce from the checkout
+
+#+begin_src sh
+DATOM_COUNTS=1 DATOM_BROWSER_TEST=1 ec run examples/datom-live/authorized-work.ec
+ec run examples/datom-live/browser.ec
+#+end_src
+
+The mocked Tasks → People → Calendar graph shares one owner across two
+tasks. It takes four cold calls, zero warm calls and one Calendar refresh.
+The example uses three temporary voter stores and a two-slot window.
+One changed observation moves both tasks. The public host sends
+=[[2 0] [1 2]]= then =[[2 2] [1 -2]]=. A resnapshot gives
+=[[2 2] [1 0]]=. Revoking the grant inside the next projection produces
+an empty clear at public position four.
+
+Chromium applied the delta twice without doubling the change. It rejected
+a negative result and a local edit. The browser that missed position one
+hid the delta and recovered at three. The original browser missed three,
+received four, restarted and rejected delayed three. IndexedDB commits
+the watermark and rows in one transaction. A missing or expired base
+cannot support a difference. Absolute replacements and withdrawals can
+cross gaps.
+
+On work, one command at a time with half a CPU, tmpfs and a 560 MiB cap,
+the combined example took 15.99 s (266144 KiB peak RSS reported by time).
+The earlier offline edit and withdrawal example passed in 3.49 s
+(265140 KiB). These include browser launch. Chromium ran without GPU
+acceleration. See [[file:30-verified-replay.ec.org][device replay]] for the separate Vulkan experiment.
+
+Use authenticated delivery and one serialized host owner per channel.
+A replacement owner starts a distinct stream with a new grant and full
+snapshot. Retire the old stream. Never use the synthetic command-line
+transport for customer data. The UI must hide expired data on its own
+timer even when offline. The origin can read its storage. Previously
+revealed data cannot be recalled. The public projection is bounded to
+64 slots and 64 roots.
+
+* Package check
+
+The remote compiler disconnected during earlier full builds. For a
+development check we reused the cached 0.61.10 executable after pinning
+its derivation and comparing package sources. Only seven library files
+differed (generation, publication, subscription, transfer, ballot,
+disclosure and the browser worker). The package passed install checks.
+All seven installed files compared byte for byte with the checkout.
+The packaged and cached executables both have SHA-256
+=933a95578e68f9e8be9ba8640807671219bba6065a11bdffcc40c0ca4ea56cff=.
+A fresh release build remains a separate check.
+
+* Publication recovery with a restarted witness
+
+The remote Nix daemon disconnected during the three-guest boot, before
+the failure scenarios ran. The sequential headless check had not started.
+The host then timed out over SSH. With high I/O pressure on work we kept
+the guest and bulk checks off it.
+
+For a smaller independent check, kill the publisher at its pre-cache
+marker after two acceptances, remove its files, kill the witness, then
+reopen the witness and use an empty replacement. Both full and windowed
+runs recovered ={free 1}= and published ={free -1, busy 1}=. An unchanged
+retry kept position two. The new process including replay, next update,
+duplicate and close took 1.366 and 1.216 s respectively (one run each).
+
+The repeatable version uses separate fresh directories, so the new
+publisher has no path configured to the old stores. Python 3 supervises
+the processes and Enchant performs every vote, write and query.
+
+#+begin_src sh
+DATOM_CRASH=1 ec run examples/datom-live/publication.ec
+DATOM_CRASH=1 DATOM_WINDOWED=1 ec run examples/datom-live/publication.ec
+#+end_src
+
+Whole-command times were 3.09 and 2.84 s under half a CPU and a
+330 MiB cap. The original in-process example took 1.75 s. Unix sockets
+and tmpfs isolate the protocol test from network and disk performance.
+A stopped process can recover after peers return. This experiment says
+nothing about continuous availability during loss of a majority, power
+loss, or distinct physical fault domains.

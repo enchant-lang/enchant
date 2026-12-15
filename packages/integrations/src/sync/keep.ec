@@ -176,11 +176,17 @@
 ;; ── seeding (M4) ────────────────────────────────────────────────────────────
 
 (defn- list-children [k parent-key]
-  (loop [page nil out []]
-    (let [r ((:children (:feed k)) (:get k) parent-key page)]
-      (if (contains? r :error) r
-        (let [out (into out (:items (:ok r)))]
-          (if (nil? (:next (:ok r))) {:ok out} (recur (:next (:ok r)) out)))))))
+  (loop [page nil out [] seen #{}]
+    (let [r ((:children (:feed k)) (:get k) parent-key page)
+          items (get-in r [:ok :items])
+          token (get-in r [:ok :next])]
+      (cond
+        (contains? r :error) r
+        (or (not (sequential? items)) (contains? seen token)) {:error :invalid-child-page}
+        (> (+ (count out) (count items)) (get k :max-seed-items 10000)) {:error :seed-limit}
+        (nil? token) {:ok (into out items)}
+        (>= (count seen) (get k :max-pages 1000)) {:error :page-limit}
+        :else (recur token (into out items) (conj seen token))))))
 
 (defn- seed-tx
   "Transactions for `root` and its whole subtree (BFS over children listings).
@@ -191,7 +197,10 @@
     (loop [frontier [root-key] seen #{root-key}
            txs [(let [ref (tempids db)] (into (into [(item-tx ref root-item nil)] (flags-tx db ref root-item))
                                         (acl-tx k db ref root-item)))] n 1]
-      (if (empty? frontier) {:ok txs :items n}
+      (cond
+        (> n (get k :max-seed-items 10000)) {:error :seed-limit}
+        (empty? frontier) {:ok txs :items n}
+        :else
         (let [pk (first frontier)
               r (list-children k pk)]
           (if (contains? r :error) r
@@ -199,7 +208,7 @@
                   ;; parent + children in ONE transaction: the parent is
                   ;; re-asserted by key so its tempid resolves whether or not
                   ;; an earlier transaction of this seed has committed it
-                  ref (tempids (datom/db (:conn k)))
+                  ref (or (:page-ref k) (tempids (datom/db (:conn k))))
                   tx (if (empty? kids) []
                        (into [{:db/id (ref pk) :conn/key pk}]
                              (mapcat (fn [i] (into (into [(item-tx ref i (ref pk))] (flags-tx db ref i))
@@ -280,8 +289,21 @@
                                            (flags-tx db ref it)))
                     (update :kept inc)))
             :else (update acc :dropped inc))))
-      {:tx [] :arrived [] :kept 0 :dropped 0}
+      {:tx [] :ref ref :arrived [] :kept 0 :dropped 0}
       (last-per-key items))))
+
+(defn- expand-arrivals
+  "Build the subtree and page in one tempid space before advancing any cursor."
+  [k page items]
+  (let [by-key (reduce (fn [m it] (assoc m (:key it) it)) {} items)]
+    (loop [folders (:arrived page) tx (:tx page) n 0]
+      (if (empty? folders) {:ok tx}
+        (let [key (first folders)
+              seed (seed-tx (assoc k :page-ref (:ref page)) key (get by-key key))]
+          (cond
+            (:error seed) seed
+            (> (+ n (:items seed)) (get k :max-seed-items 10000)) {:error :seed-limit}
+            :else (recur (rest folders) (reduce into tx (rest (:ok seed))) (+ n (:items seed)))))))))
 
 (defn- record-error! [k msg]
   (datom/transact! (:conn k) [{:db/id -1 :feed/key (feed-key (:feed k))
@@ -451,32 +473,33 @@
             {:ok :seeded :items (reduce + 0 (map :ok seeds)) :cursor cur})))
       ;; page the feed; commit the cursor with the LAST page (M3)
       :else
-        (loop [token cur pages 0 kept 0 dropped 0]
-          (let [r ((:changes feed) (:get k) token)]
-            (if (contains? r :error)
-              (if (stale-cursor? r)
-                (take-cursor-and-seed! k roots true (get-in r [:error :location]))
-                (do (record-error! k (:error r)) (assoc r :pages pages)))
+        (loop [token cur pages 0 kept 0 dropped 0 seen #{}]
+          (let [r ((:changes feed) (:get k) token)
+                {:keys [items next cursor]} (:ok r)]
+            (cond
+              (stale-cursor? r) (take-cursor-and-seed! k roots true (get-in r [:error :location]))
+              (:error r) (do (record-error! k (:error r)) (assoc r :pages pages))
+              (or (not (sequential? items))
+                  (and next (or (= next token) (contains? seen next)))
+                  (not (and (string? (or next cursor)) (seq (or next cursor)))))
+              {:error :invalid-change-page :pages pages}
+              (and next (>= (inc pages) (get k :max-pages 1000))) {:error :page-limit :pages pages}
+              :else
               (let [db (datom/db c)
-                    page (page-tx k db (closure-keys db roots) (:items (:ok r)))
-                    last? (nil? (:next (:ok r)))
-                    tx (if last?
-                         ;; its OWN tempid: the page's allocator hands out -1,
-                         ;; -2, … and a shared -1 would merge the cursor into
-                         ;; the first new file (found by keep-model, shrunk to 4 steps)
-                         (conj (:tx page) {:db/id CURSOR-TEMPID :feed/key fk :feed/cursor (:cursor (:ok r))
-                                           :feed/stepped-at (now)})
-                         (:tx page))]
-                (when (seq tx) (datom/transact! c tx))
-                ;; M4: folders that arrived bring their subtree
-                (doseq [fk2 (:arrived page)]
-                  (let [s (seed-tx k fk2 (first (filter (fn [i] (= fk2 (:key i))) (:items (:ok r)))))]
-                    (when (contains? s :ok) (doseq [t (rest (:ok s))] (datom/transact! c t)))))
-                (if last?
-                  {:ok (if (= 0 (+ kept (:kept page))) :idle :paged)
-                   :items (+ kept (:kept page)) :dropped (+ dropped (:dropped page))
-                   :pages (+ 1 pages) :cursor (:cursor (:ok r))}
-                  (recur (:next (:ok r)) (+ 1 pages) (+ kept (:kept page)) (+ dropped (:dropped page)))))))))))
+                    page (page-tx k db (closure-keys db roots) items)
+                    expanded (expand-arrivals k page items)]
+                (if (:error expanded)
+                  (do (record-error! k (:error expanded)) (assoc expanded :pages pages))
+                  (let [tx (cond-> (:ok expanded)
+                             (nil? next) (conj {:db/id CURSOR-TEMPID :feed/key fk
+                                                :feed/cursor cursor :feed/stepped-at (now)}))]
+                    (when (seq tx) (datom/transact! c tx))
+                    (if next
+                      (recur next (inc pages) (+ kept (:kept page)) (+ dropped (:dropped page))
+                             (conj seen token))
+                      {:ok (if (= 0 (+ kept (:kept page))) :idle :paged)
+                       :items (+ kept (:kept page)) :dropped (+ dropped (:dropped page))
+                       :pages (inc pages) :cursor cursor}))))))))))
 
 (defn status
   "What a console shows for a feed: cursor, last step, last error, roots and

@@ -1,0 +1,124 @@
+#+title: Review a change with Enchant
+
+* Try two ways to write a fare
+
+Start from the checkout with =./bin/ec= or use an installed =ec=. Copy the
+example to a scratch directory. Every command works offline.
+
+#+begin_src sh
+work=$(mktemp -d)
+cp docs/enchant-edit/one-change.ec.org "$work/fare.ec.org"
+ec review commands "$work/fare.ec.org" ticket
+ec review run fare "$work/fare.ec.org" ticket thread-last --dir "$work/db"
+ec review show fare --dir "$work/db" --json
+#+end_src
+
+The cell named =ticket= computes =(inc (* 2 km))=. The editor offers
+=(-> 2 (* km) inc)= and =(->> km (* 2) inc)=. Both examples pass. Which
+value should readers follow through the calculation?
+
+Copy the token from =show= in place of =TOKEN=. Compare the two futures.
+The first command leaves the review untouched. The second records a
+revision and the third checks it.
+
+#+begin_src sh
+ec review preview fare abandon --at TOKEN --dir "$work/db"
+ec review answer fare revise ticket thread --at TOKEN --dir "$work/db"
+ec review run fare --dir "$work/db"
+#+end_src
+
+Inspect the new before and after forms and examples. Use the new token
+in place of =NEXT=. Once a reviewer agrees, record the decision and run
+the approved work.
+
+#+begin_src sh
+ec review answer fare approve --at NEXT --by local-reviewer --dir "$work/db"
+ec review run fare --dir "$work/db"
+#+end_src
+
+The default store is =.enchant/reviews= under the working directory.
+=--by= records a name. The caller authenticates the reviewer and controls
+access to the store. The token binds the decision to an instance, ID,
+event basis, candidate digest and target. A stale token or a second answer
+is refused. A change anywhere in the source stops promotion. Start a new
+review with a fresh ID after a source change.
+
+* One client operation, four host operations
+
+| Call | Responsibility |
+|------+----------------|
+| =gen.harness.review/propose! ask goal menu= | Resolve a model's operation name against an editor menu |
+| =dev.review/run! c request= | Prepare, check and verify, or resume after a decision |
+| =dev.review/view db id= | Read the state, evidence, ordered events and choices at a Datom basis |
+| =dev.review/preview c question answer= | Try an answer with =datom/with= |
+| =dev.review/answer! c question answer= | Record one choice on the exact pending question |
+
+The editor computes the cell addresses, replacements, inverses and
+examples. A [[file:../packages/gen/README.ec.org][model client]] gets a menu for one cell. The host chooses the file,
+reads the question and owns the write. A file review has this shape.
+
+#+begin_example
+(review/run! c {:id "fare" :file path :proposal proposal :goal "Explain the fare"})
+(def q (review/view (d/db c) "fare"))
+(review/preview c q {:choice :approve :by "Alex"})
+(review/answer! c q {:choice :approve :by "Alex"})
+(review/run! c {:id "fare"})
+#+end_example
+
+Use the complete question returned by =view= or =run!=. An objection
+offers =:revise= with a new =:proposal= or =:abandon=. Only a verified
+candidate can offer =:approve=. Revisions are limited to three rounds by
+default, including the first. Set =:max-rounds= in the original request.
+=:events= preserves every candidate. For a historical view use
+=(review/view (d/as-of (d/db c) basis) id)=. Watch =[(:entity q) :job/result '_]=
+with =datom/watch= and read the latest view after a notification.
+
+For an =.ec.org= notebook choose an explicit cell ID and a command the
+editor offers, such as =thread=, =thread-last= or =unthread=. The checked
+proposal is ={:basis hash :edits [{:address address :op :thread}]}=.
+The notebook needs at least one example in the arithmetic language
+supported by Enchant Edit. All examples must pass. Review the change
+itself too. Passing examples can leave other inputs untested.
+
+For a plain =.ec= file the library accepts ={:basis hash :script steps}=.
+Supply the SHA-256 of the input text from =ec.system.realm.image/hash-source=,
+the structural commands from =dev.notebook/commands= and a nonempty vector
+of =[entry args expected]= examples under =:examples= on the host request.
+This path accepts a single first-order definition supported by
+=dev.realm.revision=. See [[file:../tests/ec/gen/harness_review_test.ec][the editor tests]].
+Both paths replay the edit and use the editor's source transaction.
+
+* Other targets
+
+Call =(review/run! c request workers)= with a target name, a proposal and
+a nonempty vector of required check names. Keep callbacks in the trusted
+worker map. Reattach them on resume. The built-in editor owns every file
+review. Missing workers leave the review available under =:missing=.
+
+| Worker | Input and result |
+|--------+------------------|
+| =:prepare= | Build ={:candidate data}= from the request |
+| =:check= | Receive a check name and candidate context, return ={:ok true}= with evidence |
+| =:verify= | Inspect the candidate and check report independently, return ={:ok true}= or an objection |
+| =:publish= | Use the supplied =:effect-id= for idempotency and return ={:ok true :receipt data}= |
+| =:lookup= | Look up that same effect ID after an uncertain outcome |
+
+Datom stores finite data. Each worker runs outside the writer under a
+30-second queue lease. A reclaimed attempt loses permission to settle.
+A late worker receives the current view with =:error :stale-attempt=.
+Resume by ID to reconcile a pending effect. For deterministic tests pass a
+host =:clock= from =ec.core.time.clock/virtual= and keep the same clock
+throughout the review.
+
+=:max-steps= limits claimed turns and =:max-tokens= limits reported usage
+from preparation, checks and verification. These limits apply between
+turns. The host controls the resources available inside a worker.
+
+A missing receipt leaves the review at =:reconciling=. Return a valid
+receipt when the provider confirms success. Only a confirmed
+={:outcome :absent}= permits another submission. Keep the same effect ID
+across attempts. Exactly-once external effects require provider support.
+
+Run [[file:../examples/harness-review.ec.org][the executable review]] to explore speculative answers, reconstruct
+a condition restart and save a page that checks both edits offline.
+[[file:../tests/ec/workspace/review_test.ec][The workspace tests]] show how to render the same choices in a restart card.

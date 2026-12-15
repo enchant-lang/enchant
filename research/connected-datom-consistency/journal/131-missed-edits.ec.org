@@ -1,0 +1,86 @@
+#+title: 131. Recover a busy desk after missing one edit
+#+date: 2026-12-14
+
+* What changed
+The [[file:../../../examples/datom-live/count-product.ec][example]] starts with 1,024 jobs and 1,024 slots. After removing one
+of each, the reader saves two counts, closes, reopens and misses an
+addition. Its answer should grow by exactly 1,023. Previously this
+required reading the entire job history at desk seven.
+
+In =e9f64ab13= a writer can opt in per indexed long with =:live/track true=.
+[[file:../../../packages/datom/src/change/recent.ec][Recent changes]] store the transaction number, previous write position for
+that attribute and touched entity IDs in the atomic index commit.
+Values stay in AVET. These private hints never enter the ballot or
+browser payload. Excision clears all 32 slots for each affected attribute.
+An MCP probe observed =[1000002 1000001 [24]]= before excision and
+=nil= afterwards. This tests the logical record, not media sanitization.
+
+* Why a partial trail cannot authorize a partial result
+[[file:../../../packages/datom/src/query/live.ec][The reader]] starts at the committed attribute marker. A link must
+match the expected transaction and lead backwards. Before making
+any AVET requests the reader must reach or cross the saved basis.
+A missing first marker, old writer, overwritten slot, oversized edit
+or newer snapshot marker sends that side to the existing scan.
+A slot uses the transaction number modulo 32. Only commits with up
+to 33 distinct entity/attribute pairs including metadata qualify.
+Recovery permits 32 entity touches and 64 AVET probes per side.
+A long gap of unrelated writes can still be cheap.
+
+For each touch, request both signs at exactly the queried desk.
+The sum of retained assertions minus retractions is the change in
+that factor. Multiply after applying both changes to include their
+cross term. For a self-product read the factor once. A trusted source,
+net transaction facts, retained history and correct source incarnation
+remain prerequisites. Discard views after excision. Local recovery
+cannot make a lagging replica current or resolve shared ownership.
+
+The writer uses =keep= with =into= to select IDs. The reader uses
+=transduce= to skip misses and count signed facts without building
+a second filtered collection. The key vector and batch still exist.
+The experiment measures the change in access pattern. It does not
+isolate a timing benefit from transducers.
+
+* Checks
+The [[file:../../../tests/ec/datom/count_product_test.ec][fixture]] compares against ordinary Datalog, including a bounded
+three-query check. It covers simultaneous changes, cardinality many,
+a self-product, bulk loading, reopen, historical snapshots, slot
+collision, a broken chain behind a newer link and excision.
+The previous short-circuit overflow check returned the correct empty
+result at zero in the REPL. Deep verification nevertheless emitted a
+division witness. In =8afa2e236= the division sits inside an explicit
+nonzero branch. The three changed modules report 72 definitions,
+17 heap bounds and zero concolic witnesses. This is not a proof of
+distributed correctness. The two focused count and shard fixtures
+passed after the guard and excision assertions (3.93 s, 54.8 MB peak).
+
+* Measurement
+Run =ec run examples/datom-live/count-product.ec=. For the control,
+remove both =:live/track true= flags and change the expected
+=[visited pages probes]= to =[1026 9 0]=. Timings surround restore
+including checkpoint access and schema checks. They exclude the
+missed write. Probes count AVET keys only, excluding link and marker
+lookups. Pages are logical range requests, not physical disk reads.
+
+Five remote pairs on the same installed Enchant 0.71.0 build, control
+first in each pair. Each run used a fresh paged store.
+
+| Mode | Recovery times (microseconds) | Median | Visited | Pages | Probes | Checkpoint bytes with schema |
+|------+-------------------------------+--------+---------+-------+--------+------------------------------|
+| Default | 42097 43503 45421 43773 46611 | 43773 | 1026 | 9 | 0 | 2225 |
+| Tracked | 3803 3731 3622 3750 3790 | 3750 | 1 | 0 | 2 | 2261 |
+
+Both returned 1,047,552. The ratio of medians is 11.67 for this one
+recovery shape. The extra 36 bytes are schema in the checkpoint.
+The table excludes the store's hint records and write amplification.
+It says nothing about relative Fjall throughput. Before enabling
+tracking by default, measure the write cost and gap hit rate on a
+representative workload.
+
+* Qualification scope
+At =e9f64ab13= the remote build passed 207/207 checkout files in
+53.81 s, five ECVM files, both migration checks, the EC package gate
+and deep verification, 41 installed namespace imports, 14 installed
+API files and seven browser unit tests. Both Chromium recovery runs
+cleared the result within four polls. The explicit divisor guard
+and final excision regression received the focused checks above.
+No terabyte workload or new physical GPU trial ran in this round.

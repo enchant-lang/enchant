@@ -2751,7 +2751,7 @@ fn exec_bc_loop(
                 pc += 1;
             }
             Op::IsInt(dst, src) => {
-                let b = rt.vm_regs[bp + src as usize].as_int().is_some();
+                let b = rt.vm_regs[bp + src as usize].is_integer();
                 rt.vm_regs[bp + dst as usize] = Value::bool(b);
                 pc += 1;
             }
@@ -2919,6 +2919,14 @@ fn exec_bc_loop(
                         };
                     }
                     _ => {
+                        if let (Some(x), Some(y)) = (va.as_bigint(), vb.as_bigint()) {
+                            rt.vm_regs[bp + dst as usize] = match x.div_rem(&y) {
+                                Ok(pair) => Value::bigint(pair.0),
+                                Err(error) => break Err(error),
+                            };
+                            pc += 1;
+                            continue;
+                        }
                         let y = num_as_f64(vb);
                         if y == 0.0 {
                             break Err("division by zero".into());
@@ -2939,6 +2947,14 @@ fn exec_bc_loop(
                         rt.vm_regs[bp + dst as usize] = Value::int(x.wrapping_rem(y));
                     }
                     _ => {
+                        if let (Some(x), Some(y)) = (va.as_bigint(), vb.as_bigint()) {
+                            rt.vm_regs[bp + dst as usize] = match x.div_rem(&y) {
+                                Ok(pair) => Value::bigint(pair.1),
+                                Err(error) => break Err(error),
+                            };
+                            pc += 1;
+                            continue;
+                        }
                         let y = num_as_f64(vb);
                         if y == 0.0 {
                             break Err("division by zero".into());

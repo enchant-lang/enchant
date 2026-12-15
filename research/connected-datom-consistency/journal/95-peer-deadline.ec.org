@@ -1,0 +1,55 @@
+#+title: One I/O deadline for a peer with multiple addresses
+#+date: 2026-12-14
+
+* Why check the relay
+
+In [[file:94-prepared-handoff.ec.org][the prepared gateway run]], the follower logged relay timeouts
+at guest uptime 84.716321 and 86.717356 seconds, two seconds apart.
+The pull relay had a one-second exchange budget. West took 3132 ms
+to detect the failure before the vote. The relay processes one
+request at a time. Work continuing after a caller gives up can
+delay the next probe.
+
+* Reproduction
+
+Using Python's socket.create_connection with two synthetic stream
+addresses, I made connect advance a fake monotonic clock by the
+socket timeout then raise TimeoutError. With a one-second timeout
+the helper attempted two connects and closed both after two simulated
+seconds. The new connect_peer attempted one and closed it after one
+simulated second. This isolates address iteration from scheduler noise.
+
+The [[file:../../../scripts/datom-relay][relay]] now uses the remaining exchange time for each address
+in resolver order. An early refusal still permits fallback. TLS
+uses the original host name. Promotion still needs two failed
+rounds and the existing quorum. No changes to DBSP, proof expiry
+or disclosure. No transducer would help the socket wait.
+
+The [[file:../../../tests/scripts/durable/relay_limits.py][deterministic tests]] passed with an IPv6 refusal after 750 ms
+leaving 250 ms for IPv4, exhaustion before fallback and name lookup
+returning too late. A synchronous resolver can still block past the
+deadline. The deadline begins after accept, excluding queue time.
+
+#+begin_src sh
+python3 tests/scripts/durable/relay_limits.py
+nix build -j0 -L --no-link --print-out-paths .#datom-peers
+#+end_src
+
+* Guest power cut
+
+The three guests on one physical builder passed 21 subtests.
+Result =/nix/store/8nv200hp0kcx1a0hxnsk4l16md7k3b3f-vm-test-run-datom-peers=.
+The follower reported an IPv6 and an IPv4 stream address for source.
+Its timeouts came 1058 ms apart (guest uptime 102.876440 and
+103.934437). The two writable guests also recovered identical
+histories after the separate lost-reply power cuts.
+
+| Run             | Detection ms | Vote ms | First delivery ms | Total ms |
+|-----------------+--------------+---------+-------------------+----------|
+| Journal 94      |         3132 |     253 |                75 |     3460 |
+| Shared deadline |         2064 |     181 |                76 |     2321 |
+
+One observation per revision. The 1068 ms reduction in detection
+accounts for most of the 1139 ms difference. The measurement starts
+at the first missed probe and ends at West's snapshot. Client delivery,
+independent physical hosts and tail latency remain unmeasured here.

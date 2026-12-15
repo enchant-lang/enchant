@@ -37,14 +37,11 @@
 ; ── Performance ─────────────────────────────────────────────────────────────
 ;
 ; Owed and stale are ONE query each per scope per drain. Applies run with
-; `:concurrency` (default 4) through Task.async_stream — network-bound work
-; (downloads) overlaps; records are written by the caller's process in one
-; transaction per BATCH of results, not one per row.
+; `:concurrency` (default 4) in bounded waves. Network-bound work
+; (downloads) overlaps; records are written by the caller's process in input order.
 
 (ns datom.change.reconcile
   (:require [datom] [datom.change.projection :as pj] [datom.db :as db] [datom.schema :as schema]))
-
-(def ^:private T (ec.data.codec/string-to-atom "Elixir.Task"))
 
 (defn source-key
   "The identity a record is keyed by. Projections may select a native unique
@@ -90,6 +87,29 @@
     {:scope scope :src src :src-key key :scope-key sk
      :rev (:proj/rev r) :prev (:proj/target r) :rec rec}))
 
+(defn- invoke-apply [row apply-fn]
+  (try (apply-fn (dissoc row :prev) (:prev row))
+       (catch e {:error (str e)})))
+
+(defn- record-answer! [conn p row r]
+  (cond
+    (and (map? r) (contains? r :target))
+      (do (datom/transact! conn (pj/record-tx p row {:state :applied
+                                                     :target (:target r)}))
+          {:state :applied})
+    (and (map? r) (contains? r :skip))
+      (do (datom/transact! conn (pj/record-tx p row {:state :skipped
+                                                     :reason (str (:skip r))}))
+          {:state :skipped :reason (:skip r)})
+    (and (map? r) (contains? r :defer))
+      ;; The pending intent stays owed. Deferral is neither publication nor
+      ;; failure, and must never manufacture an applied/skipped answer.
+      {:state :deferred :reason (:defer r)}
+    (and (map? r) (contains? r :error))
+      {:state :error :error (:error r)}
+    :else
+      {:state :error :error (str r)}))
+
 (defn apply-row!
   "Publish ONE owed row through `apply-fn`, with the executor's exact
    publication semantics: the INTENT record (`:pending`) is written BEFORE apply
@@ -107,25 +127,7 @@
    cannot diverge on what publication means."
   [conn p row apply-fn]
   (datom/transact! conn (pj/record-tx p row {:state :pending}))
-  (let [r (try (apply-fn (dissoc row :prev) (:prev row))
-               (catch e {:error (str e)}))]
-    (cond
-      (and (map? r) (contains? r :target))
-        (do (datom/transact! conn (pj/record-tx p row {:state :applied
-                                                       :target (:target r)}))
-            {:state :applied})
-      (and (map? r) (contains? r :skip))
-        (do (datom/transact! conn (pj/record-tx p row {:state :skipped
-                                                       :reason (str (:skip r))}))
-            {:state :skipped :reason (:skip r)})
-      (and (map? r) (contains? r :defer))
-        ;; The pending intent stays owed. Deferral is neither publication nor
-        ;; failure, and must never manufacture an applied/skipped answer.
-        {:state :deferred :reason (:defer r)}
-      (and (map? r) (contains? r :error))
-        {:state :error :error (:error r)}
-      :else
-        {:state :error :error (str r)})))
+  (record-answer! conn p row (invoke-apply row apply-fn)))
 
 (defn retire-row!
   "Retire ONE stale row through `retire-fn` and record the retirement. A throw
@@ -140,26 +142,66 @@
     :retired
     (catch e {:error (str e)})))
 
-(defn- run-concurrently
-  "Apply `f` to every x with at most `n` in flight; results in input order.
-   A crashed or timed-out task yields {:error …} for its row, never a crash
-   of the drain."
-  [n timeout-ms f xs]
-  (if (empty? xs) []
-    (let [st (ec.core.functions/apply T :async_stream
-                           (list (to-list xs)
-                                 (fn [x] (try (f x) (catch e {:error (str e)})))
-                                 (to-list [(tuple :max_concurrency n) (tuple :timeout timeout-ms)
-                                           (tuple :on_timeout :kill_task) (tuple :ordered true)])))]
-      (mapv (fn [r] (if (= :ok (ec.core.collections.tuple/element-at-1 1 r)) (ec.core.collections.tuple/element-at-1 2 r)
-                      {:error (str "task " (ec.core.collections.tuple/element-at-1 2 r))}))
-            (Enum/to_list st)))))
+(defn- now-ms [] (ec.core.time/monotonic-time :millisecond))
+
+(defn- launch! [reply slot row apply-fn]
+  (ec.system.process/spawn
+    (fn []
+      (let [result (invoke-apply row apply-fn)]
+        (ec.system.process/send reply [reply slot (now-ms) result])))))
+
+(defn- receive-row [reply slot deadline]
+  (let [remaining (max 0 (- deadline (now-ms)))]
+    (receive
+      [ticket i finished result] :when (and (= ticket reply) (= i slot))
+        (when (<= finished deadline) {:result result})
+      (after remaining nil))))
+
+(defn- drain-wave! [conn p rows apply-fn timeout-ms]
+  ;; Only the owner can record answers. A callback can complete externally
+  ;; after a timeout. Its stale reply must never overwrite a later revision.
+  (doseq [row rows]
+    (datom/transact! conn (pj/record-tx p row {:state :pending})))
+  (let [reply (ec.system.process/create-alias)
+        workers (atom {})
+        deadline (+ (now-ms) timeout-ms)]
+    (try
+      (doseq [i (range (count rows))]
+        (swap! workers assoc i (launch! reply i (nth rows i) apply-fn)))
+      (mapv (fn [i]
+              (if-let [answer (receive-row reply i deadline)]
+                (do (swap! workers dissoc i)
+                    (record-answer! conn p (nth rows i) (:result answer)))
+                {:state :error :error :timeout}))
+            (range (count rows)))
+      (finally
+        (ec.system.process/unalias reply)
+        (doseq [[i pid] @workers]
+          (ec.system.process/exit pid :kill)
+          (receive [ticket slot _ _] :when (and (= ticket reply) (= slot i)) nil
+                   (after 0 nil)))))))
+
+(defn- drain-rows! [conn p rows apply-fn width timeout-ms]
+  (loop [start 0 results (list)]
+    (if (>= start (count rows)) (reverse results)
+      (let [end (min (count rows) (+ start width))
+            wave (drain-wave! conn p (subvec rows start end) apply-fn timeout-ms)
+            next-results (reduce conj results wave)]
+        ;; Native host calls can outlive process cancellation. Stop issuing
+        ;; work after an uncertain timeout and leave later rows owed.
+        (if (some #(= :timeout (:error %)) wave)
+          (concat (reverse next-results) (repeat (- (count rows) end) {:state :deferred :reason :timeout}))
+          (recur end next-results))))))
 
 (defn drain!
   "One drain of projection `p` for `scope` over `conn`:
      1. stale → :retire, then retire-tx (unless `:paused?` — a paused scope
         retires NOTHING; its stale rows wait);
      2. owed  → :apply with bounded concurrency, then record-tx per answer.
+
+   Each wave shares a positive timeout in milliseconds. When a result times
+   out, later waves are deferred. External effects may still complete. Use
+   only idempotent callbacks and a single drain owner per projection scope.
    opts {:rules :scope-key :apply :retire :concurrency 4 :timeout-ms 300000
          :paused? false :limit nil}. `:limit` bounds the owed rows applied in
    one drain (the rest stay owed) so a first sync of 10 000 files progresses
@@ -171,6 +213,10 @@
    does — one implementation of publication, two triggers."
   [conn p scope opts]
   (let [t0 (ec.core.time/monotonic-time :millisecond)
+        width (get opts :concurrency 4)
+        timeout-ms (get opts :timeout-ms 300000)
+        _ (when-not (and (int? width) (pos? width) (int? timeout-ms) (pos? timeout-ms))
+            (throw (ex-info "Invalid projection worker limits" {:kind :invalid-projection-limits})))
         rules (get opts :rules [])
         sk (:scope-key opts)
         apply-fn (:apply opts)
@@ -186,8 +232,7 @@
         owed-all (into [] (sort-by (fn [r] (str (nth r 1))) (pj/owed p db rules scope)))
         owed (if (some? (:limit opts)) (into [] (take (:limit opts) owed-all)) owed-all)
         rows (into [] (keep (fn [t] (owed-row db p sk (nth t 0) (nth t 1) (nth t 2))) owed))
-        results (run-concurrently (get opts :concurrency 4) (get opts :timeout-ms 300000)
-                                  (fn [row] (apply-row! conn p row apply-fn)) rows)
+        results (drain-rows! conn p rows apply-fn width timeout-ms)
         pairs (into [] (map (fn [a b] [a b]) rows results))
         answered? (fn [r] (or (= :applied (get r :state)) (= :skipped (get r :state))))
         answers (filter (fn [pair] (answered? (nth pair 1))) pairs)

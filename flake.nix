@@ -52,6 +52,32 @@
         // pkgs.lib.optionalAttrs (release.binaries ? ${system}) {
           enchant-bin = import ./nix/enchant-bin.nix { inherit pkgs; };
         }
+        // pkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          datom-qualification = import ./nix/datom-qualification.nix { inherit pkgs enchant; };
+          datom-live = import ./nix/datom-qualification.nix { inherit pkgs enchant; sparse = false; };
+          datom-session = pkgs.runCommand "datom-session" { } ''
+            set -eo pipefail
+            export HOME="$TMPDIR" ENCHANT_NATIVE_BIN=${enchant}/bin/enchant-native
+            mkdir checkout "$out"
+            cd checkout
+            cp -r ${enchant}/share/enchant-native/. .
+            mkdir -p bin examples/datom-live
+            cp ${./bin/ec} bin/ec
+            cp ${./examples/datom-live/session-history.ec} examples/datom-live/session-history.ec
+            chmod -R u+w .
+            patchShebangs bin/ec
+            DATOM_SESSION=extended timeout 2400 ./bin/ec run examples/datom-live/session-history.ec | tee "$out/report"
+          '';
+          datom-rolling = self.packages.${system}.datom-live.overrideAttrs (_: {
+            name = "datom-rolling";
+            DATOM_ROLLING = "extended";
+          });
+          datom-runtime = import ./nix/datom-runtime.nix { inherit pkgs enchant; };
+          datom-publisher-power = import ./nix/datom-publisher-crash.nix { inherit pkgs enchant; };
+          datom-full-disk = import ./nix/datom-space-check.nix { inherit pkgs enchant; };
+          datom-peers = import ./nix/datom-peers.nix { inherit pkgs enchant; };
+          datom-relay = import ./nix/datom-relay.nix { inherit pkgs; };
+        }
         // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
           artifact-platform = import ./nix/artifact-platform.nix { inherit pkgs; };
           command-executor = import ./nix/command-executor.nix { inherit pkgs; };

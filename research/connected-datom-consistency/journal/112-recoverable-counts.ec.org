@@ -1,0 +1,123 @@
+* Restart a movable count at an exact input prefix
+14 December 2026 · =708b14449= and =759a05ab1=
+
+** What a replacement must know
+Ten tasks and two available slots give twenty matches. Another office
+could report the same count with entirely different tasks. That matters
+when the next edit removes a particular slot. The count alone cannot
+identify which future changes apply.
+
+[[file:../../../packages/datom/src/change/dbsp/counts.ec][datom.change.dbsp.counts]] binds the stream, ordered group plan, position
+and chained batch receipt in a pin. A host can retain the last confirmed
+pin independently of the store. A replacement must reproduce that prefix.
+A replica may be ahead after losing a reply. A different prefix is an
+error even when counts agree. Trust the local store and authenticate
+the history source. A hash alone cannot identify a legitimate publisher.
+
+The two private stores have separate [[file:../../../packages/datom/src/replica/apply.ec][local fences]]. One office can continue
+working while its projection is copied. Each count projection follows
+one ordered stream. Independent writers merge their underlying facts
+before the host seals a join batch. Competing batches at one position
+cannot be resolved by comparing totals or choosing the faster replica.
+A local fence does not confer global ownership or grant release rights.
+
+** Commit and recovery
+- A worker builds the new private state from the prior committed view.
+  It validates support, device results and the receipt chain before writing.
+- The existing Datom log checks the local fence and previous position.
+  The input batch, result receipt, optional checkpoint and new cursor
+  commit in one transaction. Network calls and join work stay outside
+  the writer turn. The local cache advances only after sync succeeds.
+- A retry of the same operation must have the same input. A different
+  batch at that position fails. Another worker can fence an old handle
+  even if the old worker still has its private view in memory.
+- Every eighth receipt includes both input bags and the checked totals.
+  A replacement redistributes keys across the requested worker count
+  and applies zero through seven remaining batches on CPU. It can choose
+  device placement again for the next live batch.
+- A trusted peer can request up to eight private batches at its own pin.
+  Take pages from a synced immutable basis. Keep them out of the public
+  count channel since they can reveal unmatched inputs.
+
+This bounds the number of replayed batches. Checkpoint size still grows
+with live support. Old receipts remain available for retries and history
+comparison. A retention policy with an independently verifiable recovery
+point is still needed before pruning this log.
+
+** Reproduction and fault checks
+#+begin_src sh
+ec test tests/ec/datom/recover_counts_test.ec
+ec run examples/datom-live/recover-counts.ec
+nix build -j0 -L --no-link .#datom-peers
+#+end_src
+
+The focused test injects a failure after sync. It verifies that the old
+cache remains unchanged, refuses a competing input, accepts the exact
+retry and checks a lagging copy. The follower catches up in pages of
+eight and three. A replay observer sees exactly [9 10 11]. After a fork,
+both offices have the same count. Neither accepts the other's pin.
+The test also changes the group order and replaces the writer.
+
+In the [[file:../../../examples/datom-live/recover-counts.ec][process example]] the controller kills the copy after syncing 10
+and before acknowledging it. The source closes before the copy starts.
+Both logs reopen. East regenerates 10 through 12 from the last confirmed
+position of 9. West restores three workers from the checkpoint at 8 and
+the next two batches. Repeating 10 leaves twenty matches. Removing a
+slot and finishing the feed leaves twelve tasks, one slot, twelve matches
+and the original source pin. The controller only watches the sync marker.
+
+** Rehydration cost on work
+A native 0.71 REPL was pinned to one CPU and capped at half a CPU.
+Each batch inserted one distinct unit-weight value on each side at the
+same key. Each restored count was checked against the square of the
+position. The database stayed open on tmpfs. Each sample includes
+checking the current pin and resuming with three workers. Microseconds
+are raw observations, with three samples at each position.
+
+| Position | Tail length | First | Second | Third |
+|----------+-------------+-------+--------+-------|
+| 7 | 7 | 76104 | 30983 | 30461 |
+| 8 | 0 | 20803 | 10079 | 10211 |
+| 9 | 1 | 31312 | 18336 | 11237 |
+| 15 | 7 | 78081 | 42474 | 36808 |
+| 16 | 0 | 22365 | 17043 | 9561 |
+| 17 | 1 | 30081 | 18613 | 11009 |
+
+The first sample was slower at every position. These timings exclude
+opening the database, recovering the WAL, network exchange and election.
+
+** Power loss and installation
+The [[file:../../../nix/datom-peers.nix][three-guest test]] at =759a05ab1= used Enchant 0.70. The trusted VM
+driver copied the synthetic pages and held the expected pins. The source
+had committed all twelve batches. The follower was suspended inside
+sync after durable batch ten, before its local call returned. The driver
+cut follower power and then source power. After both boots the source
+read its own log and regenerated the tail. The follower restored, retried
+and reached the expected source pin. The recovery subtest took 1.08 s
+after the guests booted. All 23 subtests passed in 425.60 s.
+Result =q8sfw3rp9q2k4y843ybm21xzy40ndbg3-vm-test-run-datom-peers=.
+
+This tests crash recovery with a trusted driver transporting private data.
+It does not test a WAN count-page protocol. The separate pinned TLS
+gateway test in the same run measured 1,310 ms detection, 178 ms promotion,
+76 ms delivery after the vote and a reader gap of 2,316 ms. The old
+connection closed before West answered. Continuous availability is open.
+
+Main added the installer and 0.71 release at =752775c73=. Merge
+=dca916a98= kept the branch's Calendar, Drive and Gmail login help.
+The generated manual matched the checked-in copy. Both migration checks,
+the package gate and deep verification of =packages/ec/src= passed.
+The branch comparison reported nine warnings and zero errors. The three
+edited Enchant files passed lint.
+
+| Remote run | All test files | Installed API | ECVM | New imports |
+|------------+----------------+---------------+------+-------------|
+| 0.70 at 708b14449 | 196/196 in 51.12 s | 14/14 | 5/5 | 40/40 |
+| 0.71 at dca916a98 | 197/197 in 54.45 s | 14/14 | 5/5 | 40/40 |
+
+Both installations ran the process-kill example. The 0.71 version
+additionally reopens the source to fetch the tail. The 0.70 power-loss
+run also includes that change. The power-loss test predates the 0.71
+installer merge. Installed results were
+=w0mn3h6hvq7rzkm81ss8dcg0n486cmkx-datom-main-qualification=
+and =gchcwj34g3m6xf5rx372a43qn1366lch-datom-main-qualification=.
