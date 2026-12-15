@@ -377,7 +377,8 @@
         handle {:pid pid
                 :counts (fn [] (summary-counts @(:state gb)))
                 :close! (fn []
-                          (when (compare-and-set! closed? false true)
+                          (when-not @closed?
+                            (reset! closed? true)
                             (try (dconn/unlisten! conn pid) (catch _ nil))
                             (let [mref (try (Process/monitor pid) (catch _ nil))]
                               (try (ec.system.process/send pid [stop-tag]) (catch _ nil))

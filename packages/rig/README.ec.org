@@ -14,6 +14,7 @@ ec ask modules rig --tree
 ec ask doc rig/start!
 ec run examples/rig/run.ec
 ec run examples/rig/cluster.ec
+ec run examples/rig/sandbox_app.ec
 #+end_src
 
 * Quick Start (10-Line App)
@@ -252,6 +253,52 @@ contexts verified by the owning node (enforcing remote =:view= capability projec
 (r/stop! cl)
 #+end_src
 
+* Three-Tier Isolation: Realms, Ecinit Processes (=:rig/proc=) & KVM MicroVMs (=:rig/vm=)
+
+Declare any component's isolation boundary directly in your Rig blueprint:
+
+1. *Tier 1 — In-Process Realm (=:rig/realm :isolated=):* Zero-copy heap, atom,
+   DBSP view, and M:N fiber isolation with O(1) =reap-realm=.
+2. *Tier 2 — Ecinit-Style Managed OS Process (=rig.proc= / =:rig/proc=):*
+   Spawns external binaries via =ec.os/clone-exec= + Linux =pidfd= (zero
+   PID-reuse race), optional delegated cgroup v2 limits (=:memory-max=,
+   =:pids-max=, =:cpu-max=), =0400= materialized =:credentials=
+   (=CREDENTIALS_DIRECTORY=, wiped on stop), socket activation (=:listen-ports=
+   checked statically by =r/check= for port collisions!), and live
+   =r/freeze!= / =r/thaw!= (=cgroup.freeze= + =memory.reclaim=, or =pidfd=
+   =SIGSTOP=/=SIGCONT=).
+3. *Tier 3 — Native Enchant KVM MicroVM (=rig.vm= / =:rig/vm=):*
+   Hardware-isolated Linux KVM microVM powered by Enchant's pure-Enchant =ecvm=
+   hypervisor (=ec.kvm/*=):
+
+#+begin_src enchant
+{:proc/signer {:rig/proc {:argv ["/usr/bin/my-signer"]
+                          :credentials {:key "ed25519-secret"}
+                          :memory-max "64M" :pids-max 16}}
+ :vm/runner   {:rig/vm {:mem 128 :vcpus 1
+                        :init-cmd "mkdir -p /tmp/workspace"}
+               :rig/supervise :one-for-one}
+ :app/worker  {:runner (r/cap :vm/runner {:allow-cmds #{"uname" "cat" "sha256sum"}})
+               :rig/start (fn [{:keys [runner]}]
+                            (rig.vm/exec! runner "uname -s -r"))}}
+#+end_src
+
+- *Real KVM Boot (~100 ms):* Probes verified =/dev/kvm= RW access (=rig.vm/capabilities=);
+  never advertises KVM without verified access (pass =:fallback :realm= for an
+  explicit, honestly tagged non-KVM Realm fallback on CI runners without KVM).
+- *Real KVM Snapshot Freeze, Thaw & Instant Fork (~11 ms freeze / ~3 ms restore/fork):*
+  =(r/freeze! sys :vm/runner)= snapshots guest RAM + vCPU registers via =ecvm=
+  and halts the vCPU; =(r/thaw! sys :vm/runner)= restores the live KVM VM in
+  milliseconds with guest memory & =/tmp= completely intact; =(rig.vm/fork-vm! vm n)=
+  clones =n= independent live KVM microVMs from the snapshot in ~3 ms each!
+- *Magic Rollback (=:confirm-timeout-ms=):* Like =ecinit='s =:switch=, calling
+  =(def sw (r/sync! sys new-cfg {:confirm-timeout-ms 15000}))= automatically
+  rolls back to the previous config if =((:confirm! sw))= isn't called in time!
+- *Built-In Capability & Cluster Support:* Works transparently with =r/cap=
+  (=:read-only=, ={:allow-cmds #{...}}=) and =rig.cluster= (=:rig/role :sandbox=
+  with Ed25519 Biscuit TCP RPC + remote KVM freeze/thaw + HLC causal tracing).
+- See the full runnable 3-tier application in =examples/rig/sandbox_app.ec=.
+
 * Deterministic Simulation Testing (=r/simulate=)
 
 Chaos-test your real blueprint deterministically from a single seed:
@@ -276,5 +323,7 @@ Chaos-test your real blueprint deterministically from a single seed:
 | =rig.supervisor= | DAG-aware OTP fiber supervision | =start-supervisor!=, =attach-pid!=, =notify-crash!=, =telemetry=, =stop-supervisor!= |
 | =rig.state= | Datom/DBSP live observability & snapshots | =open!=, =status=, =as-of=, =components-by-state=, =component-changes=, =snapshots=, =history=, =watch!=, =close!= |
 | =rig.trace= | Unified local & distributed HLC causal tracing | =new-tracer=, =record!=, =events=, =explain=, =trace-diff=, =shrink!=, =trace-plugin= |
+| =rig.vm= | Declarative native Enchant KVM microVMs (=ecvm=) | =capabilities=, =kvm-available?=, =exec!=, =info=, =health=, =boot-vm!=, =freeze-vm!=, =thaw-vm!=, =fork-vm!=, =stop-vm!= |
+| =rig.proc= | Ecinit-style OS process components (=:rig/proc=) | =start-proc!=, =stats=, =health=, =freeze-proc!=, =thaw-proc!=, =stop-proc!= |
 | =rig.sim= | Seeded fault simulation | =simulate= |
 | =rig.cluster= | Dynamic distributed clusters | =start-cluster!=, =join-node!=, =leave-node!=, =cluster-sync!=, =cluster-freeze!=, =cluster-thaw!=, =cluster-trace=, =cluster-explain=, =cluster-signal!=, =cluster-health=, =call-remote!=, =broadcast-remote!=, =proxy-targets= |

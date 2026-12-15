@@ -194,12 +194,19 @@
 
 (defn sync!
   "Apply a minimal O(Delta) hot-reload to a local system OR an atomic 2PC rollout
-   across a distributed cluster. Unchanged and frozen components stay untouched."
+   across a distributed cluster. Unchanged and frozen components stay untouched.
+
+   Optional `opts`:
+     :force?             — bypass frozen pinning and reconcile frozen components too
+     :confirm-timeout-ms — ecinit-style Magic Rollback! Returns `:confirm-token` and
+                           `:confirm!` fn; if unconfirmed before the deadline, Rig
+                           automatically rolls back to the previous config."
   ([handle new-config] (sync! handle new-config {}))
   ([handle new-config opts]
    (if (:rig/cluster? handle)
      (cluster/cluster-sync! handle new-config opts)
      (let [cur @(:sys-atom handle)
+           prev-exp (:config cur)
            eff-opts (merge (:opts handle) opts)
            new-exp (graph/expand new-config eff-opts)
            nxt (sig/reconcile! cur new-exp eff-opts)]
@@ -211,7 +218,59 @@
            (doseq [k (:restarted lp)] (state/record-event! tr k :restarted {}))
            (doseq [k (:start lp)] (state/record-event! tr k :started {}))
            (doseq [k (:stop lp)] (state/record-event! tr k :stopped {}))))
-       (assoc handle :last-plan (:last-plan nxt))))))
+       (if-let [ct-ms (:confirm-timeout-ms opts)]
+         (let [tok (str "sw-" (ec.io.crypto/hex-encode (ec.io.crypto/rand-bytes 4)))
+               switch-state (atom {:status :pending})
+               rolled-back? (atom false)
+               timer-pid
+               (spawn
+                (fn []
+                  (let [outcome (receive
+                                  :confirmed :confirmed
+                                  (after ct-ms :timeout))]
+                    (when (= outcome :timeout)
+                      (let [res (swap! switch-state
+                                       (fn [s]
+                                         (if (= :pending (:status s))
+                                           {:status :expired :won? true}
+                                           (assoc s :won? false))))]
+                        (when (:won? res)
+                          (try
+                            (let [cur-sys @(:sys-atom handle)]
+                              (when (seq (:instances cur-sys))
+                                (let [rb (sig/reconcile! cur-sys prev-exp (assoc (:opts handle) :force? true))]
+                                  (reset! (:sys-atom handle) rb)
+                                  (reset! rolled-back? true)
+                                  (when-let [tr (:tracker handle)]
+                                    (state/record-system! tr rb)
+                                    (state/record-event! tr :rig/system :magic-rollback {:token tok}))
+                                  (when-let [tracer (:tracer handle)]
+                                    (rtrace/record! tracer {:node (:node-id handle)
+                                                            :key :rig/system
+                                                            :op :magic-rollback
+                                                            :payload {:token tok :timeout-ms ct-ms}})))))
+                            (catch _ nil))))))))]
+           (assoc handle
+                  :last-plan (:last-plan nxt)
+                  :confirm-token tok
+                  :rolled-back? rolled-back?
+                  :confirm! (fn []
+                              (let [res (swap! switch-state
+                                               (fn [s]
+                                                 (if (= :pending (:status s))
+                                                   {:status :confirmed :won? true}
+                                                   (assoc s :won? false))))
+                                    ok? (boolean (:won? res))]
+                                (when ok?
+                                  (try (ec.system.process/send timer-pid :confirmed) (catch _ nil)))
+                                (when (and ok? (:tracer handle))
+                                  (rtrace/record! (:tracer handle)
+                                                  {:node (:node-id handle)
+                                                   :key :rig/system
+                                                   :op :switch-confirmed
+                                                   :payload {:token tok}}))
+                                {:confirmed? ok? :token tok}))))
+         (assoc handle :last-plan (:last-plan nxt)))))))
 
 (defn stop!
   "Stop a local system (supervisor, components in reverse topological order,

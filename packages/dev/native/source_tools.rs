@@ -213,6 +213,8 @@ fn module_guide(name: &str) -> &'static str {
         "rig.supervisor" => "Supervise component DAGs on OTP fibers with crash recovery",
         "rig.state" => "Track live system topology, snapshots and history in Datom and DBSP",
         "rig.trace" => "Trace local and cross-node causal chains with HLC and Datom diffs",
+        "rig.vm" => "Run components inside native Enchant KVM microVMs (ecvm) with snapshot freeze/thaw",
+        "rig.proc" => "Supervise OS processes with pidfd, cgroup v2 limits, 0400 creds and socket activation",
         "rig.sim" => "Simulate deterministic faults and verify system recovery",
         "rig.cluster" => "Run multi-node rig clusters with Biscuit RPC, freezing and 2PC sync",
         "dev.repair" => "Verify and apply source repairs",

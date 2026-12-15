@@ -18,6 +18,13 @@
 (def DEFAULT-MAX-RESTARTS 5)
 (def DEFAULT-WINDOW-MS 60000)
 
+(defn backoff-ms
+  "Compute ecinit-style exponential restart backoff in ms (capped at 30s)."
+  ([attempt] (backoff-ms attempt 250))
+  ([attempt base-ms]
+   (let [shift (min (max 0 (or attempt 0)) 7)]
+     (min 30000 (bit-shift-left (or base-ms 250) shift)))))
+
 (defn- now-ms []
   (ec.core.time/system-time :millisecond))
 
@@ -74,7 +81,10 @@
         {:ok false :escalated? true :event ev})
 
       :else
-      (let [frozen-set (if (:force? opts) #{} (or (:frozen sys) #{}))
+      (let [_ (when (and (:backoff? opts) (pos? (count recent)))
+                (let [delay (backoff-ms (dec (count recent)) (or (:backoff-base-ms opts) 250))]
+                  (ec.os/poll [] delay)))
+            frozen-set (if (:force? opts) #{} (or (:frozen sys) #{}))
             targets (vec (remove frozen-set (targets-for-strategy sys k strategy)))
             plugins (:plugins sys)
             ;; 1. Stop targets in reverse topological order (reaping isolated Realms)

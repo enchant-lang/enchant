@@ -17,7 +17,9 @@
   "Extensible signal execution, Realm lifetimes, capability views, and CL restarts."
   (:require [ec.core.conditions :as conds]
             [auth.biscuit.crypto :as bc]
-            [rig.graph :as graph]))
+            [rig.graph :as graph]
+            [rig.vm :as vm]
+            [rig.proc :as proc]))
 
 ;; ── Registries (Components & Signals) ────────────────────────────────────────
 
@@ -34,7 +36,7 @@
   #{:rig/type :rig/schema :rig/realm :rig/supervise :rig/optional?
     :rig/pre-start :rig/start :rig/post-start :rig/reload
     :rig/suspend :rig/resume :rig/freeze :rig/thaw :rig/snapshot
-    :rig/stop :rig/health :rig/view
+    :rig/stop :rig/health :rig/view :rig/vm :rig/proc :rig/listen-ports
     :rig/signals :rig/config :rig/restart-policy
     :rig/node :rig/role :rig/rpc})
 
@@ -111,6 +113,10 @@
   ([k raw-cfg opts]
    (let [comps (merge @*components* (or (:components opts) {}))
          reg (lookup-registered comps k raw-cfg (:hierarchy opts))
+         vm-base (cond
+                   (and (map? raw-cfg) (some? (:rig/vm raw-cfg))) (vm/component-spec (:rig/vm raw-cfg))
+                   (and (map? raw-cfg) (some? (:rig/proc raw-cfg))) (proc/component-spec (:rig/proc raw-cfg))
+                   :else {})
          inline (if (map? raw-cfg)
                   (cond-> {}
                     (contains? raw-cfg :rig/schema) (assoc :schema (:rig/schema raw-cfg))
@@ -135,9 +141,9 @@
                     (contains? raw-cfg :rig/role) (assoc :role (:rig/role raw-cfg))
                     (contains? raw-cfg :rig/rpc) (assoc :rpc (:rig/rpc raw-cfg)))
                   {})
-         merged-signals (merge (or (:signals reg) {}) (or (:signals inline) {}))
-         merged-rpc (merge (or (:rpc reg) {}) (or (:rpc inline) {}))]
-     (assoc (merge reg inline) :signals merged-signals :rpc merged-rpc))))
+         merged-signals (merge (or (:signals vm-base) {}) (or (:signals reg) {}) (or (:signals inline) {}))
+         merged-rpc (merge (or (:rpc vm-base) {}) (or (:rpc reg) {}) (or (:rpc inline) {}))]
+     (assoc (merge vm-base reg inline) :signals merged-signals :rpc merged-rpc))))
 
 (defn clean-config
   "Strip `:rig/*` lifecycle metadata keys from `raw-cfg` so component `:start`

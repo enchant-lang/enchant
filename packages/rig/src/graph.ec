@@ -530,9 +530,34 @@
            (keys schema)))
     :else []))
 
+(defn port-collisions
+  "Detect static TCP port collisions across components declaring `:rig/listen-ports`
+   or `[:rig/proc :listen-ports]` (non-zero ports only). Returns error maps."
+  [expanded]
+  (let [by-port (reduce (fn [acc k]
+                          (let [cfg (get expanded k)
+                                ps (when (map? cfg)
+                                     (concat (or (:rig/listen-ports cfg) [])
+                                             (or (when (map? (:rig/proc cfg))
+                                                   (:listen-ports (:rig/proc cfg)))
+                                                 [])))]
+                            (reduce (fn [a p]
+                                      (if (and (int? p) (> p 0))
+                                        (assoc a p (conj (or (get a p) []) k))
+                                        a))
+                                    acc
+                                    ps)))
+                        {}
+                        (component-keys expanded))]
+    (vec (keep (fn [[p ks]]
+                 (when (> (count ks) 1)
+                   {:error :port-collision :port p :keys (vec (sort-by sort-key ks))}))
+               (sort-by first (seq by-port))))))
+
 (defn check
   "Statically validate `config` without starting any component:
-   expands config, checks for missing refs, dependency cycles, and component schemas.
+   expands config, checks for missing refs, dependency cycles, port collisions,
+   and component schemas.
    Returns `{:ok bool :errors [...] :order [...] :levels [...] :expanded {...}}`."
   ([config] (check config {}))
   ([config opts]
@@ -540,6 +565,7 @@
          miss (mapv (fn [m] (assoc m :error :missing-ref)) (missing-refs exp opts))
          topo (topo-levels exp opts)
          cyc (if (:ok topo) [] [{:error :cycle :nodes (:nodes topo)}])
+         pcols (port-collisions exp)
          schemas (or (:schemas opts) {})
          schema-errs
          (vec
@@ -555,7 +581,7 @@
                       (mapv #(assoc % :error :schema-violation :key k)
                             (validate-schema sch target-cfg))))
                   (component-keys exp)))
-         errors (vec (concat miss cyc schema-errs))]
+         errors (vec (concat miss cyc pcols schema-errs))]
      {:ok (empty? errors)
       :errors errors
       :order (if (:ok topo) (:order topo) [])
