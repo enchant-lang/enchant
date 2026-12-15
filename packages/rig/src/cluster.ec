@@ -21,7 +21,8 @@
             [rig.graph :as graph]
             [rig.signal :as sig]
             [rig.supervisor :as sup]
-            [rig.state :as state]))
+            [rig.state :as state]
+            [rig.trace :as rtrace]))
 
 (def DEFAULT-NODE :local)
 (def DEFAULT-RPC-TIMEOUT-MS 2000)
@@ -172,7 +173,8 @@
 
 (defn call-remote!
   "Invoke operation `op` with `args` on a remote component `proxy` over TCP
-   binary-framed term RPC with Ed25519 Biscuit authentication.
+   binary-framed term RPC with Ed25519 Biscuit authentication and automatic
+   cross-node HLC causal trace propagation.
    When backed by a dynamic role pool, round-robins across all live nodes
    serving the component (zero code changes on `join-node!` / `leave-node!`)."
   ([proxy op] (call-remote! proxy op {} DEFAULT-RPC-TIMEOUT-MS))
@@ -193,19 +195,70 @@
                                                   :target (:key proxy)
                                                   :node nil
                                                   :cap (:cap proxy)})))
+               tracer (:tracer proxy)
+               caller-node (or (:caller-node proxy) :client)
+               parent-eid (when tracer
+                            (or (when (map? args) (:rig.trace/parent args))
+                                (rtrace/active-span tracer caller-node (:consumer proxy))))
+               send-ev (when tracer
+                         (rtrace/record! tracer
+                                         {:node caller-node
+                                          :key (:consumer proxy)
+                                          :op :rpc-send
+                                          :parent parent-eid
+                                          :payload {:target-node (:node ep)
+                                                    :target-key (:key proxy)
+                                                    :op op}}))
+               trace-ctx (when send-ev
+                           {:parent-eid (:eid send-ev)
+                            :hlc (:hlc send-ev)
+                            :from-node (:node send-ev)})
+               frame (if trace-ctx
+                       [:rig/rpc (:key proxy) op (or args {}) tok trace-ctx]
+                       [:rig/rpc (:key proxy) op (or args {}) tok])
                r (ec-cluster/rpc! (:host ep)
                                   (:port ep)
-                                  [:rig/rpc (:key proxy) op (or args {}) tok]
+                                  frame
                                   (or timeout-ms DEFAULT-RPC-TIMEOUT-MS))]
            (if (:ok r)
-             (let [reply (:ok r)]
-               (if (and (map? reply) (or (contains? reply :ok) (contains? reply :error)))
-                 (assoc reply :node (:node ep))
-                 {:ok reply :node (:node ep)}))
-             {:error :node-unreachable
-              :node (:node ep)
-              :key (:key proxy)
-              :detail (:error r)})))))))
+             (let [reply (:ok r)
+                   norm (if (and (map? reply) (or (contains? reply :ok) (contains? reply :error)))
+                          (assoc reply :node (:node ep))
+                          {:ok reply :node (:node ep)})
+                   reply-ev (when tracer
+                              (rtrace/record! tracer
+                                              {:node caller-node
+                                               :key (:consumer proxy)
+                                               :op :rpc-reply
+                                               :parent (or (:trace-eid norm) (:eid send-ev))
+                                               :remote-hlc (:trace-hlc norm)
+                                               :payload {:target-node (:node ep)
+                                                         :target-key (:key proxy)
+                                                         :op op
+                                                         :ok? (contains? norm :ok)}
+                                               :error (:error norm)}))]
+               (when (and reply-ev (some? (rtrace/active-span tracer caller-node (:consumer proxy))))
+                 (rtrace/set-active-span! tracer caller-node (:consumer proxy) (:eid reply-ev)))
+               (if reply-ev
+                 (assoc norm :trace-eid (:eid reply-ev) :trace-hlc (:hlc reply-ev))
+                 norm))
+             (let [err-ev (when tracer
+                            (rtrace/record! tracer
+                                            {:node caller-node
+                                             :key (:consumer proxy)
+                                             :op :rpc-error
+                                             :parent (:eid send-ev)
+                                             :payload {:target-node (:node ep)
+                                                       :target-key (:key proxy)
+                                                       :op op}
+                                             :error (:error r)}))]
+               (let [base {:error :node-unreachable
+                           :node (:node ep)
+                           :key (:key proxy)
+                           :detail (:error r)}]
+                 (if err-ev
+                   (assoc base :trace-eid (:eid err-ev) :trace-hlc (:hlc err-ev))
+                   base))))))))))
 
 (defn broadcast-remote!
   "Invoke `op` with `args` on EVERY live node currently hosting `proxy`'s component."
@@ -222,7 +275,7 @@
 (defn make-remote-proxy
   "Build a transparent remote component proxy. Accepts either a static `peer`
    `{:host :port}` OR a live `:peers-atom` for dynamic role-based routing."
-  [peer {:keys [node key consumer cap root-priv peers-atom target-spec timeout-ms]}]
+  [peer {:keys [node key consumer cap root-priv peers-atom target-spec timeout-ms tracer caller-node]}]
   (let [tok (when (and root-priv (nil? peers-atom))
               (mint-remote-biscuit root-priv
                                    {:consumer consumer
@@ -234,6 +287,8 @@
               :node node
               :key key
               :consumer consumer
+              :caller-node caller-node
+              :tracer tracer
               :host (:host peer)
               :port (:port peer)
               :peers-atom peers-atom
@@ -251,7 +306,7 @@
 (defn- rewrite-remote-refs
   "Replace any cross-node `(ref ...)` or `(cap ...)` inside `raw-cfg` with a
    live dynamic `make-remote-proxy` backed by `peers-atom`."
-  [node-id local-key-set comp-k raw-cfg expanded peers-atom root-priv opts]
+  [node-id local-key-set comp-k raw-cfg expanded peers-atom root-priv tracer opts]
   (graph/walk-data
    (fn [x]
      (cond
@@ -263,6 +318,8 @@
              (make-remote-proxy nil {:node (:target tspec)
                                      :key tk
                                      :consumer comp-k
+                                     :caller-node node-id
+                                     :tracer tracer
                                      :cap (when (graph/cap? x) (:cap x))
                                      :peers-atom peers-atom
                                      :target-spec tspec
@@ -275,16 +332,18 @@
   "Project expanded cluster blueprint `expanded` onto `node-id` (with `node-roles`),
    keeping ONLY `node-id`'s components and replacing cross-node refs with live
    dynamic proxies backed by `peers-atom`."
-  [expanded node-id node-roles peers-atom root-priv opts]
-  (let [local-ks (components-for-node expanded node-id node-roles opts)
-        local-set (set local-ks)]
-    (reduce (fn [acc k]
-              (assoc acc k (rewrite-remote-refs node-id local-set k (get expanded k)
-                                                expanded peers-atom root-priv opts)))
-            (if (contains? expanded :rig/plugins)
-              {:rig/plugins (:rig/plugins expanded)}
-              {})
-            local-ks)))
+  ([expanded node-id node-roles peers-atom root-priv opts]
+   (project-node-config expanded node-id node-roles peers-atom root-priv nil opts))
+  ([expanded node-id node-roles peers-atom root-priv tracer opts]
+   (let [local-ks (components-for-node expanded node-id node-roles opts)
+         local-set (set local-ks)]
+     (reduce (fn [acc k]
+               (assoc acc k (rewrite-remote-refs node-id local-set k (get expanded k)
+                                                 expanded peers-atom root-priv tracer opts)))
+             (if (contains? expanded :rig/plugins)
+               {:rig/plugins (:rig/plugins expanded)}
+               {})
+             local-ks))))
 
 (defn- strip-fns
   "Strip function values (and fn-only hook maps like `:rig/rpc` / `:rig/signals`)
@@ -329,15 +388,52 @@
 
 ;; ── Node Server RPC Dispatch & Lifecycle ─────────────────────────────────────
 
-(defn- handle-component-rpc [sys-atom cluster-pub node-id k op args token]
+(defn- handle-component-rpc [sys-atom cluster-pub node-id k op args token tracer trace-ctx]
   (let [v (verify-remote-biscuit cluster-pub token node-id k)]
     (if-not (:ok v)
-      {:error :unauthorized :reason (:reason v)}
+      (let [ev (when tracer
+                 (rtrace/record! tracer
+                                 {:node node-id :key k :op :rpc-unauthorized
+                                  :parent (:parent-eid trace-ctx)
+                                  :remote-hlc (:hlc trace-ctx)
+                                  :error (:reason v)}))
+            base {:error :unauthorized :reason (:reason v)}]
+        (if ev (assoc base :trace-eid (:eid ev) :trace-hlc (:hlc ev)) base))
       (let [claims (:claims v)
             sys @sys-atom]
-        (if-not (contains? (:instances sys) k)
-          {:error :component-not-found :node node-id :key k}
-          (let [raw-inst (get-in sys [:instances k])
+        (cond
+          (not (contains? (:instances sys) k))
+          (let [ev (when tracer
+                     (rtrace/record! tracer
+                                     {:node node-id :key k :op :rpc-not-found
+                                      :parent (:parent-eid trace-ctx)
+                                      :remote-hlc (:hlc trace-ctx)
+                                      :error :component-not-found}))
+                base {:error :component-not-found :node node-id :key k}]
+            (if ev (assoc base :trace-eid (:eid ev) :trace-hlc (:hlc ev)) base))
+
+          (contains? (or (:frozen sys) #{}) k)
+          (let [ev (when tracer
+                     (rtrace/record! tracer
+                                     {:node node-id :key k :op :rpc-rejected-frozen
+                                      :parent (:parent-eid trace-ctx)
+                                      :remote-hlc (:hlc trace-ctx)
+                                      :payload {:op op :consumer (:consumer claims)}
+                                      :error :frozen}))
+                base {:error :frozen :node node-id :key k}]
+            (if ev (assoc base :trace-eid (:eid ev) :trace-hlc (:hlc ev)) base))
+
+          :else
+          (let [recv-ev (when tracer
+                          (rtrace/record! tracer
+                                          {:node node-id
+                                           :key k
+                                           :op :rpc-recv
+                                           :parent (:parent-eid trace-ctx)
+                                           :remote-hlc (:hlc trace-ctx)
+                                           :payload {:op op :consumer (:consumer claims)
+                                                     :from-node (:from-node trace-ctx)}}))
+                raw-inst (get-in sys [:instances k])
                 spec (get-in sys [:specs k])
                 cap-spec (:cap claims)
                 projected (if (and (some? cap-spec) (fn? (:view spec)))
@@ -346,28 +442,56 @@
                                                              :remote? true})
                             raw-inst)]
             (if (= projected :denied)
-              {:error :cap-denied :node node-id :key k :cap cap-spec}
-              (let [rpc-fn (get-in spec [:rpc op])]
-                (cond
-                  (fn? rpc-fn)
-                  (try {:ok (rpc-fn projected args {:consumer (:consumer claims)
-                                                    :cap cap-spec
-                                                    :node node-id
-                                                    :key k})}
-                       (catch e {:error :rpc-exception :message (str e)}))
+              (let [ev (when tracer
+                         (rtrace/record! tracer
+                                         {:node node-id :key k :op :rpc-cap-denied
+                                          :parent (:eid recv-ev)
+                                          :payload {:op op :cap cap-spec}
+                                          :error :cap-denied}))
+                    base {:error :cap-denied :node node-id :key k :cap cap-spec}]
+                (if ev (assoc base :trace-eid (:eid ev) :trace-hlc (:hlc ev)) base))
+              (let [rpc-fn (get-in spec [:rpc op])
+                    prev-span (rtrace/active-span tracer node-id k)
+                    _ (when recv-ev (rtrace/set-active-span! tracer node-id k (:eid recv-ev)))
+                    out (try
+                          (cond
+                            (fn? rpc-fn)
+                            (try {:ok (rpc-fn projected args {:consumer (:consumer claims)
+                                                              :cap cap-spec
+                                                              :node node-id
+                                                              :key k
+                                                              :tracer tracer
+                                                              :trace-eid (:eid recv-ev)
+                                                              :trace-hlc (:hlc recv-ev)})}
+                                 (catch e {:error :rpc-exception :message (str e)}))
 
-                  (= op :get)
-                  {:ok projected}
+                            (= op :get)
+                            {:ok projected}
 
-                  (= op :health)
-                  (if (fn? (:health spec))
-                    {:ok ((:health spec) raw-inst)}
-                    {:ok :healthy})
+                            (= op :health)
+                            (if (fn? (:health spec))
+                              {:ok ((:health spec) raw-inst)}
+                              {:ok :healthy})
 
-                  :else
-                  {:error :unknown-op :node node-id :key k :op op})))))))))
+                            :else
+                            {:error :unknown-op :node node-id :key k :op op})
+                          (finally
+                            nil))
+                    tail-eid (or (rtrace/active-span tracer node-id k) (:eid recv-ev))
+                    _ (rtrace/set-active-span! tracer node-id k prev-span)
+                    done-ev (when tracer
+                              (rtrace/record! tracer
+                                              {:node node-id
+                                               :key k
+                                               :op :rpc-complete
+                                               :parent tail-eid
+                                               :payload {:op op :ok? (contains? out :ok)}
+                                               :error (:error out)}))]
+                (if done-ev
+                  (assoc out :trace-eid (:eid done-ev) :trace-hlc (:hlc done-ev))
+                  out)))))))))
 
-(defn- make-node-handler [node-id sys-atom tracker prepared-atom cluster-pub peers-atom root-priv opts]
+(defn- make-node-handler [node-id sys-atom tracker prepared-atom cluster-pub peers-atom root-priv tracer opts]
   (fn [req]
     (if-not (vector? req)
       {:error :invalid-rpc-frame}
@@ -387,8 +511,37 @@
           (let [k (nth req 1)
                 op (nth req 2)
                 args (nth req 3)
-                tok (nth req 4)]
-            (handle-component-rpc sys-atom cluster-pub node-id k op args tok))
+                tok (nth req 4)
+                trace-ctx (when (> (count req) 5) (nth req 5))]
+            (handle-component-rpc sys-atom cluster-pub node-id k op args tok tracer trace-ctx))
+
+          :rig/freeze
+          (let [k (nth req 1)
+                fopts (or (when (> (count req) 2) (nth req 2)) {})]
+            (try
+              (let [r (sig/freeze-one! @sys-atom k fopts)
+                    snap (:snapshot r)]
+                (reset! sys-atom (:system r))
+                (when tracker
+                  (state/record-system! tracker (:system r))
+                  (state/record-snapshot! tracker snap)
+                  (state/record-event! tracker k :frozen {:snapshot-id (:id snap) :digest (:digest snap)}))
+                [:frozen node-id k (strip-fns snap)])
+              (catch e
+                [:freeze-error node-id k (str e)])))
+
+          :rig/thaw
+          (let [k (nth req 1)
+                topts (or (when (> (count req) 2) (nth req 2)) {})]
+            (try
+              (let [r (sig/thaw-one! @sys-atom k topts)]
+                (reset! sys-atom (:system r))
+                (when tracker
+                  (state/record-system! tracker (:system r))
+                  (state/record-event! tracker k :started {:thawed-from (:thawed-from r)}))
+                [:thawed node-id k {:thawed-from (:thawed-from r)}])
+              (catch e
+                [:thaw-error node-id k (str e)])))
 
           :rig/signal
           (let [sig-kw (nth req 1)
@@ -419,7 +572,7 @@
                                         (or target-specs {}))
                     rebound (reduce (fn [acc k]
                                       (assoc acc k (rewrite-remote-refs node-id local-set k (get hydrated k)
-                                                                        fake-exp peers-atom root-priv opts)))
+                                                                        fake-exp peers-atom root-priv tracer opts)))
                                     {}
                                     (keys hydrated))
                     chk (graph/check rebound (assoc opts :schemas (sig/registered-schemas)))]
@@ -490,20 +643,24 @@
       (try (state/close! (:tracker node)) (catch _ nil))))
   :stopped)
 
-(defn- boot-one-node! [nid node-roles b exp peers-atom kp eff-opts]
-  (let [local-cfg (project-node-config exp nid node-roles peers-atom (:private kp) eff-opts)
-        sys (sig/start-graph! local-cfg eff-opts)
+(defn- boot-one-node! [nid node-roles b exp peers-atom kp tracer eff-opts]
+  (let [node-opts (if tracer
+                    (assoc eff-opts :plugins (conj (vec (or (:plugins eff-opts) []))
+                                                   (rtrace/trace-plugin tracer nid)))
+                    eff-opts)
+        local-cfg (project-node-config exp nid node-roles peers-atom (:private kp) tracer node-opts)
+        sys (sig/start-graph! local-cfg node-opts)
         sys-atom (atom sys)
-        datom? (if (contains? eff-opts :datom?) (boolean (:datom? eff-opts)) true)
+        datom? (if (contains? node-opts :datom?) (boolean (:datom? node-opts)) true)
         tracker (when datom?
                   (let [tr (state/open! {:sys-id (str "cluster-" (name nid))})]
                     (state/record-system! tr sys)
                     tr))
-        sup-h (when (:supervise? eff-opts)
-                (sup/start-supervisor! sys-atom {:default-strategy (or (:default-strategy eff-opts) :rest-for-one)}))
+        sup-h (when (:supervise? node-opts)
+                (sup/start-supervisor! sys-atom {:default-strategy (or (:default-strategy node-opts) :rest-for-one)}))
         prep-atom (atom nil)
         stop? (atom false)
-        handler (make-node-handler nid sys-atom tracker prep-atom (:public kp) peers-atom (:private kp) eff-opts)
+        handler (make-node-handler nid sys-atom tracker prep-atom (:public kp) peers-atom (:private kp) tracer node-opts)
         apid (spawn-accept-loop! (:lsock b) stop? handler)]
     {:id nid
      :roles node-roles
@@ -514,6 +671,7 @@
      :accept-pid apid
      :sys-atom sys-atom
      :tracker tracker
+     :tracer tracer
      :supervisor sup-h
      :prepared-atom prep-atom}))
 
@@ -529,9 +687,11 @@
      :ports        — optional `{node-id port}` map (0 = ephemeral)
      :root-keypair — optional Ed25519 keypair for Biscuit RPC auth
      :supervise?   — enable per-node DAG OTP supervisor
+     :trace?       — enable unified cross-node HLC causal tracing (default true)
 
    Returns a live cluster handle supporting `join-node!`, `leave-node!`,
-   `cluster-sync!`, `cluster-signal!`, and `cluster-health`."
+   `cluster-sync!`, `cluster-signal!`, `cluster-freeze!`, `cluster-thaw!`,
+   `cluster-trace`, `cluster-explain`, and `cluster-health`."
   ([config] (start-cluster! config {}))
   ([config opts]
    (let [kp (or (:root-keypair opts) (bc/keypair))
@@ -546,6 +706,8 @@
            by-node (:by-node pl)
            host (or (:host opts) "127.0.0.1")
            port-map (or (:ports opts) {})
+           trace? (if (contains? opts :trace?) (boolean (:trace? opts)) true)
+           tracer (when trace? (rtrace/new-tracer (conj node-ids :rig/coordinator)))
            ;; Phase 1: bind TCP listener on every initial node
            bound (reduce (fn [acc nid]
                            (let [req-port (or (get port-map nid) 0)
@@ -568,13 +730,14 @@
        (try
          (doseq [nid node-ids]
            (let [node (boot-one-node! nid (get roles-map nid #{nid}) (get bound nid)
-                                      exp peers-atom kp eff-opts)]
+                                      exp peers-atom kp tracer eff-opts)]
              (swap! nodes-atom assoc nid node)))
          {:rig/cluster? true
           :nodes-atom nodes-atom
           :peers-atom peers-atom
           :config (atom exp)
           :root-keypair kp
+          :tracer tracer
           :opts eff-opts}
          (catch e
            (doseq [[_ n] @nodes-atom] (stop-node! n))
@@ -608,6 +771,7 @@
    (let [exp @(:config cluster)
          eff-opts (:opts cluster)
          kp (:root-keypair cluster)
+         tracer (:tracer cluster)
          peers-atom (:peers-atom cluster)
          node-roles (norm-roles node-id opts)
          host (or (:host opts) (:host eff-opts) "127.0.0.1")
@@ -622,8 +786,11 @@
      (try
        ;; Register in live peer directory BEFORE booting so proxies see it immediately
        (swap! peers-atom assoc node-id {:host host :port actual-port :roles node-roles :keys local-ks})
-       (let [node (boot-one-node! node-id node-roles b exp peers-atom kp eff-opts)]
+       (let [node (boot-one-node! node-id node-roles b exp peers-atom kp tracer eff-opts)]
          (swap! (:nodes-atom cluster) assoc node-id node)
+         (when tracer
+           (rtrace/record! tracer {:node :rig/coordinator :key node-id :op :join-node
+                                   :payload {:roles node-roles :keys local-ks :port actual-port}}))
          node)
        (catch e
          (swap! peers-atom dissoc node-id)
@@ -639,6 +806,8 @@
     (swap! (:nodes-atom cluster) dissoc node-id)
     (when node
       (stop-node! node))
+    (when-let [tracer (:tracer cluster)]
+      (rtrace/record! tracer {:node :rig/coordinator :key node-id :op :leave-node :payload {}}))
     :left))
 
 (defn stop-cluster!
@@ -692,6 +861,63 @@
       :signal sig-kw
       :nodes res})))
 
+(defn cluster-freeze!
+  "Freeze component `k` on remote `node-id` over TCP RPC: captures a SHA-256
+   snapshot in Datom, rejects incoming RPCs with `{:error :frozen}`, and pins
+   the component against `cluster-sync!` restarts."
+  ([cluster node-id k] (cluster-freeze! cluster node-id k {}))
+  ([cluster node-id k opts]
+   (let [peer (get @(:peers-atom cluster) node-id)
+         timeout-ms (or (:timeout-ms opts) DEFAULT-RPC-TIMEOUT-MS)
+         tracer (:tracer cluster)]
+     (if-not peer
+       {:ok false :error :unknown-node :node node-id :key k}
+       (let [r (ec-cluster/rpc! (:host peer) (:port peer)
+                                [:rig/freeze k (strip-fns (or opts {}))]
+                                timeout-ms)
+             rep (:ok r)]
+         (if (and (vector? rep) (= :frozen (first rep)))
+           (let [snap (nth rep 3)]
+             (when tracer
+               (rtrace/record! tracer {:node :rig/coordinator :key k :op :cluster-freeze
+                                       :payload {:target-node node-id :snapshot-id (:id snap)}}))
+             {:ok true :node node-id :key k :frozen? true :snapshot snap})
+           {:ok false :node node-id :key k :error (or rep (:error r))}))))))
+
+(defn cluster-thaw!
+  "Thaw a frozen component `k` on remote `node-id` over TCP RPC, resuming live
+   RPC traffic and optionally restoring from `:snapshot`."
+  ([cluster node-id k] (cluster-thaw! cluster node-id k {}))
+  ([cluster node-id k opts]
+   (let [peer (get @(:peers-atom cluster) node-id)
+         timeout-ms (or (:timeout-ms opts) DEFAULT-RPC-TIMEOUT-MS)
+         tracer (:tracer cluster)]
+     (if-not peer
+       {:ok false :error :unknown-node :node node-id :key k}
+       (let [r (ec-cluster/rpc! (:host peer) (:port peer)
+                                [:rig/thaw k (strip-fns (or opts {}))]
+                                timeout-ms)
+             rep (:ok r)]
+         (if (and (vector? rep) (= :thawed (first rep)))
+           (do
+             (when tracer
+               (rtrace/record! tracer {:node :rig/coordinator :key k :op :cluster-thaw
+                                       :payload {:target-node node-id}}))
+             {:ok true :node node-id :key k :frozen? false :detail (nth rep 3)})
+           {:ok false :node node-id :key k :error (or rep (:error r))}))))))
+
+(defn cluster-trace
+  "Return the globally HLC-ordered causal trace timeline across all nodes in `cluster`."
+  ([cluster] (cluster-trace cluster {}))
+  ([cluster filter-opts]
+   (rtrace/events (:tracer cluster) filter-opts)))
+
+(defn cluster-explain
+  "Walk backward across nodes via HLC causal `:parent` links from `target`
+   (an event id or event map) to its root cause."
+  [cluster target]
+  (rtrace/explain (:tracer cluster) target))
+
 (defn cluster-sync!
   "Atomically roll out `new-config` across ALL live nodes (including dynamically
    joined nodes!) via choreography-projected Two-Phase Commit:
@@ -707,6 +933,11 @@
          exp (graph/expand new-config eff-opts)
          peers @(:peers-atom cluster)
          node-ids (vec (keys peers))
+         tracer (:tracer cluster)
+         prep-ev (when tracer
+                   (rtrace/record! tracer {:node :rig/coordinator :key :rig/cluster-sync
+                                           :op :2pc-prepare
+                                           :payload {:tx-id tx-id :nodes node-ids}}))
          target-specs (reduce (fn [acc k] (assoc acc k (component-target exp k eff-opts)))
                               {}
                               (graph/component-keys exp))
@@ -744,6 +975,11 @@
            (reset! (:config cluster) exp)
            (doseq [v votes]
              (swap! (:peers-atom cluster) assoc-in [(:node v) :keys] (:keys v))))
+         (when tracer
+           (rtrace/record! tracer {:node :rig/coordinator :key :rig/cluster-sync
+                                   :op :2pc-commit
+                                   :parent (:eid prep-ev)
+                                   :payload {:tx-id tx-id :ok? all-ok?}}))
          {:status (if all-ok? :committed :uncertain)
           :tx-id tx-id
           :votes votes
@@ -756,6 +992,12 @@
                                                      [:rig/abort tx-id]
                                                      timeout-ms)}))
                           node-ids)]
+         (when tracer
+           (rtrace/record! tracer {:node :rig/coordinator :key :rig/cluster-sync
+                                   :op :2pc-abort
+                                   :parent (:eid prep-ev)
+                                   :payload {:tx-id tx-id}
+                                   :error :vetoed}))
          {:status :aborted
           :tx-id tx-id
           :votes votes

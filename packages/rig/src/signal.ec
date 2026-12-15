@@ -33,12 +33,16 @@
 (def ^:private META-KEYS
   #{:rig/type :rig/schema :rig/realm :rig/supervise :rig/optional?
     :rig/pre-start :rig/start :rig/post-start :rig/reload
-    :rig/suspend :rig/resume :rig/stop :rig/health :rig/view
+    :rig/suspend :rig/resume :rig/freeze :rig/thaw :rig/snapshot
+    :rig/stop :rig/health :rig/view
     :rig/signals :rig/config :rig/restart-policy
     :rig/node :rig/role :rig/rpc})
 
 (defn- now-ms []
   (ec.core.time/system-time :millisecond))
+
+(defn- gen-snap-id []
+  (str "snap-" (ec.io.crypto/hex-encode (ec.io.crypto/rand-bytes 6))))
 
 (defn defcomponent
   "Register a reusable component specification for key `k`.
@@ -119,6 +123,9 @@
                     (contains? raw-cfg :rig/reload) (assoc :reload (:rig/reload raw-cfg))
                     (contains? raw-cfg :rig/suspend) (assoc :suspend (:rig/suspend raw-cfg))
                     (contains? raw-cfg :rig/resume) (assoc :resume (:rig/resume raw-cfg))
+                    (contains? raw-cfg :rig/freeze) (assoc :freeze (:rig/freeze raw-cfg))
+                    (contains? raw-cfg :rig/thaw) (assoc :thaw (:rig/thaw raw-cfg))
+                    (contains? raw-cfg :rig/snapshot) (assoc :snapshot (:rig/snapshot raw-cfg))
                     (contains? raw-cfg :rig/stop) (assoc :stop (:rig/stop raw-cfg))
                     (contains? raw-cfg :rig/health) (assoc :health (:rig/health raw-cfg))
                     (contains? raw-cfg :rig/view) (assoc :view (:rig/view raw-cfg))
@@ -395,6 +402,8 @@
             :realms realms
             :hashes hashes
             :statuses statuses
+            :frozen #{}
+            :snapshots {}
             :plugins plugins
             :opts opts}
            (let [lvl (first rem-levels)
@@ -457,6 +466,7 @@
     (assoc sys
            :instances {}
            :realms {}
+           :frozen #{}
            :statuses (reduce (fn [m k] (assoc m k {:state :stopped})) {} (:order sys))
            :stop-results results)))
 
@@ -518,28 +528,143 @@
       :details outs
       :system (assoc sys :instances next-insts)})))
 
+;; ── Component Freezing & Content-Addressed Snapshots ─────────────────────────
+
+(defn snapshot-one
+  "Capture a portable, content-addressed SHA-256 snapshot of component `k`
+   without stopping or mutating it. Uses optional `:snapshot` hook if defined."
+  [sys k]
+  (when-not (contains? (:specs sys) k)
+    (throw (ex-info (str "unknown component for snapshot: " (pr-str k))
+                    {:type :rig/unknown-component :key k})))
+  (let [sp (get-in sys [:specs k])
+        inst (get-in sys [:instances k])
+        rcfg (get-in sys [:resolved k])
+        st (if (fn? (:snapshot sp))
+             ((:snapshot sp) inst)
+             inst)]
+    {:id (gen-snap-id)
+     :key k
+     :digest (graph/config-hash {:key k :state st :config rcfg})
+     :state st
+     :config rcfg
+     :frozen? (contains? (or (:frozen sys) #{}) k)
+     :at (now-ms)}))
+
+(defn freeze-one!
+  "Freeze component `k` in place: invokes optional `:freeze` (or `:suspend`) hook,
+   captures a content-addressed SHA-256 snapshot, pins `k` against `sync!`
+   restarts (unless `:force? true`) and supervisor restarts, and marks status `:frozen`.
+   Returns `{:system next-sys :snapshot snap :key k :frozen? true}`."
+  ([sys k] (freeze-one! sys k {}))
+  ([sys k opts]
+   (when-not (contains? (:specs sys) k)
+     (throw (ex-info (str "unknown component for freeze!: " (pr-str k))
+                     {:type :rig/unknown-component :key k})))
+   (let [t0 (now-ms)
+         plugins (:plugins sys)
+         sp (get-in sys [:specs k])
+         inst (get-in sys [:instances k])
+         rcfg (get-in sys [:resolved k])
+         ctx0 (run-plugins plugins :pre-signal {:signal :freeze :key k :instance inst :at t0})
+         frozen-val (cond
+                      (fn? (:freeze sp)) ((:freeze sp) inst)
+                      (fn? (:suspend sp)) ((:suspend sp) inst)
+                      :else inst)
+         snap-state (if (fn? (:snapshot sp))
+                      ((:snapshot sp) frozen-val)
+                      frozen-val)
+         now (now-ms)
+         snap {:id (gen-snap-id)
+               :key k
+               :digest (graph/config-hash {:key k :state snap-state :config rcfg})
+               :state snap-state
+               :config rcfg
+               :frozen? true
+               :reason (:reason opts)
+               :at now}
+         ms (- now t0)
+         next-sys (-> sys
+                      (assoc-in [:instances k] frozen-val)
+                      (assoc :frozen (conj (or (:frozen sys) #{}) k))
+                      (assoc-in [:snapshots (:id snap)] snap)
+                      (assoc-in [:statuses k] {:state :frozen
+                                               :snapshot-id (:id snap)
+                                               :digest (:digest snap)
+                                               :reason (:reason opts)
+                                               :at now
+                                               :ms ms}))]
+     (run-plugins plugins :post-signal
+                  (assoc ctx0 :ok true :snapshot-id (:id snap) :digest (:digest snap) :ms ms))
+     {:system next-sys :snapshot snap :key k :frozen? true})))
+
+(defn thaw-one!
+  "Thaw a frozen component `k` back into active `:started` state, optionally
+   restoring from a saved `:snapshot` (snapshot map or snapshot-id string).
+   Invokes `:thaw` (or `:resume`) hook when defined.
+   Returns `{:system next-sys :instance inst :key k :frozen? false :thawed-from snap-id}`."
+  ([sys k] (thaw-one! sys k {}))
+  ([sys k opts]
+   (when-not (contains? (:specs sys) k)
+     (throw (ex-info (str "unknown component for thaw!: " (pr-str k))
+                     {:type :rig/unknown-component :key k})))
+   (let [t0 (now-ms)
+         plugins (:plugins sys)
+         sp (get-in sys [:specs k])
+         inst (get-in sys [:instances k])
+         snap-opt (:snapshot opts)
+         snap (cond
+                (map? snap-opt) snap-opt
+                (string? snap-opt) (get-in sys [:snapshots snap-opt])
+                :else nil)
+         source-val (if snap (:state snap) inst)
+         old-rcfg (get-in sys [:resolved k])
+         cfg (or (:config opts) (:config snap) old-rcfg)
+         ctx0 (run-plugins plugins :pre-signal {:signal :thaw :key k :instance source-val :at t0})
+         thawed-inst (cond
+                       (fn? (:thaw sp)) ((:thaw sp) source-val cfg)
+                       (fn? (:resume sp)) ((:resume sp) source-val cfg old-rcfg)
+                       :else source-val)
+         ms (- (now-ms) t0)
+         next-sys (-> sys
+                      (assoc-in [:instances k] thawed-inst)
+                      (assoc :frozen (disj (or (:frozen sys) #{}) k))
+                      (assoc-in [:statuses k] {:state :started
+                                               :thawed-from (:id snap)
+                                               :ms ms}))]
+     (run-plugins plugins :post-signal
+                  (assoc ctx0 :ok true :instance thawed-inst :snapshot-id (:id snap) :ms ms))
+     {:system next-sys :instance thawed-inst :key k :frozen? false :thawed-from (:id snap)})))
+
 ;; ── O(Delta) Live Reconciliation (`plan-delta`, `reconcile!`) ────────────────
 
 (defn plan-delta
   "Compute a speculative O(Delta) reconciliation plan between live `sys` and `new-expanded`
-   without mutating any running component."
+   without mutating any running component. Frozen components are pinned under `:frozen`
+   unless `{:force? true}` is supplied."
   ([sys new-expanded] (plan-delta sys new-expanded (:opts sys)))
   ([sys new-expanded opts]
    (let [d (graph/diff-configs (:config sys) new-expanded opts)
+         frozen-set (if (:force? opts) #{} (or (:frozen sys) #{}))
          specs (reduce (fn [m k] (assoc m k (resolve-spec k (get new-expanded k) opts)))
                        {}
                        (graph/component-keys new-expanded))
-         reloads (vec (filter #(fn? (:reload (get specs %))) (:affected d)))
-         restarts (vec (remove #(fn? (:reload (get specs %))) (:affected d)))]
+         pinned (vec (filter frozen-set (concat (:stop d) (:affected d))))
+         stops (vec (remove frozen-set (:stop d)))
+         active-affected (vec (remove frozen-set (:affected d)))
+         reloads (vec (filter #(fn? (:reload (get specs %))) active-affected))
+         restarts (vec (remove #(fn? (:reload (get specs %))) active-affected))]
      {:start (:start d)
-      :stop (:stop d)
+      :stop stops
       :reload reloads
       :restart restarts
+      :frozen pinned
       :unchanged (:unchanged d)})))
 
 (defn reconcile!
   "Apply an O(Delta) hot-reload transition from live `sys` to `new-expanded`:
      - `:unchanged` components stay running untouched!
+     - `:frozen` components remain strictly pinned unless `{:force? true}` is set!
      - `:reload` components invoke `(reload-fn inst new-cfg old-cfg)` in place
        (falling back to clean stop+start if it returns `:restart`).
      - `:restart` components stop in reverse order and start in topological order.
@@ -574,9 +699,11 @@
               (let [sp (get new-specs k)]
                 (cond
                   (contains? need-reload k)
-                  (let [new-rcfg (resolve-inputs k (get new-expanded k) new-expanded (:instances acc) new-specs opts)
+                  (let [t0 (now-ms)
+                        new-rcfg (resolve-inputs k (get new-expanded k) new-expanded (:instances acc) new-specs opts)
                         old-rcfg (get (:resolved sys) k)
                         old-inst (get (:instances acc) k)
+                        ctx0 (run-plugins plugins :pre-signal {:signal :reload :key k :instance old-inst :config new-rcfg :at t0})
                         reloaded ((:reload sp) old-inst new-rcfg old-rcfg)]
                     (if (= reloaded :restart)
                       (do
@@ -590,11 +717,13 @@
                               (assoc-in [:realms k] (:realm-id r))
                               (assoc-in [:statuses k] {:state (:status r) :ms (:ms r)})
                               (update :actually-restarted conj k))))
-                      (-> acc
-                          (assoc-in [:instances k] reloaded)
-                          (assoc-in [:resolved k] new-rcfg)
-                          (assoc-in [:statuses k] {:state :reloaded})
-                          (update :actually-reloaded conj k))))
+                      (do
+                        (run-plugins plugins :post-signal (assoc ctx0 :ok true :instance reloaded :ms (- (now-ms) t0)))
+                        (-> acc
+                            (assoc-in [:instances k] reloaded)
+                            (assoc-in [:resolved k] new-rcfg)
+                            (assoc-in [:statuses k] {:state :reloaded :ms (- (now-ms) t0)})
+                            (update :actually-reloaded conj k)))))
 
                   (contains? need-start k)
                   (let [new-rcfg (resolve-inputs k (get new-expanded k) new-expanded (:instances acc) new-specs opts)
@@ -615,7 +744,8 @@
              :statuses (:statuses sys)
              :actually-reloaded []
              :actually-restarted []}
-            new-order)]
+            new-order)
+           next-frozen (if (:force? opts) #{} (or (:frozen sys) #{}))]
        (assoc sys
               :config new-expanded
               :order new-order
@@ -626,6 +756,8 @@
               :realms (:realms final)
               :hashes new-hashes
               :statuses (:statuses final)
+              :frozen next-frozen
+              :snapshots (or (:snapshots sys) {})
               :plugins plugins
               :last-plan (assoc p
                                 :reloaded (:actually-reloaded final)

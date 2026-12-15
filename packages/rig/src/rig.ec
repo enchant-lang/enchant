@@ -3,15 +3,17 @@
 ;; Data-driven system blueprints with Integrant 1.0 expansion & composite keys,
 ;; Donut extensible signals & local-ref groups, Aero env/profile expressions,
 ;; Realm-isolated lifetimes, DAG-aware OTP fiber supervision, capability-scoped
-;; injection, Datom/DBSP live introspection, CL restarts, and DST simulation.
+;; injection, Datom/DBSP live introspection, component freezing & snapshots,
+;; HLC causal tracing, CL restarts, DST simulation, and dynamic TCP clusters.
 
 (ns ^:native rig
-  "Data-driven dependency injection, supervision, live reload, and scoped lifetimes."
+  "Data-driven dependency injection, supervision, freezing, tracing, and clusters."
   (:require [auth.biscuit.crypto :as bc]
             [rig.graph :as graph]
             [rig.signal :as sig]
             [rig.supervisor :as sup]
             [rig.state :as state]
+            [rig.trace :as rtrace]
             [rig.sim :as sim]
             [rig.cluster :as cluster]))
 
@@ -57,11 +59,6 @@
   "Mark a component disabled so it is omitted during expansion or override."
   []
   (graph/disabled))
-
-(defn replace-val
-  "Wrap `value` so `override` replaces rather than deep-merging."
-  [value]
-  (graph/replace-val value))
 
 (defn override
   "Deep-merge `overrides` onto `config`."
@@ -118,7 +115,7 @@
          new-exp (graph/expand new-config eff-opts)]
      (sig/plan-delta sys new-exp eff-opts))))
 
-;; ── Live System Lifecycle ────────────────────────────────────────────────────
+;; ── Live System Lifecycle (Local & Cluster) ──────────────────────────────────
 
 (defn- needs-supervisor? [sys opts]
   (or (:supervise? opts)
@@ -128,14 +125,18 @@
 
 (defn start!
   "Expand and boot `config` (parallel M:N fibers across independent DAG levels),
-   attaching Datom topology tracking and DAG-aware OTP supervision when enabled.
+   attaching Datom topology tracking, HLC causal tracing, and DAG-aware OTP
+   supervision when enabled.
 
    `opts`:
      :profile       — active profile keyword (default :dev)
      :env           — optional env map override
      :parallel?     — boot independent DAG levels concurrently (default true)
-     :datom?        — track live topology & history in Datom (default true)
-     :conn          — optional existing Datom connection
+     :datom?        — track live topology, snapshots & history in Datom (default true)
+     :state-dir     — optional directory for durable ECR2 Datom storage
+     :conn          — optional existing Datom connection (shared with app DB)
+     :trace?        — enable HLC causal tracing (default true)
+     :node-id       — local node keyword for causal traces (default :local)
      :supervise?    — force OTP supervisor fiber on (auto-enabled if any component sets :supervise)
      :max-restarts  — supervisor restart intensity limit (default 5)
      :window-ms     — supervisor intensity window in ms (default 60000)
@@ -143,7 +144,13 @@
   ([config] (start! config {}))
   ([config opts]
    (let [kp (or (:root-keypair opts) (bc/keypair))
-         eff-opts (assoc opts :root-keypair kp)
+         node-id (or (:node-id opts) :local)
+         trace? (if (contains? opts :trace?) (boolean (:trace? opts)) true)
+         tracer (when trace? (rtrace/new-tracer [node-id]))
+         plugins (if tracer
+                   (conj (vec (or (:plugins opts) [])) (rtrace/trace-plugin tracer node-id))
+                   (vec (or (:plugins opts) [])))
+         eff-opts (assoc opts :root-keypair kp :plugins plugins :node-id node-id)
          exp (graph/expand config eff-opts)
          sys (sig/start-graph! exp eff-opts)
          sys-atom (atom sys)
@@ -167,84 +174,206 @@
                         :on-event (fn [ev]
                                     (when tracker
                                       (state/record-system! tracker @sys-atom)
-                                      (state/record-event! tracker (:key ev) (:type ev) ev)))}))]
+                                      (state/record-event! tracker (:key ev) (:type ev) ev))
+                                    (when tracer
+                                      (rtrace/record! tracer
+                                                      {:node node-id
+                                                       :key (:key ev)
+                                                       :op (:type ev)
+                                                       :payload ev
+                                                       :error (when (contains? #{:recovery-failed :escalated} (:type ev))
+                                                                (:reason ev))})))}))]
      {:rig/handle true
       :sys-atom sys-atom
       :tracker tracker
+      :tracer tracer
+      :node-id node-id
       :supervisor sup-handle
       :root-keypair kp
       :opts eff-opts})))
 
 (defn sync!
-  "Apply a minimal O(Delta) hot-reload from running `handle` to `new-config`.
-   Unchanged components stay hot; reloadable components update in place."
+  "Apply a minimal O(Delta) hot-reload to a local system OR an atomic 2PC rollout
+   across a distributed cluster. Unchanged and frozen components stay untouched."
   ([handle new-config] (sync! handle new-config {}))
   ([handle new-config opts]
-   (let [cur @(:sys-atom handle)
-         eff-opts (merge (:opts handle) opts)
-         new-exp (graph/expand new-config eff-opts)
-         nxt (sig/reconcile! cur new-exp eff-opts)]
-     (reset! (:sys-atom handle) nxt)
-     (when-let [tr (:tracker handle)]
-       (state/record-system! tr nxt)
-       (let [lp (:last-plan nxt)]
-         (doseq [k (:reloaded lp)] (state/record-event! tr k :reloaded {}))
-         (doseq [k (:restarted lp)] (state/record-event! tr k :restarted {}))
-         (doseq [k (:start lp)] (state/record-event! tr k :started {}))
-         (doseq [k (:stop lp)] (state/record-event! tr k :stopped {}))))
-     (assoc handle :last-plan (:last-plan nxt)))))
+   (if (:rig/cluster? handle)
+     (cluster/cluster-sync! handle new-config opts)
+     (let [cur @(:sys-atom handle)
+           eff-opts (merge (:opts handle) opts)
+           new-exp (graph/expand new-config eff-opts)
+           nxt (sig/reconcile! cur new-exp eff-opts)]
+       (reset! (:sys-atom handle) nxt)
+       (when-let [tr (:tracker handle)]
+         (state/record-system! tr nxt)
+         (let [lp (:last-plan nxt)]
+           (doseq [k (:reloaded lp)] (state/record-event! tr k :reloaded {}))
+           (doseq [k (:restarted lp)] (state/record-event! tr k :restarted {}))
+           (doseq [k (:start lp)] (state/record-event! tr k :started {}))
+           (doseq [k (:stop lp)] (state/record-event! tr k :stopped {}))))
+       (assoc handle :last-plan (:last-plan nxt))))))
 
 (defn stop!
-  "Stop the supervisor, stop all components in reverse topological order,
-   reap all isolated Realms, and close the Datom state tracker."
+  "Stop a local system (supervisor, components in reverse topological order,
+   isolated Realms, Datom store) OR gracefully shut down every node in a cluster."
   [handle]
-  (when handle
-    (when (:supervisor handle)
-      (sup/stop-supervisor! (:supervisor handle)))
-    (let [stopped (sig/stop-graph! @(:sys-atom handle))]
-      (reset! (:sys-atom handle) stopped)
-      (when-let [tr (:tracker handle)]
-        (state/record-system! tr stopped)
-        (state/close! tr))))
-  :ok)
+  (cond
+    (nil? handle) :ok
+    (:rig/cluster? handle) (cluster/stop-cluster! handle)
+    :else
+    (do
+      (when (:supervisor handle)
+        (sup/stop-supervisor! (:supervisor handle)))
+      (let [stopped (sig/stop-graph! @(:sys-atom handle))]
+        (reset! (:sys-atom handle) stopped)
+        (when-let [tr (:tracker handle)]
+          (state/record-system! tr stopped)
+          (state/close! tr)))
+      :ok)))
 
 (defn signal!
   "Broadcast signal `sig-kw` (`:health`, `:suspend`, `:resume`, or custom `defsignal`)
-   across running `handle`. Returns `{:signal sig-kw :results {k v}}`."
+   across a local system OR across all nodes in a distributed cluster."
   ([handle sig-kw] (signal! handle sig-kw {}))
   ([handle sig-kw args]
-   (let [r (sig/send-signal! @(:sys-atom handle) sig-kw args)]
-     (reset! (:sys-atom handle) (:system r))
-     (when-let [tr (:tracker handle)]
-       (state/record-event! tr :rig/system sig-kw {:results (:results r)}))
-     {:signal (:signal r) :results (:results r)})))
+   (if (:rig/cluster? handle)
+     (cluster/cluster-signal! handle sig-kw args)
+     (let [r (sig/send-signal! @(:sys-atom handle) sig-kw args)]
+       (reset! (:sys-atom handle) (:system r))
+       (when-let [tr (:tracker handle)]
+         (state/record-event! tr :rig/system sig-kw {:results (:results r)}))
+       {:signal (:signal r) :results (:results r)}))))
 
-;; ── Accessors, Introspection & Supervision ───────────────────────────────────
+;; ── Component Freezing & Content-Addressed Snapshots ─────────────────────────
+
+(defn freeze!
+  "Freeze component `k` in place, capturing a content-addressed SHA-256 snapshot
+   in Datom, pinning `k` against `sync!` restarts (unless `:force? true`) and
+   supervisor restarts, and rejecting incoming cluster RPCs with `{:error :frozen}`.
+
+   Works on both local handles `(freeze! sys :db opts)` and clusters
+   `(freeze! cluster :data-1 :db opts)`."
+  ([handle k] (freeze! handle k {}))
+  ([handle a b]
+   (if (:rig/cluster? handle)
+     (cluster/cluster-freeze! handle a b {})
+     (let [r (sig/freeze-one! @(:sys-atom handle) a b)
+           snap (:snapshot r)]
+       (reset! (:sys-atom handle) (:system r))
+       (when-let [tr (:tracker handle)]
+         (state/record-system! tr (:system r))
+         (state/record-snapshot! tr snap)
+         (state/record-event! tr a :frozen {:snapshot-id (:id snap) :digest (:digest snap)}))
+       {:ok true :key a :frozen? true :snapshot snap})))
+  ([cluster node-id k opts]
+   (cluster/cluster-freeze! cluster node-id k opts)))
+
+(defn thaw!
+  "Thaw a frozen component `k` back into live `:started` state, optionally
+   restoring from a saved `:snapshot` (snapshot map or snapshot-id string).
+
+   Works on both local handles `(thaw! sys :db opts)` and clusters
+   `(thaw! cluster :data-1 :db opts)`."
+  ([handle k] (thaw! handle k {}))
+  ([handle a b]
+   (if (:rig/cluster? handle)
+     (cluster/cluster-thaw! handle a b {})
+     (let [snap-opt (:snapshot b)
+           resolved-b (if (and (string? snap-opt) (:tracker handle)
+                               (nil? (get-in @(:sys-atom handle) [:snapshots snap-opt])))
+                        (if-let [saved (state/get-snapshot (:tracker handle) snap-opt)]
+                          (assoc b :snapshot saved)
+                          b)
+                        b)
+           r (sig/thaw-one! @(:sys-atom handle) a resolved-b)]
+       (reset! (:sys-atom handle) (:system r))
+       (when-let [tr (:tracker handle)]
+         (state/record-system! tr (:system r))
+         (state/record-event! tr a :started {:thawed-from (:thawed-from r)}))
+       {:ok true :key a :frozen? false :instance (:instance r) :thawed-from (:thawed-from r)})))
+  ([cluster node-id k opts]
+   (cluster/cluster-thaw! cluster node-id k opts)))
+
+(defn snapshot
+  "Capture a portable SHA-256 snapshot of component `k` (persisting it in Datom
+   when enabled), or fetch a previously saved snapshot by `snap-id`."
+  ([handle k]
+   (let [snap (sig/snapshot-one @(:sys-atom handle) k)]
+     (swap! (:sys-atom handle) assoc-in [:snapshots (:id snap)] snap)
+     (if-let [tr (:tracker handle)]
+       (state/record-snapshot! tr snap)
+       snap)))
+  ([handle k snap-id]
+   (or (get-in @(:sys-atom handle) [:snapshots snap-id])
+       (when-let [tr (:tracker handle)]
+         (state/get-snapshot tr snap-id)))))
+
+;; ── Accessors, Introspection, Causal Tracing & Supervision ───────────────────
 
 (defn instance
-  "Return the live instance for component `k` in `handle`."
-  [handle k]
-  (get-in @(:sys-atom handle) [:instances k]))
-
-(defn instances
-  "Return the full `{k instance}` map of running components in `handle`."
-  [handle]
-  (:instances @(:sys-atom handle)))
+  "Return live component instance(s):
+     `(instance sys)`               — map of all local instances
+     `(instance sys k)`             — single local instance `k`
+     `(instance cluster node-id k)` — component `k` on cluster `node-id`"
+  ([handle]
+   (:instances @(:sys-atom handle)))
+  ([handle k]
+   (get-in @(:sys-atom handle) [:instances k]))
+  ([cluster node-id k]
+   (cluster/node-instance cluster node-id k)))
 
 (defn status
-  "Return live topology status and state counts for `handle`."
+  "Return live topology status (local system) OR cluster-wide TCP health status."
   [handle]
-  (if-let [tr (:tracker handle)]
-    (state/status tr)
-    (let [sys @(:sys-atom handle)]
-      {:total (count (:order sys))
-       :components (mapv (fn [k] {:key k :state (get-in sys [:statuses k :state])})
-                         (:order sys))})))
+  (if (:rig/cluster? handle)
+    (cluster/cluster-health handle)
+    (if-let [tr (:tracker handle)]
+      (state/status tr)
+      (let [sys @(:sys-atom handle)]
+        {:total (count (:order sys))
+         :components (mapv (fn [k] {:key k :state (get-in sys [:statuses k :state])})
+                           (:order sys))}))))
 
 (defn history
   "Return chronological bitemporal lifecycle event history for `handle` (or component `k`)."
   ([handle] (when-let [tr (:tracker handle)] (state/history tr)))
   ([handle k] (when-let [tr (:tracker handle)] (state/history tr k))))
+
+(defn trace
+  "Return the globally HLC-ordered causal trace timeline for a local system OR
+   a distributed cluster. Optional `opts`: `:node`, `:key`, `:op`, `:error?`, `:since-eid`, `:limit`."
+  ([handle] (trace handle {}))
+  ([handle opts]
+   (if (:rig/cluster? handle)
+     (cluster/cluster-trace handle opts)
+     (rtrace/events (:tracer handle) opts))))
+
+(defn trace-event!
+  "Record a custom application event into `handle`'s HLC causal trace (linked
+   automatically to component `k`'s causal ancestry). Returns the recorded event."
+  ([handle op] (trace-event! handle :rig/app op {}))
+  ([handle op payload] (trace-event! handle :rig/app op payload))
+  ([handle k op payload]
+   (let [tracer (:tracer handle)
+         node (or (when (map? payload) (:node payload))
+                  (when (:rig/cluster? handle) :rig/coordinator)
+                  (:node-id handle)
+                  :local)]
+     (rtrace/record! tracer
+                     (cond-> {:node node
+                              :key k
+                              :op op
+                              :payload (if (map? payload) (dissoc payload :node :parent :error) payload)}
+                       (and (map? payload) (contains? payload :parent)) (assoc :parent (:parent payload))
+                       (and (map? payload) (contains? payload :error)) (assoc :error (:error payload)))))))
+
+(defn explain
+  "Walk backward along HLC causal `:parent` links from `target` (an integer `:eid`
+   or event map) across components and cluster nodes to its exact root cause."
+  [handle target]
+  (if (:rig/cluster? handle)
+    (cluster/cluster-explain handle target)
+    (rtrace/explain (:tracer handle) target)))
 
 (defn watch!
   "Subscribe to zero-polling O(Delta) DBSP system state & event deltas on `handle`."
@@ -305,35 +434,9 @@
 
 (defn start-cluster!
   "Boot a multi-node distributed rig cluster from one blueprint using `:rig/node`
-   placements, injecting Ed25519 Biscuit-signed TCP proxies for cross-node refs."
+   or dynamic `:rig/role` placements, injecting Biscuit-signed HLC-traced TCP proxies."
   ([config] (cluster/start-cluster! config))
   ([config opts] (cluster/start-cluster! config opts)))
-
-(defn stop-cluster!
-  "Gracefully shut down every node in a distributed `cluster`."
-  [cluster]
-  (cluster/stop-cluster! cluster))
-
-(defn cluster-sync!
-  "Atomically roll out `new-config` across all cluster nodes via choreography-projected 2PC."
-  ([cluster new-config] (cluster/cluster-sync! cluster new-config))
-  ([cluster new-config opts] (cluster/cluster-sync! cluster new-config opts)))
-
-(defn cluster-signal!
-  "Broadcast signal `sig-kw` across all nodes in `cluster` over TCP RPC."
-  ([cluster sig-kw] (cluster/cluster-signal! cluster sig-kw))
-  ([cluster sig-kw args] (cluster/cluster-signal! cluster sig-kw args)))
-
-(defn cluster-health
-  "Probe every node in `cluster` over live TCP RPC."
-  ([cluster] (cluster/cluster-health cluster))
-  ([cluster timeout-ms] (cluster/cluster-health cluster timeout-ms)))
-
-(defn call-remote!
-  "Invoke operation `op` on a cross-node remote proxy with Biscuit verification."
-  ([proxy op] (cluster/call-remote! proxy op))
-  ([proxy op args] (cluster/call-remote! proxy op args))
-  ([proxy op args timeout-ms] (cluster/call-remote! proxy op args timeout-ms)))
 
 (defn join-node!
   "Dynamically join a new node `node-id` into a running `cluster` by `:role`
@@ -345,3 +448,10 @@
   "Gracefully remove and stop `node-id` from a running `cluster`."
   [cluster node-id]
   (cluster/leave-node! cluster node-id))
+
+(defn call-remote!
+  "Invoke operation `op` on a cross-node remote proxy with Biscuit verification
+   and automatic cross-node HLC causal trace propagation."
+  ([proxy op] (cluster/call-remote! proxy op))
+  ([proxy op args] (cluster/call-remote! proxy op args))
+  ([proxy op args timeout-ms] (cluster/call-remote! proxy op args timeout-ms)))

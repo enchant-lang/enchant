@@ -32,7 +32,16 @@
    {:db/ident :rig.event/key       :db/valueType :db.type/term    :db/cardinality :db.cardinality/one}
    {:db/ident :rig.event/kind      :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one :db/index true}
    {:db/ident :rig.event/details   :db/valueType :db.type/term    :db/cardinality :db.cardinality/one}
-   {:db/ident :rig.event/at        :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}])
+   {:db/ident :rig.event/at        :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}
+
+   {:db/ident :rig.snap/id         :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :rig.snap/sys        :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :rig.snap/key        :db/valueType :db.type/term    :db/cardinality :db.cardinality/one}
+   {:db/ident :rig.snap/digest     :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :rig.snap/state      :db/valueType :db.type/term    :db/cardinality :db.cardinality/one}
+   {:db/ident :rig.snap/config     :db/valueType :db.type/term    :db/cardinality :db.cardinality/one}
+   {:db/ident :rig.snap/basis-t    :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}
+   {:db/ident :rig.snap/at         :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}])
 
 (def ^:private WATCHED-ATTRS
   #{:rig.comp/id :rig.comp/sys :rig.comp/key :rig.comp/state :rig.comp/restarts :rig.comp/updated-ms
@@ -153,11 +162,63 @@
         tx (cond-> [ev-ent]
              (and prev (contains? #{:recovered :restarted} kind))
              (conj [:db/add (:db/id prev) :rig.comp/restarts (inc (or (:rig.comp/restarts prev) 0))])
-             (and prev (contains? #{:started :reloaded :restarted :stopped :failed :skipped} kind))
+             (and prev (contains? #{:started :reloaded :restarted :stopped :failed :skipped :frozen} kind))
              (conj [:db/add (:db/id prev) :rig.comp/state kind]
                    [:db/add (:db/id prev) :rig.comp/updated-ms now]))]
     (datom/transact! conn tx)
     ev-ent))
+
+(defn record-snapshot!
+  "Persist a content-addressed component snapshot into Datom (and durable ECR2 if enabled)."
+  [tracker snap]
+  (let [conn (:conn tracker)
+        sid (:sys-id tracker)
+        bt (datom/basis-t (datom/db conn))
+        ent {:db/id -1
+             :rig.snap/id (or (:id snap) (gen-id "snap"))
+             :rig.snap/sys sid
+             :rig.snap/key (:key snap)
+             :rig.snap/digest (or (:digest snap) "")
+             :rig.snap/state (:state snap)
+             :rig.snap/config (:config snap)
+             :rig.snap/basis-t bt
+             :rig.snap/at (or (:at snap) (now-ms))}]
+    (datom/transact! conn [ent])
+    (assoc snap :basis-t bt)))
+
+(defn snapshots
+  "List persisted component snapshots from Datom for the system or component `k`."
+  ([tracker] (snapshots tracker nil))
+  ([tracker k]
+   (let [db (datom/db (:conn tracker))
+         sid (:sys-id tracker)
+         eids (vec (datom/eids-by db :rig.snap/sys sid))
+         rows (if (seq eids) (datom/pull-many db '[*] eids) [])
+         filtered (if (some? k) (filter #(= k (:rig.snap/key %)) rows) rows)]
+     (vec (sort-by #(or (:rig.snap/at %) 0)
+                   (map (fn [s]
+                          {:id (:rig.snap/id s)
+                           :key (:rig.snap/key s)
+                           :digest (:rig.snap/digest s)
+                           :state (:rig.snap/state s)
+                           :config (:rig.snap/config s)
+                           :basis-t (:rig.snap/basis-t s)
+                           :at (:rig.snap/at s)})
+                        filtered))))))
+
+(defn get-snapshot
+  "Fetch a persisted component snapshot by `snap-id` from Datom."
+  [tracker snap-id]
+  (let [db (datom/db (:conn tracker))
+        s (datom/entity db [:rig.snap/id snap-id])]
+    (when s
+      {:id (:rig.snap/id s)
+       :key (:rig.snap/key s)
+       :digest (:rig.snap/digest s)
+       :state (:rig.snap/state s)
+       :config (:rig.snap/config s)
+       :basis-t (:rig.snap/basis-t s)
+       :at (:rig.snap/at s)})))
 
 (defn- status-from-db [db sid]
   (let [eids (datom/eids-by db :rig.comp/sys sid)

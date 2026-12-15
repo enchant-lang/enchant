@@ -10,7 +10,8 @@
             [rig.graph :as graph]
             [rig.signal :as sig]
             [rig.supervisor :as sup]
-            [rig.state :as rstate]))
+            [rig.state :as rstate]
+            [rig.trace :as rtrace]))
 
 (defn- assert-eq! [label actual expected]
   (when (not= actual expected)
@@ -351,5 +352,69 @@
       (ec.io.files/rm-rf dir)
       (ec.io.files/rm-rf (str dir ".blobs")))))
 
-(println "ALL rig (graph, signal, supervisor, state, sim) tests passed!")
+;; ── 9. Component Freezing, Content-Addressed Datom Snapshots & Causal Trace ──
+
+(let [cache-starts (atom 0)
+      mk-cfg (fn [ver]
+               {:cache {:ver ver
+                        :rig/supervise :one-for-one
+                        :rig/start (fn [c]
+                                     (swap! cache-starts inc)
+                                     {:ver (:ver c) :entries {"a" 1 "b" 2} :mode :live})
+                        :rig/freeze (fn [inst] (assoc inst :mode :frozen))
+                        :rig/thaw (fn [snap-val _cfg] (assoc snap-val :mode :live))}
+                :api {:ver ver
+                      :cache (r/ref :cache)
+                      :rig/start (fn [c] {:ver (:ver c) :cache (:cache c)})
+                      :rig/reload (fn [inst n _] (assoc inst :ver (:ver n)))}})
+      sys (r/start! (mk-cfg 1))]
+  (try
+    (let [tr (:tracker sys)
+          t1 (rstate/basis-t tr)
+          ;; Freeze :cache -> captures SHA-256 snapshot in Datom, sets :frozen state!
+          fr (r/freeze! sys :cache {:reason :debug-capture})
+          snap (:snapshot fr)]
+      (assert-eq! "freeze! ok" (:ok fr) true)
+      (assert-eq! "freeze! hook ran" (:mode (r/instance sys :cache)) :frozen)
+      (assert (string? (:digest snap)) "snapshot has SHA-256 digest")
+      (assert-eq! "snapshot persisted in Datom" (:digest (r/snapshot sys :cache (:id snap))) (:digest snap))
+      (assert-eq! "composite tuple AVET finds :frozen" (rstate/components-by-state tr :frozen) [:cache])
+
+      ;; O(Delta) sync! pins frozen :cache while reloading :api!
+      (let [pl (r/plan sys (mk-cfg 2))]
+        (assert-eq! "plan reports :cache pinned under :frozen" (:frozen pl) [:cache])
+        (assert-eq! "plan excludes :cache from restart" (:restart pl) []))
+      (r/sync! sys (mk-cfg 2))
+      (assert-eq! "frozen :cache did NOT restart on sync!" @cache-starts 1)
+      (assert-eq! ":cache remained at ver 1 while frozen" (:ver (r/instance sys :cache)) 1)
+      (assert-eq! ":api still hot-reloaded to ver 2" (:ver (r/instance sys :api)) 2)
+
+      ;; Supervisor pauses automatic crash recovery while component is frozen!
+      (let [cr (r/notify-crash! sys :cache :probe)]
+        (assert-eq! "supervisor paused recovery for frozen component" (:frozen? cr) true)
+        (assert-eq! "frozen :cache start count unchanged" @cache-starts 1))
+
+      ;; Mutate snapshot restore test + thaw! restores :cache back to live :started!
+      (let [th (r/thaw! sys :cache {:snapshot (:id snap)})]
+        (assert-eq! "thaw! ok" (:ok th) true)
+        (assert-eq! "thaw! hook ran" (:mode (r/instance sys :cache)) :live)
+        (assert-eq! "thawed from saved snapshot id" (:thawed-from th) (:id snap))
+        (assert-eq! "no frozen components remain" (rstate/components-by-state tr :frozen) []))
+
+      ;; Custom trace event + HLC causal ancestry (`explain`) + Datom `trace-diff`!
+      (let [custom-ev (r/trace-event! sys :cache :cache/miss {:key "z" :error :not-found})
+            chain (r/explain sys (:eid custom-ev))
+            ops (mapv :op chain)
+            t2 (rstate/basis-t tr)
+            tdiff (rtrace/trace-diff tr (:tracer sys) t1 t2)]
+        (assert-eq! "causal chain starts at :start" (first ops) :start)
+        (assert (some #(= :freeze %) ops) "causal chain includes :freeze")
+        (assert (some #(= :thaw %) ops) "causal chain includes :thaw")
+        (assert-eq! "causal chain ends at custom :cache/miss" (last ops) :cache/miss)
+        (assert (seq (r/trace sys {:error? true})) "trace filter :error? finds error events")
+        (assert (seq (:state-changes tdiff)) "trace-diff captures state changes between t1 and t2")))
+    (finally
+      (r/stop! sys))))
+
+(println "ALL rig (graph, signal, supervisor, state, trace, freeze, sim) tests passed!")
 :ok

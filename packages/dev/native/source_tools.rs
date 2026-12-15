@@ -211,9 +211,10 @@ fn module_guide(name: &str) -> &'static str {
         "rig.graph" => "Resolve data blueprints, refs, groups, modules and DAG levels",
         "rig.signal" => "Execute lifecycle signals with Realms, capabilities and restarts",
         "rig.supervisor" => "Supervise component DAGs on OTP fibers with crash recovery",
-        "rig.state" => "Track live system topology and history in Datom and DBSP",
+        "rig.state" => "Track live system topology, snapshots and history in Datom and DBSP",
+        "rig.trace" => "Trace local and cross-node causal chains with HLC and Datom diffs",
         "rig.sim" => "Simulate deterministic faults and verify system recovery",
-        "rig.cluster" => "Run multi-node rig clusters with Biscuit RPC and atomic 2PC sync",
+        "rig.cluster" => "Run multi-node rig clusters with Biscuit RPC, freezing and 2PC sync",
         "dev.repair" => "Verify and apply source repairs",
         _ => "",
     }

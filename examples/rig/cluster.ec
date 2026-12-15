@@ -31,34 +31,43 @@
                   :db (r/ref :db)
                   :rig/start (fn [c] c)
                   :rig/rpc {:work (fn [inst args ctx]
-                                    {:handled-by (:node ctx) :batch (:batch inst) :job (:job args)})}}})
+                                    (let [g (:ok (r/call-remote! (:db inst) :read {:k "greeting"}))]
+                                      {:handled-by (:node ctx) :batch (:batch inst) :job (:job args) :greeting g}))}}})
       cl (r/start-cluster! (mk-cfg "v1" 16)
                            {:nodes {:data-1 {:role :data}
                                     :api-1 {:role :api}
                                     :worker-1 {:role :worker}}})]
   (try
-    (println "1. Cluster health:" (:healthy? (r/cluster-health cl)) "| nodes:" (vec (keys (cluster/cluster-nodes cl))))
+    (println "1. Cluster health:" (:healthy? (r/status cl)) "| nodes:" (vec (keys (cluster/cluster-nodes cl))))
 
-    (let [api (cluster/node-instance cl :api-1 :api)]
-      (println "2. Cross-node read via :read-only Biscuit cap:" (r/call-remote! (:db api) :read {:k "greeting"}))
+    (let [api (r/instance cl :api-1 :api)]
+      (println "2. Cross-node read via :read-only Biscuit cap:" (select-keys (r/call-remote! (:db api) :read {:k "greeting"}) [:ok :node]))
       (println "   Cross-node write rejected by :read-only cap:" (:error (r/call-remote! (:db api) :write {:k "x" :v "y"})))
 
       ;; Dynamically scale out a second worker with ZERO code changes or restarts!
       (r/join-node! cl :worker-2 {:role :worker})
       (println "3. Scaled out :worker-2! Live worker pool:" (cluster/proxy-targets (:worker api)))
-      (println "   Round-robin job 1:" (:ok (r/call-remote! (:worker api) :work {:job :j1})))
-      (println "   Round-robin job 2:" (:ok (r/call-remote! (:worker api) :work {:job :j2})))
+      (let [j1 (r/call-remote! (:worker api) :work {:job :j1})
+            j2 (r/call-remote! (:worker api) :work {:job :j2})]
+        (println "   Round-robin job 1:" (:ok j1))
+        (println "   Round-robin job 2:" (:ok j2))
+        (println "   3-hop HLC causal trace:" (mapv (fn [e] [(:node e) (:op e)]) (r/explain cl (:trace-eid j1)))))
+
+      ;; Remote component freeze & thaw!
+      (r/freeze! cl :data-1 :db {:reason :snapshot})
+      (println "4. Frozen :data-1 :db rejects RPC:" (:error (r/call-remote! (:db api) :read {:k "greeting"})))
+      (r/thaw! cl :data-1 :db)
 
       ;; Atomic 2PC rollout across all 4 nodes (including dynamically joined :worker-2)
-      (println "4. Atomic 2PC cluster-sync!:" (:status (r/cluster-sync! cl (mk-cfg "v2" 32))))
-      (println "   worker-2 batch after 2PC:" (:batch (cluster/node-instance cl :worker-2 :worker)))
+      (println "5. Atomic 2PC sync!:" (:status (r/sync! cl (mk-cfg "v2" 32))))
+      (println "   worker-2 batch after 2PC:" (:batch (r/instance cl :worker-2 :worker)))
 
       ;; Invalid rollout vetoes and aborts cleanly across all nodes
-      (println "5. Invalid 2PC rollout:" (:status (r/cluster-sync! cl (mk-cfg "v3-bad" "not-an-int"))))
-      (println "   api banner preserved:" (:banner (cluster/node-instance cl :api-1 :api)))
+      (println "6. Invalid 2PC rollout:" (:status (r/sync! cl (mk-cfg "v3-bad" "not-an-int"))))
+      (println "   api banner preserved:" (:banner (r/instance cl :api-1 :api)))
 
       ;; Graceful scale-in
       (r/leave-node! cl :worker-2)
-      (println "6. Scaled in :worker-2! Remaining pool:" (cluster/proxy-targets (:worker api))))
+      (println "7. Scaled in :worker-2! Remaining pool:" (cluster/proxy-targets (:worker api))))
     (finally
-      (r/stop-cluster! cl))))
+      (r/stop! cl))))

@@ -52,11 +52,18 @@
     (let [rec (r/notify-crash! sys :db :simulated-disconnect)]
       (println "4. Supervised recovery:" (:strategy rec) "restarted =" (:restarted rec)))
 
+    ;; Freeze :db in place with content-addressed Datom snapshot, inspect causal trace, then thaw!
+    (let [fr (r/freeze! sys :db {:reason :demo-maintenance})
+          ev (r/trace-event! sys :db :demo/inspected {:snap (get-in fr [:snapshot :id])})]
+      (println "5. Frozen :db snapshot:" (get-in fr [:snapshot :id])
+               "| causal chain ops:" (mapv :op (r/explain sys (:eid ev))))
+      (r/thaw! sys :db {:snapshot (get-in fr [:snapshot :id])}))
+
     ;; Scoped child rig (e.g. per-tenant workspace) inherits :db and auto-reaps on exit
     (r/with-scope [tenant sys {:tenant/job {:db (r/cap :db :read-only)
                                             :rig/realm :isolated
                                             :rig/start (fn [{:keys [db]}] {:tenant "acme" :db-gen (:gen db)})}}]
-      (println "5. Scoped child rig:" (r/instance tenant :tenant/job))))
+      (println "6. Scoped child rig:" (r/instance tenant :tenant/job))))
 
   ;; 3. Seeded deterministic fault simulation
   (let [sim (r/simulate (mk-cfg 8080 1)
@@ -64,4 +71,4 @@
                          :faults [{:fail-once :http}
                                   {:at 2 :crash :db}
                                   {:at 3 :signal :health}]})]
-    (println "6. DST simulation:" {:ok (:ok sim) :leaked-realms (:leaked-realms sim) :events (count (:trace sim))})))
+    (println "7. DST simulation:" {:ok (:ok sim) :leaked-realms (:leaked-realms sim) :events (count (:trace sim))})))

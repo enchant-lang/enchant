@@ -52,6 +52,13 @@
       (= strategy :none)
       {:ok false :error :unsupervised :key k :strategy :none}
 
+      (and (contains? (or (:frozen sys) #{}) k) (not (:force? opts)))
+      (let [ev {:type :recovery-paused-frozen :key k :reason reason :strategy strategy :at now}]
+        (swap! state-atom update :history conj ev)
+        (when (fn? on-event)
+          (try (on-event ev) (catch _ nil)))
+        {:ok false :frozen? true :key k :event ev})
+
       (>= (count recent) max-r)
       (let [ev {:type :escalated :key k :reason reason :strategy strategy
                 :restarts-in-window (count recent) :at now}]
@@ -67,7 +74,8 @@
         {:ok false :escalated? true :event ev})
 
       :else
-      (let [targets (targets-for-strategy sys k strategy)
+      (let [frozen-set (if (:force? opts) #{} (or (:frozen sys) #{}))
+            targets (vec (remove frozen-set (targets-for-strategy sys k strategy)))
             plugins (:plugins sys)
             ;; 1. Stop targets in reverse topological order (reaping isolated Realms)
             _ (doseq [tk (reverse targets)]
