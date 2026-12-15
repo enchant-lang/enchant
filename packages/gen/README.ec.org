@@ -14,6 +14,60 @@ responses. A provider is needed for model calls.
 model step. =gen.harness.repl= and =gen.harness.mcp= are session adapters.
 =dev.repair= separately checks proposed changes to project source.
 
+* Datom-backed Task Mesh (v2)
+
+Native multi-agent control loops compose four orthogonal modules while keeping
+=gen.harness= synchronous/async helpers (=chat!=, =ask-json!=, =copilot-turn-*=)
+backwards-compatible:
+
+- =gen.harness.mesh= — Datom-backed task DAG (=spawn-task!=, =fan-out!=,
+  =claim-next!=, =fence-loop!=, =stop-all!=), concurrency limits, epoch lease
+  fencing, budget tracking, and per-step kill-switch checks (=step-check!=).
+- =gen.harness.bus= — Typed append-only Datom messages (=:evidence=, =:plan=,
+  =:artifact=, =:objection=, =:verdict=, =:steer=), role/topic subscriptions,
+  mid-flight operator =steer!=, and content-addressed per-loop Blackboard
+  artifacts (=put-artifact!=, =blackboard=).
+- =gen.harness.cap= — Capability-scoped runners (=:read-facts=,
+  =:multiverse-plan=, =:ecvm-sandbox=, =:verify-only=, =:publish-approved=)
+  mediated through =gateway= and =ecvm= with zero ambient host eval and an
+  append-only Datom audit trail.
+- =gen.harness.stream= — Zero-polling reactive projections built on
+  =datom.change.dbsp= and =datom/watch=, pushing compact task-state and message
+  deltas to UI atoms (=ui-sink=) and MCP JSON-RPC notifications (=mcp-sink=).
+- =gen.harness.guard= — Mechanical containment controls: Ed25519 Biscuit task
+  tokens (=mint-token=, =attenuate-token=, =verify-token=), write-scope and
+  anti-test-tampering diff checks (=check-diff-scope=), doom-loop & loop-budget
+  circuit breakers (=detect-doom-loop=, =loop-budget-status=), egress DLP
+  scrubbing, and non-LLM deterministic verification gates
+  (=run-deterministic-gate!=).
+- =gen.harness.mesh-mcp= — Per-task capability-scoped native MCP JSON-RPC 2.0
+  server (stdio/vsock or loopback HTTP) advertising only tools permitted by the
+  task's profile and attenuated Biscuit token.
+- =gen.harness.acp= — Native ACP (Agent Client Protocol) JSON-RPC 2.0 client
+  for controlling Codex, Claude Code, or Antigravity over PTY/vsock with
+  mechanical =session/request_permission= gating, budget/doom-loop halts, and
+  mid-flight =:steer= interruption.
+- =gen.harness.loop= — Canonical separation-of-duties control loop
+  (=run-control-loop!=): Plan (=:multiverse-plan=) -> Build (=:ecvm-sandbox=)
+  -> Deterministic Gate (non-LLM) -> Independent Verify (=:verify-only=) ->
+  Digest-Bound Approval (=cap/approve!=) -> Publish (=:publish-approved=).
+
+#+begin_src enchant
+(require '[gen.harness :as h]
+         '[gen.harness.mesh :as mesh]
+         '[gen.harness.bus :as bus]
+         '[gen.harness.cap :as cap])
+
+(let [{:keys [conn] :as m} (h/open-mesh!)]
+  (try
+    (mesh/create-loop! conn "loop-1" {:max-concurrency 2})
+    (let [t (mesh/spawn-task! conn {:loop "loop-1" :role :planner :profile :multiverse-plan})]
+      (bus/put-artifact! conn {:loop "loop-1" :key "plan" :author (:task/id t) :content {:steps [:a :b]}})
+      (mesh/complete-task! conn (:task/id t) {:ok true}))
+    (finally
+      (h/close-mesh! m))))
+#+end_src
+
 * Managed chat
 
 For a service granted through =ec api serve=, pass a provider map such as
