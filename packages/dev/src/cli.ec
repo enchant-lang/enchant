@@ -258,6 +258,25 @@
     :examples ["{cli} fix src/" "{cli} fix --check --json src/"]
     :aliases []}
 
+   {:name "review"
+    :group :run
+    :summary "Review a structural edit, inspect its evidence and answer at a specific revision"
+    :description "Run with a file to try an editor command on an explicit cell ID in an .ec.org notebook. Check the examples and inspect the before and after text. Copy the decision token from show. Approval records a decision. Run again with just the ID to apply the approved edit. No model or provider is required."
+    :usage "{cli} review commands FILE CELL | run ID [FILE CELL OP] | show ID | preview ID CHOICE [CELL OP] | answer ID CHOICE [CELL OP] [OPTIONS]"
+    :supports-json true
+    :options [{:short nil :long "--at" :arg "TOKEN" :description "Exact token printed for the pending decision, required for preview and answer"}
+              {:short nil :long "--by" :arg "NAME" :description "Reviewer label, required for approval"}
+              {:short nil :long "--dir" :arg "DIR" :description "Datom review directory (default .enchant/reviews)"}
+              {:short nil :long "--json" :arg nil :description "Print the complete review, including evidence and history"}]
+    :subcommands [{:name "commands" :args "FILE CELL" :summary "List the structural edits offered by the editor"}
+                  {:name "run" :args "ID [FILE CELL OP]" :summary "Propose thread, thread-last or unthread, or resume a review by ID"}
+                  {:name "show" :args "ID" :summary "Inspect the current review and available choices"}
+                  {:name "preview" :args "ID CHOICE [CELL OP]" :summary "Try approve, abandon or revise CELL OP without saving"}
+                  {:name "answer" :args "ID CHOICE [CELL OP]" :summary "Record one offered choice at --at TOKEN"}]
+    :examples ["{cli} review commands notes.ec.org ticket" "{cli} review run fare notes.ec.org ticket thread" "{cli} review show fare --json"
+               "{cli} review preview fare revise ticket thread-last --at TOKEN"
+               "{cli} review answer fare approve --at TOKEN --by me" "{cli} review run fare"]
+    :aliases []}
    {:name "nix"
     :group :build
     :summary "Compile declarative Enchant into Nix or build a Nix target"
@@ -300,7 +319,7 @@
    {:name "smell"
     :group :check
     :summary "Find broken package boundaries, API changes and duplicated code"
-    :description "Read project sources without executing them. Errors block a merge. Warnings suggest cleanup. Review items need human judgment. Compare edits with HEAD or choose a Git revision. Run from the project root. Use --fix to preview conditional simplifications and missing local dependencies. Explicit paths limit repairs to source simplifications. Review hints always require judgment."
+    :description "Read project sources without executing them. Errors block a merge. Warnings suggest cleanup. The review-boundary and review-surface rules keep the agent separate from approval and publication. Review items need human judgment. Compare edits with HEAD or choose a Git revision. Run from the project root. Use --fix to preview conditional simplifications and missing local dependencies. Explicit paths limit repairs to source simplifications. Review hints always require judgment."
     :usage "{cli} smell [--git REV] [--all] [--json] | {cli} smell --fix [--check | --apply] [paths...]"
     :supports-json true
     :options [{:short nil :long "--fix" :arg nil :description "Preview safe rewrites with an undoable edit plan"}

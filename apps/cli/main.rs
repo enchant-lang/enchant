@@ -1014,18 +1014,14 @@ fn cmd_run_source(
     eval_script(&mut rt, script)
 }
 
-// Broker commands own credentials. Load only the runtime's modules, without
-// inheriting project aliases, env.ec or the current directory's load paths.
-fn cmd_api(core: &Path, args: &[String]) -> Result<(), String> {
+// Native rationale: commands that own credentials or reviewed writes must
+// boot from the installation before project aliases or load paths are applied.
+fn cmd_builtin(core: &Path, args: &[String], entry: &str) -> Result<(), String> {
     let priv_dir = core.parent().and_then(Path::parent)
-        .ok_or_else(|| format!("api: missing runtime directory for {}", core.display()))?;
-    let script = if args.first().is_some_and(|cmd| cmd == "settings") {
-        priv_dir.join("../packages/dev/src/connections/cli.ec")
-    } else {
-        priv_dir.join("../packages/gateway/src/main.ec")
-    };
+        .ok_or_else(|| format!("missing runtime directory for {}", core.display()))?;
+    let script = priv_dir.join("../packages").join(entry);
     if !script.is_file() {
-        return Err(format!("api: missing broker entry point {}", script.display()));
+        return Err(format!("missing built-in entry point {}", script.display()));
     }
     host_ec::set_script_argv(args.to_vec());
     host_ec::set_process_program(&script);
@@ -1920,7 +1916,15 @@ fn main() {
                 Ok(())
             }
         }
-        "api" => cmd_api(&discover_core_bl(core_override.as_deref()), raw_sub_args),
+        "api" => {
+            let entry = if raw_sub_args.first().is_some_and(|cmd| cmd == "settings") {
+                "dev/src/connections/cli.ec"
+            } else {
+                "gateway/src/main.ec"
+            };
+            cmd_builtin(&discover_core_bl(core_override.as_deref()), raw_sub_args, entry)
+        }
+        "review" => cmd_builtin(&discover_core_bl(core_override.as_deref()), &sub_args, "dev/src/review/internal/main.ec"),
         "bench" => cmd_bench(&cli_name, raw_sub_args),
         "dev" => cmd_dev(&cli_name, raw_sub_args, core_override.as_deref()),
         // Backwards-compatible legacy top-level aliases

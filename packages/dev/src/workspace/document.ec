@@ -97,13 +97,20 @@
                 (recur (book/refresh doc (:source applied)) (:source applied) (rest xs)
                        (conj seen (:cell address)) (conj receipts (assoc choice :impact (:impact p))))))))))))
 
-(defn promote! [path basis requests]
-  (let [src (ec.io.files/read path)]
-    (if (not= basis (org/basis src)) {:error :stale}
-      (let [r (trial src requests)]
-        (cond
-          (:error r) r
-          (or (empty? (:witnesses r)) (some #(not= :proven (:verdict %)) (:witnesses r))) {:error :unverified :witnesses (:witnesses r)}
-          :else (do (dev.source.transaction/commit-tx! (dev.source.transaction/stage-write (dev.source.transaction/begin-tx "Apply reviewed Enchant edits")
-                               path (:source r) {:existed true :content src}))
-              (dissoc r :source)))))))
+(defn promote!
+  "Apply verified operations at the exact basis. A host may pin the source
+   journal to its project root across processes and working directories."
+  ([path basis requests] (promote! path basis requests nil))
+  ([path basis requests root]
+   (let [src (ec.io.files/read path)]
+     (if (not= basis (org/basis src)) {:error :stale}
+       (let [r (trial src requests)]
+         (cond
+           (:error r) r
+           (or (empty? (:witnesses r)) (some #(not= :proven (:verdict %)) (:witnesses r)))
+           {:error :unverified :witnesses (:witnesses r)}
+           :else
+           (let [tx (assoc (dev.source.transaction/begin-tx "Apply reviewed Enchant edits") :root root)]
+             (dev.source.transaction/commit-tx!
+               (dev.source.transaction/stage-write tx path (:source r) {:existed true :content src}))
+             (dissoc r :source))))))))

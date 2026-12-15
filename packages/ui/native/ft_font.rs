@@ -197,8 +197,11 @@ impl FtEngine {
                     "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
                     "/usr/share/fonts/TTF/OpenSans-Regular.ttf",
                     "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
                     "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
                     "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
                 ],
             );
             let sans_b_p = find_first_existing(
@@ -207,8 +210,11 @@ impl FtEngine {
                     "/usr/share/fonts/TTF/OpenSans-SemiBold.ttf",
                     "/usr/share/fonts/TTF/OpenSans-Bold.ttf",
                     "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+                    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
                     "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
                     "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
                 ],
             )
             .or_else(|| sans_p.clone());
@@ -219,7 +225,9 @@ impl FtEngine {
                     "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFont-Regular.ttf",
                     "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
                     "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
                     "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
                 ],
             )
             .or_else(|| sans_p.clone());
@@ -230,7 +238,9 @@ impl FtEngine {
                     "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFont-Bold.ttf",
                     "/usr/share/fonts/Adwaita/AdwaitaMono-Bold.ttf",
                     "/usr/share/fonts/liberation/LiberationMono-Bold.ttf",
+                    "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
                     "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+                    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
                 ],
             )
             .or_else(|| mono_p.clone());

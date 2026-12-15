@@ -2,6 +2,7 @@
 # Exercise discovery outside the source tree, using the installed libraries.
 set -euo pipefail
 ec="$(realpath "${1:?installed prefix}")/bin/ec"
+review_test=$(realpath "$(dirname "$0")/review_cli.py")
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 cd "$dir"
@@ -27,7 +28,7 @@ def modules(file):
     return {r['name']:r for r in data['results']}
 assert set(modules('roots')) == {'ec', 'ecvm', 'ui', 'datom', 'auth', 'logic', 'integrations', 'gateway', 'compiler', 'dev', 'compute', 'gen', 'scenario', 'browser', 'editor', 'example'}
 assert set(modules('ec')) == {'ec.'+n for n in 'core data io system'.split()}
-assert set(modules('dev')) == {'dev.'+n for n in 'benchmark build cli cluster connections install mcp migrate notebook realm repair repl smell source test verify workspace'.split()}
+assert set(modules('dev')) == {'dev.'+n for n in 'benchmark build cli cluster connections install mcp migrate notebook realm repair repl review smell source test verify workspace'.split()}
 assert {'gateway.client', 'gateway.catalog', 'gateway.policy'} <= set(modules('gateway'))
 ui = modules('ui')
 assert ui['ui.render.web']['visibility'] == 'advanced'
@@ -35,7 +36,7 @@ assert not any(k.startswith('ui.internal') for k in ui)
 for root, children in {
     'integrations': 'domains operation preview provider providers sync',
     'auth': 'access audit biscuit boundary engine factor identity policy session',
-    'datom': 'blob change codec conn db index migrate offline query replica schema store time tx wal',
+    'datom': 'blob change codec conn db index migrate offline query queue replica schema store time tx wal',
     'ecvm': 'control device guest hypervisor network test',
     'editor': 'experiment notebook review view web workspace',
 }.items():
@@ -43,11 +44,11 @@ for root, children in {
     assert set(names) == {root + '.' + part for part in children.split()}, names
     assert all(module['doc'] for module in names.values()), names
 all_names = modules('all')
-for internal in ['editor.internal.components', 'dev.connections.cli', 'gateway.protocol', 'gateway.main']:
+for internal in ['editor.internal.components', 'dev.review.internal.main', 'dev.review.internal.edit', 'dev.connections.cli', 'gateway.protocol', 'gateway.main']:
     assert all_names[internal]['visibility'] == 'internal'
 assert {'integrations.gateway.client', 'integrations.gateway.protocol', 'integrations.catalog', 'apis.wire', 'workbench', 'workbench.editor.views', 'workbench.editor.view', 'auth.password',
         'ecvm.boot', 'datom.store-fjall'}.isdisjoint(all_names)
-assert {'ui', 'ui.internal.host', 'ecvmd', 'dev.build.nix.host', 'datom.wal', 'example.local', 'dev.migrate', 'gen.harness', 'gen.chat', 'browser.kernel', 'scenario.runner.app', 'editor'} <= all_names.keys()
+assert {'ui', 'ui.internal.host', 'ecvmd', 'dev.build.nix.host', 'datom.wal', 'example.local', 'dev.migrate', 'gen.harness', 'gen.harness.review', 'gen.chat', 'browser.kernel', 'scenario.runner.app', 'editor'} <= all_names.keys()
 assert {'ec.datom','ui.core','ec.code.smell','dev.agent','enchant.editor','dev.nix','ec.display'}.isdisjoint(all_names)
 PY
 
@@ -77,3 +78,5 @@ cat >check.ec <<'EC'
 (assert (= 15 (+ old/result compact/result)))
 EC
 "$ec" -p "$PWD/packages/old/src" -p "$PWD/packages/short/src" run check.ec
+
+python3 "$review_test" "$ec"

@@ -21,3 +21,26 @@ For a service granted through =ec api serve=, pass a provider map such as
 credential. Set =:path= when the service uses a different route from
 =/v1/chat/completions=. A denied request returns an error. Direct providers
 using =:base-url= retain their existing behavior.
+
+* Suggest an edit
+
+Give =gen.harness.review/propose!= a one-argument JSON provider, a goal
+and the menu for a single cell. The provider receives the before form
+and the offered alternatives. The result contains the document basis,
+cell address and operation. The host keeps the file path and the ability
+to approve and publish.
+
+#+begin_src enchant
+(require '[dev.mcp.notebook :as notebook] '[gen.harness.review :as agent])
+(def text (str "#+begin_src enchant :id fare\n"
+               "(defn fare [x] (inc (* x 2)))\n#+end_src\n"))
+(def menu (notebook/query text {"action" "commands" "cell" "fare"}))
+(defn local-ask [_] {:ok {"operation" "thread"}})
+(def proposal (agent/propose! local-ask "Make the steps visible" menu))
+(assert (= :thread (get-in proposal [:edits 0 :op])))
+#+end_src
+
+For a live model use =h/ask-json!= or =(fn [prompt] (h/ask-json! provider prompt))=.
+Only choose a provider allowed to receive the selected source. Handle
+=:error= before passing the proposal to =dev.review/run!=. See
+[[file:../../docs/review.ec.org][the review guide]] and [[file:../../examples/harness-review.ec.org][the offline example]].

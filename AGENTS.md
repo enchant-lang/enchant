@@ -134,3 +134,11 @@ Run `./bin/ec smell --git HEAD` at the repository root. Compare the whole
 branch with its merge base before submitting. Fix errors and read the reasons
 behind warnings and review items. Use `./bin/ec gate PATH...` to include
 source checks. Use `--json` for a structured report.
+
+## Review structural edits
+
+Use `ec review commands FILE CELL` to inspect an addressed notebook cell.
+A model can choose from this menu with `gen.harness.review/propose!`.
+Keep decisions and writes in `dev.review`. Inspect `ec review show ID --json` and
+preview the answer at its exact token. Only record approval when authorized.
+A separate `ec review run ID` applies the approved edit.

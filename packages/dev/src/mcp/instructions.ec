@@ -30,6 +30,10 @@
     :title "Measure repeated work"
     :text  "For lag or memory growth, compare enchant_memory snapshots for the same PID. Use ec lint --json on changed files and ec mem --probe FILE --samples 10 --iterations 100 --max-growth live-atoms=0 --json for trusted repeatable workloads. Add --collect to separate cycles from retained roots."}
 
+   {:id    "structural-review"
+    :title "Review a structural edit"
+    :text  "Use `ec review commands FILE CELL` to inspect an addressed notebook cell. A model can choose from this menu with `gen.harness.review/propose!`. Keep decisions and writes in `dev.review`. Inspect `ec review show ID --json` and preview the answer at its exact token. Only record approval when authorized. A separate `ec review run ID` applies the approved edit."}
+
    {:id    "architecture"
     :title "Check architecture and migration coverage"
     :text  "Run ec smell --json from the project root. Preview safe repairs with ec smell --fix. Add --apply to write an undoable batch. Review remaining advisories. Compare public APIs with ec smell --git REV. Keep CLI help, the man page and agent guidance in sync."}

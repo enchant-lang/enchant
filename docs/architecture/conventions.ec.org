@@ -64,6 +64,15 @@ and package graphs acyclic. Extract shared operations into an appropriate
 package when a library needs something currently implemented by an app.
 Give each loadable namespace one canonical provider.
 
+* Give the host the decision
+
+For [[file:../review.ec.org][reviewed edits]], the editor supplies a menu for one cell.
+=gen.harness.review/propose!= maps a provider reply to a choice from that
+menu. A person can make the same choice through =ec review=. Keep the
+file, checks, Datom connection and approval in the host. =dev.review=
+runs on either input. Use =datom.queue= for the durable attempt and its
+receipt, and =ec.system.concurrent.replay= for the history.
+
 * Make changes discoverable and reversible
 For a public API, include a purpose, a working example and a test. Verify
 =ec ask modules= and =ec ask doc=. For CLI changes edit
@@ -133,6 +142,8 @@ the prior push revision. An unchanged branch can still have existing issues.
 | undeclared-dependency | A package imports another local package without declaring it |
 | package-app | A package imports application code |
 | private-import | An import crosses an owner's internal namespace boundary |
+| review-boundary | The proposal client imports outside its pure string helpers, a harness calls the review host, or the host calls a model package |
+| review-surface | A review namespace exports another public operation outside the client and host entry points |
 | api-break | A previously public source namespace, definition or accepted arity disappears without a matching migration |
 | cli-drift | The CLI schema, compiled command definitions and generated ec(1) manual disagree |
 | markdown | A new .md or .markdown file appears |
