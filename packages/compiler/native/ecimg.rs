@@ -3453,17 +3453,21 @@ mod shake_make_closure_tests {
                     total_fns
                 );
 
-                // 4. Verify REDEF_EPOCH (ec.env/binding-generation) is unchanged when paging fns in!
-                let gen_before = rt_paged.eval_source(b"(ec.env/binding-generation)").unwrap().as_int().unwrap();
+                // 4. Verify demand-paged execution matches eager ECIMG003 without
+                // mutating per-world `ns_gens` (and bumps `world_ver` for cache sync).
+                let ver_before = rt_paged.world_ver.load(std::sync::atomic::Ordering::Acquire);
+                let ns_gens_before = rt_paged.world.read().unwrap().ns_gens.clone();
                 let res_esc = rt_paged.eval_source(b"(ecimg.paged-demo/escape-wrap \"<b>hi & bye</b>\")").unwrap();
                 let res_sum = rt_paged.eval_source(b"(ecimg.paged-demo/compute-sum 100)").unwrap();
                 let res_eager = rt_eager.eval_source(b"(ecimg.paged-demo/escape-wrap \"<b>hi & bye</b>\")").unwrap();
-                let gen_after = rt_paged.eval_source(b"(ec.env/binding-generation)").unwrap().as_int().unwrap();
+                let ver_after = rt_paged.world_ver.load(std::sync::atomic::Ordering::Acquire);
+                let ns_gens_after = rt_paged.world.read().unwrap().ns_gens.clone();
 
                 assert_eq!(res_esc, res_eager);
                 assert_eq!(res_esc.as_str_owned().as_deref(), Some("&lt;b&gt;hi &amp; bye&lt;/b&gt;"));
                 assert_eq!(res_sum.as_int(), Some(4950));
-                assert_eq!(gen_before, gen_after, "ECIMG004 demand-paging must not perturb binding-generation");
+                assert!(ver_after > ver_before, "paging in functions must bump world_ver");
+                assert_eq!(ns_gens_before, ns_gens_after, "ECIMG004 demand-paging must not mutate ns_gens");
 
                 let stats_after = rt_paged.eval_source(b"(ec.image/paged-stats)").expect("stats after");
                 let mat_after = stats_after.map_get(&Value::keyword("materialized-fns")).as_int().unwrap();
