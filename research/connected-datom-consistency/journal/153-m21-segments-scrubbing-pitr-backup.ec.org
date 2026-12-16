@@ -1,0 +1,32 @@
+#+title: 153. Segmented immutable runs, cold-block scrubbing, retention-aware compaction, and PITR backup
+#+date: 2026-12-16
+#+subtitle: Milestone 21 execution record
+
+* Summary
+
+Milestone 21 closes Production Gap 2 (storage scaling, bitrot scrubbing,
+retention integration, and PITR backup/restore):
+
+- =datom.store.segments=:
+  - Immutable sorted leveled segments (=L0 → L1 → L2=) with per-block SHA-256
+    checksums and atomic temp+rename SHA-256 =MANIFEST= decoded via
+    =datom.codec.safe-edn=.
+  - Incremental =compact-level!= merges ONLY segments whose key range overlaps
+    the source level, leaving unrelated cold segments untouched on disk.
+  - =reclaim-retired!= enforces =datom.store.retention/safe-reclaim-tx= so
+    retired segments pinned by active readers or replay subscribers are never
+    unlinked prematurely.
+  - =scrub!= re-hashes every live segment and individual cold block on disk
+    (detecting 1-byte bitrot fail-closed), and =repair-segment!= installs a
+    replacement only when its SHA-256 matches the trusted manifest digest.
+- =datom.store.backup=:
+  - Content-addressed SHA-256 chunked full (=backup-full!=) and incremental
+    (=backup-incremental!=) backups.
+  - =verify-backup!= re-verifies every manifest and chunk digest.
+  - =restore-at-tx!= performs cold Point-in-Time Recovery (PITR) to any exact
+    historical transaction =target-tx= or =:latest= onto a fresh durable store.
+
+* Verification
+
+- =tests/ec/datom/m21_segments_backup_test.ec=: PASS (=542.31 ms=, =53.12 MB=
+  peak RSS).
