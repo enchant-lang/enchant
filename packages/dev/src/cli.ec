@@ -301,6 +301,19 @@
     :examples ["{cli} migrate src/" "{cli} migrate --check --json src/"]
     :aliases []}
 
+   {:name "prove"
+    :group :check
+    :summary "Check a function law and show affected callers"
+    :description "Loads the project namespace. Checks integer-list identity, polynomial/coordinate/piecewise integer laws, affine implications, or 2D dihedral grid symmetry and invariance laws. Use --cases for explicit finite predicate tests. Conditional results state assumptions. Refutations and unknown results exit nonzero."
+    :usage "{cli} prove <ns/fn> [OPTIONS]"
+    :supports-json true
+    :options [{:short nil :long "--assume" :arg "NAME" :description "Assume a same-namespace integer inequality (repeatable)"}
+              {:short nil :long "--cases" :arg "JSON" :description "Execute a predicate on a nonempty JSON array of argument arrays"}
+              {:short nil :long "--json" :arg nil :description "Emit the result, evidence and affected callers as JSON"}]
+    :subcommands []
+    :examples ["{cli} prove my.app/restore" "{cli} prove my.app/grid-law" "{cli} prove my.app/bound --assume limit"]
+    :aliases []}
+
    {:name "verify"
     :group :check
     :summary "Check program guarantees. Use --deep for stronger proofs"
@@ -1059,7 +1072,7 @@
     (add! ".SH AGENT AND AUTOMATION INTERFACE")
     (add! (str "Run \\fB" cli-r " help \\-\\-json\\fR for a complete machine\\-readable schema of every command, group, flag, subcommand, example, and exit code, or \\fB" cli-r " <command> \\-\\-help \\-\\-json\\fR for a single command."))
     (add! ".PP")
-    (add! (str "Structured JSON output (\\fB\\-\\-json\\fR) is supported on \\fBcheck\\fR, \\fBlint\\fR, \\fBverify\\fR, \\fBgate\\fR, \\fBtest\\fR, \\fBprobe\\fR, \\fBask\\fR, \\fBsearch\\fR, \\fBsimilar\\fR, \\fBclones\\fR, \\fBindex\\fR, \\fBradar\\fR, and \\fBdrift\\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \\fB\\-\\-json\\fR is active). For persistent tool access, run \\fB" cli-r " mcp\\fR (MCP JSON\\-RPC 2.0 over stdio) or \\fB" cli-r " daemon\\fR (HTTP + MCP)."))
+    (add! (str "Structured JSON output (\\fB\\-\\-json\\fR) is supported on \\fBcheck\\fR, \\fBlint\\fR, \\fBverify\\fR, \\fBprove\\fR, \\fBgate\\fR, \\fBtest\\fR, \\fBprobe\\fR, \\fBask\\fR, \\fBsearch\\fR, \\fBsimilar\\fR, \\fBclones\\fR, \\fBindex\\fR, \\fBradar\\fR, and \\fBdrift\\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \\fB\\-\\-json\\fR is active). For persistent tool access, run \\fB" cli-r " mcp\\fR (MCP JSON\\-RPC 2.0 over stdio) or \\fB" cli-r " daemon\\fR (HTTP + MCP)."))
 
     (add! ".SH ENVIRONMENT")
     (doseq [[k desc] env-vars]

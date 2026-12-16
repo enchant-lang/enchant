@@ -651,6 +651,29 @@ Examples:
 .fi
 .RE
 .TP
+.B ec prove <ns/fn> [OPTIONS]
+Loads the project namespace. Checks integer\-list identity, polynomial/coordinate/piecewise integer laws, affine implications, or 2D dihedral grid symmetry and invariance laws. Use \-\-cases for explicit finite predicate tests. Conditional results state assumptions. Refutations and unknown results exit nonzero.
+.RS
+.TP
+.B \-\-assume <NAME>
+Assume a same\-namespace integer inequality (repeatable)
+.TP
+.B \-\-cases <JSON>
+Execute a predicate on a nonempty JSON array of argument arrays
+.TP
+.B \-\-json
+Emit the result, evidence and affected callers as JSON
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec prove my.app/restore
+  ec prove my.app/grid\-law
+  ec prove my.app/bound \-\-assume limit
+.fi
+.RE
+.TP
 .B ec verify [OPTIONS] <paths...>
 Verifies purity, borrow eligibility, and (with `\-\-deep`) kernel\-checked loop invariants (IC3/PDR), heap bounds (AARA), QTT linearity, and concolic hazard witnesses.
 .RS
@@ -1234,7 +1257,7 @@ Examples:
 .SH AGENT AND AUTOMATION INTERFACE
 Run \fBec help \-\-json\fR for a complete machine\-readable schema of every command, group, flag, subcommand, example, and exit code, or \fBec <command> \-\-help \-\-json\fR for a single command.
 .PP
-Structured JSON output (\fB\-\-json\fR) is supported on \fBcheck\fR, \fBlint\fR, \fBverify\fR, \fBgate\fR, \fBtest\fR, \fBprobe\fR, \fBask\fR, \fBsearch\fR, \fBsimilar\fR, \fBclones\fR, \fBindex\fR, \fBradar\fR, and \fBdrift\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \fB\-\-json\fR is active). For persistent tool access, run \fBec mcp\fR (MCP JSON\-RPC 2.0 over stdio) or \fBec daemon\fR (HTTP + MCP).
+Structured JSON output (\fB\-\-json\fR) is supported on \fBcheck\fR, \fBlint\fR, \fBverify\fR, \fBprove\fR, \fBgate\fR, \fBtest\fR, \fBprobe\fR, \fBask\fR, \fBsearch\fR, \fBsimilar\fR, \fBclones\fR, \fBindex\fR, \fBradar\fR, and \fBdrift\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \fB\-\-json\fR is active). For persistent tool access, run \fBec mcp\fR (MCP JSON\-RPC 2.0 over stdio) or \fBec daemon\fR (HTTP + MCP).
 .SH ENVIRONMENT
 .TP
 .B ENCHANT_CORE

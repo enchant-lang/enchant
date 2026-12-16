@@ -1737,6 +1737,21 @@ fn main() {
                 tools::cmd_lint(&sub_args)
             }
         }
+        // Native rationale: refresh the same native call index used by ask
+        // and bootstrap the Enchant checker with the current project's paths.
+        "prove" => {
+            let core = discover_core_bl(core_override.as_deref());
+            let root = core.ancestors().nth(3).unwrap_or(Path::new("."));
+            let entry = root.join("packages/dev/src/verify/internal/main.ec");
+            let index = Path::new(".enchant-cache/prove.ecidx");
+            let mut argv = vec![root.join("tests/fixtures/lean").display().to_string()];
+            match ecidx::load_or_update(index, &[".".to_owned()], Path::new("."), true) {
+                Ok(_) => argv.push(index.display().to_string()),
+                Err(e) => { eprintln!("Caller index unavailable: {e}"); argv.push(String::new()); }
+            }
+            argv.extend_from_slice(&sub_args);
+            cmd_run_source(&entry, &extra_paths, &extra_aliases, core_override.as_deref(), argv)
+        }
         "verify" => analysis::verify::cmd_verify(&sub_args),
         "smell" if sub_args.iter().any(|s| matches!(s.as_str(), "--fix" | "--undo")) => {
             let args: Vec<_> = sub_args.iter().filter(|s| *s != "--fix").cloned().collect();
@@ -1995,6 +2010,7 @@ fn main() {
             | "probe"
             | "check"
             | "lint"
+            | "prove"
             | "verify"
             | "fix"
             | "migrate"

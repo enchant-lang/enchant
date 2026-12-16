@@ -46,6 +46,8 @@ serve` rather than running blind edit-file → batch-test → restart loops:
    realm via `enchant_repl_fork`, then finish with `ec verify --deep` / `ec test`
    / `ec gate`.
 
+Check a function law with `./bin/ec prove ns/fn --json`. Review the scope, assumptions and affected callers. See [proof checks](docs/architecture/prove.ec.org) for finite cases and cache replay.
+
 ## Live REPL-First Enchant UI Development (Zero Restart)
 
 When working on any Enchant UI application (`ui.render.*`, GUI / TUI / Web) while a

@@ -1,0 +1,86 @@
+#+title: Checking ordinary functions with ec prove
+
+Run the checkout's =bin/ec= from a trusted project with =src= on its
+=env.ec= paths. Loading the target namespace runs its top-level forms.
+For example, put these definitions in =src/laws.ec=.
+
+#+begin_src enchant
+(ns laws)
+(defn flip [xs] (reverse xs))
+(defn restore [xs] (flip (flip xs)))
+(defn restore-law [xs] (= (flip (flip xs)) xs))
+(defn twice [x] (+ x x))
+(defn strength-reduction [x] (= (twice x) (* 2 x)))
+(defn my-abs [x] (if (<= 0 x) x (- x)))
+(defn abs-nonneg [x] (<= 0 (my-abs x)))
+(defn reflect [width x] (- (dec width) x))
+(defn involution [width x] (= (reflect width (reflect width x)) x))
+(defn rot90-coord [h w r c] [c (- (dec h) r)])
+(defn rect-rot90-4 [h w r c]
+  (let [[r1 c1] (rot90-coord h w r c)
+        [r2 c2] (rot90-coord w h r1 c1)
+        [r3 c3] (rot90-coord h w r2 c2)
+        [r4 c4] (rot90-coord w h r3 c3)]
+    (= [r4 c4] [r c])))
+(defn bound [x y] (<= x y))
+(defn scaled [x y] (<= (* 2 x) (* 2 y)))
+(defn mirror [grid] (mapv (fn [row] (vec (reverse row))) grid))
+(defn transpose [grid] (apply mapv vector grid))
+(defn rot90 [grid] (mirror (transpose grid)))
+(defn grid-law [grid] (= (mirror (mirror grid)) grid))
+(defn rot90-order-4 [grid] (= (rot90 (rot90 (rot90 (rot90 grid)))) grid))
+#+end_src
+
+#+begin_src sh
+ec prove laws/restore --json
+ec prove laws/restore-law
+ec prove laws/flip
+ec prove laws/strength-reduction
+ec prove laws/abs-nonneg
+ec prove laws/involution
+ec prove laws/rect-rot90-4
+ec prove laws/grid-law
+ec prove laws/rot90-order-4
+ec prove laws/scaled --assume bound
+ec prove laws/grid-law --cases '[[[[1,2],[3,4]]],[[[0]]]]'
+#+end_src
+
+=flip= fails on =(1 2)= and lists =restore= among affected callers.
+The impact index uses static call sites, so dynamic calls can be missing
+and shared short names can produce extra matches. =--cases= explicitly
+executes a predicate on each supplied argument vector. A finite =holds=
+covers only those vectors. A refutation or unknown result exits nonzero.
+
+* Evidence
+- A unary integer-list identity (or equality predicate =(= (f xs) xs)=) may
+  compose reverse and closed unary helpers in the same namespace. The kernel
+  checks the expanded program against the pinned list model. Agreement with
+  the evaluator remains an assumption.
+- Integer equality, inequality (===, =<=, =>==, =<=, =>=), coordinate-vector
+  laws, =let= bindings, =and=, and piecewise =if= branches use bounded
+  polynomial normalization over integer arithmetic (=+=, =-=, =*=, =inc=,
+  =dec=) and closed helpers. Piecewise linear branches are discharged by
+  certificate-checked Fourier-Motzkin search (=logic.proof/produce=).
+  Nonnegative even-power sums and nonnegative univariate quadratics discharge
+  polynomial inequalities. Samples can refute an unresolved comparison.
+  Normalization is conditional on exact integer semantics and is separate from
+  Lean kernel replay.
+- 2D grid symmetry and dimension-invariance laws compose horizontal mirror,
+  vertical flip, transpose, =let=, =and=, and =count= / =(count (first g))=
+  over closed unary helpers. They are decided by exact dihedral group =D4=
+  normalization, with a 2x3 asymmetric grid witnessing any refutation.
+- Repeat =--assume= for same-namespace affine predicates with matching arity.
+  Arguments correspond by position. The checker reconstructs a proof in
+  the pinned transfer model with the propext axiom.
+- The checkout supplies the model exports under =tests/fixtures/lean=.
+  No Node.js process is involved. No result authorizes a compiler rewrite.
+
+* K10 cache boundary
+The Datom ledger under =.enchant-cache/laws= identifies the resolved list
+program, helper definitions, library bytes, kernel sources, axiom declarations
+and reduction limit. Content changes select a different entry. The checker
+compares the complete proposed proof digest and theorem with the stored row.
+A mismatched row is replaced only after successful replay. A new process
+always replays. Within a process only previously checked proposals in the same
+binding generation with identical records, policy, key and proof digest can
+skip kernel reduction.
