@@ -1,0 +1,272 @@
+(ns compiler.image.shake
+  "Pure-Enchant reachability tree-shaker for `.ecimg` world snapshots.
+
+   Takes an extracted world-dependency graph (functions, bytecode/AST edges,
+   namespace vars, globals, aliases, refers, protocols, multimethods, atom
+   cells, captured environments, and boxed closures) plus entry roots, and
+   computes the exact transitive closure of items to retain.
+
+   Runs at image-build time using only core host primitives (so it also works
+   in minimal bootstrap runtimes) and is cleanly shaken out of the output image.")
+
+(defn- add-nested-set [m k v]
+  (let [cur (get m k)]
+    (assoc m k (conj (if (nil? cur) #{} cur) v))))
+
+(defn- record-reason [st key reason]
+  (if (:explain? st)
+    (let [rs (:reasons st)]
+      (if (contains? rs key)
+        st
+        (assoc st :reasons (assoc rs key reason))))
+    st))
+
+(defn- split-qualified [s]
+  (let [idx (ec.str/index-of s "/")]
+    (when (and (some? idx) (> idx 0) (< (+ idx 1) (ec.str/length s)))
+      [(ec.str/slice s 0 idx) (ec.str/slice s (+ idx 1))])))
+
+(defn- push-bag [st def-ns bag]
+  (if (nil? bag)
+    st
+    (assoc st :work-bags (cons [def-ns bag] (:work-bags st)))))
+
+(defn- mark-ns-var [st graph ns sym reason]
+  (let [ns-map (get (:ns-vars graph) ns)]
+    (if (and (some? ns-map) (contains? ns-map sym))
+      (let [kept (get (:kept-ns-vars st) ns)]
+        (if (and (some? kept) (contains? kept sym))
+          st
+          (let [entry (get ns-map sym)
+                st1 (assoc st :kept-ns-vars (add-nested-set (:kept-ns-vars st) ns sym))
+                st2 (record-reason st1 [:var ns sym] reason)]
+            (push-bag st2 ns (:edges entry)))))
+      st)))
+
+(defn- mark-fn [st graph fid reason]
+  (let [fns (:fns graph)]
+    (if (and (< fid (count fns)) (not (contains? (:kept-fns st) fid)))
+      (let [st1 (assoc st
+                  :kept-fns (conj (:kept-fns st) fid)
+                  :work-fns (cons fid (:work-fns st)))
+            st2 (record-reason st1 [:fn fid] reason)
+            uf (nth fns fid)
+            nm (:name uf)
+            dns (:def-ns uf)]
+        ;; Keep the defining namespace's var entry (and trace its value/captures)
+        ;; for every surviving named function so runtime reflection (`exported?`,
+        ;; `ec.ns/peek`, `resolve`, `sdk_callable!`) agrees with direct bytecode calls.
+        (if (some? nm)
+          (let [entry (get (get (:ns-vars graph) dns) nm)]
+            (if (and (some? entry) (= (:fn-id entry) fid))
+              (mark-ns-var st2 graph dns nm [:fn-var fid])
+              st2))
+          st2))
+      st)))
+
+(defn- mark-global [st graph sym reason]
+  (if (and (contains? (:globals graph) sym)
+           (not (contains? (:kept-globals st) sym)))
+    (let [st1 (assoc st :kept-globals (conj (:kept-globals st) sym))
+          st2 (record-reason st1 [:global sym] reason)]
+      (push-bag st2 "core" (get (:globals graph) sym)))
+    st))
+
+(defn- mark-protocol [st graph sym reason]
+  (if (and (contains? (:protocols graph) sym)
+           (not (contains? (:kept-protocols st) sym)))
+    (let [st1 (assoc st :kept-protocols (conj (:kept-protocols st) sym))
+          st2 (record-reason st1 [:protocol sym] reason)]
+      (push-bag st2 "core" (get (:protocols graph) sym)))
+    st))
+
+(defn- mark-multimethod [st graph sym reason]
+  (if (and (contains? (:multimethods graph) sym)
+           (not (contains? (:kept-multimethods st) sym)))
+    (let [st1 (assoc st :kept-multimethods (conj (:kept-multimethods st) sym))
+          st2 (record-reason st1 [:multimethod sym] reason)]
+      (push-bag st2 "core" (get (:multimethods graph) sym)))
+    st))
+
+(defn- mark-protocol-methods [st graph pname reason]
+  (let [ms (get (:protocol-methods graph) pname)]
+    (if (nil? ms)
+      st
+      (let [n (count ms)]
+        (loop [i 0 cur st]
+          (if (< i n)
+            (recur (+ i 1) (mark-protocol cur graph (nth ms i) reason))
+            cur))))))
+
+(defn- core-ns? [ns]
+  (or (= ns "core") (= ns "clojure.core") (= ns "ec.core")))
+
+(defn- trace-symbol [st graph def-ns sym]
+  (let [pair (split-qualified sym)]
+    (if (some? pair)
+      (let [ns-part (nth pair 0)
+            var-part (nth pair 1)
+            resolved (get (get (:ns-aliases graph) def-ns) ns-part)
+            st0 (if (some? resolved)
+                  (assoc st :kept-ns-aliases (add-nested-set (:kept-ns-aliases st) def-ns ns-part))
+                  st)
+            target-ns (if (some? resolved) resolved ns-part)
+            fq (str target-ns "/" var-part)
+            why [:ref def-ns sym]
+            st1 (mark-ns-var st0 graph target-ns var-part why)
+            st2 (if (core-ns? target-ns) (mark-global st1 graph var-part why) st1)
+            st3 (mark-protocol st2 graph fq why)
+            st4 (mark-multimethod st3 graph fq why)
+            st5 (mark-protocol st4 graph var-part why)
+            st6 (mark-multimethod st5 graph var-part why)]
+        (mark-protocol-methods st6 graph fq why))
+      ;; Unqualified symbol: check def-ns -> ns-refers -> protocol-methods -> globals -> protocols -> multimethods
+      (let [why [:ref def-ns sym]
+            fq-local (str def-ns "/" sym)
+            st1 (mark-ns-var st graph def-ns sym why)
+            st2 (mark-protocol st1 graph fq-local why)
+            st3 (mark-multimethod st2 graph fq-local why)
+            ref-ns (get (get (:ns-refers graph) def-ns) sym)
+            st4 (if (some? ref-ns)
+                  (let [fq-ref (str ref-ns "/" sym)
+                        r1 (assoc st3 :kept-ns-refers (add-nested-set (:kept-ns-refers st3) def-ns sym))
+                        r2 (mark-ns-var r1 graph ref-ns sym why)
+                        r3 (mark-protocol r2 graph fq-ref why)
+                        r4 (mark-multimethod r3 graph fq-ref why)]
+                    (mark-protocol-methods r4 graph fq-ref why))
+                  st3)
+            st5 (mark-protocol-methods st4 graph sym why)
+            st6 (mark-protocol-methods st5 graph fq-local why)
+            st7 (mark-global st6 graph sym why)
+            st8 (mark-protocol st7 graph sym why)]
+        (mark-multimethod st8 graph sym why)))))
+
+(defn- trace-vec [xs f st]
+  (if (nil? xs)
+    st
+    (let [n (count xs)]
+      (loop [i 0 cur st]
+        (if (< i n)
+          (recur (+ i 1) (f cur (nth xs i)))
+          cur)))))
+
+(defn- trace-bag [st graph def-ns bag]
+  (if (nil? bag)
+    st
+    (let [;; Native `:eduction` dispatch resolves these two callees by name at runtime.
+          st0 (if (:eduction? bag)
+                (let [e1 (mark-ns-var st graph "ec.core.lazy" "eduction-seq" [:eduction def-ns])]
+                  (mark-ns-var e1 graph "ec.core.lazy" "eduction-reduce" [:eduction def-ns]))
+                st)
+          st1 (trace-vec (:fns bag)
+                         (fn [s fid] (mark-fn s graph fid [:edge def-ns]))
+                         st0)
+          st2 (trace-vec (:cells bag)
+                         (fn [s cid]
+                           (if (contains? (:seen-cells s) cid)
+                             s
+                             (push-bag (assoc s :seen-cells (conj (:seen-cells s) cid))
+                                       def-ns
+                                       (nth (:cells graph) cid))))
+                         st1)
+          st3 (trace-vec (:envs bag)
+                         (fn [s eid]
+                           (if (contains? (:seen-envs s) eid)
+                             s
+                             (push-bag (assoc s :seen-envs (conj (:seen-envs s) eid))
+                                       def-ns
+                                       (nth (:envs graph) eid))))
+                         st2)
+          st4 (trace-vec (:boxed bag)
+                         (fn [s bid]
+                           (if (contains? (:seen-boxed s) bid)
+                             s
+                             (let [b (nth (:boxed graph) bid)]
+                               (push-bag (assoc s :seen-boxed (conj (:seen-boxed s) bid))
+                                         (:def-ns b)
+                                         (:edges b)))))
+                         st3)
+          st5 (trace-vec (:syms bag)
+                         (fn [s sym] (trace-symbol s graph def-ns sym))
+                         st4)
+          st6 (trace-vec (:vars bag)
+                         (fn [s pair] (trace-symbol s graph (nth pair 0) (nth pair 1)))
+                         st5)]
+      ;; Constant-folded symbol values (e.g. protocol methods / multimethods in
+      ;; bytecode constants or `ns-vars`) preserve their dispatch tables.
+      (trace-vec (:const-syms bag)
+                 (fn [s sym]
+                   (let [why [:const-sym def-ns sym]]
+                     (mark-multimethod (mark-protocol s graph sym why) graph sym why)))
+                 st6))))
+
+(defn- mark-root [st graph root]
+  (let [pair (split-qualified root)]
+    (if (some? pair)
+      (let [ns (nth pair 0)
+            nm (nth pair 1)
+            st1 (mark-ns-var st graph ns nm [:root root])]
+        (if (core-ns? ns)
+          (mark-global st1 graph nm [:root root])
+          st1))
+      (mark-global st graph root [:root root]))))
+
+(defn shake
+  "Compute the reachable subset of `graph` from `roots`.
+
+   Optional `opts`:
+   - `:runtime-roots` (default `[\"ec.system/boot!\"]`): implicit lifecycle roots
+     retained whenever present in `:ns-vars`.
+   - `:explain?` (default `false`): record `:reasons` explaining why each kept
+     item survived."
+  ([graph roots] (shake graph roots nil))
+  ([graph roots opts]
+   (let [explain? (if (and (some? opts) (:explain? opts)) true false)
+         rt-roots (if (and (some? opts) (contains? opts :runtime-roots))
+                    (:runtime-roots opts)
+                    ["ec.system/boot!"])
+         init {:kept-fns #{}
+               :kept-ns-vars {}
+               :kept-globals #{}
+               :kept-protocols #{}
+               :kept-multimethods #{}
+               :kept-ns-aliases {}
+               :kept-ns-refers {}
+               :seen-cells #{}
+               :seen-envs #{}
+               :seen-boxed #{}
+               :work-fns (list)
+               :work-bags (list)
+               :explain? explain?
+               :reasons {}}
+         st0 (trace-vec roots (fn [s r] (mark-root s graph r)) init)
+         st1 (trace-vec rt-roots (fn [s r] (mark-root s graph r)) st0)
+         fns (:fns graph)
+         done (loop [st st1]
+                (let [wb (:work-bags st)]
+                  (if (some? (seq wb))
+                    (let [item (first wb)
+                          st-pop (assoc st :work-bags (rest wb))]
+                      (recur (trace-bag st-pop graph (nth item 0) (nth item 1))))
+                    (let [wf (:work-fns st)]
+                      (if (some? (seq wf))
+                        (let [fid (first wf)
+                              uf (nth fns fid)
+                              st-pop (assoc st :work-fns (rest wf))]
+                          (recur (trace-bag st-pop graph (:def-ns uf) (:edges uf))))
+                        st)))))
+         res {:fns (:kept-fns done)
+              :ns-vars (:kept-ns-vars done)
+              :globals (:kept-globals done)
+              :protocols (:kept-protocols done)
+              :multimethods (:kept-multimethods done)
+              :ns-aliases (:kept-ns-aliases done)
+              :ns-refers (:kept-ns-refers done)}]
+     (if explain?
+       (assoc res :reasons (:reasons done))
+       res))))
+
+(defn explain
+  "Run `shake` with `:explain? true`, returning `:reasons` alongside the keep sets."
+  [graph roots]
+  (shake graph roots {:explain? true}))
