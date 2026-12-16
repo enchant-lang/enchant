@@ -1108,8 +1108,14 @@ Examples:
 .RE
 .TP
 .B ec mcp [OPTIONS]
-The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass \-\-legacy for the standalone server with a single persistent `repl` tool. That tool pre\-loads the `ec` helper namespace (`(ec/help)`, `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/radar file)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/probe file)`, `(ec/load path)`, `(ec/vars [ns])`, `(ec/trace)`, `(ec/remote port expr)`) and supports `port` for evaluating directly inside a running app's `\-\-repl\-port` (e.g. `(gui/reload!)`).
+The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass \-\-workbench for the zero\-env.ec polyglot living workbench over the same realm server (auto\-recorded .ec.org session transcript, durable ECR2 bitemporal Datom memory & code graph, lossless polyglot CST + external LSP indexing, atomic gate\-verified multi\-file transactions with auto\-rollback, and certified reasoning). Pass \-\-legacy for the standalone server with a single persistent `repl` tool.
 .RS
+.TP
+.B \-\-workbench
+Run the polyglot living workbench (works in any repo or non\-coding task, no env.ec required)
+.TP
+.B \-\-dir <DIR>
+State directory for \-\-workbench durable ECR2 Datom memory and .ec.org transcript
 .TP
 .B \-\-legacy
 Use the standalone persistent repl tool
@@ -1128,6 +1134,8 @@ Run built\-in MCP stdio self\-test and exit
 Examples:
 .nf
   ec mcp \-\-root .
+  ec mcp \-\-workbench
+  ec mcp \-\-workbench \-\-self\-test
   ec mcp \-\-self\-test
 .fi
 .RE

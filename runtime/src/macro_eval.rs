@@ -2537,7 +2537,14 @@ impl EvalRuntime {
                 .get(start..end)
                 .and_then(|b| std::str::from_utf8(b).ok())
                 .map(|s| s.to_string());
-            let v = Self::form_to_value(src, &arena, fid);
+            let v = match self.form_to_value_rt(src, &arena, fid) {
+                Ok(val) => val,
+                Err(e) => {
+                    self.current_source_line = saved_line;
+                    self.current_form_source = saved_form_src;
+                    return Err(e);
+                }
+            };
             let res = if is_list_head(&v, "defmacro") {
                 self.eval_val(&v, &env)
             } else {

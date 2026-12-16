@@ -52,6 +52,28 @@
       (mapv (fn [s] (str "- " (:title s) ": " (:text s)))
             protocol-steps))))
 
+(defn render-workbench-instructions
+  "Instructions injected in MCP `initialize` result when `--workbench` is active."
+  []
+  (str
+    "# Enchant Polyglot Living Workbench (`ec mcp --workbench`)\n\n"
+    "You have Enchant's living realm attached directly to this workspace (zero `env.ec` required). "
+    "Just use the REPL (`enchant_repl_eval`) — every evaluation is automatically appended to a living, "
+    "re-runnable `.ec.org` session transcript and shares one durable ECR2 bitemporal Datom graph.\n\n"
+    "- **Just use the REPL (`enchant_repl_eval` / `enchant_repl_debug` / `enchant_repl_inspect` / `enchant_repl_discover`):** "
+    "Exact BigInt/Decimal/Ratio math, captured stdout, CL/Smalltalk suspended restarts, moldable inspection, live `apropos`/`what-can`/`find-fn`, "
+    "polyglot helpers (`slurp`, `spit`, `read-json`, `parse-json`, `to-json`, `read-lines`, `ls`, `glob`, `sh`, `wb-db`, `wb-q`), "
+    "and reader literals (`#json|...|`, `#d[...]`, `#time\"...\"`). Use `enchant_repl_fork` for capability-sealed zero-side-effect what-if runs.\n"
+    "- **Polyglot structural editing & atomic verified refactors (`wb_code`):** "
+    "`tree` reads any TS/JS/Rust/Go/Python/JSON/Org/Enchant file into a lossless span CST with SHA-256 `basis`; "
+    "`index` populates the Datom code graph via an external LSP (`lsp_cmd`, e.g. `[\"typescript-language-server\" \"--stdio\"]`, `[\"rust-analyzer\"]`, `[\"ec\" \"lsp\"]`) or zero-dep CST; "
+    "`tx` commits multi-file structural edits atomically via WAL with `verify` argv gating and automatic bit-for-bit rollback on failure; "
+    "`undo` rolls back a committed transaction atomically.\n"
+    "- **Durable ECR2 bitemporal memory & `.ec.org` transcript (`wb_memory`):** "
+    "Persist facts with `valid_from`/`valid_to`, run Datalog joins across facts + `:code.sym/*` + `:wb.tx/*`, time-travel with `as_of` + `valid_at`, and inspect the auto-recorded `.ec.org` session via `action: \"transcript\"`.\n"
+    "- **Honest exact reasoning (`wb_reason`):** "
+    "Certified `logic.proof` theorems (`mode: \"prove\"`), uKanren relational search (`mode: \"search\"`), and exact integer/Ratio partitioning (`mode: \"partition\"`)."))
+
 (defn render-markdown-section
   "Markdown section for AGENTS.md and SKILL.md (rendered from the same corpus)."
   []

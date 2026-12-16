@@ -2,6 +2,7 @@
   (:require [dev.install.update :as update]
             [dev.source.edit :as edit]
             [dev.mcp.instructions :as instr]
+            [dev.mcp.workbench :as wb]
             [dev.realm.host :as realm-host]))
 
 ;; ============================================================================
@@ -147,19 +148,32 @@
 
 (defn new-server
   "Create a stateful MCP server handle attached to `root` (auto-attaching to
-   `<root>/.enchant/realm.sock` if present, otherwise hosting an in-process realm)."
+   `<root>/.enchant/realm.sock` if present, otherwise hosting an in-process realm).
+   Pass `{:workbench? true}` for the zero-`env.ec` polyglot living workbench."
   ([] (new-server "." {}))
   ([root] (new-server root {}))
   ([root opts]
-   (let [sock-path (or (:socket opts) (str root "/.enchant/realm.sock"))]
+   (let [workbench? (boolean (:workbench? opts))
+         sock-path (when-not workbench? (or (:socket opts) (str root "/.enchant/realm.sock")))
+         realm (realm-host/boot-project-realm! root opts)
+         wb-state (when workbench? (wb/open-workbench! root (:init-ns realm) opts))]
      {:root         root
+      :workbench?   workbench?
+      :workbench    wb-state
       :notebook     (:notebook opts)
       :sock-path    sock-path
       :env          (:env opts)
       :version-info {:pkg-version   (:pkg-version opts)
                      :build-version (:build-version opts)
                      :git-rev       (:git-rev opts)}
-      :realm        (realm-host/boot-project-realm! root opts)})))
+      :realm        realm})))
+
+(defn close-server!
+  "Cleanly close any attached workbench resources (durable ECR2 store, etc.)."
+  [srv]
+  (when-let [wb-state (:workbench srv)]
+    (wb/close-workbench! wb-state))
+  :ok)
 
 (defn- dispatch-realm-op! [srv op-map]
   (let [sp (:sock-path srv)]
@@ -179,13 +193,27 @@
         (if (and upd (map? st))
           (assoc st "update_available" upd)
           st))
-      "enchant_repl_eval"       (dispatch-realm-op! srv (assoc a "op" "eval"))
+      "enchant_repl_eval"
+      (let [res (dispatch-realm-op! srv (assoc a "op" "eval"))]
+        (when-let [wb-state (:workbench srv)]
+          (wb/record-eval-cell! wb-state (str (or (get a "code") "")) res))
+        res)
       "enchant_repl_debug"      (dispatch-realm-op! srv (assoc a "op" "debug"))
       "enchant_repl_inspect"    (dispatch-realm-op! srv (assoc a "op" "inspect"))
       "enchant_repl_discover"   (dispatch-realm-op! srv (assoc a "op" "discover"))
       "enchant_repl_reload"     (dispatch-realm-op! srv (assoc a "op" "reload"))
       "enchant_repl_commit_def" (dispatch-realm-op! srv (assoc a "op" "commit-def"))
-      "enchant_repl_fork"       (dispatch-realm-op! srv (assoc a "op" "fork"))
+      "enchant_repl_fork"
+      (let [fork-req (if (:workbench? srv)
+                       ;; Fail-closed pure what-if isolation in workbench mode: no fs/net/cmd side effects.
+                       (assoc a "op" "fork" :caps {:fs-roots [] :net false :cmd false :env-write false})
+                       (assoc a "op" "fork"))]
+        (dispatch-realm-op! srv fork-req))
+
+      ("wb_code" "wb_memory" "wb_reason")
+      (if-let [wb-state (:workbench srv)]
+        (wb/call-tool! wb-state tool-name a)
+        {:ok false :error "workbench tools require `ec mcp --workbench`"})
 
       "enchant_memory"
       (let [sp (:sock-path srv)]
@@ -271,12 +299,14 @@
               (let [params (or (get req "params") {})
                     proto  (or (get params "protocolVersion") "2024-11-05")
                     notice (update/cached-update-notice (:version-info srv) (:env srv))
-                    base-i (instr/render-mcp-instructions)
+                    base-i (if (:workbench? srv)
+                             (instr/render-workbench-instructions)
+                             (instr/render-mcp-instructions))
                     full-i (if notice (str base-i "\n\n" notice) base-i)]
                 {"jsonrpc" "2.0"
                  "id"      id
                  "result"  {"protocolVersion" proto
-                            "serverInfo"      {"name"    "enchant-realm-mcp"
+                            "serverInfo"      {"name"    (if (:workbench? srv) "enchant-workbench-mcp" "enchant-realm-mcp")
                                                "version" (or (:build-version (:version-info srv)) "0.2.0")}
                             "capabilities"    {"tools" {}}
                             "instructions"    full-i}})
@@ -285,11 +315,19 @@
               {"jsonrpc" "2.0" "id" id "result" {}}
 
               "tools/list"
-              {"jsonrpc" "2.0"
-               "id"      id
-               "result"  {"tools" (if (:notebook srv)
-                                    tool-specs
-                                    (vec (remove #(= "enchant_notebook" (:name %)) tool-specs)))}}
+              (let [base-tools (if (:notebook srv)
+                                 tool-specs
+                                 (vec (remove #(= "enchant_notebook" (:name %)) tool-specs)))
+                    wb-only #{"enchant_repl_eval" "enchant_repl_debug" "enchant_repl_inspect"
+                              "enchant_repl_discover" "enchant_repl_fork" "enchant_repl_status"
+                              "enchant_notebook"}
+                    exposed (if (:workbench? srv)
+                              (vec (concat (filter #(contains? wb-only (:name %)) base-tools)
+                                           wb/tool-specs))
+                              base-tools)]
+                {"jsonrpc" "2.0"
+                 "id"      id
+                 "result"  {"tools" exposed}})
 
               "tools/call"
               (let [params  (or (get req "params") {})
@@ -312,17 +350,20 @@
   ([root] (serve-stdio! root {}))
   ([root opts]
    (let [srv (new-server root opts)]
-     (loop []
-       (let [line (ec.io/read-line)]
-         (when (and (string? line) (not= line :eof))
-           (let [trimmed (ec.str/trim line)]
-             (when (> (count trimmed) 0)
-               (let [out (try
-                           (handle-jsonrpc! srv trimmed)
-                           (catch e
-                             (ec.data.json/encode {"jsonrpc" "2.0"
-                                              "id"      nil
-                                              "error"   {"code" -32700 "message" (str e)}})))]
-                 (when (some? out)
-                   (println out)))))
-           (recur)))))))
+     (try
+       (loop []
+         (let [line (ec.io/read-line)]
+           (when (and (string? line) (not= line :eof))
+             (let [trimmed (ec.str/trim line)]
+               (when (> (count trimmed) 0)
+                 (let [out (try
+                             (handle-jsonrpc! srv trimmed)
+                             (catch e
+                               (ec.data.json/encode {"jsonrpc" "2.0"
+                                                "id"      nil
+                                                "error"   {"code" -32700 "message" (str e)}})))]
+                   (when (some? out)
+                     (println out)))))
+             (recur))))
+       (finally
+         (close-server! srv))))))

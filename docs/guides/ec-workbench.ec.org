@@ -1,0 +1,58 @@
+#+title: Enchant Polyglot Living Workbench (`ec mcp --workbench`)
+
+=ec mcp --workbench= attaches Enchant's living realm MCP server (=dev.mcp.server=)
+to *any* repository (TypeScript, Python, Rust, Go, JSON, Terraform) or non-coding
+task — zero =env.ec= required.
+
+* Start the Workbench
+
+#+begin_src sh
+ec mcp --workbench
+ec mcp --workbench --dir ~/.cache/enchant/my-workbench
+ec mcp --workbench --self-test
+#+end_src
+
+* What You Get
+
+1. *Just use the REPL (=enchant_repl_eval=, =enchant_repl_debug=, =enchant_repl_inspect=, =enchant_repl_discover=, =enchant_repl_fork=):*
+   - Captured stdout, safe =*1=/*2=/*3= bindings, CL/Smalltalk suspended restarts,
+     moldable inspection, live =apropos=/=what-can=/=find-fn=, and capability-sealed
+     (=TenantCaps=) speculative forks.
+   - Pre-loaded polyglot helpers (=slurp=, =spit=, =read-json=, =parse-json=,
+     =to-json=, =read-lines=, =ls=, =glob=, =sh=, =wb-db=, =wb-q=) and live reader
+     literals (=#json|...|=, =#d[...]=, =#time"..."=).
+   - Every REPL evaluation is automatically appended to a living =.ec.org= session
+     transcript (=session.ec.org=) inspectable via =wb_memory= (=action: "transcript"=).
+2. *Polyglot structural editing & atomic verified refactors (=wb_code=):*
+   - =tree=: lossless span CST (=dev.source.polyglot=) with SHA-256 =basis= for TS,
+     JS, Rust, Go, Python, JSON, Org, and Enchant.
+   - =index=: populates the unified Datom code graph (=:code.sym/*=) via an external
+     LSP server (=lsp_cmd=) or zero-dependency CST.
+   - =tx= & =undo=: atomic WAL multi-file structural edits (=dev.source.transaction=
+     + =dev.source.change=) with stale-basis checks, reversible inverse splices,
+     argv =verify= gate, and automatic bit-for-bit rollback on failure.
+3. *Durable ECR2 bitemporal memory & unified code graph (=wb_memory=):*
+   - Opened with =:layout :paged-ranges= (true ECR2) and batched WAL writes.
+   - Supports valid-time (=valid_from=/=valid_to=/=valid_at=) and transaction-time
+     (=as_of=), plus raw Datalog joins across facts, code symbols, and tx receipts.
+4. *Honest exact reasoning (=wb_reason=):*
+   - Certified =logic.proof= theorems, uKanren relational search, and exact
+     integer/Ratio partitioning (exact branch-and-bound for small instances,
+     honestly labeled LPT heuristic for larger inputs).
+
+* Quick Verification Example
+
+#+begin_src enchant
+(require '[dev.mcp.server :as mcp])
+
+(let [srv (mcp/new-server "." {:workbench? true :memory-only? true})]
+  (try
+    (mcp/handle-jsonrpc!
+      srv
+      (ec.data.json/encode
+        {"jsonrpc" "2.0" "id" 1 "method" "tools/call"
+         "params" {"name" "wb_reason"
+                   "arguments" {"mode" "partition" "bins" 2 "weights" [3 3 2 2 2]}}}))
+    (finally
+      (mcp/close-server! srv))))
+#+end_src
