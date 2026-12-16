@@ -264,20 +264,18 @@
   ; `match` first, because the overwhelmingly common case is a value with
   ; NO nul byte, and answering that in native code costs one scan and
   ; zero allocation.
-  (if (= :nomatch (binary/match bin NUL-BIN))
-    bin
-    (binary/replace bin NUL-BIN NUL-ESCAPED (to-list [:global]))))
+  (let [bs (ec.data.bytes/to-list bin)]
+    (if (some #(= % 0) bs)
+      (ec.data.bytes/from-iolist
+        (reduce (fn [acc b] (if (= b 0) (conj (conj acc 0) 255) (conj acc b))) [] bs))
+      bin)))
 
 ;; Upgrade hot byte-level index codecs to first-class kernel primitives when
-;; linked in the host kernel, preserving the portable Enchant fallbacks above.
-(when-let [p (try (ec.kernel/prim :datom.codec.native/encode-int) (catch _ nil))]
-  (def encode-int p))
-(when-let [p (try (ec.kernel/prim :datom.codec.native/decode-int) (catch _ nil))]
-  (def decode-int p))
-(when-let [p (try (ec.kernel/prim :datom.codec.native/encode-float) (catch _ nil))]
-  (def encode-float p))
-(when-let [p (try (ec.kernel/prim :datom.codec.native/escape-nul) (catch _ nil))]
-  (def escape-nul p))
+;; linked in the host kernel, registering the portable Enchant fallbacks above.
+(def encode-int (register-prim-fallback! :datom.codec.native/encode-int encode-int))
+(def decode-int (register-prim-fallback! :datom.codec.native/decode-int decode-int))
+(def encode-float (register-prim-fallback! :datom.codec.native/encode-float encode-float))
+(def escape-nul (register-prim-fallback! :datom.codec.native/escape-nul escape-nul))
 
 (defn- big-magnitude-bytes
   "The base-256 digits of a non-negative integer, most significant first."

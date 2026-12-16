@@ -519,8 +519,7 @@
           acc)))
     node))
 
-(when-let [p (try (ec.kernel/prim :ec.html/normalize) (catch _ nil))]
-  (def normalize p))
+(def normalize (register-prim-fallback! :ec.html/normalize normalize))
 
 (defn- dom-form
   "`normalize`, but KEEPING identity (an attr or metadata key becomes a :key

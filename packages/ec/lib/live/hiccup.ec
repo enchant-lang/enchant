@@ -72,8 +72,7 @@
       (replace-str "\"" "&quot;")
       (replace-str "'" "&#39;")))
 
-(when-let [p (try (ec.kernel/prim :ec.html/escape) (catch _ nil))]
-  (def escape p))
+(def escape (register-prim-fallback! :ec.html/escape escape))
 
 ;; ── tag-keyword shorthand: :div#id.a.b → {:tag :id :classes} ────────
 
