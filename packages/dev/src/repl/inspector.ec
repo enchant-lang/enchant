@@ -1,4 +1,6 @@
-(ns ^:native dev.repl.inspector)
+(ns ^:native dev.repl.inspector
+  (:require [clojure.datafy :as datafy]
+            [datom.inspect :as dinspect]))
 
 ;; ============================================================================
 ;; dev.repl.inspector — Moldable Smalltalk-Style Live Object Inspector
@@ -113,18 +115,26 @@
            s))))))
 
 (defn drill
-  "Navigate inside a live value `v` along `path` (vector of map keys, vector
-   indices, or `:deref` for atoms)."
+  "Navigate inside a live value `v` along `path`, honoring `clojure.datafy/datafy`
+   & `clojure.datafy/nav` (4-axis structural/causal/epistemic/bitemporal nav!)
+   as well as map keys, vector indices, and `:deref` for atoms."
   [v path]
   (reduce (fn [cur step]
             (cond
               (nil? cur) nil
               (and (= step :deref) (atom? cur)) @cur
               (atom? cur) (get @cur step)
-              (and (int? step) (or (vector? cur) (list? cur) (seq? cur)))
-              (try (nth cur step) (catch _ nil))
-              (map? cur) (get cur step)
-              :else nil))
+              :else
+              (let [df (if (some? (dinspect/datom-kind cur))
+                         (dinspect/datafy-value cur)
+                         (datafy/datafy cur))
+                    raw-val (cond
+                              (and (int? step) (or (vector? df) (list? df) (seq? df)))
+                              (try (nth df step) (catch _ nil))
+                              (map? df) (get df step)
+                              :else nil)
+                    navved (try (datafy/nav df step raw-val) (catch _ raw-val))]
+                (if (some? navved) navved raw-val))))
           v
           path))
 
@@ -219,17 +229,29 @@
     {:type-tag (ec.env/type-tag v)
      :preview  (summarize v opts)}))
 
+(defn- resolve-moldable [v]
+  (cond
+    (some? (:ec.inspect/views (meta v))) v
+    (some? (dinspect/datom-kind v)) (dinspect/datafy-value v)
+    :else
+    (let [df (try (datafy/datafy v) (catch _ v))]
+      (if (some? (:ec.inspect/views (meta df))) df v))))
+
 (defn views
-  "List all inspector views available for live value `v` (including custom `Inspectable` views)."
+  "List all inspector views available for live value `v` (including metadata-attached
+   moldable views, Datom Next / Mesh views, and custom `Inspectable` views)."
   [v]
-  (let [custom (try (inspect-views v) (catch _ nil))]
-    (if (vector? custom)
-      custom
-      (default-views-for v))))
+  (let [m (resolve-moldable v)
+        meta-views (:ec.inspect/views (meta m))
+        custom (when-not meta-views (try (inspect-views v) (catch _ nil)))]
+    (cond
+      (vector? meta-views) meta-views
+      (vector? custom)     custom
+      :else                (default-views-for v))))
 
 (defn inspect
   "Inspect any live value `v` with optional `opts`:
-     :path      vector of keys/indices/`:deref` to drill into first
+     :path      vector of `nav` keys / map keys / indices / `:deref` to drill into first
      :view      keyword view name (default `:summary`)
      :max-depth int (default 3)
      :max-items int (default 16)
@@ -238,15 +260,22 @@
   ([v opts]
    (let [path    (or (:path opts) [])
          target  (if (empty? path) v (drill v path))
+         mold    (resolve-moldable target)
          view-kw (or (:view opts) :summary)
-         avail   (views target)
-         body    (try
-                   (inspect-view target view-kw opts)
-                   (catch _
-                     (render-default-view target view-kw opts)))]
-     {:ok       true
-      :path     path
-      :type-tag (ec.env/type-tag target)
-      :view     view-kw
-      :views    avail
-      :data     body})))
+         avail   (views mold)
+         mfn     (:ec.inspect/view (meta mold))
+         body    (cond
+                   (fn? mfn) (mfn view-kw opts)
+                   :else
+                   (try
+                     (inspect-view target view-kw opts)
+                     (catch _
+                       (render-default-view target view-kw opts))))]
+     (cond-> {:ok       true
+              :path     path
+              :type-tag (or (dinspect/datom-kind mold) (ec.env/type-tag target))
+              :view     view-kw
+              :views    avail
+              :data     body}
+       (vector? (:nav-keys body))     (assoc :nav-keys (:nav-keys body))
+       (vector? (:mesh/actions mold)) (assoc :actions (:mesh/actions mold))))))
