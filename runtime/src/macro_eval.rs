@@ -6197,6 +6197,30 @@ impl EvalRuntime {
                 .and_then(Value::as_prim)
                 .map(|(aid, _)| Value::string(&atom_name(aid)))
                 .unwrap_or_else(Value::nil)),
+            "ec.kernel/prims" => {
+                let mut names: Vec<String> = fast_op_table()
+                    .keys()
+                    .map(|&a| atom_name(a))
+                    .collect();
+                names.sort();
+                names.dedup();
+                Ok(Value::vec(names.into_iter().map(|s| Value::string(&s)).collect()))
+            }
+            "ec.compiler.world/graph" => {
+                let w = self.world.read().unwrap();
+                Ok(crate::ecimg::extract_world_graph(&w))
+            }
+            "ec.system/lazy-modules" => {
+                let w = self.world.read().unwrap();
+                let mut out = Value::empty_map();
+                for &ns in LAZY_BEAM_COMPAT_NS {
+                    out = out.map_assoc(Value::string(ns), Value::bool(w.loaded_ns.contains(ns)));
+                }
+                for &(ns, _) in LAZY_STORE_MODULES {
+                    out = out.map_assoc(Value::string(ns), Value::bool(w.loaded_ns.contains(ns)));
+                }
+                Ok(out)
+            }
             "BeamLisp.LazySeq/lazy?" => Ok(Value::bool(matches!(
                 args[0].as_heap().map(|h| &h.payload),
                 Some(HeapPayload::LazySeq(_))
@@ -8831,6 +8855,8 @@ impl EvalRuntime {
                     "ec.table/new", "ec.table/get", "ec.table/put", "ec.table/whereis",
                     "ec.data.views/new", "ec.data.views/delta!", "ec.data.views/totals",
                     "compiler.jit/tier-stats", "ec.mem/stats", "ec.mem/collect!", "ec.trace/reset!",
+                    "ec.kernel/prim", "ec.kernel/prim?", "ec.kernel/prim-name", "ec.kernel/prims",
+                    "ec.compiler.world/graph", "ec.system/lazy-modules",
                 ] {
                     names.insert(s.to_string());
                 }

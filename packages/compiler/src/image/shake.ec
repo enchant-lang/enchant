@@ -254,3 +254,36 @@
   "Run `shake` with `:explain? true`, returning `:reasons` alongside the keep sets."
   [graph roots]
   (shake graph roots {:explain? true}))
+
+(defn live-shake
+  "Shake the currently running runtime's world graph (`ec.compiler.world/graph`)
+   from `roots` without serializing an image."
+  ([roots] (shake (ec.compiler.world/graph) roots nil))
+  ([roots opts] (shake (ec.compiler.world/graph) roots opts)))
+
+(defn why
+  "Return the provenance reason why `target` (e.g. `\"ns/var\"`, `[:var \"ns\" \"var\"]`,
+   `[:fn fid]`, or `[:protocol \"m\"]`) survived shaking `graph` from `roots`,
+   or `nil` if pruned."
+  [graph roots target]
+  (let [res (explain graph roots)
+        reasons (:reasons res)
+        key (if (vector? target)
+              target
+              (let [pair (split-qualified (str target))]
+                (if (some? pair)
+                  [:var (nth pair 0) (nth pair 1)]
+                  [:global (str target)])))]
+    (get reasons key)))
+
+(defn stats
+  "Summarize before/after retention counts when shaking `graph` from `roots`."
+  [graph roots]
+  (let [res (shake graph roots)
+        total-fns (count (:fns graph))
+        kept-fns (count (:fns res))]
+    {:total-fns total-fns
+     :kept-fns kept-fns
+     :pruned-fns (- total-fns kept-fns)
+     :kept-ns-count (count (:ns-vars res))
+     :kept-protocols (count (:protocols res))}))

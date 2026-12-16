@@ -598,11 +598,15 @@ fn value_atom_set(v: &Value) -> HashSet<AtomId> {
         .collect()
 }
 
+pub(crate) fn extract_world_graph(world: &SharedWorld) -> Value {
+    GraphExtractor::new().extract(world)
+}
+
 fn shake_world_in_enchant(rt: &mut EvalRuntime, roots: &[String]) -> Result<ShakenKeep, String> {
     const SHAKE_EC: &str = include_str!("../src/image/shake.ec");
     let graph = {
         let w = rt.world.read().unwrap();
-        GraphExtractor::new().extract(&w)
+        extract_world_graph(&w)
     };
 
     if rt.resolve_symbol(intern_atom("compiler.image.shake/shake")).is_none() {
