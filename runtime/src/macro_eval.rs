@@ -5931,6 +5931,15 @@ impl EvalRuntime {
                 let sh = val_to_i128(&args[1]);
                 Ok(i128_to_val(if sh >= 0 { a >> (sh as u32) } else { a.wrapping_shl((-sh) as u32) }))
             }
+            "unsigned-bit-shift-right" => {
+                if args.len() < 2 { return Err("unsigned-bit-shift-right requires 2 args".into()); }
+                if let (Some(a), Some(sh)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Value::int(((a as u64).wrapping_shr(sh as u32)) as i64));
+                }
+                let a = val_to_i128(&args[0]) as u64;
+                let sh = val_to_i128(&args[1]) as u32;
+                Ok(Value::int((a.wrapping_shr(sh)) as i64))
+            }
             "inc" => {
                 if args.is_empty() { return Err("inc requires 1 arg".into()); }
                 numeric_add(&args[0], &Value::int(1))
@@ -10843,6 +10852,8 @@ mod fast_op_ext_tests {
         assert_eq!(rt.eval_source(b"(bit-xor 6 3)").unwrap().as_int(), Some(5));
         assert_eq!(rt.eval_source(b"(bit-shift-left 1 8)").unwrap().as_int(), Some(256));
         assert_eq!(rt.eval_source(b"(bit-shift-right 256 4)").unwrap().as_int(), Some(16));
+        assert_eq!(rt.eval_source(b"(unsigned-bit-shift-right -1 60)").unwrap().as_int(), Some(15));
+        assert_eq!(rt.eval_source(b"(unsigned-bit-shift-right 256 4)").unwrap().as_int(), Some(16));
         assert_eq!(rt.eval_source(b"(compare 10 2)").unwrap().as_int(), Some(1));
         assert_eq!(rt.eval_source(b"(ec.str/length \"hi\")").unwrap().as_int(), Some(2));
         assert_eq!(rt.eval_source(b"(ec.str/length \"hello world\")").unwrap().as_int(), Some(11));
