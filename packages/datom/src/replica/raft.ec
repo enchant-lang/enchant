@@ -14,6 +14,7 @@
      - State Machine Safety: every node applies the exact same command sequence
        and rejects stale-leader proposals."
   (:require [datom :as d]
+            [datom.codec.safe-edn :as safe-edn]
             [datom.conn :as conn]
             [datom.lease :as lease]
             [datom.store :as store]))
@@ -58,6 +59,7 @@
      :log []               ;; [{:index 1 :term t :cmd-id ... :entry ...} ...]
      :snapshot-index 0
      :snapshot-term 0
+     :snapshot-data nil
      :commit-index 0
      :last-applied 0
      :votes #{}
@@ -112,18 +114,28 @@
         (and (= cand-last-term my-term) (>= cand-last-index my-idx)))))
 
 (defn- make-append-msg [st peer]
-  (let [ni (max (inc (:snapshot-index st)) (get (:next-index st) peer (inc (last-log-index st))))
-        prev-idx (dec ni)
-        prev-term (or (term-at st prev-idx) 0)
-        ents (entries-from st ni)]
-    {:to peer
-     :msg {:type :append-entries
-           :term (:term st)
-           :leader-id (:id st)
-           :prev-index prev-idx
-           :prev-term prev-term
-           :entries ents
-           :leader-commit (:commit-index st)}}))
+  (let [ni (get (:next-index st) peer (inc (last-log-index st)))]
+    (if (and (pos? (:snapshot-index st)) (<= ni (:snapshot-index st)))
+      {:to peer
+       :msg {:type :install-snapshot
+             :term (:term st)
+             :leader-id (:id st)
+             :last-included-index (:snapshot-index st)
+             :last-included-term (:snapshot-term st)
+             :snapshot-data (:snapshot-data st)
+             :members (:members st)}}
+      (let [ni2 (max (inc (:snapshot-index st)) ni)
+            prev-idx (dec ni2)
+            prev-term (or (term-at st prev-idx) 0)
+            ents (entries-from st ni2)]
+        {:to peer
+         :msg {:type :append-entries
+               :term (:term st)
+               :leader-id (:id st)
+               :prev-index prev-idx
+               :prev-term prev-term
+               :entries ents
+               :leader-commit (:commit-index st)}}))))
 
 (defn- broadcast-append [st]
   (mapv #(make-append-msg st %) (:peers st)))
@@ -187,20 +199,95 @@
          :entry rec
          :duplicate? false}))))
 
+(defn- apply-config-entries
+  "Apply any newly committed single-server membership changes (`:raft/config-op`)
+   between `prev-commit` and `(:commit-index st)`."
+  [st prev-commit]
+  (let [hi (:commit-index st)]
+    (if (<= hi prev-commit)
+      st
+      (reduce
+        (fn [s idx]
+          (if-let [ent (entry-at s idx)]
+            (let [body (:entry ent)
+                  op (when (map? body) (:raft/config-op body))
+                  m (when (map? body) (:member body))]
+              (case op
+                :add-member
+                (if (some #{m} (:members s))
+                  s
+                  (let [ms2 (vec (sort-by pr-str (conj (:members s) m)))
+                        ps2 (vec (remove #{(:id s)} ms2))]
+                    (cond-> (assoc s :members ms2 :peers ps2)
+                      (= :leader (:role s))
+                      (-> (assoc-in [:next-index m] (inc (last-log-index s)))
+                          (assoc-in [:match-index m] 0)))))
+                :remove-member
+                (if-not (some #{m} (:members s))
+                  s
+                  (let [ms2 (vec (remove #{m} (:members s)))
+                        ps2 (vec (remove #{(:id s)} ms2))
+                        s2 (-> s
+                               (assoc :members ms2 :peers ps2)
+                               (update :next-index dissoc m)
+                               (update :match-index dissoc m))]
+                    (if (and (= :leader (:role s2)) (= m (:id s2)))
+                      (assoc s2 :role :follower :leader-id nil)
+                      s2)))
+                s))
+            s))
+        st
+        (range (inc prev-commit) (inc hi))))))
+
+(defn propose-membership
+  "Propose a Raft §6 single-server membership change (`:add-member` or
+   `:remove-member` for `member-id`). Enforces at-most-one uncommitted config
+   change in flight to preserve quorum intersection."
+  [st op member-id cmd-id]
+  (when-not (contains? #{:add-member :remove-member} op)
+    (throw (ex-info (str "Invalid membership op: " op) {:kind :invalid-membership-op :op op})))
+  (if (not= :leader (:role st))
+    {:state st :emit [] :refused :not-leader :leader-hint (:leader-id st)}
+    (let [uncommitted-cfg?
+          (some (fn [e] (and (> (:index e) (:commit-index st))
+                             (map? (:entry e))
+                             (some? (:raft/config-op (:entry e)))))
+                (:log st))]
+      (cond
+        uncommitted-cfg?
+        {:state st :emit [] :refused :config-change-in-flight}
+
+        (and (= :remove-member op) (<= (count (:members st)) 1))
+        {:state st :emit [] :refused :cannot-remove-last-member}
+
+        :else
+        (let [r (propose st cmd-id {:raft/config-op op :member member-id})
+              st1 (:state r)
+              st2 (if (> (:commit-index st1) (:commit-index st))
+                    (apply-config-entries st1 (:commit-index st))
+                    st1)]
+          (assoc r :state st2))))))
+
 (defn- advance-commit-index [st]
   (let [n (count (:members st))
         q (quorum-size n)
         my-term (:term st)
-        last-i (last-log-index st)]
-    (loop [i last-i]
-      (if (<= i (:commit-index st))
-        st
-        (if (= (term-at st i) my-term)
-          (let [replicated (inc (count (filter #(>= (get (:match-index st) % 0) i) (:peers st))))]
-            (if (>= replicated q)
-              (assoc st :commit-index i)
-              (recur (dec i))))
-          (recur (dec i)))))))
+        last-i (last-log-index st)
+        prev-c (:commit-index st)
+        st1 (loop [i last-i]
+              (if (<= i prev-c)
+                st
+                (if (= (term-at st i) my-term)
+                  (let [self-in? (if (some #{(:id st)} (:members st)) 1 0)
+                        replicated (+ self-in?
+                                      (count (filter #(>= (get (:match-index st) % 0) i) (:peers st))))]
+                    (if (>= replicated q)
+                      (assoc st :commit-index i)
+                      (recur (dec i))))
+                  (recur (dec i)))))]
+    (if (> (:commit-index st1) prev-c)
+      (apply-config-entries st1 prev-c)
+      st1)))
 
 (defn step
   "Pure Raft RPC handler for `:request-vote`, `:vote-reply`, `:append-entries`,
@@ -292,7 +379,7 @@
                     next-commit (if (> (:leader-commit msg) (:commit-index st2))
                                   (min (:leader-commit msg) last-new)
                                   (:commit-index st2))
-                    st3 (assoc st2 :commit-index next-commit)]
+                    st3 (apply-config-entries (assoc st2 :commit-index next-commit) (:commit-index st2))]
                 {:state st3
                  :emit [{:to leader
                          :msg {:type :append-reply
@@ -300,6 +387,67 @@
                                :term (:term st3)
                                :success? true
                                :match-index last-new}}]})))))
+
+      :install-snapshot
+      (let [leader (:leader-id msg)]
+        (if (< mterm (:term st))
+          {:state st
+           :emit [{:to leader
+                   :msg {:type :install-snapshot-reply
+                         :from (:id st)
+                         :term (:term st)
+                         :success? false
+                         :match-index (:snapshot-index st)}}]}
+          (let [st1 (if (or (> mterm (:term st)) (not= :follower (:role st)))
+                      (step-down st mterm leader)
+                      (assoc st :leader-id leader))
+                snap-i (:last-included-index msg)
+                snap-t (:last-included-term msg)]
+            (if (<= snap-i (:snapshot-index st1))
+              {:state st1
+               :emit [{:to leader
+                       :msg {:type :install-snapshot-reply
+                             :from (:id st1)
+                             :term (:term st1)
+                             :success? true
+                             :match-index (max (:snapshot-index st1) (last-log-index st1))}}]}
+              (let [ms (if (seq (:members msg))
+                         (vec (sort-by pr-str (distinct (conj (:members msg) (:id st1)))))
+                         (:members st1))
+                    ps (vec (remove #{(:id st1)} ms))
+                    kept (vec (filter #(> (:index %) snap-i) (:log st1)))
+                    st2 (assoc st1
+                               :members ms
+                               :peers ps
+                               :snapshot-index snap-i
+                               :snapshot-term snap-t
+                               :snapshot-data (:snapshot-data msg)
+                               :log kept
+                               :commit-index (max (:commit-index st1) snap-i)
+                               :last-applied (max (:last-applied st1) snap-i))]
+                {:state st2
+                 :emit [{:to leader
+                         :msg {:type :install-snapshot-reply
+                               :from (:id st2)
+                               :term (:term st2)
+                               :success? true
+                               :match-index (max snap-i (last-log-index st2))}}]})))))
+
+      :install-snapshot-reply
+      (cond
+        (> mterm (:term st))
+        {:state (step-down st mterm nil) :emit []}
+
+        (and (= :leader (:role st)) (= mterm (:term st)) (:success? msg))
+        (let [peer (:from msg)
+              mi (max (get (:match-index st) peer 0) (:match-index msg))
+              st1 (-> st
+                      (assoc-in [:match-index peer] mi)
+                      (assoc-in [:next-index peer] (inc mi))
+                      advance-commit-index)]
+          {:state st1 :emit [(make-append-msg st1 peer)]})
+
+        :else {:state st :emit []})
 
       :append-reply
       (cond
@@ -319,7 +467,7 @@
                           [])]
               {:state st1 :emit emits})
             (let [cur-ni (get (:next-index st) peer (inc (last-log-index st)))
-                  dec-ni (max (inc (:snapshot-index st)) (dec cur-ni))
+                  dec-ni (max (:snapshot-index st) (dec cur-ni))
                   st1 (assoc-in st [:next-index peer] dec-ni)]
               {:state st1 :emit [(make-append-msg st1 peer)]})))
 
@@ -338,14 +486,20 @@
 
 (defn compact-log
   "Compact applied log prefix up to `through-index` (must be <= `:commit-index`),
-   retaining bounded log memory while preserving snapshot index & term."
-  [st through-index]
-  (let [cap (min through-index (:commit-index st))]
-    (if (<= cap (:snapshot-index st))
-      st
-      (let [trm (term-at st cap)
-            kept (entries-from st (inc cap))]
-        (assoc st :snapshot-index cap :snapshot-term trm :log kept)))))
+   retaining bounded log memory while preserving snapshot index, term, and
+   optional `snapshot-data` for `:install-snapshot` catch-up."
+  ([st through-index] (compact-log st through-index (:snapshot-data st)))
+  ([st through-index snapshot-data]
+   (let [cap (min through-index (:commit-index st))]
+     (if (<= cap (:snapshot-index st))
+       st
+       (let [trm (term-at st cap)
+             kept (entries-from st (inc cap))]
+         (assoc st
+                :snapshot-index cap
+                :snapshot-term trm
+                :snapshot-data snapshot-data
+                :log kept))))))
 
 ;; ── Durable Datom persistence & lease bridge ────────────────────────────────
 
@@ -389,7 +543,9 @@
                :last-applied (or (:raft/last-applied m) 0)
                :snapshot-index (or (:raft/snapshot-idx m) 0)
                :snapshot-term (or (:raft/snapshot-trm m) 0)
-               :log (if (string? (:raft/log-edn m)) (read-string (:raft/log-edn m)) [])))
+               :log (if (string? (:raft/log-edn m))
+                      (safe-edn/decode (:raft/log-edn m) {:max-bytes 16777216})
+                      [])))
       base)))
 
 (defn apply-committed!
