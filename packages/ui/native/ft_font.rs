@@ -87,6 +87,22 @@ struct FtEngine {
 
 unsafe impl Send for FtEngine {}
 
+fn fc_match_font(pattern: &str) -> Option<String> {
+    let out = std::process::Command::new("fc-match")
+        .args(["-f", "%{file}", pattern])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !path.is_empty() && Path::new(&path).exists() {
+        Some(path)
+    } else {
+        None
+    }
+}
+
 fn find_first_existing(env_var: &str, candidates: &[&str]) -> Option<String> {
     if let Ok(v) = std::env::var(env_var) {
         if !v.is_empty() && Path::new(&v).exists() {
@@ -98,7 +114,14 @@ fn find_first_existing(env_var: &str, candidates: &[&str]) -> Option<String> {
             return Some((*c).to_string());
         }
     }
-    None
+    let fc_pat = match env_var {
+        "ENCHANT_FONT_SANS" => Some("sans-serif:style=Regular"),
+        "ENCHANT_FONT_SANS_BOLD" => Some("sans-serif:style=Bold"),
+        "ENCHANT_FONT_MONO" => Some("monospace:style=Regular"),
+        "ENCHANT_FONT_MONO_BOLD" => Some("monospace:style=Bold"),
+        _ => None,
+    };
+    fc_pat.and_then(fc_match_font)
 }
 
 unsafe fn load_ft_sym<T>(lib: *mut c_void, name: &str) -> Option<T> {

@@ -27,7 +27,7 @@ use crate::tools::{cmd_check, cmd_lint, collect_target_files};
 use crate::value::{fbip_stats, reset_fbip_counters, Value};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -905,6 +905,12 @@ fn file_needs_serial(path: &Path) -> bool {
         || fname.contains("flagship_control_plane")
         || fname.contains("self_healing_immune")
         || fname.contains("live_app_wasm_cutover")
+        || fname.contains("unified_live_cutover")
+        || fname.contains("local_first_sync")
+        || fname.contains("distributed_time_travel")
+        || fname.contains("mpk_zero_copy_mesh")
+        || fname == "targets_test.ec"
+        || fname.contains("interactive_repl")
     {
         return true;
     }
@@ -991,12 +997,61 @@ fn run_test_worker_mode(file: &Path, core_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(unix)]
+unsafe extern "C" {
+    fn setpgid(pid: i32, pgid: i32) -> i32;
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+fn worker_timeout_secs() -> u64 {
+    std::env::var("EC_TEST_FILE_TIMEOUT_SECS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(120)
+}
+
+fn extract_worker_crash_msg(stderr_s: &str, status: std::process::ExitStatus) -> (String, Vec<String>) {
+    let lines: Vec<&str> = stderr_s
+        .lines()
+        .map(|l| l.trim_end())
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    let mut tail: Vec<String> = lines
+        .iter()
+        .rev()
+        .take(20)
+        .map(|l| (*l).to_string())
+        .collect();
+    tail.reverse();
+    if let Some((idx, panic_line)) = lines.iter().enumerate().find(|(_, l)| l.contains("panicked at")) {
+        let mut msg = (*panic_line).to_string();
+        if let Some(next) = lines.get(idx + 1) {
+            if !next.starts_with("note:") && !next.starts_with("stack backtrace:") {
+                msg.push_str(": ");
+                msg.push_str(next.trim());
+            }
+        }
+        return (msg, tail);
+    }
+    if let Some(meaningful) = lines
+        .iter()
+        .rev()
+        .find(|l| !l.starts_with("note: run with `RUST_BACKTRACE"))
+    {
+        return ((*meaningful).to_string(), tail);
+    }
+    (format!("test worker exited abnormally ({})", status), tail)
+}
+
 fn spawn_test_worker(
     exe: &Path,
     file: &Path,
     core_path: &Path,
 ) -> (Result<(), String>, f64, f64, Option<String>, Vec<String>) {
     let t0 = Instant::now();
+    let timeout_secs = worker_timeout_secs();
+    let deadline = Duration::from_secs(timeout_secs);
     let mut cmd = Command::new(exe);
     cmd.arg("test")
         .arg("--worker")
@@ -1005,8 +1060,18 @@ fn spawn_test_worker(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let out = match cmd.output() {
-        Ok(o) => o,
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                let _ = setpgid(0, 0);
+                Ok(())
+            });
+        }
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
         Err(e) => {
             return (
                 Err(format!("failed to spawn test worker: {}", e)),
@@ -1017,8 +1082,65 @@ fn spawn_test_worker(
             );
         }
     };
+    let pid = child.id();
+    let out_reader = child.stdout.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_reader = child.stderr.take().map(|mut s| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = s.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let mut timed_out = false;
+    let exit_status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break Some(st),
+            Ok(None) => {
+                if t0.elapsed() >= deadline {
+                    timed_out = true;
+                    #[cfg(unix)]
+                    unsafe {
+                        let _ = kill(-(pid as i32), 9);
+                    }
+                    let _ = child.kill();
+                    break child.wait().ok();
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => break child.wait().ok(),
+        }
+    };
+
+    let stdout_bytes = out_reader.and_then(|h| h.join().ok()).unwrap_or_default();
+    let stderr_bytes = err_reader.and_then(|h| h.join().ok()).unwrap_or_default();
     let wall_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let stdout_s = String::from_utf8_lossy(&out.stdout);
+
+    if timed_out {
+        let stderr_s = String::from_utf8_lossy(&stderr_bytes);
+        let mut logs: Vec<String> = stderr_s
+            .lines()
+            .rev()
+            .take(15)
+            .map(|l| l.to_string())
+            .collect();
+        logs.reverse();
+        return (
+            Err(format!("test worker timed out after {}s", timeout_secs)),
+            wall_ms,
+            0.0,
+            None,
+            logs,
+        );
+    }
+
+    let stdout_s = String::from_utf8_lossy(&stdout_bytes);
     for line in stdout_s.lines().rev() {
         if let Some(rest) = line.strip_prefix(WORKER_PREFIX) {
             let parts: Vec<&str> = rest.split('\t').collect();
@@ -1050,13 +1172,12 @@ fn spawn_test_worker(
             }
         }
     }
-    let stderr_s = String::from_utf8_lossy(&out.stderr).trim().to_string();
-    let msg = if !stderr_s.is_empty() {
-        stderr_s.lines().last().unwrap_or("worker crashed").to_string()
-    } else {
-        format!("test worker exited abnormally ({})", out.status)
+    let stderr_s = String::from_utf8_lossy(&stderr_bytes);
+    let (msg, logs) = match exit_status {
+        Some(st) => extract_worker_crash_msg(&stderr_s, st),
+        None => ("test worker exited abnormally".to_string(), Vec::new()),
     };
-    (Err(msg), wall_ms, 0.0, None, Vec::new())
+    (Err(msg), wall_ms, 0.0, None, logs)
 }
 
 enum WorkerEvent {
@@ -2145,87 +2266,84 @@ pub fn cmd_test(args: &[String], core_path: &Path) -> Result<(), String> {
                 }
             }
 
-            if !ser_indices.is_empty() {
-                let tx_s = tx.clone();
-                let cancel_s = Arc::clone(&cancel);
-                let files_s = Arc::clone(&files_arc);
-                let exe_s = exe.clone();
-                let core_s = core_owned.clone();
-                handles.push(std::thread::spawn(move || {
-                    for idx in ser_indices {
-                        if cancel_s.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let _ = tx_s.send(WorkerEvent::Started {
-                            idx,
-                            started_at: Instant::now(),
-                        });
-                        let (res, ms, hwm_mb, details, output) =
-                            spawn_test_worker(&exe_s, &files_s[idx], &core_s);
-                        let (ok, error) = match res {
-                            Ok(()) => (true, None),
-                            Err(e) => (false, Some(e)),
-                        };
-                        let _ = tx_s.send(WorkerEvent::Finished {
-                            idx,
-                            ok,
-                            ms,
-                            hwm_mb,
-                            details,
-                            error,
-                            output,
-                        });
+            // Run parallel workers first, then join them before running serial tests
+            // exclusively so serial files never contend with parallel CPU/IO load.
+            let tx_coord = tx.clone();
+            let cancel_coord = Arc::clone(&cancel);
+            let files_coord = Arc::clone(&files_arc);
+            let exe_coord = exe.clone();
+            let core_coord = core_owned.clone();
+            handles.push(std::thread::spawn(move || {
+                if !par_indices.is_empty() {
+                    let par_workers = effective_jobs.min(par_indices.len()).max(1);
+                    let shared_q = Arc::new(Mutex::new(par_indices));
+                    let mut par_handles = Vec::with_capacity(par_workers);
+                    for _ in 0..par_workers {
+                        let q = Arc::clone(&shared_q);
+                        let tx_w = tx_coord.clone();
+                        let cancel_w = Arc::clone(&cancel_coord);
+                        let files_w = Arc::clone(&files_coord);
+                        let exe_w = exe_coord.clone();
+                        let core_w = core_coord.clone();
+                        par_handles.push(std::thread::spawn(move || loop {
+                            if cancel_w.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            let next_idx = {
+                                let mut guard = q.lock().unwrap();
+                                guard.pop_front()
+                            };
+                            let Some(idx) = next_idx else { break };
+                            let _ = tx_w.send(WorkerEvent::Started {
+                                idx,
+                                started_at: Instant::now(),
+                            });
+                            let (res, ms, hwm_mb, details, output) =
+                                spawn_test_worker(&exe_w, &files_w[idx], &core_w);
+                            let (ok, error) = match res {
+                                Ok(()) => (true, None),
+                                Err(e) => (false, Some(e)),
+                            };
+                            let _ = tx_w.send(WorkerEvent::Finished {
+                                idx,
+                                ok,
+                                ms,
+                                hwm_mb,
+                                details,
+                                error,
+                                output,
+                            });
+                        }));
                     }
-                }));
-            }
-
-            if !par_indices.is_empty() {
-                let par_workers = if serial_count > 0 {
-                    (effective_jobs.saturating_sub(1))
-                        .max(1)
-                        .min(par_indices.len())
-                } else {
-                    effective_jobs.min(par_indices.len())
-                };
-                let shared_q = Arc::new(Mutex::new(par_indices));
-                for _ in 0..par_workers {
-                    let q = Arc::clone(&shared_q);
-                    let tx_w = tx.clone();
-                    let cancel_w = Arc::clone(&cancel);
-                    let files_w = Arc::clone(&files_arc);
-                    let exe_w = exe.clone();
-                    let core_w = core_owned.clone();
-                    handles.push(std::thread::spawn(move || loop {
-                        if cancel_w.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let next_idx = {
-                            let mut guard = q.lock().unwrap();
-                            guard.pop_front()
-                        };
-                        let Some(idx) = next_idx else { break };
-                        let _ = tx_w.send(WorkerEvent::Started {
-                            idx,
-                            started_at: Instant::now(),
-                        });
-                        let (res, ms, hwm_mb, details, output) =
-                            spawn_test_worker(&exe_w, &files_w[idx], &core_w);
-                        let (ok, error) = match res {
-                            Ok(()) => (true, None),
-                            Err(e) => (false, Some(e)),
-                        };
-                        let _ = tx_w.send(WorkerEvent::Finished {
-                            idx,
-                            ok,
-                            ms,
-                            hwm_mb,
-                            details,
-                            error,
-                            output,
-                        });
-                    }));
+                    for h in par_handles {
+                        let _ = h.join();
+                    }
                 }
-            }
+                for idx in ser_indices {
+                    if cancel_coord.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let _ = tx_coord.send(WorkerEvent::Started {
+                        idx,
+                        started_at: Instant::now(),
+                    });
+                    let (res, ms, hwm_mb, details, output) =
+                        spawn_test_worker(&exe_coord, &files_coord[idx], &core_coord);
+                    let (ok, error) = match res {
+                        Ok(()) => (true, None),
+                        Err(e) => (false, Some(e)),
+                    };
+                    let _ = tx_coord.send(WorkerEvent::Finished {
+                        idx,
+                        ok,
+                        ms,
+                        hwm_mb,
+                        details,
+                        error,
+                        output,
+                    });
+                }
+            }));
         } else {
             // Single-file or --serial execution on a worker thread with generous stack so
             // the live animated dashboard updates smoothly on the main thread.

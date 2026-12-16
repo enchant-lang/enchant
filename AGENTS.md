@@ -107,7 +107,8 @@ Use `.ec.org` for every research document. Keep the self-hosting roster in
 
 ## Architecture and discovery
 
-Read [the conventions](docs/architecture/conventions.ec.org) before adding a
+Read [the conventions](docs/architecture/conventions.ec.org) and
+[the PR review standards](docs/architecture/review.ec.org) before adding a
 package or public API. Find the owner with `./bin/ec ask modules --all --json`
 and inspect callers in the live realm. Extend an existing capability first.
 

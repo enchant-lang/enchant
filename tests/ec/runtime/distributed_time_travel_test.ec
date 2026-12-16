@@ -24,18 +24,19 @@
 
           ;; 2. Commit Tx 2 on :coord & :r1 while delaying :r2 -> observe split read
           e3 (cdbg/record-event! rec :coord (:eid e1) (:hlc e1) :tx2-prepare {:bal 2500})
-          _  (cl/rpc! (:host coord) (:port coord) [:prepare :tx-2 [[:add :acct/alice :balance 2500]]] 2000)
-          _  (cl/rpc! (:host r1)    (:port r1)    [:prepare :tx-2 [[:add :acct/alice :balance 2500]]] 2000)
-          _  (cl/rpc! (:host r2)    (:port r2)    [:prepare :tx-2 [[:add :acct/alice :balance 2500]]] 2000)
-          _  (cl/rpc! (:host coord) (:port coord) [:commit :tx-2] 2000)
-          _  (cl/rpc! (:host r1)    (:port r1)    [:commit :tx-2] 2000)
+          p0 (cl/rpc! (:host coord) (:port coord) [:prepare :tx-2 [[:add :acct/alice :balance 2500]]] 10000)
+          p1 (cl/rpc! (:host r1)    (:port r1)    [:prepare :tx-2 [[:add :acct/alice :balance 2500]]] 10000)
+          p2 (cl/rpc! (:host r2)    (:port r2)    [:prepare :tx-2 [[:add :acct/alice :balance 2500]]] 10000)
+          c0 (cl/rpc! (:host coord) (:port coord) [:commit :tx-2] 10000)
+          c1 (cl/rpc! (:host r1)    (:port r1)    [:commit :tx-2] 10000)
+          _  (assert (every? :ok [p0 p1 p2 c0 c1]))
           e4 (cdbg/record-event! rec :r1 (:eid e3) (:hlc e3) :tx2-commit {:bal 2500})
 
           mid (cdbg/snapshot-cluster nodes)
           b1  (get-in (:world (:r1 mid)) [:acct/alice :balance])
           b2  (get-in (:world (:r2 mid)) [:acct/alice :balance])
           e5  (cdbg/record-event! rec :r2 (:eid e4) (:hlc e4) :stale-read-anomaly {:r1 b1 :r2 b2})
-          _   (cl/rpc! (:host r2) (:port r2) [:commit :tx-2] 2000)
+          _   (cl/rpc! (:host r2) (:port r2) [:commit :tx-2] 10000)
           _   (cdbg/record-event! rec :r2 (:eid e5) (:hlc e5) :tx2-commit {:bal 2500})
 
           ;; 3. Stitch global HLC causal DAG & walk backward to exact root cause

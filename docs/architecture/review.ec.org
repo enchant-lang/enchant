@@ -1,0 +1,57 @@
+#+title: Pull request review and contribution standards
+
+Keep pull requests small, honest and easy to audit. Every claim in a PR
+description must be enforced by the code it adds.
+
+* One owner, no parallel frameworks
+Never land a second implementation beside an existing owner. Extend the owner
+or replace it cleanly with an =ec migrate= rule so callers upgrade without
+breakage. See [[file:conventions.ec.org][the architecture conventions]].
+
+* Keep bootstrap and the kernel minimal
+Reserve =runtime/= and =runtime/bootstrap/core.ec= for the execution kernel
+and indispensable primitives. Do not add HTTP clients, URI parsers, charset
+codecs or domain frameworks to bootstrap — put them in the owning package
+under =packages/= and keep startup fast and dependency-free.
+
+* No theater
+- Every claimed guarantee (2PC atomicity, capability attenuation, isolation,
+  formal verification) must hold in the actual execution path.
+- Never compute a check or projection and discard its return value.
+- Do not silently ignore options (such as =:encoding= or =:timeout-ms=);
+  implement them or reject them explicitly.
+- Handle error and rejection paths symmetrically across read/write APIs.
+
+* Security boundaries fail closed
+- Never embed root or signing private keys inside delegated proxies or handles.
+- Authenticate every control and mutation RPC frame (health, signal, freeze,
+  prepare/commit/abort), not only one happy-path handler. Enforce token
+  expiry, target and scope on verification.
+- Never police shell commands with a metacharacter denylist. Pass argv vectors
+  directly or dispatch structured, allowlisted operations.
+- Never write secrets to world-readable paths and =chmod= afterward (TOCTOU),
+  and never swallow permission errors.
+- Strip sensitive headers (=Authorization=, =Cookie=) across cross-origin HTTP
+  redirects and refuse or strip on HTTPS-to-HTTP downgrades.
+- When attenuating a capability, never leak the raw underlying handle inside
+  the returned wrapper.
+
+* Prefer small pure cores
+Favor a small pure state/transition core plus a thin impure driver over
+multi-thousand-line kitchen-sink frameworks. Keep each PR focused on one
+coherent change so a reviewer can read every line.
+
+* Required gates before merge
+Run from the repository root before pushing or requesting review:
+
+#+begin_src sh
+./bin/ec smell --git "$(git merge-base HEAD origin/main)"
+./bin/ec migrate --check
+./bin/ec test all --json
+#+end_src
+
+- Fix all Smell errors and read every warning/review item.
+- Any removal or rename of a public namespace, definition or arity must ship
+  with a working =ec migrate= rule and a test covering the rewrite.
+- Keep docs, CLI help (=packages/dev/src/cli.ec=), =docs/man/man1/ec.1= and
+  =tests/scripts/public_namespaces.sh= in sync with public surface changes.
