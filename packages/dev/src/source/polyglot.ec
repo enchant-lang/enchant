@@ -166,7 +166,7 @@
 (defn- decl-regex [lang]
   (case lang
     (:ts :js) #"(?m)^([ \t]*)(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function\*?|class|interface|type|enum|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)"
-    :rust     #"(?m)^([ \t]*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(fn|struct|enum|trait|impl|type|mod|const)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    :rust     #"(?m)^([ \t]*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(fn|struct|enum|trait|impl|type|mod|const)\s+(?:<[^>]*>\s*)?([A-Za-z_][A-Za-z0-9_]*)"
     :go       #"(?m)^([ \t]*)(func|type|var|const)\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)"
     :python   #"(?m)^([ \t]*)(?:async\s+)?(def|class)\s+([A-Za-z_][A-Za-z0-9_]*)"
     nil))
@@ -186,23 +186,116 @@
                 last-nonblank-end
                 (recur (inc li) (+ ls (count line-txt)))))))))))
 
-(defn- first-brace-after
-  "Binary-search sorted `:brace-ids` in O(log B) for the first `{...}` starting in [pos, max-pos]."
-  [tree pos max-pos]
-  (let [bids (:brace-ids tree)
-        nodes (:nodes tree)
-        cnt (count bids)]
-    (when (pos? cnt)
-      (loop [lo 0 hi (dec cnt) ans nil]
-        (if (> lo hi)
-          ans
-          (let [mid (quot (+ lo hi) 2)
-                nd (get nodes (nth bids mid))
-                s (:start nd)]
+(defn- delim-start-map
+  "Build `{start-offset -> node}` for every delimiter node in `tree` in O(D)."
+  [tree]
+  (reduce-kv (fn [m _ nd]
+               (if (contains? #{:brace :paren :bracket} (:kind nd))
+                 (assoc m (:start nd) nd)
+                 m))
+             {}
+             (:nodes tree)))
+
+(defn- skip-ws-pos [src pos n]
+  (loop [i pos]
+    (if (< i n)
+      (let [c (subs src i (inc i))]
+        (if (or (= c " ") (= c "\t") (= c "\r") (= c "\n"))
+          (recur (inc i))
+          i))
+      i)))
+
+(defn- decl-end-brace
+  "Find the exact structural end offset of a brace-language declaration starting
+   at `start`. Skips any `(...)` / `[...]` delimiter trees (including default
+   object params like `= {}`), stops cleanly at top-level `;` for expression
+   declarations (`const foo = ...;`, `mod foo;`), and handles arrow bodies &
+   multi-branch ternaries."
+  [src lang delim-by-start start kw-kind n]
+  (let [block-kw? (contains? #{"function" "function*" "fn" "class" "struct" "enum"
+                               "trait" "impl" "mod" "interface" "func"}
+                             kw-kind)
+        rust? (= lang :rust)]
+    (loop [i start seen-arrow? false]
+      (if (>= i n)
+        n
+        (if-let [nd (get delim-by-start i)]
+          (let [k (:kind nd)
+                e (:end nd)]
             (cond
-              (< s pos) (recur (inc mid) hi ans)
-              (<= s max-pos) (recur lo (dec mid) nd)
-              :else (recur lo (dec mid) ans))))))))
+              (or (= k :paren) (= k :bracket))
+              (recur e seen-arrow?)
+
+              (= k :brace)
+              (let [after-ws (skip-ws-pos src e n)
+                    next-ch (when (< after-ws n) (subs src after-ws (inc after-ws)))]
+                (cond
+                  block-kw?
+                  (if (= next-ch ";") (inc after-ws) e)
+
+                  (= next-ch ";")
+                  (inc after-ws)
+
+                  ;; Arrow body `const f = (...) => { ... }` without trailing semicolon
+                  (and seen-arrow?
+                       (not (contains? #{":" "?" "," "|" "&" "."} next-ch)))
+                  e
+
+                  :else
+                  (recur e seen-arrow?)))
+
+              :else
+              (recur (inc i) seen-arrow?)))
+          (let [c (subs src i (inc i))]
+            (cond
+              (= c ";")
+              (inc i)
+
+              (and (= c "=") (< (inc i) n) (= ">" (subs src (inc i) (+ i 2))))
+              (recur (+ i 2) true)
+
+              ;; Skip string literals (avoid Rust lifetimes `'a` on single quote)
+              (or (= c "\"") (= c "`") (and (= c "'") (not rust?)))
+              (let [end-s (loop [j (inc i)]
+                            (if (>= j n)
+                              n
+                              (let [cj (subs src j (inc j))]
+                                (cond
+                                  (= cj "\\") (recur (+ j 2))
+                                  (= cj c) (inc j)
+                                  :else (recur (inc j))))))]
+                (recur end-s seen-arrow?))
+
+              ;; Skip line comments `//...`
+              (and (= c "/") (< (inc i) n) (= "/" (subs src (inc i) (+ i 2))))
+              (let [nl (or (str/index-of src "\n" (+ i 2)) n)]
+                (recur nl seen-arrow?))
+
+              :else
+              (recur (inc i) seen-arrow?))))))))
+
+(defn- rust-impl-label [line-txt sym-name]
+  (if-let [m (re-find #"impl(?:<[^>]*>)?\s+([A-Za-z0-9_:<>]+)\s+for\s+([A-Za-z0-9_:<>]+)" line-txt)]
+    (str (nth m 2) ":" (nth m 1))
+    sym-name))
+
+(defn- annotate-qualified-names
+  "Assign `:qname` (e.g. `Command.__init__`, `Buffer.format`) by nesting each
+   declaration inside any strictly enclosing container declaration."
+  [decls]
+  (let [container-kinds #{:class :impl :trait :mod :interface :struct :enum}]
+    (loop [xs decls stack [] out []]
+      (if (empty? xs)
+        out
+        (let [d (first xs)
+              s (:start d)
+              st2 (vec (filter #(and (< (:start %) s) (> (:end %) s)) stack))
+              qname (if (seq st2)
+                      (str (str/join "." (map :name st2)) "." (:name d))
+                      (:name d))
+              d2 (assoc d :qname qname)
+              st3 (if (contains? container-kinds (:kind d2)) (conj st2 d2) st2)]
+          (recur (rest xs) st3 (conj out d2)))))))
 
 (defn- extract-json-decls [tree]
   (let [src (:src tree)
@@ -276,29 +369,32 @@
       :else
       (let [re (decl-regex lang)
             line-vec (vec (str/split-lines src))
-            n (count src)]
-        (vec
-         (keep-indexed
-          (fn [li line-txt]
-            (when-let [m (re-find re line-txt)]
-              (let [ls (nth lines li)
-                    le (+ ls (count line-txt))
-                    indent-str (nth m 1)
-                    kw-kind (nth m 2)
-                    sym-name (nth m 3)
-                    local-var? (and (> (count indent-str) 0)
-                                    (contains? #{"const" "let" "var"} kw-kind))]
-                (when-not local-var?
-                  (let [start (+ ls (count indent-str))
-                        end-pos
-                        (if (= lang :python)
-                          (indent-block-end line-vec lines li (count indent-str))
-                          (if-let [brace (first-brace-after tree start (min n (+ le 240)))]
-                            (:end brace)
-                            le))]
-                    {:kind (keyword kw-kind) :name sym-name :start start :end end-pos
-                     :line (inc li)})))))
-          line-vec))))))
+            n (count src)
+            delim-by-start (when (not= lang :python) (delim-start-map tree))
+            raw-decls
+            (vec
+             (keep-indexed
+              (fn [li line-txt]
+                (when-let [m (re-find re line-txt)]
+                  (let [ls (nth lines li)
+                        indent-str (nth m 1)
+                        kw-kind (nth m 2)
+                        raw-name (nth m 3)
+                        sym-name (if (and (= lang :rust) (= kw-kind "impl"))
+                                   (rust-impl-label line-txt raw-name)
+                                   raw-name)
+                        local-var? (and (> (count indent-str) 0)
+                                        (contains? #{"const" "let" "var"} kw-kind))]
+                    (when-not local-var?
+                      (let [start (+ ls (count indent-str))
+                            end-pos
+                            (if (= lang :python)
+                              (indent-block-end line-vec lines li (count indent-str))
+                              (decl-end-brace src lang delim-by-start start kw-kind n))]
+                        {:kind (keyword kw-kind) :name sym-name :start start :end end-pos
+                         :line (inc li)})))))
+              line-vec))]
+        (annotate-qualified-names raw-decls)))))
 
 (defn- attach-decls [tree]
   (let [decls (extract-decls tree)]
@@ -368,37 +464,99 @@
      (keep (fn [nd]
              (when (:name nd)
                {:id (:id nd) :kind (:kind nd) :name (:name nd)
+                :qname (or (:qname nd) (:name nd))
                 :line (:line nd) :start (:start nd) :end (:end nd)}))
            (sort-by :start (vals (:nodes tree)))))))
 
-(defn find-node
-  "Find a structural node in `tree` by integer `:id` or declaration `:name`."
+(defn find-matches
+  "Return all structural nodes in `tree` matching `target` (int id, `qname` like
+   `Command.__init__`, `kind:name` like `impl:Buffer`, `name:line`, or plain `name`)."
   [tree target]
   (cond
-    (int? target) (get (:nodes tree) target)
-    (string? target) (first (filter #(= target (:name %)) (outline tree)))
-    :else nil))
+    (int? target)
+    (if-let [nd (get (:nodes tree) target)] [nd] [])
+
+    (string? target)
+    (let [items (outline tree)
+          ;; 1. Exact qualified name (`Command.__init__`, `Buffer.format`)
+          by-qname (filterv #(= target (:qname %)) items)]
+      (if (seq by-qname)
+        by-qname
+        ;; 2. `kind:name` (`impl:Buffer`, `struct:Buffer`) or `name:line` (`__init__:1071`)
+        (let [ci (str/index-of target ":")
+              by-colon (when ci
+                         (let [lhs (subs target 0 ci)
+                               rhs (subs target (inc ci))]
+                           (if (re-matches #"\d+" rhs)
+                             (let [ln (try (ec.data.json/decode rhs) (catch _ -1))]
+                               (filterv #(and (or (= lhs (:name %)) (= lhs (:qname %)))
+                                              (= ln (:line %)))
+                                        items))
+                             (filterv #(and (= lhs (name (:kind %)))
+                                            (or (= rhs (:name %)) (= rhs (:qname %))))
+                                      items))))]
+          (if (seq by-colon)
+            by-colon
+            ;; 3. Plain short `:name`
+            (filterv #(= target (:name %)) items)))))
+
+    :else []))
+
+(defn find-node
+  "Find a structural node in `tree` by integer `:id`, qualified name (`Parent.child`),
+   `kind:name`, `name:line`, or plain declaration `:name`."
+  [tree target]
+  (first (find-matches tree target)))
+
+(defn edit-node-change
+  "Build a pure, reversible `dev.source.change` at `target` (id, qname, kind:name,
+   name:line, or name) with `position`: `:replace` (default), `:before`, `:after`,
+   or `:append-inside` (inside a brace block or at the end of a Python class/def).
+   Verifies roundtrip invertibility before returning."
+  ([tree target new-text] (edit-node-change tree target new-text :replace))
+  ([tree target new-text position]
+   (let [nd (find-node tree target)]
+     (if-not nd
+       {:error :node-not-found :target target}
+       (let [src (:src tree)
+             txt (str new-text)
+             pos-kw (if (keyword? position) position (keyword (str/replace (str (or position "replace")) "_" "-")))
+             change
+             (case pos-kw
+               :replace [[(:start nd) (:end nd) txt]]
+               :before  [[(:start nd) (:start nd) (str txt "\n\n")]]
+               :after   [[(:end nd) (:end nd) (str "\n\n" txt)]]
+               :append-inside
+               (let [end-pos (:end nd)]
+                 (if (= :python (:lang tree))
+                   [[end-pos end-pos (str "\n\n" txt)]]
+                   (let [close-pos (loop [i (dec end-pos)]
+                                     (if (<= i (:start nd))
+                                       nil
+                                       (if (= "}" (subs src i (inc i)))
+                                         i
+                                         (recur (dec i)))))]
+                     (if close-pos
+                       [[close-pos close-pos (str "\n" txt "\n")]]
+                       [[end-pos end-pos (str "\n\n" txt)]]))))
+               [[(:start nd) (:end nd) txt]])
+             after (ch/apply-change src change)
+             inv (ch/invert src change)
+             roundtrip? (= src (ch/apply-change after inv))
+             after-tree (read-tree after (:lang tree))]
+         (if-not roundtrip?
+           {:error :roundtrip-failed :target target}
+           {:node nd
+            :position pos-kw
+            :basis (:basis tree)
+            :after-basis (basis after)
+            :change change
+            :inverse inv
+            :after after
+            :balanced? (balanced? after-tree)
+            :errors (:errors after-tree)}))))))
 
 (defn replace-node-change
-  "Build a pure, reversible `dev.source.change` replacing `target` (node id or name)
-   with `new-text`. Verifies roundtrip invertibility before returning."
+  "Build a pure, reversible `dev.source.change` replacing `target` with `new-text`."
   [tree target new-text]
-  (let [nd (find-node tree target)]
-    (if-not nd
-      {:error :node-not-found :target target}
-      (let [src (:src tree)
-            change [[(:start nd) (:end nd) (str new-text)]]
-            after (ch/apply-change src change)
-            inv (ch/invert src change)
-            roundtrip? (= src (ch/apply-change after inv))
-            after-tree (read-tree after (:lang tree))]
-        (if-not roundtrip?
-          {:error :roundtrip-failed :target target}
-          {:node nd
-           :basis (:basis tree)
-           :after-basis (basis after)
-           :change change
-           :inverse inv
-           :after after
-           :balanced? (balanced? after-tree)
-           :errors (:errors after-tree)})))))
+  (edit-node-change tree target new-text :replace))

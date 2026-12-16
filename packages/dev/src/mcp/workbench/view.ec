@@ -86,7 +86,43 @@
   (let [parts (remove str/blank? (str/split (str (or root ".")) #"/"))]
     (or (last parts) "workspace")))
 
-(defn- snapshot-workbench [wb ui-state]
+(defn- load-db-slice [db base-db cache-atom view-t vt latest-t]
+  (let [ck [view-t vt latest-t]
+        slices (or (get @cache-atom :db-slices) {})]
+    (if-let [hit (get slices ck)]
+      hit
+      (let [val {:facts (vec (sort-by #(or (:wb.fact/at %) 0) (pull-all db :wb.fact/id)))
+                 :syms (vec (sort-by (fn [s] [(:code.sym/file s) (or (:code.sym/line s) 0)])
+                                     (pull-all db :code.sym/key)))
+                 :diags (vec (sort-by (fn [d] [(:code.diag/file d) (or (:code.diag/line d) 0)])
+                                      (pull-all db :code.diag/key)))
+                 :txs (vec (reverse (sort-by #(or (:wb.tx/at %) 0) (pull-all db :wb.tx/id))))
+                 :valid-points (valid-time-points base-db)}
+            val2 (assoc val
+                        :sym-count (count (:syms val))
+                        :file-count (count (distinct (map :code.sym/file (:syms val))))
+                        :fact-count (count (:facts val))
+                        :tx-count (count (:txs val)))
+            next-slices (if (>= (count slices) 12) {ck val2} (assoc slices ck val2))]
+        (swap! cache-atom assoc :db-slices next-slices)
+        val2))))
+
+(defn- load-transcript [wb cache-atom]
+  (let [tr-txt (if-let [p (:transcript-path wb)]
+                 (if (ec.io.files/exists? p) (ec.io.files/read p) @(:transcript-buf wb))
+                 @(:transcript-buf wb))
+        ck [(count tr-txt) (if (> (count tr-txt) 32) (subs tr-txt (- (count tr-txt) 32)) tr-txt)]
+        hit (get @cache-atom :transcript)]
+    (if (= ck (:key hit))
+      (:val hit)
+      (let [doc (book/document tr-txt)
+            val {:cells (:cells doc)
+                 :results-by-id (parse-org-results tr-txt)
+                 :basis (:basis doc)}]
+        (swap! cache-atom assoc :transcript {:key ck :val val})
+        val))))
+
+(defn- snapshot-workbench [wb ui-state cache-atom]
   (let [base-db (datom/db (:conn (:memory wb)))
         latest-t (datom/basis-t base-db)
         as-of-t (:as-of ui-state)
@@ -95,34 +131,31 @@
               base-db)
         vt (:valid-at ui-state)
         db (if (int? vt) (datom/valid-at db1 vt) db1)
-        facts (vec (sort-by #(or (:wb.fact/at %) 0) (pull-all db :wb.fact/id)))
-        syms (vec (sort-by (fn [s] [(:code.sym/file s) (or (:code.sym/line s) 0)])
-                           (pull-all db :code.sym/key)))
-        diags (vec (sort-by (fn [d] [(:code.diag/file d) (or (:code.diag/line d) 0)])
-                            (pull-all db :code.diag/key)))
-        txs (vec (reverse (sort-by #(or (:wb.tx/at %) 0) (pull-all db :wb.tx/id))))
-        tr-txt (if-let [p (:transcript-path wb)]
-                 (if (ec.io.files/exists? p) (ec.io.files/read p) @(:transcript-buf wb))
-                 @(:transcript-buf wb))
-        doc (book/document tr-txt)]
+        view-t (datom/basis-t db)
+        sliced (load-db-slice db base-db cache-atom view-t vt latest-t)
+        tr (load-transcript wb cache-atom)]
     {:latest-t latest-t
-     :view-t (datom/basis-t db)
+     :view-t view-t
      :time-travel? (and (int? as-of-t) (< as-of-t latest-t))
      :valid-at vt
-     :valid-points (valid-time-points base-db)
+     :valid-points (:valid-points sliced)
      :layout (name (or (:layout (:memory wb)) :memory))
      :root (:root wb)
      :repo-name (repo-display-name (:root wb))
      :lsp-count (count (filter (fn [entry] @(:alive? (second entry))) (seq @(:lsp-pool wb))))
-     :facts facts
-     :syms syms
-     :diags diags
-     :txs txs
+     :sym-count (:sym-count sliced)
+     :file-count (:file-count sliced)
+     :fact-count (:fact-count sliced)
+     :tx-count (:tx-count sliced)
+     :facts (:facts sliced)
+     :syms (:syms sliced)
+     :diags (:diags sliced)
+     :txs (:txs sliced)
      :live-tx-ids (set (keys @(:tx-log wb)))
-     :cells (:cells doc)
-     :results-by-id (parse-org-results tr-txt)
+     :cells (:cells tr)
+     :results-by-id (:results-by-id tr)
      :transcript-path (:transcript-path wb)
-     :transcript-basis (:basis doc)}))
+     :transcript-basis (:basis tr)}))
 
 (defn- matches-filter? [q & parts]
   (if (str/blank? (or q ""))
@@ -176,13 +209,12 @@
 
 (defn- render-overview [snap]
   (let [blocked-n (count (filter #(= "blocked" (:wb.tx/status %)) (:txs snap)))
-        applied-n (count (filter #(= "committed" (:wb.tx/status %)) (:txs snap)))
-        files-n   (count (distinct (map :code.sym/file (:syms snap))))]
+        applied-n (count (filter #(= "committed" (:wb.tx/status %)) (:txs snap)))]
     [:div {:style "display:flex;flex-direction:column;gap:18px"}
      [:div {:style "display:flex;flex-wrap:wrap;gap:12px"}
-      (metric-card "Codebase" (count (:syms snap)) (str files-n " files mapped") :code "#38bdf8")
+      (metric-card "Codebase" (:sym-count snap) (str (:file-count snap) " files mapped") :code "#38bdf8")
       (metric-card "Safe Changes" applied-n (str blocked-n " bad edit(s) auto-blocked") :txs "#22c55e")
-      (metric-card "Knowledge" (count (:facts snap)) (str "Saved · Step " (:view-t snap)) :memory "#a78bfa")
+      (metric-card "Knowledge" (:fact-count snap) (str "Saved · Step " (:view-t snap)) :memory "#a78bfa")
       (metric-card "Audit Log" (count (:cells snap)) "Verified calculations" :transcript "#f59e0b")]
      [:div {:style "padding:16px 18px;border-radius:12px;background:#161b22;border:1px solid #30363d"}
       [:div {:style "font-weight:700;margin-bottom:10px;font-size:14px;color:#f0f6fc"} "Recent Activity"]
@@ -205,15 +237,20 @@
                          (if (string? (:wb.fact/value f)) (:wb.fact/value f) (pr-str (:wb.fact/value f)))]])
                      (take 6 (reverse (:facts snap)))))))]]))
 
-(defn- render-code [wb snap q selected-key]
-  (let [syms (filterv #(matches-filter? q (:code.sym/file %) (:code.sym/name %) (:code.sym/kind %) (:code.sym/lang %))
+(defn- render-code [wb snap q selected-key expanded-files]
+  (let [searching? (not (str/blank? (or q "")))
+        syms (filterv #(matches-filter? q (:code.sym/file %) (:code.sym/name %) (:code.sym/kind %) (:code.sym/lang %))
                       (:syms snap))
         diags (filterv #(matches-filter? q (:code.diag/file %) (:code.diag/message %) (:code.diag/severity %))
                        (:diags snap))
         selected (when selected-key (first (filter #(= selected-key (:code.sym/key %)) syms)))
         grouped (group-by :code.sym/file syms)
-        files (sort (keys grouped))]
-    [:div {:style "display:flex;flex-direction:column;gap:14px"}
+        files (vec (sort (keys grouped)))
+        default-open (when (and (not searching?) (nil? expanded-files) (seq files))
+                       (if (<= (count files) 3) (set files) #{(first files)}))
+        open-set (or default-open expanded-files #{})
+        shown-files (if searching? (vec (take 25 files)) files)]
+    [:div {:style "display:flex;flex-direction:column;gap:12px"}
      (when (seq diags)
        [:div {:style "padding:14px 16px;border-radius:10px;background:#1c1215;border:1px solid #991b1b"}
         [:div {:style "font-weight:700;margin-bottom:8px;font-size:14px;color:#fecaca"}
@@ -243,30 +280,43 @@
          (read-symbol-snippet (:root wb) selected)]])
      (if (empty? files)
        [:div {:style "padding:16px;color:#8b949e;font-size:13px"} "No mapped symbols match filter."]
-       (into [:div {:style "display:flex;flex-direction:column;gap:12px"}]
-             (mapv (fn [f]
-                     (let [fsyms (get grouped f)
-                           lang (:code.sym/lang (first fsyms))]
-                       [:div {:style "border-radius:10px;border:1px solid #30363d;background:#161b22;overflow:hidden"}
-                        [:div {:style "display:flex;justify-content:space-between;align-items:center;padding:9px 14px;background:#0d1117;border-bottom:1px solid #21262d"}
-                         [:div {}
-                          (lang-pill lang)
-                          [:span {:style "font-family:ui-monospace,monospace;font-weight:700;font-size:13px;color:#79c0ff"} f]]
-                         [:span {:style "font-size:12px;color:#8b949e"} (str (count fsyms) " symbol(s)")]]
-                        (into [:div {:style "display:flex;flex-wrap:wrap;gap:8px;padding:10px 14px"}]
-                              (mapv (fn [s]
-                                      (let [k (:code.sym/key s)
-                                            sel? (= k selected-key)]
-                                        [:button {:on-click [:wb/select-sym k]
-                                                  :style (str "padding:5px 10px;border-radius:7px;border:1px solid "
-                                                              (if sel? "#8b5cf6" "#30363d")
-                                                              ";background:" (if sel? "#2e1065" "#0d1117")
-                                                              ";color:#f0f6fc;cursor:pointer;font-size:12.5px;font-family:ui-monospace,monospace")}
-                                         (str (:code.sym/name s) " ")
-                                         [:span {:style "font-size:11px;color:#8b949e"}
-                                          (str "(" (:code.sym/kind s) " :" (:code.sym/line s) ")")]]))
-                                    fsyms))]))
-                   files)))]))
+       (into [:div {:style "display:flex;flex-direction:column;gap:8px"}]
+             (conj
+              (mapv (fn [f]
+                      (let [fsyms (get grouped f)
+                            lang (:code.sym/lang (first fsyms))
+                            open? (or searching? (contains? open-set f))
+                            visible-syms (if open? (vec (take 60 fsyms)) [])]
+                        [:div {:style "border-radius:10px;border:1px solid #30363d;background:#161b22;overflow:hidden"}
+                         [:div {:on-click [:wb/toggle-file f]
+                                :style "display:flex;justify-content:space-between;align-items:center;padding:9px 14px;background:#0d1117;cursor:pointer"}
+                          [:div {}
+                           [:span {:style "color:#8b949e;margin-right:8px;font-size:11px"} (if open? "▼" "▶")]
+                           (lang-pill lang)
+                           [:span {:style "font-family:ui-monospace,monospace;font-weight:700;font-size:13px;color:#79c0ff"} f]]
+                          [:span {:style "font-size:12px;color:#8b949e"} (str (count fsyms) " symbol(s)")]]
+                         (when open?
+                           (into [:div {:style "display:flex;flex-wrap:wrap;gap:6px;padding:10px 14px;border-top:1px solid #21262d"}]
+                                 (conj
+                                  (mapv (fn [s]
+                                          (let [k (:code.sym/key s)
+                                                sel? (= k selected-key)]
+                                            [:button {:on-click [:wb/select-sym k]
+                                                      :style (str "padding:4px 9px;border-radius:6px;border:1px solid "
+                                                                  (if sel? "#8b5cf6" "#30363d")
+                                                                  ";background:" (if sel? "#2e1065" "#0d1117")
+                                                                  ";color:#f0f6fc;cursor:pointer;font-size:12px;font-family:ui-monospace,monospace")}
+                                             (str (:code.sym/name s) " ")
+                                             [:span {:style "font-size:11px;color:#8b949e"}
+                                              (str ":" (:code.sym/line s))]]))
+                                        visible-syms)
+                                  (when (> (count fsyms) (count visible-syms))
+                                    [:span {:style "font-size:12px;color:#8b949e;padding:4px 6px"}
+                                     (str "+" (- (count fsyms) (count visible-syms)) " more — use search box")]))))]))
+                    shown-files)
+              (when (> (count files) (count shown-files))
+                [:div {:style "font-size:12px;color:#8b949e;padding:6px 4px"}
+                 (str "Showing " (count shown-files) " of " (count files) " matching files — narrow your search.")]))))]))
 
 (defn- render-diff-block [diff-entry]
   [:div {:style "margin-top:8px;border-radius:8px;overflow:hidden;border:1px solid #21262d;background:#0d1117"}
@@ -404,8 +454,8 @@
                            (:code c)])]))
                    (reverse cells))))]))
 
-(defn- render-view [wb ui-state]
-  (let [snap (snapshot-workbench wb ui-state)
+(defn- render-view [wb ui-state cache-atom]
+  (let [snap (snapshot-workbench wb ui-state cache-atom)
         tab (or (:tab ui-state) :overview)
         q (or (:filter ui-state) "")
         notice (:notice ui-state)
@@ -448,9 +498,9 @@
       [:div {:style "display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:10px;margin-bottom:18px"}
        [:div {:style "display:flex;flex-wrap:wrap;gap:2px"}
         (tab-btn tab :overview   "Overview")
-        (tab-btn tab :code       (str "Codebase (" (count (:syms snap)) ")"))
-        (tab-btn tab :txs        (str "Changes (" (count (:txs snap)) ")"))
-        (tab-btn tab :memory     (str "Knowledge (" (count (:facts snap)) ")"))
+        (tab-btn tab :code       (str "Codebase (" (:sym-count snap) ")"))
+        (tab-btn tab :txs        (str "Changes (" (:tx-count snap) ")"))
+        (tab-btn tab :memory     (str "Knowledge (" (:fact-count snap) ")"))
         (tab-btn tab :transcript (str "Audit Log (" (count (:cells snap)) ")"))]
        [:input {:type "text"
                 :value q
@@ -458,7 +508,7 @@
                 :on-input [:wb/filter]
                 :style "padding:7px 12px;min-width:250px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:#e6edf3;font-size:13px"}]]
       (case tab
-        :code       (render-code wb snap q (:selected-sym ui-state))
+        :code       (render-code wb snap q (:selected-sym ui-state) (:expanded-files ui-state))
         :txs        (render-txs snap q)
         :memory     (render-memory snap q)
         :transcript (render-transcript snap q (or (:expanded-cells ui-state) #{}))
@@ -472,8 +522,9 @@
     (let [host (or (:host opts) "127.0.0.1")
           port (if (int? (:port opts)) (:port opts) 0)
           state-atom (atom {:tab :overview :filter "" :as-of nil :valid-at nil
-                            :selected-sym nil :expanded-cells #{}
+                            :selected-sym nil :expanded-cells #{} :expanded-files nil
                             :show-engine false :notice nil :tick 0})
+          cache-atom (atom {})
           on-event
           (fn [st ev]
             (let [tag (first ev)]
@@ -481,6 +532,12 @@
                 :wb/tab           (assoc st :tab (second ev) :notice nil)
                 :wb/filter        (assoc st :filter (str (or (second ev) "")))
                 :wb/select-sym    (assoc st :selected-sym (second ev))
+                :wb/toggle-file
+                (let [f (second ev)]
+                  (update st :expanded-files
+                          (fn [s]
+                            (let [cur (or s #{})]
+                              (if (contains? cur f) (disj cur f) (conj cur f))))))
                 :wb/valid-at      (assoc st :valid-at (second ev) :notice nil)
                 :wb/toggle-engine (update st :show-engine not)
                 :wb/toggle-formula
@@ -508,7 +565,7 @@
                     :target :web
                     :theme :loom
                     :color-mode :dark
-                    :view (fn [st] (render-view wb st))
+                    :view (fn [st] (render-view wb st cache-atom))
                     :on-event on-event})
           web (portable/start-web!
                session

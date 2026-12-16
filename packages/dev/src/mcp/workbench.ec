@@ -358,12 +358,12 @@
       (get-in st [:lsp :argv]))
     :else nil))
 
-(defn- resolve-verify-argv [wb raw-verify allow-nix?]
+(defn- resolve-verify-spec [wb raw-verify allow-nix?]
   (cond
-    (and (vector? raw-verify) (seq raw-verify)) (mapv str raw-verify)
+    (and (vector? raw-verify) (seq raw-verify)) {:argv (mapv str raw-verify) :source :explicit}
     (= raw-verify "auto")
     (let [st (wb-env/detect-stack (:root wb) {:allow-nix? allow-nix?})]
-      (get-in st [:verify :argv]))
+      (:verify st))
     :else nil))
 
 (defn- sync-file-diagnostics! [wb rel-file diags]
@@ -398,7 +398,8 @@
                    (wb-lsp/sync-and-symbols! (:lsp-pool wb) (:root wb) lsp-argv abs rel-file lang file-basis src)
                    {:ok true :source "cst" :diagnostics []
                     :symbols (mapv (fn [nd]
-                                     {:file rel-file :lang (name lang) :name (:name nd)
+                                     {:file rel-file :lang (name lang)
+                                      :name (or (:qname nd) (:name nd))
                                       :kind (name (:kind nd)) :line (:line nd)
                                       :start (:start nd) :end (:end nd)
                                       :basis file-basis :source "cst"})
@@ -457,10 +458,10 @@
         (doseq [nd outline]
           (let [tid (swap! next-tid dec)]
             (swap! tx-ops conj {:db/id tid
-                                :code.sym/key (str rel "#" (:name nd) "#" (:line nd))
+                                :code.sym/key (str rel "#" (or (:qname nd) (:name nd)) "#" (:line nd))
                                 :code.sym/file rel
                                 :code.sym/lang (name lang)
-                                :code.sym/name (:name nd)
+                                :code.sym/name (or (:qname nd) (:name nd))
                                 :code.sym/kind (name (:kind nd))
                                 :code.sym/line (:line nd)
                                 :code.sym/start (:start nd)
@@ -475,16 +476,53 @@
     (wb-view/notify! wb)
     @file-results))
 
+(defn- enclosing-symbol-for-line [outline-items ln]
+  (let [cands (filter #(<= (:line %) ln) outline-items)]
+    (when (seq cands)
+      (let [best (last cands)]
+        (or (:qname best) (:name best))))))
+
+(defn- search-workspace [wb pattern opts]
+  (let [needle (str/lower-case (str pattern))
+        max-hits (or (:limit opts) 50)
+        targets (if-let [f (:file opts)]
+                  [f]
+                  (wb-env/discover-files (:root wb) {:max-files (or (:max-files opts) 80)}))
+        hits (atom [])]
+    (doseq [rel targets]
+      (when (< (count @hits) max-hits)
+        (let [abs (resolve-under-root (:root wb) rel)
+              src (try (ec.io.files/read abs) (catch _ ""))]
+          (when (str/includes? (str/lower-case src) needle)
+            (let [tree (poly/read-tree src rel)
+                  out (poly/outline tree)
+                  lines (str/split-lines src)]
+              (doseq [[idx line-txt] (map-indexed vector lines)]
+                (when (and (< (count @hits) max-hits)
+                           (str/includes? (str/lower-case line-txt) needle))
+                  (let [ln (inc idx)]
+                    (swap! hits conj {:file rel :line ln
+                                      :symbol (enclosing-symbol-for-line out ln)
+                                      :text (str/trim line-txt)})))))))))
+    {:ok true :query pattern :count (count @hits) :matches @hits}))
+
 (defn- handle-inspect! [wb args]
   (try
     (let [allow-nix? (boolean (get args "allow_nix"))
           lsp-argv (resolve-lsp-argv wb (or (get args "lsp") (get args "lsp_cmd")) allow-nix?)
           scope (get args "scope")
           query (get args "query")
+          search-q (get args "search")
           file (get args "file")
           files (get args "files")
           node (get args "node")]
       (cond
+        ;; Fast symbol-aware code search across repo (or single file)
+        (and (string? search-q) (not (str/blank? search-q)))
+        (search-workspace wb search-q {:file (when (and (string? file) (seq file)) file)
+                                       :max-files (get args "max_files")
+                                       :limit (get args "limit")})
+
         ;; Whole-repo auto-detect & index (single batched Datom tx when CST)
         (= scope "repo")
         (let [stack (wb-env/detect-stack (:root wb) {:allow-nix? allow-nix?})
@@ -530,11 +568,16 @@
               tree (poly/read-tree src file)]
           (cond
             (some? node)
-            (if-let [nd (poly/find-node tree node)]
-              {:ok true :file file :lang (name (:lang tree)) :basis (:basis tree)
-               :balanced? (poly/balanced? tree) :node nd
-               :text (ch/slice src (:start nd) (:end nd))}
-              {:ok false :error (str "symbol/node not found: " node) :file file :basis (:basis tree)})
+            (let [matches (poly/find-matches tree node)]
+              (if-let [nd (first matches)]
+                (cond-> {:ok true :file file :lang (name (:lang tree)) :basis (:basis tree)
+                         :balanced? (poly/balanced? tree) :node nd
+                         :text (ch/slice src (:start nd) (:end nd))}
+                  (> (count matches) 1)
+                  (assoc :other_matches
+                         (mapv (fn [m] {:qname (:qname m) :kind (name (:kind m)) :line (:line m) :id (:id m)})
+                               (rest matches))))
+                {:ok false :error (str "symbol/node not found: " node) :file file :basis (:basis tree)}))
 
             (or (boolean (get args "index")) (seq lsp-argv))
             (index-file-into-datom! wb file lsp-argv)
@@ -557,39 +600,54 @@
 (defn- prepare-edit [root edit]
   (let [rel (str (or (get edit "file") ""))
         abs (resolve-under-root root rel)
-        orig (ec.io.files/read abs)
-        cur-basis (poly/basis orig)
-        req-basis (get edit "basis")
-        _ (when (and (string? req-basis) (not= req-basis cur-basis))
-            (throw (ex-info (str "stale basis for " rel)
-                            {:error :stale-basis :file rel :expected req-basis :actual cur-basis})))
-        tree (poly/read-tree orig rel)
-        allow-unbal? (boolean (get edit "allow_unbalanced"))
-        computed
-        (cond
-          (some? (get edit "node"))
-          (let [r (poly/replace-node-change tree (get edit "node") (str (or (get edit "text") "")))]
-            (when (:error r) (throw (ex-info (str "node edit failed: " (:error r)) r)))
-            r)
+        create? (boolean (get edit "create"))
+        exists? (ec.io.files/exists? abs)]
+    (if create?
+      (let [_ (when exists?
+                (throw (ex-info (str "file already exists (omit create=true to edit): " rel) {:file rel})))
+            after (str (or (get edit "text") ""))
+            allow-unbal? (boolean (get edit "allow_unbalanced"))
+            at (poly/read-tree after rel)]
+        (when (and (not allow-unbal?) (not (poly/balanced? at)))
+          (throw (ex-info (str "new file has unbalanced delimiters in " rel)
+                          {:error :unbalanced :file rel :errors (:errors at)})))
+        {:file rel :abs abs :existed false :orig nil :after after
+         :basis nil :after-basis (poly/basis after) :balanced? (poly/balanced? at)
+         :diff (build-diff-lines "" after)})
+      (let [orig (ec.io.files/read abs)
+            cur-basis (poly/basis orig)
+            req-basis (get edit "basis")
+            _ (when (and (string? req-basis) (not= req-basis cur-basis))
+                (throw (ex-info (str "stale basis for " rel)
+                                {:error :stale-basis :file rel :expected req-basis :actual cur-basis})))
+            tree (poly/read-tree orig rel)
+            allow-unbal? (boolean (get edit "allow_unbalanced"))
+            position (or (get edit "position") "replace")
+            computed
+            (cond
+              (some? (get edit "node"))
+              (let [r (poly/edit-node-change tree (get edit "node") (str (or (get edit "text") "")) position)]
+                (when (:error r) (throw (ex-info (str "node edit failed: " (:error r)) r)))
+                r)
 
-          (vector? (get edit "changes"))
-          (let [cs (mapv (fn [c] [(nth c 0) (nth c 1) (str (nth c 2))]) (get edit "changes"))
-                after (ch/apply-change orig cs)
-                inv (ch/invert orig cs)
-                _ (when-not (= orig (ch/apply-change after inv))
-                    (throw (ex-info (str "non-invertible splice on " rel) {:file rel})))
-                at (poly/read-tree after (:lang tree))]
-            {:basis cur-basis :after-basis (poly/basis after)
-             :change cs :inverse inv :after after
-             :balanced? (poly/balanced? at) :errors (:errors at)})
+              (vector? (get edit "changes"))
+              (let [cs (mapv (fn [c] [(nth c 0) (nth c 1) (str (nth c 2))]) (get edit "changes"))
+                    after (ch/apply-change orig cs)
+                    inv (ch/invert orig cs)
+                    _ (when-not (= orig (ch/apply-change after inv))
+                        (throw (ex-info (str "non-invertible splice on " rel) {:file rel})))
+                    at (poly/read-tree after (:lang tree))]
+                {:basis cur-basis :after-basis (poly/basis after)
+                 :change cs :inverse inv :after after
+                 :balanced? (poly/balanced? at) :errors (:errors at)})
 
-          :else
-          (throw (ex-info (str "edit for " rel " requires 'node'+'text' or 'changes'") {:file rel})))]
-    (when (and (not allow-unbal?) (not (:balanced? computed)))
-      (throw (ex-info (str "edit leaves unbalanced delimiters in " rel)
-                      {:error :unbalanced :file rel :errors (:errors computed)})))
-    (assoc computed :file rel :abs abs :orig orig
-           :diff (build-diff-lines orig (:after computed)))))
+              :else
+              (throw (ex-info (str "edit for " rel " requires 'node'+'text', 'changes', or 'create'+text") {:file rel})))]
+        (when (and (not allow-unbal?) (not (:balanced? computed)))
+          (throw (ex-info (str "edit leaves unbalanced delimiters in " rel)
+                          {:error :unbalanced :file rel :errors (:errors computed)})))
+        (assoc computed :file rel :abs abs :existed true :orig orig
+               :diff (build-diff-lines orig (:after computed)))))))
 
 (defn- record-tx-receipt! [wb tid label files status diffs vcmd vout]
   (datom/transact! (:conn (:memory wb))
@@ -625,28 +683,39 @@
       (let [label (str (or (get args "label") "workspace-change"))
             raw-edits (get args "edits")
             allow-nix? (boolean (get args "allow_nix"))
-            verify-argv (resolve-verify-argv wb (get args "verify") allow-nix?)
+            verify-spec (resolve-verify-spec wb (get args "verify") allow-nix?)
             verify-lsp (resolve-lsp-argv wb (get args "verify_lsp") allow-nix?)
             dry-run? (boolean (get args "dry_run"))]
         (if-not (and (vector? raw-edits) (seq raw-edits))
           {:ok false :error "provide 'edits' array or 'undo' change id"}
           (let [prepared (mapv #(prepare-edit (:root wb) %) raw-edits)
-                diffs (mapv (fn [e] {:file (:file e) :lines (:diff e)}) prepared)]
+                diffs (mapv (fn [e] {:file (:file e) :lines (:diff e)}) prepared)
+                verify-argv (:argv verify-spec)]
             (if dry-run?
               {:ok true :dry_run true :label label
                :verify_cmd (when verify-argv (str/join " " verify-argv))
                :files (mapv #(select-keys % [:file :basis :after-basis :balanced? :diff]) prepared)}
-              (let [tx0 (reduce (fn [t e]
-                                  (tx/stage-write t (:abs e) (:after e) {:existed true :content (:orig e)}))
-                                (assoc (tx/begin-tx label) :root (:root wb))
+              (let [tx-root (or (:dir wb) (default-state-dir (:root wb)))
+                    tx0 (reduce (fn [t e]
+                                  (when-not (:existed e)
+                                    (ec.io.files/mkdir-p (ec.io.path/dirname (:abs e))))
+                                  (tx/stage-write t (:abs e) (:after e)
+                                                  (if (:existed e)
+                                                    {:existed true :content (:orig e)}
+                                                    {:existed false :content nil})))
+                                (assoc (tx/begin-tx label) :root tx-root)
                                 prepared)
                     committed (tx/commit-tx! tx0)
-                    vcmd-str (when verify-argv (str/join " " verify-argv))
-                    verify-res (when verify-argv
-                                 (let [[out code] (ec.sys/cmd (str (first verify-argv))
-                                                              (mapv str (rest verify-argv))
-                                                              {:stderr_to_stdout true :cd (:root wb)})]
-                                   {:exit code :out out}))
+                    mat-verify (when verify-spec (wb-env/materialize-tool! verify-spec))
+                    exec-argv (:argv mat-verify)
+                    vcmd-str (when exec-argv (str/join " " exec-argv))
+                    verify-res (when exec-argv
+                                 (let [cmd-opts (cond-> {:stderr_to_stdout true :cd (:root wb)}
+                                                  (:env mat-verify) (assoc :env (:env mat-verify)))
+                                       [out code] (ec.sys/cmd (str (first exec-argv))
+                                                              (mapv str (rest exec-argv))
+                                                              cmd-opts)]
+                                   {:exit code :out out :source (when (:source mat-verify) (name (:source mat-verify)))}))
                     lsp-diags (when verify-lsp
                                 (vec (mapcat (fn [e]
                                                (let [r (wb-lsp/sync-and-symbols!
@@ -902,12 +971,14 @@
 
 (def tool-specs
   [{:name        "inspect"
-    :description "Understand any file, symbol, callers, hover docs, errors, or whole repository (TS, JS, Python, Rust, Go, JSON, Org, Enchant). Pass file to read its outline + basis; add node to slice one exact function/class/key body; pass scope='repo' to auto-detect stack and index symbols into memory; pass lsp='auto' (with optional allow_nix=true) or explicit lsp argv to query warm LSP symbols, diagnostics, references, or hover."
+    :description "Understand any file, symbol, callers, hover docs, errors, or whole repository (TS, JS, Python, Rust, Go, JSON, Org, Enchant). Pass file to read its outline (with qualified names like Command.__init__ or Buffer.format) + basis; add node to slice one exact body (supports qname, kind:name like impl:Buffer, name:line, or id); pass search to grep across the repo with enclosing symbol names; pass scope='repo' to auto-detect stack and index symbols into memory; pass lsp='auto' (with optional allow_nix=true) or explicit lsp argv to query warm LSP symbols, diagnostics, references, or hover."
     :inputSchema {:type "object"
                   :properties {"scope"     {:type "string" :enum ["repo"]}
                                "file"      {:type "string"}
                                "files"     {:type "array" :items {:type "string"}}
-                               "node"      {:description "Symbol name or node id to slice its exact source body"}
+                               "node"      {:description "Symbol name, qualified name (Class.method), kind:name (impl:Buffer), name:line, or node id"}
+                               "search"    {:type "string" :description "Fast case-insensitive search across repo/file returning line + enclosing symbol"}
+                               "limit"     {:type "integer"}
                                "index"     {:type "boolean" :description "Store discovered symbols in workspace memory"}
                                "query"     {:type "string" :enum ["references" "hover"]}
                                "line"      {:type "integer"}
@@ -917,13 +988,13 @@
                                "max_files" {:type "integer"}}}}
 
    {:name        "change"
-    :description "Propose, verify, apply atomically across multiple files, or undo structural edits in ANY language. Checks exact basis and delimiter balance before touching disk, computes unified diffs, runs verify ('auto' or argv) and/or verify_lsp inside a WAL transaction, and AUTOMATICALLY rolls back every file bit-for-bit on failure (recording blocked attempts for audit). Pass undo='<tx_id>' to revert a committed change atomically."
+    :description "Propose, verify, apply atomically across multiple files, or undo structural edits in ANY language. Supports replacing a symbol, inserting before/after/append_inside a class or impl block, or creating new files (create=true) transactionally without polluting the target git repo. Checks exact basis and delimiter balance before touching disk, computes unified diffs, runs verify ('auto' or argv, with session-cached Nix when allow_nix=true) and/or verify_lsp inside a WAL transaction, and AUTOMATICALLY rolls back every file bit-for-bit on failure. Pass undo='<tx_id>' to revert a committed change atomically."
     :inputSchema {:type "object"
                   :properties {"label"      {:type "string" :description "Human-readable description of this change"}
-                               "edits"      {:type "array" :description "Array of {file, basis?, node+text | changes:[[from to text]]}"}
+                               "edits"      {:type "array" :description "Array of {file, basis?, node+text+position?(replace|before|after|append_inside) | changes:[[from to text]] | create:true+text}"}
                                "verify"     {:description "'auto' (auto-detected tsc/ruff/py_compile/cargo/go) or explicit argv vector"}
                                "verify_lsp" {:description "'auto' or explicit LSP argv; any error diagnostic triggers auto-rollback"}
-                               "allow_nix"  {:type "boolean" :description "Allow zero-link ephemeral `nix shell` for auto-detected verifier/LSP"}
+                               "allow_nix"  {:type "boolean" :description "Allow zero-link session-cached `nix shell` for auto-detected verifier/LSP"}
                                "dry_run"    {:type "boolean" :description "Preview unified diffs and balance checks without writing disk"}
                                "undo"       {:type "string" :description "Change ID (tx_id) to roll back atomically"}}}}
 

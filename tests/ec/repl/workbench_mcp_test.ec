@@ -41,6 +41,10 @@
                           "  const note = \"not a { brace }\";\n"
                           "  return amount + 1;\n"
                           "}\n\n"
+                          "export const mergeHeaders = (a = {}, b = {}) => {\n"
+                          "  return { ...a, ...b };\n"
+                          "};\n\n"
+                          "const isMergeable = (v: unknown) => Boolean(v);\n\n"
                           "export class Ledger {\n"
                           "  total() { return 0; }\n"
                           "}\n"))
@@ -49,11 +53,18 @@
                           "    \"\"\"Docstring with { unmatched ( quotes \" inside.\"\"\"\n"
                           "    return amount * 2\n\n"
                           "class Invoice:\n"
-                          "    pass\n"))
+                          "    def __init__(self):\n"
+                          "        self.total = 0\n\n"
+                          "class Receipt:\n"
+                          "    def __init__(self):\n"
+                          "        self.total = 1\n"))
   (ec.io.files/write (str repo-dir "/lib.rs")
-                     (str "pub fn fmt_num<'a>(buf: &'a mut [u8]) -> &'a str {\n"
-                          "    let ch = '{';\n"
-                          "    \"ok\"\n"
+                     (str "pub struct Buffer;\n\n"
+                          "impl Buffer {\n"
+                          "    pub fn fmt_num<'a>(buf: &'a mut [u8]) -> &'a str {\n"
+                          "        let ch = '{';\n"
+                          "        \"ok\"\n"
+                          "    }\n"
                           "}\n"))
   (ec.io.files/write js-file
                      "{\n  \"service\": \"payments\",\n  \"retries\": 3\n}\n")
@@ -123,7 +134,21 @@
         (assert (>= (get repo-idx "files_indexed") 4) "auto-discovered and indexed repo files")
         (assert (str/includes? (get ts-node "text") "not a { brace }") "structural node slice returns exact body")
         (assert (>= (get syms-rec "count") 6) "recall kind=symbols lists polyglot symbols")
-        (assert (>= (get dl-syms "count") 6) "Datalog queries indexed polyglot symbols!"))
+        (assert (>= (get dl-syms "count") 6) "Datalog queries indexed polyglot symbols!")
+        ;; 5a. Dogfooded CST accuracy: TS default `{}` arrow params, one-line arrow, qualified names, search!
+        (let [mh  (call-tool! srv 181 "inspect" {"file" "payments.ts" "node" "mergeHeaders"})
+              im  (call-tool! srv 182 "inspect" {"file" "payments.ts" "node" "isMergeable"})
+              rec (call-tool! srv 183 "inspect" {"file" "billing.py" "node" "Receipt.__init__"})
+              ib  (call-tool! srv 184 "inspect" {"file" "lib.rs" "node" "impl:Buffer"})
+              bf  (call-tool! srv 185 "inspect" {"file" "lib.rs" "node" "Buffer.fmt_num"})
+              sr  (call-tool! srv 186 "inspect" {"search" "compute_tax"})]
+          (assert (str/includes? (get mh "text") "return { ...a, ...b };") "TS default {} param skipped cleanly")
+          (assert-eq! "TS one-line arrow does not swallow next class"
+                      (count (str/split-lines (get im "text"))) 1)
+          (assert (str/includes? (get rec "text") "self.total = 1") "Python qualified Class.__init__ resolved!")
+          (assert-eq! "Rust impl:Buffer resolved to impl block" (get-in ib ["node" "kind"]) "impl")
+          (assert-eq! "Rust Buffer.fmt_num resolved via qname" (get-in bf ["node" "qname"]) "Buffer.fmt_num")
+          (assert (>= (get sr "count") 1) "inspect search finds matches with enclosing symbol")))
 
       ;; 5b. Warm LSP (`ec lsp`) -> symbols + hover + references
       (let [ec-bin (cond
@@ -178,7 +203,27 @@
           (let [undo-r (call-tool! srv 29 "change" {"undo" (get pass-r "tx_id")})]
             (assert-eq! "undo succeeded" (get undo-r "ok") true)
             (assert-eq! "payments.ts bit-for-bit restored" (ec.io.files/read ts-file) orig-ts)
-            (assert-eq! "config.json bit-for-bit restored" (ec.io.files/read js-file) orig-js))))
+            (assert-eq! "config.json bit-for-bit restored" (ec.io.files/read js-file) orig-js)))
+        ;; 6b. Structural insert (`after` + `append_inside`), transactional `create: true`, and zero repo pollution!
+        (let [rs-b (get (call-tool! srv 291 "inspect" {"file" "lib.rs"}) "basis")
+              orig-rs (ec.io.files/read (str repo-dir "/lib.rs"))
+              ins-r (call-tool! srv 292 "change"
+                                {"label" "append-method-and-create-helper"
+                                 "verify" "auto"
+                                 "edits" [{"file" "lib.rs" "basis" rs-b
+                                           "node" "impl:Buffer" "position" "append_inside"
+                                           "text" "    pub fn ok() -> bool { true }"}
+                                          {"file" "helper.py" "create" true
+                                           "text" "def helper():\n    return 1\n"}]})]
+          (assert-eq! "append_inside + create committed" (get ins-r "ok") true)
+          (assert (str/includes? (ec.io.files/read (str repo-dir "/lib.rs")) "pub fn ok()") "appended inside impl Buffer")
+          (assert-eq! "created helper.py exists" (ec.io.files/exists? (str repo-dir "/helper.py")) true)
+          (assert-eq! "zero .enchant-cache pollution inside target repo"
+                      (ec.io.files/exists? (str repo-dir "/.enchant-cache")) false)
+          (let [u2 (call-tool! srv 293 "change" {"undo" (get ins-r "tx_id")})]
+            (assert-eq! "undo append_inside + create ok" (get u2 "ok") true)
+            (assert-eq! "lib.rs restored" (ec.io.files/read (str repo-dir "/lib.rs")) orig-rs)
+            (assert-eq! "created helper.py deleted on undo" (ec.io.files/exists? (str repo-dir "/helper.py")) false))))
 
       ;; 7. `verify`: exact optimal partition (makespan=6, beating LPT's 7), certified proof, uKanren!
       (let [opt-p (call-tool! srv 30 "verify" {"mode" "optimize" "bins" 2 "weights" [3 3 2 2 2]})
@@ -222,9 +267,10 @@
       ;; 9. Zero-link Nix tool resolver check (pure data, no side effects)
       (assert-eq! "format-date-ms civil conversion" (wb-view/format-date-ms 1735689600000) "2025-01-01")
       (when (wb-env/nix-available?)
-        (let [res (wb-env/resolve-tool repo-dir "definitely-not-on-path-xyz" "jq" {:allow-nix? true})]
+        (let [res (wb-env/resolve-tool repo-dir "definitely-not-on-path-xyz" ["cargo" "rustc"] {:allow-nix? true})]
           (assert-eq! "Nix fallback source" (:source res) :nix)
-          (assert-eq! "Nix argv shape" (first (:argv res)) "nix")))
+          (assert-eq! "Nix argv shape" (first (:argv res)) "nix")
+          (assert-eq! "Nix multi-package bundle" (:nix-pkgs res) ["cargo" "rustc"])))
 
       (mcp/close-server! srv)
 

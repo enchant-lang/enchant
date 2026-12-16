@@ -41,13 +41,20 @@
   []
   (some? (which "nix")))
 
+(def ^:private nix-tool-cache (atom {}))
+
 (defn resolve-tool
   "Resolve `bin` for `root`: checks project-local bins, then system PATH, then
-   (when `:allow-nix? true` and `nix-pkg` is provided) returns a zero-link
-   `nix shell nixpkgs#<pkg> --command <bin>` argv prefix."
-  ([root bin nix-pkg] (resolve-tool root bin nix-pkg {}))
-  ([root bin nix-pkg opts]
+   (when `:allow-nix? true` and `nix-pkgs` is provided) returns a zero-link
+   `nix shell nixpkgs#<pkg>... --command <bin>` descriptor (lazily cached to
+   direct `/nix/store` binary + PATH on first execution via `materialize-tool!`)."
+  ([root bin nix-pkgs] (resolve-tool root bin nix-pkgs {}))
+  ([root bin nix-pkgs opts]
    (let [r (ec.io.files/expand-path (or root ".") (ec.sys/cwd))
+         pkgs (cond
+                (vector? nix-pkgs) nix-pkgs
+                (string? nix-pkgs) [nix-pkgs]
+                :else nil)
          local-cands [(join-path r (str "node_modules/.bin/" bin))
                       (join-path r (str ".venv/bin/" bin))
                       (join-path r (str "venv/bin/" bin))]
@@ -56,9 +63,53 @@
      (cond
        local-hit {:argv [local-hit] :source :local}
        path-hit  {:argv [path-hit]  :source :path}
-       (and (:allow-nix? opts) nix-pkg (nix-available?))
-       {:argv ["nix" "shell" (str "nixpkgs#" nix-pkg) "--command" bin] :source :nix}
+       (and (:allow-nix? opts) (seq pkgs) (nix-available?))
+       (let [refs (mapv #(str "nixpkgs#" %) pkgs)]
+         {:argv (vec (concat ["nix" "shell"] refs ["--command" bin]))
+          :nix-bin bin
+          :nix-pkgs pkgs
+          :source :nix})
        :else nil))))
+
+(defn materialize-tool!
+  "Turn a tool descriptor from `resolve-tool` / `detect-stack` into an executable
+   `{:argv [...] :env {...}? :source ...}` spec. For `:nix` tools, resolves the
+   immutable `/nix/store` binary + PATH ONCE and caches it for the session so
+   every subsequent verification or LSP invocation runs at native speed."
+  [tool-desc]
+  (if (or (nil? tool-desc) (not= :nix (:source tool-desc)) (not (:nix-bin tool-desc)))
+    tool-desc
+    (let [bin (:nix-bin tool-desc)
+          pkgs (:nix-pkgs tool-desc)
+          tail-args (let [av (:argv tool-desc)
+                          idx (loop [i 0]
+                                (cond
+                                  (>= i (count av)) nil
+                                  (= "--command" (nth av i)) (+ i 2)
+                                  :else (recur (inc i))))]
+                      (if (and idx (<= idx (count av))) (subvec av idx) []))
+          ck [bin pkgs]
+          cached (get @nix-tool-cache ck)]
+      (if cached
+        {:argv (vec (cons (:bin cached) tail-args))
+         :env {"PATH" (:path cached)}
+         :source :nix-cached}
+        (let [refs (mapv #(str "nixpkgs#" %) pkgs)
+              probe-args (vec (concat ["shell"] refs
+                                      ["--command" "sh" "-c"
+                                       (str "printf '%s\\n%s' \"$(command -v " bin ")\" \"$PATH\"")]))
+              [out code] (try (ec.sys/cmd "nix" probe-args {:stderr_to_stdout false})
+                              (catch _ ["" 1]))
+              lines (str/split-lines (or out ""))
+              resolved-bin (str/trim (or (first lines) ""))
+              resolved-path (str/trim (or (second lines) ""))]
+          (if (and (= 0 code) (seq resolved-bin) (ec.io.files/exists? resolved-bin))
+            (do
+              (swap! nix-tool-cache assoc ck {:bin resolved-bin :path resolved-path})
+              {:argv (vec (cons resolved-bin tail-args))
+               :env {"PATH" resolved-path}
+               :source :nix-cached})
+            tool-desc))))))
 
 (defn detect-stack
   "Inspect `root` markers and return detected languages, available verifiers,
@@ -77,10 +128,10 @@
          primary (first langs)
          nix? (nix-available?)
          lsp-spec (case primary
-                    :ts      ["typescript-language-server" "typescript-language-server" ["--stdio"]]
-                    :python  ["pyright-langserver" "pyright" ["--stdio"]]
-                    :rust    ["rust-analyzer" "rust-analyzer" []]
-                    :go      ["gopls" "gopls" []]
+                    :ts      ["typescript-language-server" ["typescript-language-server" "typescript"] ["--stdio"]]
+                    :python  ["pyright-langserver" ["pyright"] ["--stdio"]]
+                    :rust    ["rust-analyzer" ["rust-analyzer" "rustc" "cargo"] []]
+                    :go      ["gopls" ["gopls" "go"] []]
                     :enchant ["ec" nil ["lsp"]]
                     nil)
          lsp-res (when lsp-spec
@@ -88,15 +139,15 @@
                      (assoc t :argv (vec (concat (:argv t) (nth lsp-spec 2))))))
          verify-res
          (case primary
-           :ts (when-let [t (resolve-tool r "tsc" "typescript" opts)]
+           :ts (when-let [t (resolve-tool r "tsc" ["typescript"] opts)]
                  (assoc t :argv (conj (:argv t) "--noEmit")))
-           :python (or (when-let [t (resolve-tool r "ruff" "ruff" opts)]
+           :python (or (when-let [t (resolve-tool r "ruff" ["ruff"] opts)]
                          (assoc t :argv (conj (:argv t) "check" ".")))
-                       (when-let [t (resolve-tool r "python3" "python3" opts)]
+                       (when-let [t (resolve-tool r "python3" ["python3"] opts)]
                          (assoc t :argv (conj (:argv t) "-m" "compileall" "-q" "."))))
-           :rust (when-let [t (resolve-tool r "cargo" "cargo" opts)]
+           :rust (when-let [t (resolve-tool r "cargo" ["cargo" "rustc" "gcc"] opts)]
                    (assoc t :argv (conj (:argv t) "check" "--quiet")))
-           :go (when-let [t (resolve-tool r "go" "go" opts)]
+           :go (when-let [t (resolve-tool r "go" ["go"] opts)]
                  (assoc t :argv (conj (:argv t) "vet" "./...")))
            :enchant (when-let [t (resolve-tool r "ec" nil opts)]
                       (assoc t :argv (conj (:argv t) "migrate" "--check")))
