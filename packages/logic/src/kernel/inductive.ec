@@ -152,6 +152,13 @@
         single (when (= 1 (count cases)) (second (first cases)))
         structure (when (and single (= 1 (count calls)) (not (:small family))
                              (= 1 (count targets)) (empty? (:recursive single))) (:name single))
+        ;; A nested recursor whose container (e.g. Prod, Array) was already
+        ;; admitted as a non-recursive structure inherits structure-eta
+        ;; projection reduction on its major premise, matching Lean 4.
+        nested-structure (when (and (:view family) single)
+                           (let [cname (:name family)
+                                 s (:single (get (:defs env) cname))]
+                             (when (= s (:name single)) [cname s (:fields single)])))
         expected (bind :pi (concat prefix targets) (c/apps (motive name) (map first targets)))
         equations (into {} (map (fn [[[v _] ctor]] [(:name ctor) (equation calls prefix v ctor)]) cases))
         rules (:rules rec)]
@@ -170,7 +177,7 @@
             ;; A nested recursor takes the outer parameters in its prefix.
             ;; Its major constructor supplies the container's parameters.
             :parameters (if-let [view (:view family)] (count view) n)
-            :structure (when structure [name structure (:fields single)])
+            :structure (or (when structure [name structure (:fields single)]) nested-structure)
             :singleton-proof (when (and (= :zero (:sort family)) single (zero? (:fields single))) single)
             :prefix (count prefix) :major (+ (count prefix) (dec (count targets))))]))
 

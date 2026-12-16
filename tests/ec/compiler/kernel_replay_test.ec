@@ -71,6 +71,35 @@
       (check name [:unverified (dec n) :conclusion [theorem]]
              [(:status r) (:checked r) (:reason r) (:declaration r)]))))
 
+;; A nested auxiliary recursor over an admitted structure (Prod) reduces
+;; on a neutral major premise via structure-eta projections.
+(let [g (fixture "nestedpairs")
+      type0 [:sort [:succ :zero]]
+      prod-t [:app [:app [:const ["Prod"] [:zero :zero]] [:var 0]]
+              [:app [:const ["Canopy"] []] [:var 0]]]
+      from-pair (fn [x] [:app [:app [:const ["fromPair"] []] [:var 1]] x])
+      mk-eta [:app [:app [:app [:app [:const ["Prod" "mk"] [:zero :zero]] [:var 1]]
+                          [:app [:const ["Canopy"] []] [:var 1]]]
+                    [:project ["Prod"] 0 [:var 0]]]
+              [:project ["Prod"] 1 [:var 0]]]
+      goal [:pi type0 [:pi prod-t
+                       [:app [:app [:app [:const ["Eq"] [[:succ :zero]]] [:var 1]]
+                              (from-pair [:var 0])]
+                        (from-pair mk-eta)]]]
+      proof [:lambda type0 [:lambda prod-t
+                            [:app [:app [:const ["rfl"] [[:succ :zero]]] [:var 1]]
+                             (from-pair [:var 0])]]]
+      bad-goal [:pi type0 [:pi prod-t
+                           [:app [:app [:app [:const ["Eq"] [[:succ :zero]]] [:var 1]]
+                                  (from-pair [:var 0])]
+                            [:project ["Prod"] 0 [:var 0]]]]]]
+  (check "nested auxiliary recursor structure-eta reduces on neutral Prod"
+         :checked (:status (kernel/replay (lean/propose g ["nestedPairEta"] [] goal proof))))
+  (check "nested auxiliary recursor rejects wrong projection"
+         [:unverified :conclusion ["nestedPairEtaBad"]]
+         ((juxt :status :reason :declaration)
+          (kernel/replay (lean/propose g ["nestedPairEtaBad"] [] bad-goal proof)))))
+
 ;; Both auxiliary recursors implement List.cons, with different motives.
 (let [g (fixture "branch")
       change (fn [n path before after]
