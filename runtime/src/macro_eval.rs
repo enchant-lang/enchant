@@ -114,8 +114,32 @@ pub fn recover_thrown(msg: &str) -> Option<Value> {
 }
 
 pub const EMBEDDED_CORE_BL: &[u8] = include_bytes!("../../runtime/bootstrap/core.ec");
-pub const EMBEDDED_COMPAT_EC: &str = include_str!("../../runtime/bootstrap/compat/host.ec");
+pub const EMBEDDED_COMPAT_MODULES: &[(&str, &str)] = &[
+    ("compat/host/core_ext.ec", include_str!("../../runtime/bootstrap/compat/host/core_ext.ec")),
+    ("compat/host/proc.ec", include_str!("../../runtime/bootstrap/compat/host/proc.ec")),
+    ("compat/host/beam_core.ec", include_str!("../../runtime/bootstrap/compat/host/beam_core.ec")),
+    ("compat/host/clojure_compat.ec", include_str!("../../runtime/bootstrap/compat/host/clojure_compat.ec")),
+];
+pub const EMBEDDED_BEAM_LAZY_EC: &str =
+    include_str!("../../runtime/bootstrap/compat/host/beam_lazy.ec");
 pub const EMBEDDED_PURE_COMPAT_EC: &str = include_str!("../../runtime/bootstrap/compat/pure.ec");
+
+const LAZY_BEAM_COMPAT_NS: &[&str] = &[
+    "Atom", "Bandit", "BeamLisp.BuildPlan", "BeamLisp.Compiler", "BeamLisp.CompilerData",
+    "BeamLisp.ReloadWatcher", "BeamLisp.Server", "BeamLisp.SourceGraph", "BeamLisp.Supervisor",
+    "BeamLisp.Tiers", "Code", "Date", "DynamicSupervisor", "GenServer", "Plug.Conn", "Plug.Head",
+    "Port", "Req", "Supervisor", "ThousandIsland", "URI", "atomics", "base64", "bl.check",
+    "bl.dev-source", "bl.serve", "codebase", "counters", "data.projection", "fjall", "gen_tcp",
+    "global", "httpc", "inet", "json", "live.app", "logger", "lsp", "public_key", "rand",
+    "reload.state", "ssl", "unicode", "vm.manager", "vm.service", "web", "zlib",
+];
+
+const LAZY_STORE_MODULES: &[(&str, &[u8])] = &[
+    ("ec.data.store.format", include_bytes!("../../packages/ec/src/data/store/format.ec").as_slice()),
+    ("ec.data.store.read", include_bytes!("../../packages/ec/src/data/store/read.ec").as_slice()),
+    ("ec.data.store", include_bytes!("../../packages/ec/src/data/store.ec").as_slice()),
+    ("datom.wal", include_bytes!("../../packages/datom/src/wal.ec").as_slice()),
+];
 
 #[derive(Clone)]
 pub struct FnClause {
@@ -235,9 +259,10 @@ impl EnvFrame {
 }
 
 
-#[derive(Clone, Copy)]
-enum FastOp {
-    NilP, SomeP, Not, Eq, NotEq,
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+pub(crate) enum FastOp {
+    NilP = 1, SomeP, Not, Eq, NotEq,
     Add, Sub, Mul, Quot, Rem, Lt, Gt, Le, Ge, Inc, Dec,
     BitAnd, BitOr, BitXor, BitShiftLeft, BitShiftRight, Compare,
     Get, Assoc, Conj, Count, First, Second, Rest, Nth,
@@ -245,6 +270,79 @@ enum FastOp {
     StrLen, StrStartsWith, StrEndsWith,
     TimeFromUnix, TimeToUnix,
     HtmlRender, HtmlEscape, HtmlRealize,
+}
+
+impl FastOp {
+    #[inline]
+    pub(crate) fn from_u16(id: u16) -> Option<Self> {
+        match id {
+            1 => Some(Self::NilP), 2 => Some(Self::SomeP), 3 => Some(Self::Not),
+            4 => Some(Self::Eq), 5 => Some(Self::NotEq),
+            6 => Some(Self::Add), 7 => Some(Self::Sub), 8 => Some(Self::Mul),
+            9 => Some(Self::Quot), 10 => Some(Self::Rem),
+            11 => Some(Self::Lt), 12 => Some(Self::Gt), 13 => Some(Self::Le), 14 => Some(Self::Ge),
+            15 => Some(Self::Inc), 16 => Some(Self::Dec),
+            17 => Some(Self::BitAnd), 18 => Some(Self::BitOr), 19 => Some(Self::BitXor),
+            20 => Some(Self::BitShiftLeft), 21 => Some(Self::BitShiftRight), 22 => Some(Self::Compare),
+            23 => Some(Self::Get), 24 => Some(Self::Assoc), 25 => Some(Self::Conj),
+            26 => Some(Self::Count), 27 => Some(Self::First), 28 => Some(Self::Second),
+            29 => Some(Self::Rest), 30 => Some(Self::Nth),
+            31 => Some(Self::Str), 32 => Some(Self::StringP), 33 => Some(Self::VectorP),
+            34 => Some(Self::MapP), 35 => Some(Self::KeywordP), 36 => Some(Self::EmptyP),
+            37 => Some(Self::StrLen), 38 => Some(Self::StrStartsWith), 39 => Some(Self::StrEndsWith),
+            40 => Some(Self::TimeFromUnix), 41 => Some(Self::TimeToUnix),
+            42 => Some(Self::HtmlRender), 43 => Some(Self::HtmlEscape), 44 => Some(Self::HtmlRealize),
+            _ => None,
+        }
+    }
+}
+
+#[inline]
+pub fn fast_op_id(id: AtomId) -> u16 {
+    fast_op_table().get(&id).map_or(0, |&op| op as u16)
+}
+
+/// Resolve a canonical kernel primitive name to a first-class unboxed `Value::Prim`.
+/// Returns `None` when the primitive is not linked on the current target.
+pub fn lookup_prim(name: &str) -> Option<Value> {
+    let aid = intern_atom(name);
+    let fid = fast_op_id(aid);
+    if fid != 0 {
+        return Some(Value::prim(aid, fid));
+    }
+    let known = matches!(
+        name,
+        "+" | "-" | "*" | "/" | "quot" | "rem" | "mod" | "inc" | "dec" | "abs" | "min" | "max"
+            | "=" | "not=" | "==" | "<" | "<=" | ">" | ">=" | "compare" | "identical?"
+            | "not" | "nil?" | "some?" | "true?" | "false?" | "boolean"
+            | "int?" | "integer?" | "float?" | "number?" | "string?" | "keyword?" | "symbol?"
+            | "vector?" | "map?" | "set?" | "list?" | "seq?" | "fn?" | "atom?" | "even?" | "odd?"
+            | "str" | "pr-str" | "prn-str" | "println" | "print" | "pr" | "prn" | "name" | "namespace"
+            | "keyword" | "symbol" | "gensym" | "hash"
+            | "list" | "list*" | "vec" | "vector" | "cons" | "conj" | "first" | "second" | "rest" | "next"
+            | "nth" | "count" | "empty?" | "seq" | "into" | "concat" | "reverse" | "sort" | "sort-by"
+            | "map" | "mapv" | "filter" | "filterv" | "keep" | "some" | "every?" | "group-by"
+            | "reduce" | "apply" | "take" | "drop" | "iterate" | "repeat" | "range"
+            | "get" | "assoc" | "dissoc" | "contains?" | "keys" | "vals" | "merge" | "select-keys"
+            | "set" | "hash-map" | "sorted-map" | "sorted-set" | "subvec"
+            | "meta" | "with-meta" | "reduced" | "reduced?" | "unreduced"
+            | "atom" | "reset!" | "swap!" | "reset-vals!" | "swap-vals!" | "add-watch" | "remove-watch"
+            | "ex-info" | "ex-message" | "ex-data" | "ex-cause"
+            | "bit-and" | "bit-or" | "bit-xor" | "bit-not" | "bit-shift-left" | "bit-shift-right"
+            | "reader-macro!" | "tuple" | "tuple?" | "elem"
+            | "datom.codec.native/encode-int" | "datom.codec.native/decode-int"
+            | "datom.codec.native/encode-float" | "datom.codec.native/escape-nul"
+            | "ec.html/render" | "ec.html/escape" | "ec.html/normalize" | "ec.html/realize"
+    ) || name.starts_with("ec.");
+    if known {
+        #[cfg(target_arch = "wasm32")]
+        if name.starts_with("ec.io.fd/") || name.starts_with("ec.io.net/") {
+            return None;
+        }
+        Some(Value::prim(aid, 0))
+    } else {
+        None
+    }
 }
 
 fn fast_op_table() -> &'static HashMap<AtomId, FastOp> {
@@ -449,11 +547,10 @@ pub struct SharedWorld {
     pub bc_fns: Vec<Option<Arc<crate::ec_vm::BytecodeFn>>>,
     pub macros: HashMap<AtomId, usize>,
     pub ns_macros: HashMap<String, HashMap<AtomId, usize>>,
-    pub multimethods: HashMap<AtomId, (Value, Vec<(Value, Value)>)>,
     pub protocols: HashMap<AtomId, HashMap<String, Value>>,
     pub protocol_methods: HashMap<String, Vec<AtomId>>,
-    pub protocol_meta_ext: HashMap<AtomId, (AtomId, String)>,
     pub loaded_ns: HashSet<String>,
+    pub lazy_load_lock: Arc<std::sync::Mutex<()>>,
     pub load_paths: Vec<PathBuf>,
     pub ns_paths: HashMap<String, PathBuf>,
     pub loaded_sources: HashMap<PathBuf, Arc<str>>,
@@ -491,7 +588,6 @@ pub struct EvalRuntime {
     var_cache: HashMap<u64, Option<Value>>,
     macro_cache: HashMap<u64, Option<Arc<UserFn>>>,
     proto_syms: HashSet<AtomId>,
-    multi_syms: HashSet<AtomId>,
     fn_cache: Vec<Arc<UserFn>>,
     bc_cache: Vec<Option<Arc<crate::ec_vm::BytecodeFn>>>,
     fn_hot_calls: Vec<u32>,
@@ -504,6 +600,7 @@ pub struct EvalRuntime {
     pub debug_frames: Vec<DebugFrame>,
     pub next_frame_id: u32,
     pub try_depth: usize,
+    loading_embedded_lazy: bool,
 }
 
 impl EvalRuntime {
@@ -520,16 +617,15 @@ impl EvalRuntime {
             bc_fns: Vec::with_capacity(512),
             macros: HashMap::with_capacity(128),
             ns_macros: HashMap::with_capacity(64),
-            multimethods: HashMap::new(),
             protocols: HashMap::new(),
             protocol_methods: HashMap::new(),
-            protocol_meta_ext: HashMap::new(),
             loaded_ns: HashSet::from([
                 "core".to_string(),
                 "ec.core".to_string(),
                 "clojure.core".to_string(),
                 "cljs.core".to_string(),
             ]),
+            lazy_load_lock: Arc::new(std::sync::Mutex::new(())),
             load_paths: builtin_paths(Path::new("runtime"), false)
                 .chain([PathBuf::from("src"), PathBuf::from(".")]).collect(),
             ns_paths: HashMap::new(),
@@ -559,7 +655,6 @@ impl EvalRuntime {
             var_cache: HashMap::with_capacity(32),
             macro_cache: HashMap::new(),
             proto_syms: HashSet::new(),
-            multi_syms: HashSet::new(),
             fn_cache: Vec::new(),
             bc_cache: Vec::new(),
             fn_hot_calls: Vec::new(),
@@ -572,6 +667,7 @@ impl EvalRuntime {
             debug_frames: Vec::new(),
             next_frame_id: 1,
             try_depth: 0,
+            loading_embedded_lazy: false,
         }
     }
 
@@ -603,7 +699,6 @@ impl EvalRuntime {
             var_cache: HashMap::with_capacity(32),
             macro_cache: HashMap::new(),
             proto_syms: HashSet::new(),
-            multi_syms: HashSet::new(),
             fn_cache: Vec::new(),
             bc_cache: Vec::new(),
             fn_hot_calls: Vec::new(),
@@ -616,6 +711,7 @@ impl EvalRuntime {
             debug_frames: Vec::new(),
             next_frame_id: 1,
             try_depth: 0,
+            loading_embedded_lazy: false,
         }
     }
 
@@ -637,6 +733,19 @@ impl EvalRuntime {
         REDEF_EPOCH.fetch_add(1, Ordering::Release);
     }
 
+    /// Bump `world_ver` for cross-thread cache invalidation, and bump
+    /// `REDEF_EPOCH` unless we are lazily materializing a brand-new binding
+    /// from an immutable embedded bootstrap module (making lazy boot
+    /// observationally equivalent to eager boot for proof-kernel
+    /// `ec.env/binding-generation` checks and JIT leaf-inlining guards).
+    #[inline]
+    fn bump_world_ver_lazy_aware(&self, was_redef: bool) {
+        self.world_ver.fetch_add(1, Ordering::Release);
+        if !self.loading_embedded_lazy || was_redef {
+            REDEF_EPOCH.fetch_add(1, Ordering::Release);
+        }
+    }
+
     #[inline]
     pub fn set_current_ns(&mut self, ns: String) {
         self.current_ns_id = intern_atom(&ns);
@@ -654,10 +763,6 @@ impl EvalRuntime {
             self.proto_syms.clear();
             for &k in w.protocols.keys() {
                 self.proto_syms.insert(k);
-            }
-            self.multi_syms.clear();
-            for &k in w.multimethods.keys() {
-                self.multi_syms.insert(k);
             }
             // Redefinition discards bytecode across the shared world. A
             // successful promotion also marked this evaluator's counter as
@@ -988,7 +1093,10 @@ impl EvalRuntime {
         if let Some(cached) = self.macro_cache.get(&key) {
             return cached.clone();
         }
-        let val = self.resolve_macro(sym);
+        let mut val = self.resolve_macro(sym);
+        if val.is_none() && self.maybe_load_lazy_for_symbol(sym).unwrap_or(false) {
+            val = self.resolve_macro(sym);
+        }
         self.macro_cache.insert(key, val.clone());
         val
     }
@@ -1066,12 +1174,6 @@ impl EvalRuntime {
     fn is_protocol_sym_cached(&mut self, sym: AtomId) -> bool {
         self.sync_cache();
         self.proto_syms.contains(&sym)
-    }
-
-    #[inline]
-    fn is_multi_sym_cached(&mut self, sym: AtomId) -> bool {
-        self.sync_cache();
-        self.multi_syms.contains(&sym)
     }
 
     pub fn global_get(&self, name: &str) -> Option<Value> {
@@ -1198,7 +1300,7 @@ impl EvalRuntime {
             w.globals.insert(sym, val);
         }
         drop(w);
-        self.bump_world_ver();
+        self.bump_world_ver_lazy_aware(was_redef);
     }
 
     pub fn push_user_fn(&self, uf: UserFn) -> usize {
@@ -1217,10 +1319,12 @@ impl EvalRuntime {
     pub fn define_macro(&self, sym: AtomId, fid: usize) {
         let mut w = self.world.write().unwrap();
         let nm = atom_name(sym);
-        w.ns_macros
+        let was_redef = w
+            .ns_macros
             .entry(self.current_ns.clone())
             .or_default()
-            .insert(sym, fid);
+            .insert(sym, fid)
+            .is_some();
         if !nm.contains('/') {
             let q = intern_atom(&format!("{}/{}", self.current_ns, nm));
             w.macros.insert(q, fid);
@@ -1231,7 +1335,7 @@ impl EvalRuntime {
             w.macros.insert(sym, fid);
         }
         drop(w);
-        self.bump_world_ver();
+        self.bump_world_ver_lazy_aware(was_redef);
     }
 
     pub fn resolve_symbol(&self, sym: AtomId) -> Option<Value> {
@@ -1242,16 +1346,6 @@ impl EvalRuntime {
         }
         let w = self.world.read().unwrap();
         let name = atom_name(sym);
-        match name.as_str() {
-            "datom.codec/encode-int" => return Some(Value::symbol("datom.codec.native/encode-int")),
-            "datom.codec/decode-int" => return Some(Value::symbol("datom.codec.native/decode-int")),
-            "datom.codec/encode-float" => return Some(Value::symbol("datom.codec.native/encode-float")),
-            "datom.codec/escape-nul" => return Some(Value::symbol("datom.codec.native/escape-nul")),
-            "live.hiccup/escape" => return Some(Value::symbol("ec.html/escape")),
-            "live.diff/normalize" => return Some(Value::symbol("ec.html/normalize")),
-            "ui.style.tokens/realize" => return Some(Value::symbol("ec.html/realize")),
-            _ => {}
-        }
         if let Some((raw_prefix, short)) = name.split_once('/') {
             let prefix = raw_prefix.strip_prefix("Elixir.").unwrap_or(raw_prefix);
             if matches!(prefix, "core" | "bl.core" | "clojure.core" | "cljs.core") {
@@ -1264,24 +1358,6 @@ impl EvalRuntime {
                 .map(|s| s.as_str())
                 .unwrap_or(prefix);
             let short_id = intern_atom(short);
-            if target_ns == "datom.codec" {
-                match short {
-                    "encode-int" => return Some(Value::symbol("datom.codec.native/encode-int")),
-                    "decode-int" => return Some(Value::symbol("datom.codec.native/decode-int")),
-                    "encode-float" => return Some(Value::symbol("datom.codec.native/encode-float")),
-                    "escape-nul" => return Some(Value::symbol("datom.codec.native/escape-nul")),
-                    _ => {}
-                }
-            }
-            if target_ns == "live.hiccup" && short == "escape" {
-                return Some(Value::symbol("ec.html/escape"));
-            }
-            if target_ns == "live.diff" && short == "normalize" {
-                return Some(Value::symbol("ec.html/normalize"));
-            }
-            if target_ns == "ui.style.tokens" && short == "realize" {
-                return Some(Value::symbol("ec.html/realize"));
-            }
             if let Some(v) = w.ns_vars.get(target_ns).and_then(|m| m.get(&short_id)) {
                 return Some(v.clone());
             }
@@ -1307,18 +1383,6 @@ impl EvalRuntime {
                 return Some(Value::symbol(&format!("{target_ns}/{short}")));
             }
             return w.globals.get(&sym).cloned();
-        }
-        if self.current_ns == "ui.style.tokens" && name == "realize" {
-            return Some(Value::symbol("ec.html/realize"));
-        }
-        if self.current_ns == "datom.codec" {
-            match name.as_str() {
-                "encode-int" => return Some(Value::symbol("datom.codec.native/encode-int")),
-                "decode-int" => return Some(Value::symbol("datom.codec.native/decode-int")),
-                "encode-float" => return Some(Value::symbol("datom.codec.native/encode-float")),
-                "escape-nul" => return Some(Value::symbol("datom.codec.native/escape-nul")),
-                _ => {}
-            }
         }
         if let Some(v) = w.ns_vars.get(&self.current_ns).and_then(|m| m.get(&sym)) {
             return Some(v.clone());
@@ -1468,8 +1532,118 @@ impl EvalRuntime {
         None
     }
 
+    fn eval_embedded_chunk(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let saved_ns = self.current_ns.clone();
+        let mut ra = ReaderArena::new();
+        let forms = Reader::read_all(bytes, &mut ra).map_err(|e| format!("{name}: {}", e.msg))?;
+        let env = EnvFrame::default();
+        for fid in forms {
+            let v = Self::form_to_value(bytes, &ra, fid);
+            self.eval_val(&v, &env)?;
+        }
+        self.set_current_ns(saved_ns);
+        Ok(())
+    }
+
+    /// Load an embedded lazy compatibility or storage module on first reference.
+    /// Serialized per-world via `lazy_load_lock` so sibling threads wait until
+    /// all symbols are published, and preserves `REDEF_EPOCH` for fresh defs so
+    /// lazy boot is observationally equivalent to eager boot.
+    pub(crate) fn maybe_load_lazy_embedded(&mut self, ns_name: &str) -> Result<bool, String> {
+        if self.loading_embedded_lazy {
+            return Ok(false);
+        }
+        let bare = ns_name.strip_prefix("Elixir.").unwrap_or(ns_name);
+        let is_beam_lazy = LAZY_BEAM_COMPAT_NS.binary_search(&bare).is_ok();
+        let store_pos = if is_beam_lazy {
+            None
+        } else {
+            LAZY_STORE_MODULES.iter().position(|&(n, _)| n == bare)
+        };
+        if !is_beam_lazy && store_pos.is_none() {
+            return Ok(false);
+        }
+        let lock = {
+            let w = self.world.read().unwrap();
+            if w.loaded_ns.contains(bare)
+                || (is_beam_lazy && w.loaded_ns.contains("__ec_beam_lazy__"))
+            {
+                return Ok(false);
+            }
+            Arc::clone(&w.lazy_load_lock)
+        };
+        let _guard = lock.lock().unwrap();
+        {
+            let w = self.world.read().unwrap();
+            if w.loaded_ns.contains(bare)
+                || (is_beam_lazy && w.loaded_ns.contains("__ec_beam_lazy__"))
+            {
+                drop(w);
+                self.sync_cache();
+                return Ok(false);
+            }
+        }
+        self.loading_embedded_lazy = true;
+        let res = if is_beam_lazy {
+            let r = self.eval_embedded_chunk(
+                "compat/host/beam_lazy.ec",
+                EMBEDDED_BEAM_LAZY_EC.as_bytes(),
+            );
+            if r.is_ok() {
+                self.world
+                    .write()
+                    .unwrap()
+                    .loaded_ns
+                    .insert("__ec_beam_lazy__".to_string());
+                self.bump_world_ver_lazy_aware(false);
+            }
+            r
+        } else {
+            let pos = store_pos.unwrap();
+            let mut r = Ok(());
+            for &(dep_ns, bytes) in &LAZY_STORE_MODULES[..=pos] {
+                if !self.world.read().unwrap().loaded_ns.contains(dep_ns) {
+                    if let Err(e) = self.eval_embedded_chunk(dep_ns, bytes) {
+                        r = Err(e);
+                        break;
+                    }
+                    self.world
+                        .write()
+                        .unwrap()
+                        .loaded_ns
+                        .insert(dep_ns.to_string());
+                }
+            }
+            if r.is_ok() {
+                self.bump_world_ver_lazy_aware(false);
+            }
+            r
+        };
+        self.loading_embedded_lazy = false;
+        res?;
+        Ok(true)
+    }
+
+    /// Trigger lazy embedded loading when a qualified symbol's namespace is lazy.
+    pub(crate) fn maybe_load_lazy_for_symbol(&mut self, sym: AtomId) -> Result<bool, String> {
+        let name = atom_name(sym);
+        let Some((raw_prefix, _)) = name.split_once('/') else {
+            return Ok(false);
+        };
+        let prefix = raw_prefix.strip_prefix("Elixir.").unwrap_or(raw_prefix);
+        let target_ns = {
+            let w = self.world.read().unwrap();
+            w.ns_aliases
+                .get(&self.current_ns)
+                .and_then(|al| al.get(prefix))
+                .cloned()
+                .unwrap_or_else(|| prefix.to_string())
+        };
+        self.maybe_load_lazy_embedded(&target_ns)
+    }
+
     /// Boot `runtime/bootstrap/core.ec` (falling back to the embedded copy when no repo
-    /// checkout is present) + embedded `runtime/bootstrap/compat/host.ec` into this runtime.
+    /// checkout is present) + modular `runtime/bootstrap/compat/host/*.ec` into this runtime.
     pub fn boot_standard_env(&mut self, core_bl_path: &std::path::Path) -> Result<(), String> {
         let saved_ns = self.current_ns.clone();
         self.set_current_ns("core".to_string());
@@ -1491,9 +1665,14 @@ impl EvalRuntime {
         let compat_owned = std::env::var("ENCHANT_COMPAT_EC")
             .ok()
             .and_then(|p| std::fs::read(&p).ok());
-        let compat_bytes = compat_owned.as_deref().unwrap_or(EMBEDDED_COMPAT_EC.as_bytes());
+        if let Some(bytes) = compat_owned.as_deref() {
+            self.eval_embedded_chunk("ENCHANT_COMPAT_EC", bytes)?;
+        } else {
+            for &(name, src) in EMBEDDED_COMPAT_MODULES {
+                self.eval_embedded_chunk(name, src.as_bytes())?;
+            }
+        }
         for (name, bytes) in [
-            ("compat.ec", compat_bytes),
             ("ec.core.time", include_bytes!("../../packages/ec/src/core/time.ec").as_slice()),
             ("ec.core.collections.map", include_bytes!("../../packages/ec/src/core/collections/map.ec").as_slice()),
             ("ec.core.numbers", include_bytes!("../../packages/ec/src/core/numbers.ec").as_slice()),
@@ -1504,41 +1683,8 @@ impl EvalRuntime {
             ("ec.system", include_bytes!("../../packages/ec/src/system.ec").as_slice()),
             ("ec.system.timer", include_bytes!("../../packages/ec/src/system/timer.ec").as_slice()),
             ("ec.data.sorted", include_bytes!("../../packages/ec/src/data/sorted.ec").as_slice()),
-            ("ec.data.store.format", include_bytes!("../../packages/ec/src/data/store/format.ec").as_slice()),
-            ("ec.data.store.read", include_bytes!("../../packages/ec/src/data/store/read.ec").as_slice()),
-            ("ec.data.store", include_bytes!("../../packages/ec/src/data/store.ec").as_slice()),
-            ("datom.wal", include_bytes!("../../packages/datom/src/wal.ec").as_slice()),
         ] {
-            let mut ra = ReaderArena::new();
-            let forms = Reader::read_all(bytes, &mut ra).map_err(|e| format!("{name}: {}", e.msg))?;
-            let env = EnvFrame::default();
-            for fid in forms {
-                let v = Self::form_to_value(bytes, &ra, fid);
-                self.eval_val(&v, &env)?;
-            }
-        }
-        // Unshadow core collection functions that have faster native Rust
-        // implementations in EvalRuntime::call_builtin (and Op::CallBuiltin /
-        // FastOp), preventing BEAM-era cons-list wrappers in core.bl from
-        // shadowing them at runtime.
-        {
-            const NATIVE_CORE_COLLS: &[&str] = &[
-                "mapv", "filterv", "keep", "some", "every?", "group-by",
-                "reduce", "reverse", "into", "vec", "second", "meta", "with-meta",
-            ];
-            let mut w = self.world.write().unwrap();
-            for &nm in NATIVE_CORE_COLLS {
-                let id = intern_atom(nm);
-                w.globals.remove(&id);
-                w.globals.remove(&intern_atom(&format!("core/{}", nm)));
-                w.globals.remove(&intern_atom(&format!("ec.core/{}", nm)));
-                if let Some(m) = w.ns_vars.get_mut("core") {
-                    m.remove(&id);
-                }
-                if let Some(m) = w.ns_vars.get_mut("ec.core") {
-                    m.remove(&id);
-                }
-            }
+            self.eval_embedded_chunk(name, bytes)?;
         }
         self.bump_world_ver();
         self.set_current_ns(saved_ns);
@@ -1613,12 +1759,19 @@ impl EvalRuntime {
         let already = self.world.read().unwrap().loaded_ns.contains(ns_name);
         let saved_ns = self.current_ns.clone();
         if !already {
+            // Embedded compat adapters (e.g. `live.app`, `web`, `Plug.Conn`) resolve before disk.
+            if LAZY_BEAM_COMPAT_NS.binary_search(&ns_name.strip_prefix("Elixir.").unwrap_or(ns_name)).is_ok() {
+                let _ = self.maybe_load_lazy_embedded(ns_name)?;
+            }
             let path_opt = loop {
                 if self.world.read().unwrap().loaded_ns.contains(ns_name) {
                     break None;
                 }
                 if let Some(p) = self.find_ns_source_path(ns_name) {
                     break Some(p);
+                }
+                if self.maybe_load_lazy_embedded(ns_name)? {
+                    break None;
                 }
                 if self.condition_hook.is_some() && self.try_depth == 0 {
                     let msg = format!("require: namespace `{}` not found in load_paths", ns_name);
@@ -1720,7 +1873,7 @@ impl EvalRuntime {
             }
         }
         drop(w);
-        self.bump_world_ver();
+        self.bump_world_ver_lazy_aware(false);
         Ok(())
     }
 
@@ -2648,6 +2801,11 @@ impl EvalRuntime {
             if let Some(v) = self.resolve_symbol_cached(sym) {
                 return Ok(EvalFlow::Val(v));
             }
+            if self.maybe_load_lazy_for_symbol(sym)? {
+                if let Some(v) = self.resolve_symbol_cached(sym) {
+                    return Ok(EvalFlow::Val(v));
+                }
+            }
             return Ok(EvalFlow::Val(form.clone()));
         }
         if let Some(h) = form.as_heap() {
@@ -3366,15 +3524,19 @@ impl EvalRuntime {
                                     } else {
                                         w.protocols.entry(msym).or_default();
                                     }
-                                    if extend_via_meta {
-                                        let qmsym = intern_atom(&format!("{}/{}", self.current_ns, atom_name(msym)));
-                                        w.protocol_meta_ext.insert(msym, (qmsym, qname.clone()));
-                                    } else {
-                                        w.protocol_meta_ext.remove(&msym);
-                                    }
                                 }
                                 self.bump_world_ver();
-                                self.define_var(msym, Value::symbol(&atom_name(msym)));
+                                let mut pmeta = Value::empty_map()
+                                    .map_assoc(Value::keyword("__ec_proto"), Value::bool(true));
+                                if extend_via_meta {
+                                    let qmsym = intern_atom(&format!("{}/{}", self.current_ns, atom_name(msym)));
+                                    pmeta = pmeta
+                                        .map_assoc(Value::keyword("__ec_proto_meta_ext"), Value::bool(true))
+                                        .map_assoc(Value::keyword("__ec_proto_qmsym"), Value::sym_id(qmsym))
+                                        .map_assoc(Value::keyword("__ec_proto_qname"), Value::string(&qname));
+                                }
+                                let mval = Value::symbol(&atom_name(msym)).with_raw_meta(pmeta);
+                                self.define_var(msym, mval);
                                 mlist.push(msym);
                             }
                         }
@@ -4571,6 +4733,16 @@ impl EvalRuntime {
     }
 
     fn apply_value_flow(&mut self, callee: &Value, args: &[Value]) -> Result<EvalFlow, String> {
+        if let Some((prim_atom, fast_id)) = callee.as_prim() {
+            if fast_id != 0 {
+                if let Some(fop) = FastOp::from_u16(fast_id) {
+                    if let Some(v) = self.try_fast_op(fop, args)? {
+                        return Ok(EvalFlow::Val(v));
+                    }
+                }
+            }
+            return self.call_builtin_flow(&atom_name(prim_atom), args);
+        }
         if let Some(p) = callee.payload_ref() {
             match p {
                 HeapPayload::Closure { func_id, .. } => {
@@ -4674,8 +4846,23 @@ impl EvalRuntime {
                         if let Some(mfn) = impls.get(&ttag) {
                             return self.apply_value_flow(mfn, &cur_args);
                         }
-                        // 3. `:extend-via-metadata true` lookup on target metadata
-                        let meta_ext = self.world.read().unwrap().protocol_meta_ext.get(&sym).cloned();
+                        // 3. `:extend-via-metadata true` lookup carried directly on protocol method value
+                        let crm = callee.raw_meta();
+                        let meta_ext = if crm.is_map_like()
+                            && crm.map_get(&Value::keyword("__ec_proto_meta_ext")).is_truthy()
+                        {
+                            let qmsym = crm
+                                .map_get(&Value::keyword("__ec_proto_qmsym"))
+                                .as_symbol()
+                                .unwrap_or(sym);
+                            let pqname = crm
+                                .map_get(&Value::keyword("__ec_proto_qname"))
+                                .as_str_owned()
+                                .unwrap_or_default();
+                            Some((qmsym, pqname))
+                        } else {
+                            None
+                        };
                         if let Some((qmsym, ref _pqname)) = meta_ext {
                             let um = target.meta();
                             if um.is_map_like() {
@@ -4734,29 +4921,6 @@ impl EvalRuntime {
                         return Err(msg);
                     }
                 }
-                // Check multimethod dispatch first!
-                let mm_opt = self.world.read().unwrap().multimethods.get(&sym).cloned();
-                if let Some((df, methods)) = mm_opt {
-                    let dval = self.apply_value(&df, &cur_args)?;
-                    let default_kw = Value::keyword("default");
-                    let mut fallback = None;
-                    for (mv, mfn) in methods {
-                        if mv == dval {
-                            return self.apply_value_flow(&mfn, &cur_args);
-                        }
-                        if mv == default_kw {
-                            fallback = Some(mfn);
-                        }
-                    }
-                    if let Some(fb) = fallback {
-                        return self.apply_value_flow(&fb, &cur_args);
-                    }
-                    return Ok(EvalFlow::Throw(Value::string(&format!(
-                        "No method in multimethod {} for dispatch value {}",
-                        atom_name(sym),
-                        dval
-                    ))));
-                }
                 if let Some(&op) = fast_op_table().get(&sym) {
                     match self.try_fast_op(op, &cur_args) {
                         Ok(Some(v)) => return Ok(EvalFlow::Val(v)),
@@ -4793,6 +4957,11 @@ impl EvalRuntime {
                             }
                             return Err(msg);
                         }
+                    }
+                }
+                if self.maybe_load_lazy_for_symbol(sym)? {
+                    if let Some(resolved) = self.resolve_symbol_cached(sym) {
+                        return self.apply_value_flow(&resolved, &cur_args);
                     }
                 }
                 let sym_name = atom_name(sym);
@@ -6063,15 +6232,67 @@ impl EvalRuntime {
                     Err("denominator requires a Ratio".into())
                 }
             }
-            "fn?" | "ec.core.types/fn?" => Ok(Value::bool(matches!(
-                args[0].payload_ref(),
-                Some(HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_))
-            ))),
+            "fn?" | "ec.core.types/fn?" => Ok(Value::bool(
+                args[0].is_prim()
+                    || args[0]
+                        .raw_meta()
+                        .map_get(&Value::keyword("__ec_proto"))
+                        .is_truthy()
+                    || matches!(
+                        args[0].payload_ref(),
+                        Some(HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_))
+                    ),
+            )),
+            "ec.kernel/prim" => {
+                let raw = args
+                    .first()
+                    .ok_or("ec.kernel/prim expects a primitive name (keyword, symbol, or string)")?;
+                let s = if let Some(a) = raw.as_atom() {
+                    atom_name(a)
+                } else if let Some(sym) = raw.as_symbol() {
+                    atom_name(sym)
+                } else if let Some(st) = raw.as_str_owned() {
+                    st
+                } else {
+                    return Err("ec.kernel/prim expects a keyword, symbol, or string".into());
+                };
+                Ok(lookup_prim(&s).unwrap_or_else(Value::nil))
+            }
+            "ec.kernel/prim?" => Ok(Value::bool(args.first().is_some_and(Value::is_prim))),
+            "ec.kernel/prim-name" => Ok(args
+                .first()
+                .and_then(Value::as_prim)
+                .map(|(aid, _)| Value::string(&atom_name(aid)))
+                .unwrap_or_else(Value::nil)),
+            "ec.kernel/prims" => {
+                let mut names: Vec<String> = fast_op_table()
+                    .keys()
+                    .map(|&a| atom_name(a))
+                    .collect();
+                names.sort();
+                names.dedup();
+                Ok(Value::vec(names.into_iter().map(|s| Value::string(&s)).collect()))
+            }
+            "ec.compiler.world/graph" => {
+                let w = self.world.read().unwrap();
+                Ok(crate::ecimg::extract_world_graph(&w))
+            }
+            "ec.system/lazy-modules" => {
+                let w = self.world.read().unwrap();
+                let mut out = Value::empty_map();
+                for &ns in LAZY_BEAM_COMPAT_NS {
+                    out = out.map_assoc(Value::string(ns), Value::bool(w.loaded_ns.contains(ns)));
+                }
+                for &(ns, _) in LAZY_STORE_MODULES {
+                    out = out.map_assoc(Value::string(ns), Value::bool(w.loaded_ns.contains(ns)));
+                }
+                Ok(out)
+            }
             "BeamLisp.LazySeq/lazy?" => Ok(Value::bool(matches!(
                 args[0].as_heap().map(|h| &h.payload),
                 Some(HeapPayload::LazySeq(_))
             ))),
-            "reduced" | "BeamLisp.Ns.Rt/reduced" => Ok(Value::reduced(args[0].clone())),
+            "reduced" => Ok(Value::reduced(args[0].clone())),
             "reduced?" => Ok(Value::bool(matches!(
                 args[0].as_heap().map(|h| &h.payload),
                 Some(HeapPayload::Reduced(_))
@@ -6188,7 +6409,7 @@ impl EvalRuntime {
                 crate::value::atom_remove_watch(&args[0], &args[1]);
                 Ok(args[0].clone())
             }
-            "ex-info" | "BeamLisp.ExInfo/ex_info" => {
+            "ex-info" => {
                 let mut m = Value::empty_map();
                 m = m.map_assoc(Value::keyword("message"), args[0].clone());
                 let data = match args.get(1) {
@@ -6208,7 +6429,7 @@ impl EvalRuntime {
                 );
                 Ok(m)
             }
-            "ex-message" | "BeamLisp.ExInfo/ex_message" => Ok(args[0].map_get(&Value::keyword("message"))),
+            "ex-message" => Ok(args[0].map_get(&Value::keyword("message"))),
             "ex-cause" => Ok(args[0].map_get(&Value::keyword("cause"))),
             "Exception/message" | "Elixir.Exception/message" => {
                 if args[0].is_short_str()
@@ -6224,7 +6445,7 @@ impl EvalRuntime {
                     }
                 }
             }
-            "ex-data" | "BeamLisp.ExInfo/ex_data" => {
+            "ex-data" => {
                 if args[0].is_map_like() {
                     if args[0].map_get(&Value::keyword("__ec_plain_ex")).is_truthy() {
                         Ok(Value::nil())
@@ -6285,7 +6506,7 @@ impl EvalRuntime {
                 Ok(Value::list_from_slice(&out))
             }
             "reader-macro!" => Ok(Value::nil()),
-            "vec" | "BeamLisp.Vector/new" => {
+            "vec" => {
                 if args.is_empty() {
                     Ok(Value::vec(Vec::new()))
                 } else if matches!(args[0].as_heap().map(|h| &h.payload), Some(HeapPayload::Vec(_))) {
@@ -6326,7 +6547,7 @@ impl EvalRuntime {
                     Ok(forced)
                 }
             }
-            "seq" | "BeamLisp.Ns.Rt/seq" => {
+            "seq" => {
                 let forced = self.force_lazy(&args[0])?;
                 if forced.is_nil() || forced.is_empty_list() {
                     return Ok(Value::nil());
@@ -8012,11 +8233,10 @@ impl EvalRuntime {
                         bc_fns: parent.bc_fns.clone(),
                         macros: parent.macros.clone(),
                         ns_macros: parent.ns_macros.clone(),
-                        multimethods: parent.multimethods.clone(),
                         protocols: parent.protocols.clone(),
                         protocol_methods: parent.protocol_methods.clone(),
-                        protocol_meta_ext: parent.protocol_meta_ext.clone(),
                         loaded_ns: parent.loaded_ns.clone(),
+                        lazy_load_lock: Arc::new(std::sync::Mutex::new(())),
                         load_paths: parent.load_paths.clone(),
                         ns_paths: parent.ns_paths.clone(),
                         loaded_sources: parent.loaded_sources.clone(),
@@ -8306,11 +8526,24 @@ impl EvalRuntime {
             "ec.ns/fetch" => {
                 let ns = crate::host_ec::value_to_string_loose(&args[0]);
                 let vn = crate::host_ec::value_to_string_loose(&args[1]);
-                let w = self.world.read().unwrap();
-                if let Some(v) = w.ns_vars.get(&ns).and_then(|m| m.get(&intern_atom(&vn))) {
-                    Ok(v.clone())
-                } else if let Some(v) = w.globals.get(&intern_atom(&format!("{}/{}", ns, vn))) {
-                    Ok(v.clone())
+                let found = {
+                    let w = self.world.read().unwrap();
+                    w.ns_vars
+                        .get(&ns)
+                        .and_then(|m| m.get(&intern_atom(&vn)))
+                        .cloned()
+                        .or_else(|| w.globals.get(&intern_atom(&format!("{}/{}", ns, vn))).cloned())
+                };
+                if let Some(v) = found {
+                    Ok(v)
+                } else if self.maybe_load_lazy_embedded(&ns)? {
+                    let w = self.world.read().unwrap();
+                    Ok(w.ns_vars
+                        .get(&ns)
+                        .and_then(|m| m.get(&intern_atom(&vn)))
+                        .cloned()
+                        .or_else(|| w.globals.get(&intern_atom(&format!("{}/{}", ns, vn))).cloned())
+                        .unwrap_or_else(Value::nil))
                 } else {
                     Ok(Value::nil())
                 }
@@ -8404,7 +8637,10 @@ impl EvalRuntime {
                         }
                         let dynamic = self.lookup_dynamic(ns, sym).is_some();
                         let w = self.world.read().unwrap();
-                        if dynamic || w.globals.contains_key(&sym) || w.macros.contains_key(&sym)
+                        let shadowed_global = w.globals.get(&sym).is_some_and(|v| {
+                            v.as_prim().map_or(true, |(aid, _)| aid != sym)
+                        });
+                        if dynamic || shadowed_global || w.macros.contains_key(&sym)
                             || w.ns_vars.get(ns).is_some_and(|m| m.contains_key(&sym))
                             || w.ns_refers.get(ns).is_some_and(|m| m.contains_key(&sym))
                             || w.ns_macros.get(ns).is_some_and(|m| m.contains_key(&sym))
@@ -8613,11 +8849,7 @@ impl EvalRuntime {
             "ec.env/multimethods" => {
                 let w = self.world.read().unwrap();
                 let mut out = Value::empty_map();
-                for (&msym, (_, methods)) in &w.multimethods {
-                    let dvals: Vec<Value> = methods.iter().map(|(dv, _)| dv.clone()).collect();
-                    out = out.map_assoc(Value::string(&atom_name(msym)), Value::vec(dvals));
-                }
-                // Also discover pure-Enchant multimethods (closures tagged with :__ec_multi atom).
+                // Discover pure-Enchant multimethods (closures tagged with :__ec_multi atom).
                 let multi_kw = Value::keyword("__ec_multi");
                 let methods_kw = Value::keyword("methods");
                 for vars in w.ns_vars.values() {
@@ -8694,6 +8926,8 @@ impl EvalRuntime {
                     "ec.table/new", "ec.table/get", "ec.table/put", "ec.table/whereis",
                     "ec.data.views/new", "ec.data.views/delta!", "ec.data.views/totals",
                     "compiler.jit/tier-stats", "ec.mem/stats", "ec.mem/collect!", "ec.trace/reset!",
+                    "ec.kernel/prim", "ec.kernel/prim?", "ec.kernel/prim-name", "ec.kernel/prims",
+                    "ec.compiler.world/graph", "ec.system/lazy-modules",
                 ] {
                     names.insert(s.to_string());
                 }
@@ -10625,13 +10859,13 @@ mod fast_op_ext_tests {
         let mut rt = EvalRuntime::new(true);
         rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl"))
             .expect("boot_standard_env");
-        // Verify core.bl closures no longer shadow native Rust builtins
-        assert_eq!(rt.eval_source(b"(pr-str mapv)").unwrap().as_str_owned().as_deref(), Some("mapv"));
-        assert_eq!(rt.eval_source(b"(pr-str filterv)").unwrap().as_str_owned().as_deref(), Some("filterv"));
-        assert_eq!(rt.eval_source(b"(pr-str reduce)").unwrap().as_str_owned().as_deref(), Some("reduce"));
-        assert_eq!(rt.eval_source(b"(pr-str reverse)").unwrap().as_str_owned().as_deref(), Some("reverse"));
-        assert_eq!(rt.eval_source(b"(pr-str into)").unwrap().as_str_owned().as_deref(), Some("into"));
-        assert_eq!(rt.eval_source(b"(pr-str group-by)").unwrap().as_str_owned().as_deref(), Some("group-by"));
+        // Verify core.ec binds native Rust fast paths as first-class Value::Prim handles
+        assert_eq!(rt.eval_source(b"(pr-str mapv)").unwrap().as_str_owned().as_deref(), Some("#<prim mapv>"));
+        assert_eq!(rt.eval_source(b"(pr-str filterv)").unwrap().as_str_owned().as_deref(), Some("#<prim filterv>"));
+        assert_eq!(rt.eval_source(b"(pr-str reduce)").unwrap().as_str_owned().as_deref(), Some("#<prim reduce>"));
+        assert_eq!(rt.eval_source(b"(pr-str reverse)").unwrap().as_str_owned().as_deref(), Some("#<prim reverse>"));
+        assert_eq!(rt.eval_source(b"(pr-str into)").unwrap().as_str_owned().as_deref(), Some("#<prim into>"));
+        assert_eq!(rt.eval_source(b"(pr-str group-by)").unwrap().as_str_owned().as_deref(), Some("#<prim group-by>"));
 
         // Verify keyword fast paths and full collection semantics
         assert_eq!(

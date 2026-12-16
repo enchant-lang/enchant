@@ -81,6 +81,7 @@ const TAG_ATOM: u64 = 0x7FFA_0000_0000_0000;
 const TAG_SHORT_STR: u64 = 0x7FFB_0000_0000_0000;
 const TAG_SYM: u64 = 0x7FFC_0000_0000_0000;
 const TAG_ATOM_REF: u64 = 0x7FFD_0000_0000_0000; // 48-bit counted generational handle
+const TAG_PRIM: u64 = 0x7FFE_0000_0000_0000;     // First-class kernel primitive: (fast_id:u16 << 32) | atom_id:u32
 const TAG_PTR: u64 = 0xFFF8_0000_0000_0000;
 const TAG_IMMORTAL: u64 = 0xFFF9_0000_0000_0000; // Read-only immortal heap obj (0 atomic RC in Clone/Drop!)
 const TAG_ARENA: u64 = 0xFFFA_0000_0000_0000;    // Ephemeral request-arena heap obj (0 atomic RC, bulk reset!)
@@ -1335,6 +1336,28 @@ impl Value {
     }
 
     #[inline]
+    pub const fn prim(id: AtomId, fast_id: u16) -> Self {
+        Self(TAG_PRIM | ((fast_id as u64) << 32) | (id.0 as u64))
+    }
+
+    #[inline]
+    pub fn as_prim(&self) -> Option<(AtomId, u16)> {
+        let v = self.unwrap_meta();
+        if (v.0 & TAG_MASK) == TAG_PRIM {
+            let aid = AtomId((v.0 & 0xFFFF_FFFF) as u32);
+            let fid = ((v.0 >> 32) & 0xFFFF) as u16;
+            Some((aid, fid))
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    pub fn is_prim(&self) -> bool {
+        (self.unwrap_meta().0 & TAG_MASK) == TAG_PRIM
+    }
+
+    #[inline]
     pub fn string(s: &str) -> Self {
         let bytes = s.as_bytes();
         if bytes.len() <= 5 {
@@ -1666,7 +1689,7 @@ impl Value {
 
     pub fn can_have_meta(&self) -> bool {
         let v = self.unwrap_meta();
-        if v.is_empty_list() || v.as_symbol().is_some() || v.is_atom_ref() {
+        if v.is_empty_list() || v.as_symbol().is_some() || v.is_atom_ref() || v.is_prim() {
             return true;
         }
         matches!(
@@ -3247,6 +3270,9 @@ impl fmt::Display for Value {
         if let Some(sym) = self.as_symbol() {
             return write!(f, "{}", atom_name(sym));
         }
+        if let Some((aid, _)) = self.as_prim() {
+            return write!(f, "#<prim {}>", atom_name(aid));
+        }
         if let Some(s) = self.as_str_owned() {
             return write!(f, "{}", s);
         }
@@ -3393,6 +3419,9 @@ fn term_rank(v: &Value) -> u8 {
     }
     if v.is_nil() || v.as_bool().is_some() || v.as_atom().is_some() || v.as_symbol().is_some() {
         return 1; // Atom / Keyword / Bool / Nil
+    }
+    if v.is_prim() {
+        return 9;
     }
     if v.is_short_str() {
         return 8; // Inline ShortStr (<= 5 UTF-8 bytes) shares rank with heap Str/Bytes

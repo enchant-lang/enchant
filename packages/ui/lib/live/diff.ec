@@ -517,6 +517,9 @@
           acc)))
     node))
 
+(when-let [p (try (ec.kernel/prim :ec.html/normalize) (catch _ nil))]
+  (def normalize p))
+
 (defn- dom-form
   "`normalize`, but KEEPING identity (an attr or metadata key becomes a :key
    attr): the shape `apply-ops` patches, so a :set-attr's DOM value lands on
