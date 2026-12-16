@@ -57,7 +57,7 @@
           (is (= false (:reverted? result)))
           (is (= "lib/split/wire.bl" (:source result)))
           (is (< (- (ec.core.time/monotonic-time :millisecond) started) 10000) "one unit compiles in seconds")
-          (is (= 0 (ui.internal.split.protocol/wire-text-length "abcd")) "a direct call runs the edit")
+          (is (= 0 (ui.internal.split.protocol/text-length "abcd")) "a direct call runs the edit")
           (is (not (refused? "abcd")) "a library-to-library call runs the edit")
           (is (some? (BeamLisp.Env/dev_sdk_row shim)))
           ;; the lease, the discovery cache and another SDK load still work
@@ -66,7 +66,7 @@
           (require 'decimal)
           ;; a second edit of the same unit replaces it again
           (install! root (String/replace sdk "(erlang/length (unicode/characters_to_list s))" "1"))
-          (is (= 1 (ui.internal.split.protocol/wire-text-length "abcd")))
+          (is (= 1 (ui.internal.split.protocol/text-length "abcd")))
           (is (= :sdk-runtime-retained (BeamLisp.Env/ensure_sdk_runtime!)))
           ;; the SDK's own source runs again. Recompiled here its BEAMs need not
           ;; be byte-identical to the image's (then the rows stay, bound to the
@@ -79,7 +79,7 @@
                 "the overlay is withdrawn or bound to the SDK's own source")
             (is (= digest (or (BeamLisp.Env/dev_sdk_source_digest "lib/split/wire.bl") digest)))
             (is (refused? "abcd") "the library caller runs the SDK's code again")
-            (is (= 4 (ui.internal.split.protocol/wire-text-length "abcd")))
+            (is (= 4 (ui.internal.split.protocol/text-length "abcd")))
             (is (= :sdk-runtime-retained (BeamLisp.Env/ensure_sdk_runtime!)))))))
     (File/rm_rf! root)))
 
@@ -104,7 +104,7 @@
         (try
           (let [result (install! root (String/replace sdk "(erlang/length (unicode/characters_to_list s))" "2"))]
             (is (= false (:reverted? result)))
-            (is (= 2 (ui.internal.split.protocol/wire-text-length "abcd")) "the edit runs")
+            (is (= 2 (ui.internal.split.protocol/text-length "abcd")) "the edit runs")
             (is (= 1 (calls patch)) "the unit's rows were proved again")
             (is (= 0 (calls full)) "and the SDK closure was not walked")
             (is (= :sdk-runtime-retained (BeamLisp.Env/ensure_sdk_runtime!)))
@@ -113,7 +113,7 @@
             (is (= (BeamLisp.AOT/sdk_runtime_inventory! true) (cached)) "which is what the full walk proves"))
           (finally (doseq [mfa [full patch]] (erlang/trace_pattern mfa false (list :local :call_count)))))
         (install! root sdk)
-        (is (= 4 (ui.internal.split.protocol/wire-text-length "abcd")) "the SDK's source runs again")
+        (is (= 4 (ui.internal.split.protocol/text-length "abcd")) "the SDK's source runs again")
         (is (= :sdk-runtime-retained (BeamLisp.Env/ensure_sdk_runtime!)))
         (is (BeamLisp.Env/sdk_runtime_retained_modules? (list body)))))
     (File/rm_rf! root)))

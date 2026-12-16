@@ -70,7 +70,8 @@ cat >src/groups.ec <<'EC'
             [datom.store-fjall :as fjall]
             [auth.password :as password]
             [datom.query.parse :as parser]))
-(partition/defapp app {})
+(defn noop [state _] state)
+(partition/defapp app {:intents {:noop {:params {} :apply noop}}})
 (assert (= "app" (:name app)))
 (assert (= "apis.wire" "apis.wire"))
 EC
