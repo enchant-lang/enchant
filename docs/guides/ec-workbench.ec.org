@@ -25,16 +25,19 @@ ec mcp --workbench --self-test
      transcript (=session.ec.org=) inspectable via =wb_memory= (=action: "transcript"=).
 2. *Polyglot structural editing & atomic verified refactors (=wb_code=):*
    - =tree=: lossless span CST (=dev.source.polyglot=) with SHA-256 =basis= for TS,
-     JS, Rust, Go, Python, JSON, Org, and Enchant.
-   - =index=: populates the unified Datom code graph (=:code.sym/*=) via an external
-     LSP server (=lsp_cmd=) or zero-dependency CST.
+     JS, Rust, Go, Python, JSON, Org, and Enchant (pass =node= to slice one body).
+   - =index=, =references=, =hover=: warm persistent LSP sessions (=lsp_cmd=) or
+     zero-dependency CST populating =:code.sym/*= and =:code.diag/*= in Datom.
    - =tx= & =undo=: atomic WAL multi-file structural edits (=dev.source.transaction=
      + =dev.source.change=) with stale-basis checks, reversible inverse splices,
-     argv =verify= gate, and automatic bit-for-bit rollback on failure.
-3. *Durable ECR2 bitemporal memory & unified code graph (=wb_memory=):*
+     argv =verify= and/or =verify_lsp= diagnostic gate, and automatic bit-for-bit
+     rollback on failure.
+3. *Durable ECR2 bitemporal memory, =.ec.org= transcript & live UI (=wb_memory=):*
    - Opened with =:layout :paged-ranges= (true ECR2) and batched WAL writes.
    - Supports valid-time (=valid_from=/=valid_to=/=valid_at=) and transaction-time
-     (=as_of=), plus raw Datalog joins across facts, code symbols, and tx receipts.
+     (=as_of=), raw Datalog joins across facts/symbols/diagnostics/tx receipts,
+     =action: "transcript"=, and =action: "view"= (live =ui.render.portable= browser
+     inspector with clickable symbol source preview, 2D time-travel, and live Undo).
 4. *Honest exact reasoning (=wb_reason=):*
    - Certified =logic.proof= theorems, uKanren relational search, and exact
      integer/Ratio partitioning (exact branch-and-bound for small instances,

@@ -5,7 +5,8 @@
   (:require [clojure.string :as str]
             [dev.mcp.server :as mcp]
             [dev.mcp.workbench :as wb]
-            [dev.source.polyglot :as poly]))
+            [dev.source.polyglot :as poly]
+            [ui.render.session :as live]))
 
 (defn- assert-eq! [label actual expected]
   (when (not= actual expected)
@@ -112,8 +113,9 @@
         (assert-eq! "valid_at 2500 sees 150" (get-in q-v2 ["facts" 0 "value"]) 150)
         (assert-eq! "bitemporal (as_of t1 + valid_at 1500) sees 100" (get-in q-t1 ["facts" 0 "value"]) 100))
 
-      ;; 6. Polyglot lossless CST (`wb_code` tree & index) on TS, Python, JSON + live LSP!
+      ;; 6. Polyglot lossless CST (`wb_code` tree + node slice & index) on TS, Python, JSON
       (let [ts-tree (call-tool! srv 15 "wb_code" {"action" "tree" "file" "payments.ts"})
+            ts-node (call-tool! srv 151 "wb_code" {"action" "tree" "file" "payments.ts" "node" "charge"})
             py-tree (call-tool! srv 16 "wb_code" {"action" "tree" "file" "billing.py"})
             js-tree (call-tool! srv 17 "wb_code" {"action" "tree" "file" "config.json"})
             idx-cst (call-tool! srv 18 "wb_code" {"action" "index" "files" ["payments.ts" "billing.py" "config.json"]})
@@ -121,13 +123,14 @@
                                 {"action" "query"
                                  "query" "[:find ?f ?n :where [?e :code.sym/file ?f] [?e :code.sym/name ?n]]"})]
         (assert-eq! "TS tree balanced despite braces in strings/comments" (get ts-tree "balanced?") true)
+        (assert (str/includes? (get ts-node "text") "not a { brace }") "structural node slice returns exact body")
         (assert-eq! "TS outline names" (set (map #(get % "name") (get ts-tree "outline"))) #{"charge" "Ledger"})
         (assert-eq! "Python outline names" (set (map #(get % "name") (get py-tree "outline"))) #{"compute_tax" "Invoice"})
         (assert-eq! "JSON outline keys" (set (map #(get % "name") (get js-tree "outline"))) #{"service" "retries"})
         (assert-eq! "CST indexed 6 symbols into Datom" (get idx-cst "symbols_total") 6)
         (assert (>= (get dl-syms "count") 6) "Datalog queries indexed polyglot symbols!"))
 
-      ;; 6b. Live external LSP client over stdio (`ec lsp`) -> Datom code graph!
+      ;; 6b. Warm persistent LSP client over stdio (`ec lsp`) -> Datom code graph + hover + references!
       (let [ec-bin (cond
                      (ec.io.files/exists? "runtime/target/release/enchant-native")
                      (ec.io.files/expand-path "runtime/target/release/enchant-native" (ec.sys/cwd))
@@ -135,11 +138,19 @@
                      (ec.io.files/expand-path "bin/ec" (ec.sys/cwd))
                      :else nil)]
         (when ec-bin
-          (let [lsp-idx (call-tool! srv 20 "wb_code"
-                                    {"action" "index" "file" "sample.ec" "lsp_cmd" [ec-bin "lsp"]})]
-            (assert-eq! "live LSP index ok" (get lsp-idx "ok") true)
-            (assert-eq! "live LSP source tag" (get-in lsp-idx ["files" 0 "source"]) "lsp")
-            (assert (>= (get lsp-idx "symbols_total") 1) "live LSP extracted symbols into Datom"))))
+          (let [lsp-cmd [ec-bin "lsp"]
+                lsp-idx (call-tool! srv 20 "wb_code"
+                                    {"action" "index" "file" "sample.ec" "lsp_cmd" lsp-cmd})
+                hov     (call-tool! srv 201 "wb_code"
+                                    {"action" "hover" "file" "sample.ec" "lsp_cmd" lsp-cmd "line" 2 "character" 7})
+                refs    (call-tool! srv 202 "wb_code"
+                                    {"action" "references" "file" "sample.ec" "lsp_cmd" lsp-cmd "line" 2 "character" 7})]
+            (assert-eq! "warm LSP index ok" (get lsp-idx "ok") true)
+            (assert-eq! "warm LSP source tag" (get-in lsp-idx ["files" 0 "source"]) "lsp")
+            (assert-eq! "warm LSP reused session" (get-in lsp-idx ["files" 0 "warm?"]) true)
+            (assert (>= (get lsp-idx "symbols_total") 1) "warm LSP extracted symbols into Datom")
+            (assert-eq! "warm LSP hover ok" (get hov "ok") true)
+            (assert-eq! "warm LSP references ok" (get refs "ok") true))))
 
       ;; 7. Atomic multi-file `wb_code` tx: stale basis rejected, failed verify AUTO-ROLLBACK, pass + undo!
       (let [ts-b (get (call-tool! srv 21 "wb_code" {"action" "tree" "file" "payments.ts"}) "basis")
@@ -170,10 +181,10 @@
         (assert-eq! "failed verify auto-rolled back" (get fail-r "rolled_back") true)
         (assert-eq! "payments.ts unchanged after auto-rollback" (ec.io.files/read ts-file) orig-ts)
         (assert-eq! "config.json unchanged after auto-rollback" (ec.io.files/read js-file) orig-js)
-        ;; 7d. Passing verify gate commits BOTH files atomically, then undo restores BOTH bit-for-bit!
+        ;; 7d. Passing verify gate runs in workspace root (:cd) and commits BOTH files atomically!
         (let [pass-r (call-tool! srv 26 "wb_code"
                                  {"action" "tx" "label" "bump-charge-and-retries"
-                                  "verify" ["true"]
+                                  "verify" ["test" "-f" "payments.ts"]
                                   "edits" [{"file" "payments.ts" "basis" ts-b "node" "charge"
                                             "text" "export function charge(amount: number) { return amount + 2; }"}
                                            {"file" "config.json" "basis" js-b "node" "retries"
@@ -199,13 +210,41 @@
         (assert-eq! "certified proof ok" (get prf-p "ok") true)
         (assert-eq! "uKanren search found 2" (get src-p "count") 2))
 
-      ;; 9. ui.render.web portable Hiccup view compiles all unioned columns
-      (let [view (wb/render-rows-view "Audit" [{"a" 1} {"a" 2 "b" "extra"}])
-            printed (pr-str view)]
-        (assert (map? view) "compiled view returns {:tree :css} map from ui.render.web")
-        (assert (str/includes? printed "Audit (2 rows)") "renders title and row count")
-        (assert (and (str/includes? printed "\"b\"") (str/includes? printed "\"extra\""))
-                "includes columns and values from later rows"))
+      ;; 9. Live interactive `ui.render.portable` Workbench View (SSR + live event dispatch + time-travel!)
+      (let [vw (call-tool! srv 301 "wb_memory" {"action" "view" "host" "127.0.0.1" "port" 0})
+            url (get vw "url")
+            sess (:session @(:view-handle (:workbench srv)))
+            r-home (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+        (assert-eq! "live workbench view started" (get vw "ok") true)
+        (assert-eq! (str "overview HTTP 200 (" (:body r-home) ")") (:status r-home) 200)
+        (assert (str/includes? (:body r-home) "Enchant Polyglot Workbench") "renders workbench title")
+        ;; Drive tabs, clickable symbol source inspection, live filtering, and 2D bitemporal time-travel!
+        (live/dispatch! sess [:wb/tab :code])
+        (let [r-code (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+          (assert (str/includes? (:body r-code) "payments.ts") "Code tab shows payments.ts")
+          (assert (str/includes? (:body r-code) "billing.py") "Code tab shows billing.py"))
+        (live/dispatch! sess [:wb/select-sym "payments.ts#charge#2"])
+        (let [r-sel (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+          (assert (str/includes? (:body r-sel) "not a { brace }") "Clicking symbol renders inline source preview"))
+        (live/dispatch! sess [:wb/filter "payments"])
+        (let [r-filt (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+          (assert (str/includes? (:body r-filt) "payments.ts") "Filter keeps payments.ts")
+          (assert (not (str/includes? (:body r-filt) "billing.py")) "Filter hides billing.py"))
+        (live/dispatch! sess [:wb/filter ""])
+        (live/dispatch! sess [:wb/tab :memory])
+        (live/dispatch! sess [:wb/valid-at 1500])
+        (let [r-vt (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+          (assert (str/includes? (:body r-vt) "valid-at=1500") "Valid-time slice indicator renders")
+          (assert (str/includes? (:body r-vt) "100") "Valid-time slice shows 100"))
+        (live/dispatch! sess [:wb/time-step -1])
+        (let [r-tt (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+          (assert (str/includes? (:body r-tt) "TIME-TRAVEL") "Time-travel indicator renders on step back"))
+        (live/dispatch! sess [:wb/tab :transcript])
+        (let [r-tr (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+          (assert (str/includes? (:body r-tr) "captured-not-leaked") "Transcript tab renders living .ec.org cells")
+          (assert (str/includes? (:body r-tr) "#+RESULTS: c1") "Transcript tab renders #+RESULTS: output"))
+        (let [st (call-tool! srv 302 "wb_memory" {"action" "view" "stop" true})]
+          (assert-eq! "live view stopped cleanly" (get st "stopped") true)))
 
       (mcp/close-server! srv)
 

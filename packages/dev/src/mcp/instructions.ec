@@ -65,12 +65,12 @@
     "polyglot helpers (`slurp`, `spit`, `read-json`, `parse-json`, `to-json`, `read-lines`, `ls`, `glob`, `sh`, `wb-db`, `wb-q`), "
     "and reader literals (`#json|...|`, `#d[...]`, `#time\"...\"`). Use `enchant_repl_fork` for capability-sealed zero-side-effect what-if runs.\n"
     "- **Polyglot structural editing & atomic verified refactors (`wb_code`):** "
-    "`tree` reads any TS/JS/Rust/Go/Python/JSON/Org/Enchant file into a lossless span CST with SHA-256 `basis`; "
-    "`index` populates the Datom code graph via an external LSP (`lsp_cmd`, e.g. `[\"typescript-language-server\" \"--stdio\"]`, `[\"rust-analyzer\"]`, `[\"ec\" \"lsp\"]`) or zero-dep CST; "
-    "`tx` commits multi-file structural edits atomically via WAL with `verify` argv gating and automatic bit-for-bit rollback on failure; "
+    "`tree` reads any TS/JS/Rust/Go/Python/JSON/Org/Enchant file into a lossless span CST with SHA-256 `basis` (pass `node` to slice one declaration body); "
+    "`index` / `references` / `hover` reuse warm external LSP sessions (`lsp_cmd`, e.g. `[\"typescript-language-server\" \"--stdio\"]`, `[\"rust-analyzer\"]`, `[\"ec\" \"lsp\"]`) or zero-dep CST to populate `:code.sym/*` and `:code.diag/*` in Datom; "
+    "`tx` commits multi-file structural edits atomically via WAL with `verify` argv and/or `verify_lsp` diagnostic gating and automatic bit-for-bit rollback on failure; "
     "`undo` rolls back a committed transaction atomically.\n"
-    "- **Durable ECR2 bitemporal memory & `.ec.org` transcript (`wb_memory`):** "
-    "Persist facts with `valid_from`/`valid_to`, run Datalog joins across facts + `:code.sym/*` + `:wb.tx/*`, time-travel with `as_of` + `valid_at`, and inspect the auto-recorded `.ec.org` session via `action: \"transcript\"`.\n"
+    "- **Durable ECR2 bitemporal memory, `.ec.org` transcript & live UI (`wb_memory`):** "
+    "Persist facts with `valid_from`/`valid_to`, run Datalog joins across facts + `:code.sym/*` + `:code.diag/*` + `:wb.tx/*`, time-travel with `as_of` + `valid_at`, inspect the auto-recorded `.ec.org` session via `action: \"transcript\"`, or launch a live interactive `ui.render.portable` browser view via `action: \"view\"`.\n"
     "- **Honest exact reasoning (`wb_reason`):** "
     "Certified `logic.proof` theorems (`mode: \"prove\"`), uKanren relational search (`mode: \"search\"`), and exact integer/Ratio partitioning (`mode: \"partition\"`)."))
 

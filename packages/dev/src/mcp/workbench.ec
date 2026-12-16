@@ -16,6 +16,8 @@
             [datom]
             [datom.store.durable :as durable]
             [datom.time :as dtime]
+            [dev.mcp.workbench.lsp :as wb-lsp]
+            [dev.mcp.workbench.view :as wb-view]
             [dev.notebook :as book]
             [dev.source.change :as ch]
             [dev.source.polyglot :as poly]
@@ -84,6 +86,14 @@
    {:db/ident :code.sym/end       :db/valueType :db.type/long   :db/cardinality :db.cardinality/one}
    {:db/ident :code.sym/basis     :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
    {:db/ident :code.sym/source    :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
+   ;; Live LSP diagnostics
+   {:db/ident :code.diag/key      :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :code.diag/file     :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :code.diag/line     :db/valueType :db.type/long   :db/cardinality :db.cardinality/one}
+   {:db/ident :code.diag/col      :db/valueType :db.type/long   :db/cardinality :db.cardinality/one}
+   {:db/ident :code.diag/severity :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
+   {:db/ident :code.diag/message  :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
+   {:db/ident :code.diag/source   :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
    ;; Atomic multi-file transaction receipts
    {:db/ident :wb.tx/id           :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
    {:db/ident :wb.tx/label        :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
@@ -249,6 +259,7 @@
       (swap! (:transcript-buf wb) str block)
       (when-let [p (:transcript-path wb)]
         (try (ec.io.files/append p block) (catch _ nil)))
+      (wb-view/notify! wb)
       cid)))
 
 (defn- transcript-summary [wb]
@@ -264,105 +275,30 @@
                            :defs (vec (sort (:defs c))) :balanced? (:balanced? c)})
                   (:cells doc))}))
 
-;; ── Pure-Enchant LSP Stdio Client -> Datom Code Graph ────────────────────────
+;; ── Polyglot Structural Indexing, Warm LSP & Atomic Verified Transactions ────
 
-(defn- lsp-frame [msg-map]
-  (let [body (ec.data.json/encode msg-map)
-        hdr (str "Content-Length: " (ec.str/byte-size body) "\r\n\r\n")]
-    (ec.data.bytes/pack [:bytes (str hdr body)])))
-
-(defn- try-parse-lsp-frame [buf]
-  (let [sep (str/index-of buf "\r\n\r\n")]
-    (when sep
-      (let [hdr (subs buf 0 sep)
-            m (re-find #"(?i)Content-Length:\s*(\d+)" hdr)
-            clen (when m (edn/read-string (second m)))
-            body-start (+ sep 4)
-            rest-str (subs buf body-start)]
-        (when (and (int? clen) (>= (ec.str/byte-size rest-str) clen))
-          ;; LSP payloads are UTF-8 JSON; slice exact bytes safely via bytes API.
-          (let [all-b (ec.data.bytes/pack [:bytes rest-str])
-                frame-b (ec.data.bytes/part all-b 0 clen)
-                tail-b (ec.data.bytes/part all-b clen (- (ec.data.bytes/size all-b) clen))]
-            {:msg (ec.data.json/decode (ec.data.bytes/to-string frame-b))
-             :rest (ec.data.bytes/to-string tail-b)}))))))
-
-(defn- lsp-read-until! [out-fd buf-atom target-id timeout-ms]
-  (let [end (+ (ec.kvm/mono-ns) (* (or timeout-ms 5000) 1000000))]
-    (loop []
-      (if-let [parsed (try-parse-lsp-frame @buf-atom)]
-        (do
-          (reset! buf-atom (:rest parsed))
-          (if (= target-id (get (:msg parsed) "id"))
-            {:ok true :msg (:msg parsed)}
-            (recur)))
-        (if (> (ec.kvm/mono-ns) end)
-          {:ok false :error :lsp-timeout}
-          (do
-            (ec.os/poll [out-fd] 20)
-            (let [b (try (ec.kvm/read-nb out-fd 65536) (catch _ :eof))]
-              (cond
-                (= b :eof) {:ok false :error :lsp-eof}
-                (pos? (count b))
-                (do (swap! buf-atom str (ec.data.bytes/to-string b)) (recur))
-                :else (recur)))))))))
-
-(defn- lsp-kind->str [k]
-  (case k
-    1 "file" 2 "module" 3 "namespace" 5 "class" 6 "method" 7 "property"
-    8 "field" 9 "constructor" 10 "enum" 11 "interface" 12 "function"
-    13 "variable" 14 "constant" 23 "struct" (str "sym-" k)))
-
-(defn- flatten-lsp-symbols [syms rel-file lang file-basis]
-  (let [out (atom [])]
-    (letfn [(walk [xs]
-              (doseq [s xs]
-                (let [nm (str (or (get s "name") ""))
-                      rng (or (get s "range") (get-in s ["location" "range"]))
-                      ln (inc (or (get-in rng ["start" "line"]) 0))
-                      kind (lsp-kind->str (get s "kind"))]
-                  (when (seq nm)
-                    (swap! out conj {:file rel-file :lang (name lang) :name nm :kind kind
-                                     :line ln :start 0 :end 0 :basis file-basis :source "lsp"}))
-                  (when (vector? (get s "children"))
-                    (walk (get s "children"))))))]
-      (walk (or syms []))
-      @out)))
-
-(defn lsp-symbols!
-  "Query an external LSP server (`argv`, e.g. [\"ec\" \"lsp\"] or
-   [\"typescript-language-server\" \"--stdio\"]) for document symbols of `abs-file`."
-  [root argv abs-file rel-file lang file-basis]
-  (let [[pid in-fd out-fd] (ec.kvm/spawn argv)
-        buf (atom "")
-        uri (str "file://" abs-file)
-        root-uri (str "file://" (ec.io.files/expand-path (or root ".") (ec.sys/cwd)))
-        src (ec.io.files/read abs-file)]
-    (try
-      (ec.kvm/write in-fd (lsp-frame {"jsonrpc" "2.0" "id" 1 "method" "initialize"
-                                      "params" {"processId" nil "rootUri" root-uri "capabilities" {}}}))
-      (let [init-r (lsp-read-until! out-fd buf 1 5000)]
-        (when-not (:ok init-r)
-          (throw (ex-info (str "LSP initialize failed: " (:error init-r)) init-r)))
-        (ec.kvm/write in-fd (lsp-frame {"jsonrpc" "2.0" "method" "initialized" "params" {}}))
-        (ec.kvm/write in-fd (lsp-frame {"jsonrpc" "2.0" "method" "textDocument/didOpen"
-                                        "params" {"textDocument" {"uri" uri "languageId" (name lang)
-                                                                  "version" 1 "text" src}}}))
-        (ec.kvm/write in-fd (lsp-frame {"jsonrpc" "2.0" "id" 2 "method" "textDocument/documentSymbol"
-                                        "params" {"textDocument" {"uri" uri}}}))
-        (let [sym-r (lsp-read-until! out-fd buf 2 5000)]
-          (ec.kvm/write in-fd (lsp-frame {"jsonrpc" "2.0" "id" 3 "method" "shutdown" "params" nil}))
-          (ec.kvm/write in-fd (lsp-frame {"jsonrpc" "2.0" "method" "exit" "params" nil}))
-          (if (:ok sym-r)
-            {:ok true :source "lsp"
-             :symbols (flatten-lsp-symbols (get (:msg sym-r) "result") rel-file lang file-basis)}
-            {:ok false :error (str (:error sym-r))})))
-      (finally
-        (try (ec.kvm/kill-tree pid 9) (catch _ nil))
-        (try (ec.kvm/close in-fd) (catch _ nil))
-        (try (ec.kvm/close out-fd) (catch _ nil))))))
-
-;; ── Polyglot Structural Indexing & Atomic Gate-Verified Transactions ─────────
+(defn- sync-file-diagnostics! [wb rel-file diags]
+  (let [conn (:conn (:memory wb))
+        db (datom/db conn)
+        old-eids (vec (datom/eids-by db :code.diag/file rel-file))
+        retracts (mapv (fn [eid] [:db/retractEntity eid]) old-eids)
+        adds (vec (map-indexed
+                   (fn [idx d]
+                     {:db/id (- -1 idx)
+                      :code.diag/key (str rel-file "#" (:line d) "#" (:col d) "#" idx)
+                      :code.diag/file rel-file
+                      :code.diag/line (:line d)
+                      :code.diag/col (:col d)
+                      :code.diag/severity (:severity d)
+                      :code.diag/message (:message d)
+                      :code.diag/source (:source d)})
+                   (or diags [])))
+        tx-data (vec (concat retracts adds))]
+    (when (seq tx-data)
+      (datom/transact! conn tx-data)
+      (when (:store (:memory wb))
+        (durable/sync! (:store (:memory wb)))))
+    (count adds)))
 
 (defn- index-file-into-datom! [wb rel-file lsp-cmd]
   (let [abs (resolve-under-root (:root wb) rel-file)
@@ -371,8 +307,8 @@
         lang (:lang tree)
         file-basis (:basis tree)
         syms-res (if (and (vector? lsp-cmd) (seq lsp-cmd))
-                   (lsp-symbols! (:root wb) (mapv str lsp-cmd) abs rel-file lang file-basis)
-                   {:ok true :source "cst"
+                   (wb-lsp/sync-and-symbols! (:lsp-pool wb) (:root wb) lsp-cmd abs rel-file lang file-basis src)
+                   {:ok true :source "cst" :diagnostics []
                     :symbols (mapv (fn [nd]
                                      {:file rel-file :lang (name lang) :name (:name nd)
                                       :kind (name (:kind nd)) :line (:line nd)
@@ -395,14 +331,46 @@
                              :code.sym/end (:end s)
                              :code.sym/basis (:basis s)
                              :code.sym/source (:source s)})
-                          (:symbols syms-res)))]
+                          (:symbols syms-res)))
+            diag-n (if (= "lsp" (:source syms-res))
+                     (sync-file-diagnostics! wb rel-file (:diagnostics syms-res))
+                     0)]
         (when (seq tx-rows)
           (datom/transact! conn tx-rows)
           (when (:store (:memory wb))
             (durable/sync! (:store (:memory wb)))))
+        (wb-view/notify! wb)
         {:ok true :file rel-file :lang (name lang) :basis file-basis
-         :source (:source syms-res) :symbols_count (count tx-rows)
-         :symbols (:symbols syms-res)}))))
+         :source (:source syms-res) :warm? (boolean (:warm? syms-res))
+         :symbols_count (count tx-rows) :diagnostics_count diag-n
+         :symbols (:symbols syms-res) :diagnostics (or (:diagnostics syms-res) [])}))))
+
+(defn- reindex-file-cst! [wb rel-file]
+  (try
+    (let [conn (:conn (:memory wb))
+          db (datom/db conn)
+          old-eids (vec (datom/eids-by db :code.sym/file rel-file))]
+      (when (seq old-eids)
+        (datom/transact! conn (mapv (fn [eid] [:db/retractEntity eid]) old-eids)))
+      (index-file-into-datom! wb rel-file nil))
+    (catch _ nil)))
+
+(defn- undo-tx! [wb tid]
+  (let [committed (get @(:tx-log wb) tid)]
+    (if-not committed
+      {:ok false :error (str "unknown tx_id: " tid)}
+      (try
+        (tx/rollback-tx! committed)
+        (swap! (:tx-log wb) dissoc tid)
+        (let [files (or (:wb.tx/files (datom/entity (datom/db (:conn (:memory wb))) [:wb.tx/id tid])) [])]
+          (datom/transact! (:conn (:memory wb))
+                           [{:db/id -1 :wb.tx/id tid :wb.tx/status "rolled-back"}])
+          (doseq [f files] (reindex-file-cst! wb f)))
+        (when (:store (:memory wb)) (durable/sync! (:store (:memory wb))))
+        (wb-view/notify! wb)
+        {:ok true :tx_id tid :status "rolled-back"}
+        (catch e
+          {:ok false :error (str e)})))))
 
 (defn- prepare-edit [root edit]
   (let [rel (str (or (get edit "file") ""))
@@ -447,10 +415,18 @@
         "tree"
         (let [rel (str (or (get args "file") ""))
               abs (resolve-under-root (:root wb) rel)
-              tree (poly/read-tree (ec.io.files/read abs) rel)]
-          {:ok true :file rel :lang (name (:lang tree)) :basis (:basis tree)
-           :balanced? (poly/balanced? tree) :errors (:errors tree)
-           :outline (poly/outline tree)})
+              src (ec.io.files/read abs)
+              tree (poly/read-tree src rel)
+              target (get args "node")]
+          (if (some? target)
+            (if-let [nd (poly/find-node tree target)]
+              {:ok true :file rel :lang (name (:lang tree)) :basis (:basis tree)
+               :balanced? (poly/balanced? tree) :node nd
+               :text (ch/slice src (:start nd) (:end nd))}
+              {:ok false :error (str "node not found: " target) :file rel :basis (:basis tree)})
+            {:ok true :file rel :lang (name (:lang tree)) :basis (:basis tree)
+             :balanced? (poly/balanced? tree) :errors (:errors tree)
+             :outline (poly/outline tree)}))
 
         "index"
         (let [files (cond
@@ -466,10 +442,35 @@
                :symbols_total (reduce + 0 (map #(or (:symbols_count %) 0) results))
                :files results})))
 
+        "references"
+        (let [rel (str (or (get args "file") ""))
+              lsp-cmd (get args "lsp_cmd")]
+          (if-not (and (seq rel) (vector? lsp-cmd) (seq lsp-cmd))
+            {:ok false :error "provide 'file' and 'lsp_cmd' argv for references"}
+            (let [abs (resolve-under-root (:root wb) rel)
+                  src (ec.io.files/read abs)]
+              (wb-lsp/references! (:lsp-pool wb) (:root wb) lsp-cmd abs
+                                  (poly/detect-lang rel) src
+                                  (or (get args "line") 1)
+                                  (or (get args "character") 0)))))
+
+        "hover"
+        (let [rel (str (or (get args "file") ""))
+              lsp-cmd (get args "lsp_cmd")]
+          (if-not (and (seq rel) (vector? lsp-cmd) (seq lsp-cmd))
+            {:ok false :error "provide 'file' and 'lsp_cmd' argv for hover"}
+            (let [abs (resolve-under-root (:root wb) rel)
+                  src (ec.io.files/read abs)]
+              (wb-lsp/hover! (:lsp-pool wb) (:root wb) lsp-cmd abs
+                             (poly/detect-lang rel) src
+                             (or (get args "line") 1)
+                             (or (get args "character") 0)))))
+
         "tx"
         (let [label (str (or (get args "label") "workbench-tx"))
               raw-edits (get args "edits")
               verify-argv (get args "verify")
+              verify-lsp (get args "verify_lsp")
               dry-run? (boolean (get args "dry_run"))]
           (if-not (and (vector? raw-edits) (seq raw-edits))
             {:ok false :error "provide non-empty 'edits' array"}
@@ -485,13 +486,33 @@
                       verify-res (when (and (vector? verify-argv) (seq verify-argv))
                                    (let [[out code] (ec.sys/cmd (str (first verify-argv))
                                                                 (mapv str (rest verify-argv))
-                                                                {:stderr_to_stdout true :cwd (:root wb)})]
-                                     {:exit code :out out}))]
-                  (if (and verify-res (not= 0 (:exit verify-res)))
+                                                                {:stderr_to_stdout true :cd (:root wb)})]
+                                     {:exit code :out out}))
+                      lsp-diags (when (and (vector? verify-lsp) (seq verify-lsp))
+                                  (vec (mapcat (fn [e]
+                                                 (let [r (wb-lsp/sync-and-symbols!
+                                                          (:lsp-pool wb) (:root wb) verify-lsp
+                                                          (:abs e) (:file e) (poly/detect-lang (:file e))
+                                                          (:after-basis e) (:after e))]
+                                                   (or (:diagnostics r) [])))
+                                               prepared)))
+                      lsp-errors (filterv #(= "error" (:severity %)) (or lsp-diags []))]
+                  (if (or (and verify-res (not= 0 (:exit verify-res)))
+                          (seq lsp-errors))
                     (do
                       (tx/rollback-tx! committed)
+                      ;; Restore warm LSP buffers to pre-tx text as well
+                      (when (and (vector? verify-lsp) (seq verify-lsp))
+                        (doseq [e prepared]
+                          (try
+                            (wb-lsp/sync-and-symbols! (:lsp-pool wb) (:root wb) verify-lsp
+                                                      (:abs e) (:file e) (poly/detect-lang (:file e))
+                                                      (:basis e) (:orig e))
+                            (catch _ nil))))
                       {:ok false :rolled_back true :label label
-                       :verify_exit (:exit verify-res) :verify_out (:out verify-res)})
+                       :verify_exit (when verify-res (:exit verify-res))
+                       :verify_out (when verify-res (:out verify-res))
+                       :lsp_errors lsp-errors})
                     (let [tid (gen-id "tx")
                           file-names (mapv :file prepared)]
                       (swap! (:tx-log wb) assoc tid committed)
@@ -499,23 +520,17 @@
                                        [{:db/id -1 :wb.tx/id tid :wb.tx/label label
                                          :wb.tx/files file-names :wb.tx/status "committed"
                                          :wb.tx/at (now-ms)}])
+                      (doseq [f file-names] (reindex-file-cst! wb f))
                       (when (:store (:memory wb)) (durable/sync! (:store (:memory wb))))
+                      (wb-view/notify! wb)
                       {:ok true :tx_id tid :label label
-                       :verified? (some? verify-res)
+                       :verified? (boolean (or verify-res (some? verify-lsp)))
                        :verify_out (when verify-res (:out verify-res))
+                       :lsp_diagnostics (or lsp-diags [])
                        :files (mapv #(select-keys % [:file :basis :after-basis :inverse]) prepared)})))))))
 
         "undo"
-        (let [tid (str (or (get args "tx_id") ""))
-              committed (get @(:tx-log wb) tid)]
-          (if-not committed
-            {:ok false :error (str "unknown tx_id: " tid)}
-            (do
-              (tx/rollback-tx! committed)
-              (swap! (:tx-log wb) dissoc tid)
-              (datom/transact! (:conn (:memory wb))
-                               [{:db/id -1 :wb.tx/id tid :wb.tx/status "rolled-back"}])
-              {:ok true :tx_id tid :status "rolled-back"})))
+        (undo-tx! wb (str (or (get args "tx_id") "")))
 
         {:ok false :error (str "unknown wb_code action: " action)})
       (catch e
@@ -772,23 +787,27 @@
 
 (def tool-specs
   [{:name        "wb_code"
-    :description "Polyglot structural code intelligence & atomic gate-verified multi-file editing for ANY language (TS/JS/Rust/Go/Python/JSON/Org/Enchant). Actions: 'tree' (lossless CST outline + SHA-256 basis), 'index' (populate Datom code graph via external LSP lsp_cmd or zero-dep CST), 'tx' (atomic WAL multi-file structural edit via dev.source.transaction with stale-basis checks, reversible inverse splices, and automatic rollback if verify argv fails), 'undo' (atomic multi-file rollback by tx_id)."
+    :description "Polyglot structural code intelligence & atomic gate-verified multi-file editing for ANY language (TS/JS/Rust/Go/Python/JSON/Org/Enchant). Actions: 'tree' (lossless CST outline + SHA-256 basis), 'index' (populate Datom code graph & diagnostics via warm external LSP lsp_cmd or zero-dep CST), 'references' / 'hover' (warm LSP semantic queries), 'tx' (atomic WAL multi-file structural edit via dev.source.transaction with stale-basis checks, reversible inverse splices, argv verify or verify_lsp diagnostic gate, and automatic rollback on failure), 'undo' (atomic multi-file rollback by tx_id)."
     :inputSchema {:type "object"
-                  :properties {"action"  {:type "string" :enum ["tree" "index" "tx" "undo"]}
-                               "file"    {:type "string"}
-                               "files"   {:type "array" :items {:type "string"}}
-                               "lsp_cmd" {:type "array" :items {:type "string"} :description "Optional LSP server argv, e.g. [\"typescript-language-server\" \"--stdio\"] or [\"ec\" \"lsp\"]"}
-                               "label"   {:type "string"}
-                               "edits"   {:type "array" :description "Array of {file, basis, node+text | changes:[[from to text]]}"}
-                               "verify"  {:type "array" :items {:type "string"} :description "Argv gate command run inside tx; non-zero exit rolls back all files automatically"}
-                               "dry_run" {:type "boolean"}
-                               "tx_id"   {:type "string"}}
+                  :properties {"action"     {:type "string" :enum ["tree" "index" "references" "hover" "tx" "undo"]}
+                               "file"       {:type "string"}
+                               "node"       {:description "Optional node name or integer id for action='tree' to return its exact source slice"}
+                               "files"      {:type "array" :items {:type "string"}}
+                               "lsp_cmd"    {:type "array" :items {:type "string"} :description "Warm LSP server argv, e.g. [\"typescript-language-server\" \"--stdio\"] or [\"ec\" \"lsp\"]"}
+                               "line"       {:type "integer" :description "1-based line for references/hover"}
+                               "character"  {:type "integer" :description "0-based column for references/hover"}
+                               "label"      {:type "string"}
+                               "edits"      {:type "array" :description "Array of {file, basis, node+text | changes:[[from to text]]}"}
+                               "verify"     {:type "array" :items {:type "string"} :description "Argv gate command run inside tx; non-zero exit rolls back all files automatically"}
+                               "verify_lsp" {:type "array" :items {:type "string"} :description "Warm LSP argv gate run inside tx; any error diagnostic rolls back all files automatically"}
+                               "dry_run"    {:type "boolean"}
+                               "tx_id"      {:type "string"}}
                   :required ["action"]}}
 
    {:name        "wb_memory"
-    :description "Durable ECR2 (:paged-ranges) bitemporal Datom working memory + unified code graph + append-only .ec.org session transcript. Actions: 'assert' (supports valid_from/valid_to epoch ms or ISO-8601), 'query' (filters, raw Datalog over facts/code.sym/wb.tx, as_of tx-time & valid_at valid-time), 'transcript' (inspect living .ec.org session cells)."
+    :description "Durable ECR2 (:paged-ranges) bitemporal Datom working memory + unified code graph + append-only .ec.org session transcript + live interactive Workbench UI. Actions: 'assert' (supports valid_from/valid_to epoch ms or ISO-8601), 'query' (filters, raw Datalog over facts/code.sym/code.diag/wb.tx, as_of tx-time & valid_at valid-time), 'transcript' (inspect living .ec.org session cells), 'view' (launch or stop live ui.render.portable interactive browser view)."
     :inputSchema {:type "object"
-                  :properties {"action"     {:type "string" :enum ["assert" "query" "transcript"]}
+                  :properties {"action"     {:type "string" :enum ["assert" "query" "transcript" "view"]}
                                "entity"     {:type "string"}
                                "attr"       {:type "string"}
                                "value"      {}
@@ -800,10 +819,13 @@
                                "valid_to"   {:description "Valid-time end (epoch ms or ISO-8601 string)"}
                                "tag"        {:type "string"}
                                "search"     {:type "string"}
-                               "query"      {:type "string" :description "Raw Datalog query over facts, :code.sym/*, or :wb.tx/*"}
+                               "query"      {:type "string" :description "Raw Datalog query over facts, :code.sym/*, :code.diag/*, or :wb.tx/*"}
                                "as_of"      {:type "integer"}
                                "valid_at"   {:description "Valid-time instant (epoch ms or ISO-8601 string)"}
-                               "limit"      {:type "integer"}}
+                               "limit"      {:type "integer"}
+                               "host"       {:type "string" :description "Bind host for action='view' (default 127.0.0.1)"}
+                               "port"       {:type "integer" :description "Bind port for action='view' (default 0 ephemeral)"}
+                               "stop"       {:type "boolean" :description "Stop live view server when action='view'"}}
                   :required ["action"]}}
 
    {:name        "wb_reason"
@@ -835,6 +857,8 @@
               :dir (when-not mem-only? sdir)
               :memory mem
               :tx-log (atom {})
+              :lsp-pool (atom {})
+              :view-handle (atom nil)
               :cell-seq (atom 0)
               :transcript-path tpath
               :transcript-buf (atom header)}]
@@ -846,12 +870,20 @@
       wb)))
 
 (defn close-workbench!
-  "Checkpoint and close the workbench's durable ECR2 Datom store."
+  "Stop any live view & warm LSP servers, and checkpoint/close the ECR2 store."
   [wb]
   (when wb
     (when (= @active-wb wb) (reset! active-wb nil))
+    (wb-view/stop! wb)
+    (wb-lsp/close-all! (:lsp-pool wb))
     (close-memory! (:memory wb)))
   :ok)
+
+(defn start-view!
+  "Start (or return) the live interactive `ui.render.portable` web view for `wb`."
+  ([wb] (start-view! wb {}))
+  ([wb opts]
+   (wb-view/start! wb (fn [tid] (undo-tx! wb tid)) opts)))
 
 (defn call-tool!
   "Dispatch `wb_code`, `wb_memory`, or `wb_reason` against `wb`."
@@ -860,9 +892,17 @@
     (case tool-name
       "wb_code"   (handle-code! wb a)
       "wb_memory" (case (str (or (get a "action") "query"))
-                    "assert"     (assert-facts! (:memory wb) a)
+                    "assert"     (let [r (assert-facts! (:memory wb) a)]
+                                   (when (:ok r) (wb-view/notify! wb))
+                                   r)
                     "query"      (query-memory (:memory wb) a)
                     "transcript" (transcript-summary wb)
+                    "view"       (if (get a "stop")
+                                   (do (wb-view/stop! wb) {:ok true :stopped true})
+                                   (let [h (start-view! wb {:host (get a "host")
+                                                            :port (get a "port")
+                                                            :title (get a "title")})]
+                                     {:ok true :url (:url h) :host (:host h) :port (:port h)}))
                     {:ok false :error (str "unknown wb_memory action: " (get a "action"))})
       "wb_reason" (handle-reason! a)
       {:ok false :error (str "unknown workbench tool: " tool-name)})))
