@@ -1,84 +1,85 @@
-; split/web.bl — the HTTP face of split apps, on web.bl.
-;
-; One server mounts any number of apps. Each app gets an AUTHORITY process
-; (ui.internal.split.authority) and a HUB process that owns its open event streams; the router
-; below only translates HTTP into messages to them and back. Nothing here
-; decides anything about app data: shape (the codec), identity (the session)
-; and delivery (the streams) are transport; every decision is the authority's.
-;
-; THE ROUTES, under each app's mount point (`/` for a single app, `/<name>/`
-; when several share a port):
-;
-;   GET  /                 the page (showcase.html) — CSP, no-store, nosniff
-;   GET  /<asset>          the browser half: page + Worker + codec + host
-;                          modules, the app's compiled client, contract,
-;                          manifest, stylesheet and page metadata
-;   GET  /api/app          {app, digest}
-;   POST /api/intent       one proposal → the authority's answer
-;   GET  /api/events       SSE: `hello` (the current board), then every
-;                          commit as `snapshot`, and `presence` for people apps
-;   POST /api/login        {user} → a signed session cookie   (people apps)
-;   POST /api/logout                                         (people apps)
-;   GET  /api/me           {person, people}                   (people apps)
-;   GET  /api/peek?revision=k   a past board                  (history apps)
-;
-; WHAT THE TRANSPORT GUARANTEES, each the same rule the research Node server
-; kept (the research Node transport this replaced):
-;
-;   * Host and Origin: a write must come from this server's own origin, and
-;     every request must name this server as its Host (DNS rebinding).
-;   * Bodies: JSON only, at most 4 KiB, decoded BY THE CONTRACT — exact record
-;     keys, bounded text (codepoints), safe integer ranges, bounded lists,
-;     depth 24, a declared op. Garbage is refused before the authority sees it.
-;   * The actor is STAMPED from a verified session. A proposal that carries an
-;     `actor` has the wrong keys and is refused as malformed.
-;   * Sessions: an HMAC-SHA256-signed random id in an HttpOnly,
-;     SameSite=Strict cookie; verified in constant time; 12 hours.
-;   * Streams: at most 16 per client address and 256 in all, so one client
-;     cannot lock everyone else out.
-;   * A proposal the authority does not answer in 4 s is 503.
-
+;; ui.internal.split.web — the JSON and event-stream face of split apps.
+;;
+;; `ui.split/run!` seats people at an app through a `ui` surface. This is the
+;; other door: plain HTTP for a client that is not one (a script, a test, a
+;; page with its own compiled half). One server mounts any number of apps.
+;; Each app gets an AUTHORITY process (ui.internal.split.authority) and a HUB process
+;; that owns its open event streams; the router only translates HTTP into
+;; messages to them and back. Nothing here decides anything about app data:
+;; shape (the codec), identity (the session) and delivery (the streams) are
+;; transport; every decision is the authority's.
+;;
+;; THE ROUTES, under each app's mount point (`/` for a single app, `/<name>/`
+;; when several share a port):
+;;
+;;   GET  /api/app          {app, digest, contract}
+;;   POST /api/intent       one proposal → the authority's answer
+;;   GET  /api/events       SSE: `hello` (the current board), then every
+;;                          commit as `snapshot`, and `presence` for people apps
+;;   POST /api/login        {user} → a signed session cookie   (people apps)
+;;   POST /api/logout                                         (people apps)
+;;   GET  /api/me           {person, people}                   (people apps)
+;;   GET  /api/peek?revision=k   a past board                  (history apps)
+;;   GET  /<file>           whatever `:statics` names (a page, its scripts)
+;;
+;; WHAT THE TRANSPORT GUARANTEES:
+;;
+;;   * Host and Origin: a write must come from this server's own origin, and
+;;     every request must name this server as its Host (DNS rebinding). Behind
+;;     a proxy, name the public host in `:hosts`.
+;;   * Bodies: JSON only, at most 4 KiB, decoded BY THE CONTRACT: exact record
+;;     keys, bounded text (codepoints), safe integer ranges, bounded lists,
+;;     depth 24, a declared op. Garbage is refused before the authority sees it.
+;;   * The actor is STAMPED from a verified session. A proposal that carries an
+;;     `actor` has the wrong keys and is refused as malformed.
+;;   * Sessions: an HMAC-SHA256-signed random id in an HttpOnly,
+;;     SameSite=Strict cookie; verified in constant time; 12 hours.
+;;   * Streams: at most 16 per client address and 256 in all, so one client
+;;     cannot lock everyone else out.
+;;   * A proposal the authority does not answer in 4 s is 503.
 (ns ui.internal.split.web
-  (:require [web] [bl.json] [ui.internal.split.authority :as core] [ui.internal.split.protocol :as wire] [ui.internal.split.persistence :as slog]))
-
-(def ^:private Conn (ec.data.codec/string-to-atom "Elixir.Plug.Conn"))
+  (:require [ui.internal.split.authority :as authority]
+            [ui.internal.split.protocol :as wire]))
 
 (def max-body 4096)
-(def authority-timeout-ms 4000)
 (def streams-per-client 16)
 (def streams-total 256)
 (def session-ttl-s 43200)
-(def max-depth 24)
+(def heartbeat-ms
+  "How often an idle stream writes a comment line: also how fast a closed
+   client leaves presence (and gives its stream slot back)."
+  1000)
 
-; ── small validators (closed character classes; no regex engine needed) ────────
+;; ── small validators (closed character classes) ──────────────────────────────
 
-(defn- chars-in? [s ok?] (every? ok? (ec.data.bytes/to-list s)))
+(defn- chars-in? [s ok?] (every? ok? (ec.str/codepoints s)))
 (defn- lower? [c] (and (<= 97 c) (<= c 122)))
 (defn- digit? [c] (and (<= 48 c) (<= c 57)))
 (defn- alnum-lower? [c] (or (lower? c) (digit? c)))
 
 (defn tab-id? [s] (and (string? s) (<= 8 (count s)) (<= (count s) 32) (chars-in? s alnum-lower?)))
 
-(defn nonce? [s]
+(defn nonce?
+  "A browser nonce: `<tab id>:<request number>`."
+  [s]
   (and (string? s)
-       (let [parts (String/split s ":")]
+       (let [parts (ec.str/split s ":")]
          (and (= 2 (count parts)) (tab-id? (first parts))
               (let [n (nth parts 1)] (and (<= 1 (count n)) (<= (count n) 9) (chars-in? n digit?)))))))
 
-(defn exact-digits? [s]
-  ; an integer too large for a JSON number travels as its decimal digits:
-  ; -?[1-9][0-9]{15,99}
+(defn- exact-digits?
+  "An integer too large for a JSON number travels as its decimal digits."
+  [s]
   (and (string? s)
-       (let [b (if (String/starts_with? s "-") (subs s 1) s)]
-         (and (<= 16 (count b)) (<= (count b) 100) (chars-in? b digit?) (not (String/starts_with? b "0"))))))
+       (let [b (if (ec.str/starts-with? s "-") (ec.str/subs s 1 (count s)) s)]
+         (and (<= 16 (count b)) (<= (count b) 100) (chars-in? b digit?) (not (ec.str/starts-with? b "0"))))))
 
 (def safe-max 9007199254740991)
 
 (defn wire-json
-  "BL closed data → a JSON value the browser codec decodes exactly: keywords
-   become their names (bl.json does that), and an integer outside the safe
-   range (±(2^53-1)) becomes its decimal DIGITS — a JSON number that large
-   would be rounded by every browser (split-codec.mjs `encode` does the same)."
+  "Closed data → a JSON value a browser decodes exactly: an integer outside
+   the safe range (±(2^53-1)) becomes its decimal DIGITS, because a JSON
+   number that large is rounded by every browser."
   [v]
   (cond
     (and (int? v) (or (< safe-max v) (< v (- safe-max)))) (str v)
@@ -87,69 +88,66 @@
     (or (list? v) (seq? v)) (mapv wire-json v)
     :else v))
 
-; ── the codec: JSON value → BL value of the declared shape ─────────────────────
+;; ── the codec: JSON value → value of the declared shape ──────────────────────
 
 (defn- bad [why] (throw (ex-info why {:split/codec why})))
 
 (defn decode
-  "The BL value `v` (decoded JSON: string keys) denotes under wire `spec`, or a
-   raise naming why. Shape only — the authority re-checks and decides."
+  "The value `v` (decoded JSON: string keys) denotes under wire `spec`, or a
+   raise naming why. Shape only: the authority checks again and decides."
   [types spec v depth]
-  (let [t (wire/wire-resolve types spec)]
+  (let [t (wire/spec-type types spec)]
     (cond
       (nil? t) (bad "unknown wire type")
       (= t :bool) (if (boolean? v) v (bad "expected a boolean"))
       (= t :exact) (cond (and (int? v) (<= (- safe-max) v) (<= v safe-max)) v
-                         (exact-digits? v) (ec.data.codec/parse-integer v)
+                         (exact-digits? v) (first (ec.str/parse-int v 10))
                          :else (bad "expected an exact integer"))
       (not (vector? t)) (bad "malformed contract type")
-      (and (contains? #{:list :record} (first t)) (<= max-depth depth)) (bad "nested too deep")
-      (= (first t) :text) (if (and (string? v) (<= (nth t 1) (wire/wire-text-length v))
-                                   (<= (wire/wire-text-length v) (nth t 2)))
+      (and (contains? #{:list :record} (first t)) (<= wire/max-depth depth)) (bad "nested too deep")
+      (= (first t) :text) (if (and (string? v) (<= (nth t 1) (wire/text-length v))
+                                   (<= (wire/text-length v) (nth t 2)))
                             v (bad "text out of bounds"))
       (= (first t) :int) (if (and (int? v) (<= (nth t 1) v) (<= v (nth t 2))) v (bad "integer out of bounds"))
-      (= (first t) :one-of) (or (some (fn [k] (if (= (name k) v) k nil)) (rest t)) (bad "not one of the choices"))
+      (= (first t) :one-of) (or (some (fn [k] (when (= (name k) v) k)) (rest t)) (bad "not one of the choices"))
       (= (first t) :list) (if (and (vector? v) (<= (count v) (nth t 1)))
                             (mapv (fn [x] (decode types (nth t 2) x (inc depth))) v)
                             (bad "expected a bounded list"))
       (= (first t) :record)
-        (let [fields (nth t 1)]
-          (if (and (map? v) (= (sort (map name (keys fields))) (sort (keys v))))
-            (reduce (fn [m k] (assoc m k (decode types (get fields k) (get v (name k)) (inc depth)))) {} (keys fields))
-            (bad "record keys differ")))
+      (let [fields (nth t 1)]
+        (if (and (map? v) (= (sort (map name (keys fields))) (sort (keys v))))
+          (reduce (fn [m k] (assoc m k (decode types (get fields k) (get v (name k)) (inc depth)))) {} (keys fields))
+          (bad "record keys differ")))
       :else (bad "unknown wire tag"))))
 
-(def proposal-keys ["args" "digest" "nonce" "op" "request" "revision"])
+(def ^:private proposal-keys ["args" "digest" "nonce" "op" "request" "revision"])
 
 (defn decode-proposal
   "A browser proposal → `[:ok proposal]` or `[:bad status reason]`."
   [a j]
   (let [c (:contract a)]
     (cond
-      (not (and (map? j) (= proposal-keys (sort (keys j))))) [:bad 400 :malformed-proposal]
+      (not (and (map? j) (= proposal-keys (vec (sort (keys j)))))) [:bad 400 :malformed-proposal]
       (not (and (int? (get j "request")) (<= 1 (get j "request")) (<= (get j "request") safe-max)
                 (int? (get j "revision")) (<= 0 (get j "revision")) (<= (get j "revision") safe-max)
                 (string? (get j "digest")) (string? (get j "op")) (nonce? (get j "nonce"))))
-        [:bad 400 :malformed-proposal]
+      [:bad 400 :malformed-proposal]
       (not (= (:digest a) (get j "digest"))) [:bad 409 :client-outdated]
       :else
-        (let [op (some (fn [k] (if (= (name k) (get j "op")) k nil)) (keys (:intents c)))]
-          (if (nil? op)
-            [:bad 400 :unknown-intent]
-            (try [:ok {:request (get j "request") :revision (get j "revision") :digest (get j "digest")
-                       :nonce (get j "nonce") :op op :actor nil
-                       :args (decode (:wire c) [:record (get-in c [:intents op :params])] (get j "args") 0)}]
-                 (catch _ [:bad 400 :malformed-args])))))))
+      (let [op (some (fn [k] (when (= (name k) (get j "op")) k)) (keys (:intents c)))]
+        (if (nil? op)
+          [:bad 400 :unknown-intent]
+          (try [:ok {:request (get j "request") :revision (get j "revision") :digest (get j "digest")
+                     :nonce (get j "nonce") :op op :actor nil
+                     :args (decode (:wire c) (wire/args-spec c op) (get j "args") 0)}]
+               (catch _ [:bad 400 :malformed-args])))))))
 
-; ── sessions: an HMAC-signed random id in a cookie ──────────────────────────────
-
-(def ^:private Base (ec.data.codec/string-to-atom "Elixir.Base"))
-
-(defn- b64url [bin] (ec.core.functions/apply Base :url_encode64 (list bin (list (tuple :padding false)))))
+;; ── sessions: an HMAC-signed random id in a cookie ───────────────────────────
 
 (defn cookie-mac
   "The session MAC: HMAC-SHA256 of the id, base64url without padding (43 chars)."
-  [secret sid] (b64url (crypto/mac :hmac :sha256 secret sid)))
+  [secret sid]
+  (ec.str/replace (ec.io.crypto/b64url-encode (ec.io.crypto/hmac-sha256 secret sid)) "=" ""))
 
 (defn- b64url-char? [c] (or (alnum-lower? c) (and (<= 65 c) (<= c 90)) (= c 45) (= c 95)))
 
@@ -157,27 +155,44 @@
   "The session id a `split_sid` cookie value carries, if its signature holds."
   [secret raw]
   (when (string? raw)
-    (let [parts (String/split raw ".")]
+    (let [parts (ec.str/split raw ".")]
       (when (= 2 (count parts))
-        (let [[sid m] parts]
+        (let [sid (first parts) m (second parts)]
           (when (and (<= 20 (count sid)) (<= (count sid) 64) (chars-in? sid b64url-char?)
                      (= 43 (count m)) (chars-in? m b64url-char?)
-                     (crypto/hash_equals (cookie-mac secret sid) m))
+                     (ec.io.crypto/ct-eq (cookie-mac secret sid) m))
             sid))))))
 
 (defn- cookie-value [secret sid] (str sid "." (cookie-mac secret sid)))
 
-(defn- set-session-cookie
+(defn- session-cookie
   "The session cookie, scoped to the app's mount (`/` alone, `/<stem>/` when
-   several apps share the server): each app keeps its own session, and
-   signing in or out of one never touches another's."
-  [conn path value max-age]
-  (web/resp-header conn "set-cookie"
-                   (str "split_sid=" value "; HttpOnly; SameSite=Strict; Path=" path "; Max-Age=" max-age)))
+   several apps share the server): each app keeps its own session."
+  [path value max-age]
+  (str "split_sid=" value "; HttpOnly; SameSite=Strict; Path=" path "; Max-Age=" max-age))
 
-; ── the hub: one per app — the open streams, presence, the stamped tabs ────────
+;; ── responses ────────────────────────────────────────────────────────────────
 
-(defn- sse-line [event v] (str "event: " event "\ndata: " (bl.json/encode (wire-json v)) "\n\n"))
+(def ^:private no-store {"cache-control" "no-store" "x-content-type-options" "nosniff"})
+
+(defn- send-json
+  ([status v] (send-json status v {}))
+  ([status v headers]
+   {:status status
+    :headers (merge no-store {"content-type" "application/json; charset=utf-8"} headers)
+    :resp-body (ec.data.json/encode (wire-json v))}))
+
+(defn- refuse [status reason] (send-json status {:ok false :reason reason}))
+
+(def csp-page
+  (str "default-src 'none'; script-src 'self'; worker-src 'self'; child-src 'self'; "
+       "connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+       "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
+
+;; ── the hub: one per app — the open streams and presence ─────────────────────
+
+(defn- sse-line [event v]
+  (str "event: " event "\ndata: " (ec.data.json/encode (wire-json v)) "\n\n"))
 
 (defn- hub-loop [auth st]
   (receive
@@ -185,12 +200,10 @@
       (let [mine (count (filter (fn [s] (= ip (:ip s))) (vals (:streams st))))]
         (if (or (<= streams-total (count (:streams st))) (<= streams-per-client mine))
           (do (ec.system.process/send pid [:split/refused :too-many-streams]) (hub-loop auth st))
-          (do (ec.system.process/watch :process pid)
-              (ec.system.process/send pid [:split/opened])
-              (let [st2 (assoc-in st [:streams pid] {:who who :ip ip})]
-                (ec.system.process/send (ec.system.process/self) [:presence-changed])
-                (hub-loop auth st2)))))
-    [:DOWN _ _ pid _]
+          (do (ec.system.process/send pid [:split/opened])
+              (ec.system.process/send (ec.system.process/self) [:presence-changed])
+              (hub-loop auth (assoc-in st [:streams pid] {:who who :ip ip})))))
+    [:closed pid]
       (if (contains? (:streams st) pid)
         (do (ec.system.process/send (ec.system.process/self) [:presence-changed])
             (hub-loop auth (update st :streams dissoc pid)))
@@ -198,331 +211,301 @@
     [:presence-changed]
       (if (:people? st)
         (let [users (vec (sort (distinct (filter some? (map :who (vals (:streams st)))))))
-              people (core/call auth [:people {:users users}] :split/people authority-timeout-ms)
+              people (authority/ask auth :people {:users users})
               line (sse-line "presence" {:people (if (vector? people) people [])})]
           (doseq [pid (keys (:streams st))] (ec.system.process/send pid [:split/line line]))
-          (hub-loop auth (assoc st :presence line)))
+          (hub-loop auth st))
         (hub-loop auth st))
     [:split/snapshot v]
       (let [line (sse-line "snapshot" (assoc (dissoc v :request :tab) :by (:tab v)))]
         (doseq [pid (keys (:streams st))] (ec.system.process/send pid [:split/line line]))
         (hub-loop auth st))
-    [:presence-line from]
-      (do (ec.system.process/send from [:split/presence-line (:presence st)]) (hub-loop auth st))))
+    [:streams from]
+      (do (ec.system.process/send from [:split/streams (count (:streams st))]) (hub-loop auth st))
+    [:stop] :stopped))
 
-; ── static files: the browser half ─────────────────────────────────────────────
-
-(defn statics
-  "path (under the mount) → [file content-type csp?]. `research` is the
-   research/js-actors directory: the page, Worker, codec and host modules and
-   the compiled client live there."
-  [research stem]
-  (let [js "text/javascript" json "application/json"]
-    {"/" [(str research "/showcase.html") "text/html" true]
-     "/showcase-page.mjs" [(str research "/showcase-page.mjs") js]
-     "/split-worker.mjs" [(str research "/split-worker.mjs") js]
-     "/split-codec.mjs" [(str research "/split-codec.mjs") js]
-     "/host.mjs" [(str research "/host.mjs") js]
-     "/app.css" [(str research "/apps/" stem ".css") "text/css"]
-     "/app.page.json" [(str research "/apps/" stem ".page.json") json]
-     (str "/out/" stem "-client.mjs") [(str research "/out/" stem "-client.mjs") js]
-     (str "/out/" stem ".contract.json") [(str research "/out/" stem ".contract.json") json]
-     (str "/out/" stem ".split.json") [(str research "/out/" stem ".split.json") json]}))
-
-; ── one mounted app ────────────────────────────────────────────────────────────
+;; ── one mounted app ──────────────────────────────────────────────────────────
 
 (defn mount
-  "Start app `a`'s authority and hub. `opts`: `:data` (a directory: the app's
-   durable log lives at <data>/<stem>.fjall when the app keeps :history; nil
-   keeps nothing), `:secret` (bytes; the session key, shared by the server's
-   apps). Answers the mount record the router serves."
+  "Start app `a`'s authority and hub. `opts`: `:stem` (the name it is served
+   under), `:data` (a directory: an app that keeps :history records its
+   commits in <data>/<stem>.fjall; nil keeps nothing), `:secret` (the session
+   key), `:statics` (path under the mount → [file content-type csp?])."
   [a opts]
-  (let [log (if (and (some? (:data opts)) (< 0 (core/history-size a)))
-              ; named by the stem the app is served under: the name an
-              ; operator sees in the URL is the name of its data
-              (slog/open (str (:data opts) "/" (:stem opts) ".fjall") (:stem opts))
-              nil)
-        replay (if (nil? log) [] (slog/proposals log (:digest a)))
-        auth (core/start a {:replay replay
-                            :commit! (if (nil? log) nil (fn [commit] (slog/append! log commit)))})
-        hub (spawn (fn [] (hub-loop auth {:streams {} :people? (some? (core/roster a))
-                                           :presence (sse-line "presence" {:people []})})))]
+  (let [stem (:stem opts)
+        log (when (and (some? (:data opts)) (< 0 (authority/history-size a)))
+              (require 'ui.internal.split.persistence)
+              ((ec.ns/fetch "ui.internal.split.persistence" "open") (str (:data opts) "/" stem ".fjall") stem))
+        replay (if (nil? log) [] ((ec.ns/fetch "ui.internal.split.persistence" "proposals") log (:digest a)))
+        auth (authority/start a {:replay replay
+                                 :commit! (when (some? log)
+                                            (let [append! (ec.ns/fetch "ui.internal.split.persistence" "append!")]
+                                              (fn [commit] (append! log commit))))})
+        hub (spawn (fn [] (hub-loop auth {:streams {} :people? (some? (authority/roster a))})))]
     (ec.system.process/send auth [:subscribe hub])
-    {:app a :stem (:stem opts) :auth auth :hub hub :log log :secret (:secret opts) :replayed (count replay)
-     :statics (statics (:research opts) (:stem opts))
+    {:app a :stem stem :auth auth :hub hub :log log :secret (:secret opts) :replayed (count replay)
+     :statics (or (:statics opts) {})
      :sessions (atom {}) :next-request (atom 0)}))
 
-; ── responses ──────────────────────────────────────────────────────────────────
+;; ── requests ─────────────────────────────────────────────────────────────────
 
-(defn- no-store [conn]
-  (-> conn (web/resp-header "cache-control" "no-store") (web/resp-header "x-content-type-options" "nosniff")))
+(defn- hosts-of
+  "Every Host this server answers to: loopback on its port, plus `:hosts`."
+  [port extra]
+  (into #{(str "127.0.0.1:" port) (str "localhost:" port)} (or extra [])))
 
-(defn send-json [conn status v] (web/json (no-store conn) status (wire-json v)))
+(defn- host-ok? [conn hosts] (contains? hosts (get (:headers conn) "host")))
 
-(def csp-page
-  (str "default-src 'none'; script-src 'self'; worker-src 'self'; child-src 'self'; "
-       "connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
-       "object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
-
-; ── requests ───────────────────────────────────────────────────────────────────
-
-(defn- host-ok? [conn port]
-  (let [h (web/req-header conn "host")]
-    (contains? #{(str "127.0.0.1:" port) (str "localhost:" port)} h)))
-
-(defn- origin-ok? [conn port]
-  (let [o (web/req-header conn "origin")]
-    (or (nil? o) (contains? #{(str "http://127.0.0.1:" port) (str "http://localhost:" port)} o))))
+(defn- origin-ok? [conn hosts]
+  (let [o (get (:headers conn) "origin")]
+    (or (nil? o)
+        (some? (some (fn [h] (when (or (= o (str "http://" h)) (= o (str "https://" h))) h)) hosts)))))
 
 (defn- json-body
-  "The request body parsed as JSON: `[:ok value conn]` or `[:bad status reason conn]`."
+  "The request body parsed as JSON: `[:ok value]` or `[:bad status reason]`."
   [conn]
-  (let [ct (first (String/split (String/downcase (or (web/req-header conn "content-type") "")) ";"))]
-    (if-not (= "application/json" (String/trim ct))
-      [:bad 415 :content-type-refused conn]
-      (let [r (ec.core.functions/apply Conn :read_body (list conn (list (tuple :length max-body) (tuple :read_length max-body))))
-            tag (ec.core.collections.tuple/element-at-1 1 r)]
-        (cond
-          (= tag :more) [:bad 413 :oversized-body (ec.core.collections.tuple/element-at-1 3 r)]
-          (not (= tag :ok)) [:bad 400 :malformed-json conn]
-          ; bl.json's native decoder reads an object whose key is serde's
-          ; private number token as a NUMBER; a browser never sends that key,
-          ; so a body containing it is refused rather than reshaped
-          (String/contains? (ec.core.collections.tuple/element-at-1 2 r) "$serde_json::private::Number") [:bad 400 :malformed-json (ec.core.collections.tuple/element-at-1 3 r)]
-          :else (let [c2 (ec.core.collections.tuple/element-at-1 3 r)
-                      j (try (bl.json/decode (ec.core.collections.tuple/element-at-1 2 r)) (catch _ ::bad))]
-                  (if (= j ::bad) [:bad 400 :malformed-json c2] [:ok j c2])))))))
+  (let [ct (ec.str/trim (first (ec.str/split (ec.str/downcase (or (get (:headers conn) "content-type") "")) ";")))
+        body (or (:body conn) "")]
+    (cond
+      (not (= "application/json" ct)) [:bad 415 :content-type-refused]
+      (< max-body (ec.str/byte-size body)) [:bad 413 :oversized-body]
+      ;; the decoder reads an object whose key is serde's private number
+      ;; token as a NUMBER; a client never sends that key, so a body
+      ;; containing it is refused rather than reshaped
+      (ec.str/contains? body "$serde_json::private::Number") [:bad 400 :malformed-json]
+      :else (let [j (try (ec.data.json/decode body) (catch _ ::bad))]
+              (if (= j ::bad) [:bad 400 :malformed-json] [:ok j])))))
 
 (defn- session-of [m conn]
-  (when (some? (core/roster (:app m)))
-    (let [sid (cookie-sid (:secret m) (web/req-cookie conn "split_sid"))
+  (when (some? (authority/roster (:app m)))
+    (let [sid (cookie-sid (:secret m) (get (:cookies conn) "split_sid"))
           s (when sid (get @(:sessions m) sid))]
       (cond
         (nil? s) nil
         (< session-ttl-s (- (ec.core.time/system-time :second) (:created s))) (do (swap! (:sessions m) dissoc sid) nil)
         :else (assoc s :sid sid)))))
 
-(defn- current [m] (core/call (:auth m) [:current] :split/current authority-timeout-ms))
+(defn- current [m] (authority/ask (:auth m) :current))
 
-(defn- unavailable [conn] (send-json conn 503 {:ok false :reason :authority-unavailable}))
+(defn- unavailable [] (refuse 503 :authority-unavailable))
 
 (defn- write-refusal
-  "Why a write request is refused before its body is read, or nil. Checked
-   FIRST, so a refusal answers on a connection whose body is untouched (and
-   Bandit drains it) — never on one a read already advanced."
-  [conn port]
+  "Why a write request is refused before its body is looked at, or nil."
+  [conn hosts]
   (cond
-    (not (= "post" (web/method conn))) [405 :method-not-allowed]
-    (not (origin-ok? conn port)) [403 :origin-refused]
+    (not (= "POST" (:method conn))) [405 :method-not-allowed]
+    (not (origin-ok? conn hosts)) [403 :origin-refused]
     :else nil))
 
-(defn handle-intent [m conn port]
+(defn- handle-intent [m conn hosts]
   (let [a (:app m)
-        refusal (write-refusal conn port)
-        [tag x y z] (if (nil? refusal) (json-body conn) [:refused])]
+        refusal (write-refusal conn hosts)
+        body (when (nil? refusal) (json-body conn))]
     (cond
-      (some? refusal) (send-json conn (first refusal) {:ok false :reason (second refusal)})
-      (= tag :bad) (send-json z x {:ok false :reason y})
+      (some? refusal) (refuse (first refusal) (second refusal))
+      (= :bad (first body)) (refuse (nth body 1) (nth body 2))
       :else
-        (let [j x conn y
-              d (decode-proposal a j)
-              cur (fn [] (let [c (current m)] (if (map? c) c {})))]
-          (if (= :bad (first d))
-            (let [c (cur)]
-              (send-json conn (nth d 1) {:ok false :reason (nth d 2) :request (if (map? j) (get j "request") nil)
-                                         :revision (:revision c) :board (:board c)}))
-            (let [session (session-of m conn)]
-              (if (and (some? (core/roster a)) (nil? session))
-                (let [c (cur)]
-                  (send-json conn 401 {:ok false :reason :not-signed-in :revision (:revision c) :board (:board c)}))
-                (let [n (swap! (:next-request m) inc)
-                      tab (web/req-header conn "x-split-tab")
-                      p (assoc (nth d 1) :request n :actor (if (nil? session) nil (:user session))
-                               :tab (if (tab-id? tab) tab nil))]
-                  (let [r (core/call (:auth m) [:intent p] :split/result authority-timeout-ms)]
-                    (if (map? r)
-                      (send-json conn (cond (:ok r) 200 (= :stale-revision (:reason r)) 409 :else 422)
-                                 (assoc r :request (get j "request")))
-                      (unavailable conn)))))))))))
-
-(def heartbeat-ms
-  "How often an idle stream writes a comment line. Bandit tells a streaming
-   handler nothing when its client goes away — only the next write fails — so
-   this is also how fast a closed tab leaves presence (and its stream slot)."
-  1000)
+      (let [j (nth body 1)
+            d (decode-proposal a j)
+            cur (fn [] (let [c (current m)] (if (map? c) c {})))]
+        (if (= :bad (first d))
+          (let [c (cur)]
+            (send-json (nth d 1) {:ok false :reason (nth d 2) :request (when (map? j) (get j "request"))
+                                  :revision (:revision c) :board (:board c)}))
+          (let [session (session-of m conn)]
+            (if (and (some? (authority/roster a)) (nil? session))
+              (let [c (cur)]
+                (send-json 401 {:ok false :reason :not-signed-in :revision (:revision c) :board (:board c)}))
+              (let [n (swap! (:next-request m) inc)
+                    tab (get (:headers conn) "x-split-tab")
+                    p (assoc (nth d 1) :request n :actor (when (some? session) (:user session))
+                             :tab (when (tab-id? tab) tab))
+                    r (authority/ask (:auth m) :intent p)]
+                (if (map? r)
+                  (send-json (cond (:ok r) 200 (= :stale-revision (:reason r)) 409 :else 422)
+                             (assoc r :request (get j "request")))
+                  (unavailable))))))))))
 
 (defn- stream-loop
-  "Write lines the hub sends until the client or the hub goes away. A stream
-   whose hub died ends, so the tab reconnects instead of hanging on a live but
-   silent connection."
-  [conn hub-ref]
+  "Write lines the hub sends until the client goes away, then tell the hub."
+  [conn hub]
   (receive
     [:split/line line]
-      (let [r (ec.core.functions/apply Conn :chunk (list conn line))]
-        (if (= :ok (ec.core.collections.tuple/element-at-1 1 r)) (stream-loop (ec.core.collections.tuple/element-at-1 2 r) hub-ref) conn))
-    [:DOWN r _ _ _] :when (= r hub-ref) conn
+      (if (ec.http/sse-write! conn line)
+        (stream-loop conn hub)
+        (do (ec.system.process/send hub [:closed (ec.system.process/self)]) conn))
     (after heartbeat-ms
-      (let [r (web/sse-comment conn)] (if (:ok r) (stream-loop (:ok r) hub-ref) conn)))))
+      (if (ec.http/sse-write! conn ": \n\n")
+        (stream-loop conn hub)
+        (do (ec.system.process/send hub [:closed (ec.system.process/self)]) conn)))))
 
-(defn- client-ip [conn] (ec.core.collections.map/lookup :remote_ip conn))
-
-(defn handle-events [m conn]
+(defn- handle-events [m conn]
   (let [a (:app m)
         session (session-of m conn)
-        who (if (nil? session) nil (:user session))]
-    (ec.system.process/send (:hub m) [:open (ec.system.process/self) who (client-ip conn)])
+        who (when (some? session) (:user session))]
+    (ec.system.process/send (:hub m) [:open (ec.system.process/self) who (:remote-ip conn)])
     (receive
-      [:split/refused why] (send-json conn 503 {:ok false :reason why})
+      [:split/refused why] (refuse 503 why)
       [:split/opened]
         (let [c (current m)]
-          (if-not (map? c)
-            (unavailable conn)
+          (if (not (map? c))
+            (do (ec.system.process/send (:hub m) [:closed (ec.system.process/self)]) (unavailable))
             (let [hello (merge {:digest (:digest a) :revision (:revision c) :board (:board c)
                                 :recent (:recent c) :history (:history c)}
-                               (if (some? (:people c))
-                                 {:people (:people c) :me (if (nil? who) nil (core/person a who))}
-                                 {}))
-                  s (-> conn no-store (web/resp-header "content-type" "text/event-stream; charset=utf-8")
-                        (web/resp-header "connection" "keep-alive"))
-                  s (ec.core.functions/apply Conn :send_chunked (list s 200))
-                  r (ec.core.functions/apply Conn :chunk (list s (sse-line "hello" hello)))]
-              (stream-loop (ec.core.collections.tuple/element-at-1 2 r) (ec.system.process/watch :process (:hub m))))))
-      (after authority-timeout-ms (unavailable conn)))))
+                               (when (some? (:people c))
+                                 {:people (:people c) :me (when (some? who) (authority/person a who))}))
+                  s (ec.http/sse-open! (assoc conn :resp-headers no-store))]
+              (ec.http/sse-write! s (sse-line "hello" hello))
+              (stream-loop s (:hub m)))))
+      (after authority/timeout-ms (unavailable)))))
 
-(defn handle-login [m conn port]
-  (let [people? (some? (core/roster (:app m)))
-        refusal (if people? (write-refusal conn port) [404 :not-found])
-        [tag x y z] (if (nil? refusal) (json-body conn) [:refused])]
+(defn- handle-login [m conn hosts]
+  (let [people? (some? (authority/roster (:app m)))
+        refusal (if people? (write-refusal conn hosts) [404 :not-found])
+        body (when (nil? refusal) (json-body conn))]
     (cond
-      (some? refusal) (send-json conn (first refusal) {:ok false :reason (second refusal)})
-      (= tag :bad) (send-json z x {:ok false :reason y})
+      (some? refusal) (refuse (first refusal) (second refusal))
+      (= :bad (first body)) (refuse (nth body 1) (nth body 2))
       :else
-        (let [j x conn y
-              user (if (map? j) (get j "user") nil)]
-          (if-not (and (string? user) (<= 1 (count user)) (<= (count user) 64))
-            (send-json conn 400 {:ok false :reason :malformed-login})
-            (let [p (core/call (:auth m) [:login {:user user}] :split/login authority-timeout-ms)]
-              (cond
-                ; no answer (slow, or the authority is gone) is not a verdict
-                (contains? #{:timeout :down} p) (unavailable conn)
-                (not (map? p)) (send-json conn 403 {:ok false :reason :unknown-person})
-                :else
-                  (let [sid (b64url (crypto/strong_rand_bytes 18))]
-                    (swap! (:sessions m) assoc sid {:user (:id p) :created (ec.core.time/system-time :second)})
-                    (send-json (set-session-cookie conn (:cookie-path m) (cookie-value (:secret m) sid) session-ttl-s)
-                               200 {:ok true :person p})))))))))
+      (let [j (nth body 1)
+            user (when (map? j) (get j "user"))]
+        (if (not (and (string? user) (<= 1 (count user)) (<= (count user) 64)))
+          (refuse 400 :malformed-login)
+          (let [p (authority/ask (:auth m) :login {:user user})]
+            (cond
+              ;; no answer (slow, or the authority is gone) is not a verdict
+              (contains? #{:timeout :down} p) (unavailable)
+              (not (map? p)) (refuse 403 :unknown-person)
+              :else
+              (let [sid (ec.str/replace (ec.io.crypto/b64url-encode (ec.io.crypto/rand-bytes 18)) "=" "")]
+                (swap! (:sessions m) assoc sid {:user (:id p) :created (ec.core.time/system-time :second)})
+                (send-json 200 {:ok true :person p}
+                           {"set-cookie" (session-cookie (:cookie-path m) (cookie-value (:secret m) sid) session-ttl-s)})))))))))
 
-(defn handle-logout [m conn port]
+(defn- handle-logout [m conn hosts]
   (cond
-    (nil? (core/roster (:app m))) (send-json conn 404 {:ok false :reason :not-found})
-    (not (= "post" (web/method conn))) (send-json conn 405 {:ok false :reason :method-not-allowed})
-    (not (origin-ok? conn port)) (send-json conn 403 {:ok false :reason :origin-refused})
-    :else (let [sid (cookie-sid (:secret m) (web/req-cookie conn "split_sid"))]
+    (nil? (authority/roster (:app m))) (refuse 404 :not-found)
+    (not (= "POST" (:method conn))) (refuse 405 :method-not-allowed)
+    (not (origin-ok? conn hosts)) (refuse 403 :origin-refused)
+    :else (let [sid (cookie-sid (:secret m) (get (:cookies conn) "split_sid"))]
             (when sid (swap! (:sessions m) dissoc sid))
-            (send-json (set-session-cookie conn (:cookie-path m) "" 0) 200 {:ok true}))))
+            (send-json 200 {:ok true} {"set-cookie" (session-cookie (:cookie-path m) "" 0)}))))
 
-(defn handle-me [m conn]
-  (if (nil? (core/roster (:app m)))
-    (send-json conn 404 {:ok false :reason :not-found})
+(defn- handle-me [m conn]
+  (if (nil? (authority/roster (:app m)))
+    (refuse 404 :not-found)
     (let [s (session-of m conn)]
-      (send-json conn 200 {:person (if (nil? s) nil (core/person (:app m) (:user s)))
-                           :people (core/public-people (:app m))}))))
+      (send-json 200 {:person (when (some? s) (authority/person (:app m) (:user s)))
+                      :people (authority/public-people (:app m))}))))
 
-(defn handle-peek [m conn]
-  (if (= 0 (core/history-size (:app m)))
-    (send-json conn 404 {:ok false :reason :not-found})
-    (let [raw (get (ec.core.functions/apply (ec.data.codec/string-to-atom "Elixir.URI") :decode_query (list (web/query conn))) "revision")]
-      (if-not (and (string? raw) (<= 1 (count raw)) (<= (count raw) 9) (chars-in? raw digit?))
-        (send-json conn 400 {:ok false :reason :malformed-revision})
-        (let [k (ec.data.codec/parse-integer raw)
-              p (core/call (:auth m) [:peek {:revision k}] :split/peek authority-timeout-ms)]
-          (if (map? p) (send-json conn 200 p) (unavailable conn)))))))
+(defn- handle-peek [m conn]
+  (if (= 0 (authority/history-size (:app m)))
+    (refuse 404 :not-found)
+    (let [raw (get (:query conn) "revision")]
+      (if (not (and (string? raw) (<= 1 (count raw)) (<= (count raw) 9) (chars-in? raw digit?)))
+        (refuse 400 :malformed-revision)
+        (let [p (authority/ask (:auth m) :peek {:revision (first (ec.str/parse-int raw 10))})]
+          (if (map? p) (send-json 200 p) (unavailable)))))))
 
-(defn static-fallback
-  "What a missing optional file serves: an app may ship no stylesheet and no
-   page metadata, and the shell still works. Anything else missing is nil (a 500)."
-  [sub stem]
-  (cond (= sub "/app.css") ""
-        (= sub "/app.page.json") (bl.json/encode {:title stem :lede "" :hints []})
-        :else nil))
-
-(defn handle-static [m conn sub]
+(defn- handle-static [m conn sub]
   (let [entry (get (:statics m) sub)]
     (cond
-      (not (contains? #{"get" "head"} (web/method conn))) (send-json conn 405 {:ok false :reason :method-not-allowed})
-      (nil? entry) (send-json conn 404 {:ok false :reason :not-found})
+      (not (contains? #{"GET" "HEAD"} (:method conn))) (refuse 405 :method-not-allowed)
+      (nil? entry) (refuse 404 :not-found)
       :else
-        (let [[file ct csp?] entry
-              data (try (File/read! file) (catch _ (static-fallback sub (:stem m))))
-              c (no-store conn)
-              c (if csp? (web/resp-header c "content-security-policy" csp-page) c)]
-          (if (nil? data)
-            (send-json conn 500 {:ok false :reason :static-unavailable})
-            (web/bytes c ct data))))))
+      (let [file (nth entry 0)
+            data (try (ec.io.files/read file) (catch _ nil))]
+        (if (nil? data)
+          (refuse 500 :static-unavailable)
+          {:status 200
+           :headers (cond-> (merge no-store {"content-type" (nth entry 1)})
+                      (nth entry 2 nil) (assoc "content-security-policy" csp-page))
+           :resp-body data})))))
 
-; ── the router ─────────────────────────────────────────────────────────────────
+;; ── the router ───────────────────────────────────────────────────────────────
 
 (defn- unsafe-path? [raw]
-  (let [l (String/downcase raw)]
-    (or (String/contains? l "..") (String/contains? l "%2e") (String/contains? l "%2f")
-        (String/contains? l "%5c") (String/contains? l "\\"))))
+  (let [l (ec.str/downcase raw)]
+    (or (ec.str/contains? l "..") (ec.str/contains? l "%2e") (ec.str/contains? l "%2f")
+        (ec.str/contains? l "%5c") (ec.str/contains? l "\\"))))
 
-(def read-routes #{"/api/app" "/api/events" "/api/me" "/api/peek"})
+(def ^:private read-routes #{"/api/app" "/api/events" "/api/me" "/api/peek"})
 
-(defn- route-app [m conn sub port]
+(defn- route-app [m conn sub hosts]
   (cond
-    ; the read APIs answer GET only: a POST to /api/events must not open a stream
-    (and (contains? read-routes sub) (not (= "get" (web/method conn))))
-      (send-json conn 405 {:ok false :reason :method-not-allowed})
-    (= sub "/api/app") (send-json conn 200 {:app (:stem m) :digest (:digest (:app m))})
-    (= sub "/api/intent") (handle-intent m conn port)
+    ;; the read APIs answer GET only: a POST to /api/events must not open a stream
+    (and (contains? read-routes sub) (not (= "GET" (:method conn)))) (refuse 405 :method-not-allowed)
+    (= sub "/api/app") (send-json 200 {:app (:stem m) :digest (:digest (:app m)) :contract (:contract (:app m))})
+    (= sub "/api/intent") (handle-intent m conn hosts)
     (= sub "/api/events") (handle-events m conn)
-    (= sub "/api/login") (handle-login m conn port)
-    (= sub "/api/logout") (handle-logout m conn port)
+    (= sub "/api/login") (handle-login m conn hosts)
+    (= sub "/api/logout") (handle-logout m conn hosts)
     (= sub "/api/me") (handle-me m conn)
     (= sub "/api/peek") (handle-peek m conn)
     :else (handle-static m conn sub)))
 
 (defn router
-  "The plug for `mounts` (a map of prefix → mount; prefix \"\" is the root
-   app) plus an optional `:index` page (html) served at `/` when no app sits
-   at the root."
-  [mounts index port]
+  "The handler for `mounts` (a map of prefix → mount; prefix \"\" is the root
+   app) plus an optional index page (html) served at `/` when no app sits at
+   the root. `hosts` is the set of Host values this server answers to."
+  [mounts index hosts]
   (fn [conn]
-    (let [raw (ec.core.collections.map/lookup :request_path conn)]
+    (let [raw (or (:path conn) "/")]
       (cond
-        (unsafe-path? raw) (send-json conn 404 {:ok false :reason :not-found})
-        (not (host-ok? conn port)) (send-json conn 403 {:ok false :reason :host-refused})
-        (contains? mounts "") (route-app (get mounts "") conn raw port)
-        (and (= raw "/") (some? index)) (web/html (no-store conn) index)
+        (unsafe-path? raw) (refuse 404 :not-found)
+        (not (host-ok? conn (hosts))) (refuse 403 :host-refused)
+        (contains? mounts "") (route-app (get mounts "") conn raw (hosts))
+        (and (= raw "/") (some? index))
+        {:status 200 :headers (merge no-store {"content-type" "text/html; charset=utf-8"}) :resp-body index}
         :else
-          (let [seg (second (String/split raw "/"))
-                m (get mounts (or seg ""))]
-            (cond
-              (nil? m) (send-json conn 404 {:ok false :reason :not-found})
-              (= raw (str "/" seg)) (web/redirect conn (str "/" seg "/"))
-              :else (route-app m conn (subs raw (inc (count seg))) port)))))))
+        (let [seg (second (ec.str/split raw "/"))
+              m (get mounts (or seg ""))]
+          (cond
+            (nil? m) (refuse 404 :not-found)
+            (= raw (str "/" seg)) {:status 302 :headers {"location" (str "/" seg "/")} :resp-body ""}
+            :else (route-app m conn (ec.str/subs raw (inc (count seg)) (count raw)) (hosts))))))))
 
-; ── serving ────────────────────────────────────────────────────────────────────
-
-(def default-research "research/js-actors")
+;; ── serving ──────────────────────────────────────────────────────────────────
 
 (defn serve
-  "Serve split apps on 127.0.0.1:`port`. `apps` is a vector of
-   `[stem app-value]` (stem: the name the JS build compiled the browser half
-   under, e.g. \"groceries\"). One app is served at `/`; several are each
-   served at `/<stem>/`, with `:index` (html) at `/`. `opts`: `:port`,
-   `:data` (directory for durable logs; nil keeps no history on disk),
-   `:research` (where the browser half was built; default
-   research/js-actors), `:index`. Answers {:port :mounts}."
-  [apps opts]
-  (let [port (get opts :port 4040)
-        secret (crypto/strong_rand_bytes 32)
-        base {:data (:data opts) :secret secret :research (get opts :research default-research)}
-        mounts (reduce (fn [acc [stem a]] (assoc acc stem (mount a (assoc base :stem stem)))) {} apps)
-        routed (if (= 1 (count apps))
-                 {"" (assoc (get mounts (first (first apps))) :cookie-path "/")}
-                 (reduce (fn [acc [stem m]] (assoc acc stem (assoc m :cookie-path (str "/" stem "/")))) {} mounts))]
-    (web/serve {:port port :ip (tuple 127 0 0 1) :log :off
-                :plug (router routed (:index opts) port)})
-    {:port port :mounts mounts}))
+  "Serve split apps over HTTP. `apps` is a vector of `[stem app-value]`, or
+   one app value. One app is served at `/`; several are each served at
+   `/<stem>/`, with `:index` (html) at `/`. `opts`:
+
+     :port     default 4040; 0 picks a free one (read it from the answer)
+     :host     the address to listen on; default 127.0.0.1
+     :hosts    extra Host values to answer to, e.g. [\"app.example.org\"]
+               when a proxy sits in front
+     :data     a directory for durable logs; nil keeps no history on disk
+     :statics  (fn [stem]) → {path [file content-type csp?]}: files to serve
+               under each mount, for a client that brings its own page
+     :index    html for `/` when several apps share the server
+
+   Answers `{:port :url :mounts :server}`; `stop` ends it."
+  ([apps] (serve apps {}))
+  ([apps opts]
+   (let [apps (if (map? apps) [[(:name apps) apps]] apps)
+         secret (ec.io.crypto/rand-bytes 32)
+         statics (or (:statics opts) (fn [_] {}))
+         mounts (reduce (fn [acc [stem a]]
+                          (assoc acc stem (mount a {:stem stem :data (:data opts) :secret secret
+                                                    :statics (statics stem)})))
+                        {} apps)
+         routed (if (= 1 (count apps))
+                  {"" (assoc (get mounts (first (first apps))) :cookie-path "/")}
+                  (reduce (fn [acc [stem m]] (assoc acc stem (assoc m :cookie-path (str "/" stem "/")))) {} mounts))
+         hosts (atom (hosts-of (get opts :port 4040) (:hosts opts)))
+         srv (ec.http/serve! (get opts :host "127.0.0.1") (get opts :port 4040)
+                             (router routed (:index opts) (fn [] @hosts)))]
+     (reset! hosts (hosts-of (:port srv) (:hosts opts)))
+     {:port (:port srv) :url (str "http://127.0.0.1:" (:port srv)) :mounts mounts :server srv})))
+
+(defn stop
+  "Stop a server `serve` answered: its listener, hubs and authorities."
+  [served]
+  (ec.http/stop! (:id (:server served)))
+  (doseq [[_ m] (:mounts served)]
+    (ec.system.process/send (:hub m) [:stop])
+    (authority/ask (:auth m) :stop)
+    (when (some? (:log m)) ((ec.ns/fetch "ui.internal.split.persistence" "close") (:log m))))
+  :stopped)

@@ -274,7 +274,7 @@
  [ec.lang ec.core]
  [ec.dev dev]
  [formal logic.proof]
- [split ui.internal.split]
+ [split ui.split]
  [model compute.model]
  [proof logic.proof]
  [files integrations.domains.files]

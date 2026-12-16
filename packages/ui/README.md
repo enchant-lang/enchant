@@ -83,6 +83,63 @@ The example defines a highlight color for each mode.
 | Build with component facts and visual styles | `ui.behavior.state`, `ui.components.controls` |
 | Interaction patterns such as browsing or choosing a connection | `ui.patterns`, `ui.patterns.*` |
 | Editing and Live integration | `ui.patterns.forms.edit`, `ui.render.session` |
+| State several people share, decided in one place | `ui/defapp`, `ui.split` |
+
+## Shared state: `ui/defapp` and `ui.split`
+
+`ui/run!` gives one viewer one state. When several people must see and change
+the same thing, declare an app with `ui/defapp`. It is still one namespace of
+pure functions. The declaration adds the shapes that may cross between the
+halves, what the authority holds, and every intent that may change it.
+
+```clojure
+(ns shopping (:require [ui] [ui.components :as p] [ui.split :as split]))
+
+(defn tick-problem [board args] (when-not (find-item board (:id args)) :no-such-item))
+(defn tick [state args] …)
+(defn screen [board local sync] (p/element :page …))
+
+(ui/defapp shopping
+  {:wire    {:item   [:record {:id [:int 0 9999] :name [:text 1 32] :qty [:int 1 99] :got :bool}]
+             :basket [:record {:items [:list 40 :item]}]}
+   :server  {:init initial-list :snapshot :basket}
+   :client  {:view screen}
+   :intents {:tick {:params {:id [:int 1 9999] :got :bool}
+                    :check tick-problem :apply tick :predict :apply}}})
+
+(split/run! shopping {:target :web :port 4040})
+```
+
+One authority process decides every intent, in order. Each seat shows its
+prediction at once and settles when the authority answers. A control proposes
+an intent directly with `:on-click [:intent :tick {:id 1 :got true}]`. On the
+web, every browser tab is its own seat and may send only what its current view
+offers. The complete example is `examples/split/shopping.ec`:
+
+```sh
+ec run examples/split/run.ec -- --target web --port 4040
+```
+
+Everything below works at a REPL, without a running app.
+
+| To find out | Ask |
+| --- | --- |
+| Which apps this process declares | `(split/apps)` |
+| What an app declares, as data or printed | `(split/describe app)`, `(split/show app)` |
+| What is wrong, unfinished or could be better | `(split/doctor app)` |
+| Which gate an intent stops at, and why | `(split/why app :tick {:id 99 :got true})` |
+| What a script of intents does | `(split/play app [[:tick {:id 1 :got true}] [:add {:name "Eggs"}]])` |
+| What happened to a seat's intents | `(split/trace (split/seat app))` |
+
+A misspelt key is refused when the app is declared, and the message names the
+key it expected. A refused intent carries the gate that refused it and, for a
+malformed argument, the path and the shape it needed.
+
+`ui.split` also starts the pieces separately: `start!` for the authority alone
+(with `:data "dir"`, an app that keeps `:history` logs each commit before it
+answers), `seat!` for one more seat, and `serve` for a JSON and event-stream
+face that clients other than `ui` surfaces can use. The mechanisms live under
+`ui.internal.split`. `docs/split/` explains the design.
 
 ## Migrating controls
 

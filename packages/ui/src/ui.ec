@@ -1,6 +1,6 @@
 (ns ui
   "Compose a portable view and run it on a desktop, terminal, browser or Android."
-  (:require [ui.internal.split]
+  (:require [ui.split]
             [ui.components :as components]
             [ui.components.controls :as controls]
             [ui.catalog :as catalog]
@@ -36,4 +36,4 @@
 (defmacro defapp
   "Declare one UI application. UI derives the shared contract and binds both sides."
   [app-name declaration]
-  `(ui.internal.split/defapp ~app-name ~declaration))
+  `(ui.split/defapp ~app-name ~declaration))

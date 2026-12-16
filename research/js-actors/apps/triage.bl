@@ -20,7 +20,7 @@
 ; The inbox the server owns
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(ns triage (:require [split]))
+(ns triage (:require [ui]))
 
 (defn report [id title prio fixed] {:id id :title title :prio prio :fixed fixed})
 
@@ -215,7 +215,7 @@
 
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(split/defapp triage
+(ui/defapp triage
   {:wire {:report [:record {:id [:int 1 9999] :title [:text 1 80] :prio :prio :fixed :bool}]
           :prio [:one-of :high :med :low]
           :inbox [:record {:reports [:list 40 :report]}]}

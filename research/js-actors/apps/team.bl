@@ -21,7 +21,7 @@
 ; The team and the board
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(ns team (:require [split]))
+(ns team (:require [ui]))
 
 (defn team
   "Who may sign in, and as what. A demo roster: no passwords (loopback only);
@@ -298,7 +298,7 @@
 
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(split/defapp team-board
+(ui/defapp team-board
   {:wire {:card [:record {:id [:int 1 9999] :title [:text 1 60] :col :col
                           :owner [:text 0 16] :assignee [:text 0 16]}]
           :col [:one-of :todo :doing :done]

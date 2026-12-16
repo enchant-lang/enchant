@@ -1,46 +1,47 @@
-; split/wire.bl — the wire grammar, in BL, shared by BOTH split halves.
-;
-; The SAME file runs on both targets: natively on BEAM inside the authority
-; (ui.internal.split.authority), and compiled to JavaScript inside the browser half (the
-; research JS backend compiles every defn here into the client bundle). So it
-; uses only what both runtimes define, and its answers are pinned equal by the
-; parity suite.
-;
-; A `ui.internal.split/defapp` declares its wire as data:
-;
-;   [:text min max]      a string of min..max Unicode codepoints
-;                        (`wire-text-length`: the same count on both targets)
-;   [:int min max]       an exact integer in [min, max] (inside ±(2^53-1))
-;   :bool                true or false
-;   :exact               an integer of ANY size (JSON: its decimal digits as a
-;                        string, so nothing is rounded on the way)
-;   [:one-of k …]        one of the listed keywords (JSON: its name)
-;   [:list max T]        a vector of at most `max` values of type T
-;   [:record {k T …}]    a map with EXACTLY the declared keyword keys
-;   :name                a reference to another entry of the `:wire` table;
-;                        a type may name ITSELF through a list (an outline
-;                        item holds `[:list 16 :item]`), so values are finite
-;                        trees of any shape — bounded by `wire-max-depth`
-;
-; Two operations, both total and side-effect free:
-;
-;   wire-ok?       does a value have the declared type? The server asks it of
-;                  every intent's arguments AND of every snapshot it is about to
-;                  publish; the browser asks it of every snapshot it receives.
-;                  The JS codec checks shape too, but only this answer
-;                  authorizes anything.
-;   wire-project   the declared view of a value: a record keeps ONLY its
-;                  declared keys, recursively. This is how server-private state
-;                  (an audit log, an id counter) never reaches the wire — the
-;                  projection has no field for it, whatever the handler stored.
-;
-; The grammar is closed. An unknown type tag, an unknown reference, or a type
-; that is not one of the shapes above is simply not satisfied (wire-ok? is
-; false), so a malformed contract fails closed rather than admitting anything.
-
+;; ui.internal.split.protocol — the closed grammar of what may cross between a split app's
+;; two halves.
+;;
+;; A `ui.split/defapp` declares its wire as data:
+;;
+;;   [:text min max]      a string of min..max Unicode codepoints
+;;   [:int min max]       an exact integer in [min, max]
+;;   :bool                true or false
+;;   :exact               an integer of any size
+;;   [:one-of k …]        one of the listed keywords
+;;   [:list max T]        a vector of at most `max` values of type T
+;;   [:record {k T …}]    a map with EXACTLY the declared keyword keys
+;;   :name                a reference to another entry of the `:wire` table; a
+;;                        type may name itself through a list, so values are
+;;                        finite trees of any shape, bounded by `max-depth`
+;;
+;; Three operations, all total and free of effects:
+;;
+;;   ok?       does a value have the declared type? The authority asks it of
+;;             every intent's arguments and of every board it is about to
+;;             publish; a seat asks it of every board it receives.
+;;   explain   WHY a value does not have the type: the path to the first
+;;             offending part, what was expected there and what was found.
+;;   project   the declared view of a value: a record keeps only its declared
+;;             keys, recursively. Server-private state never reaches the wire
+;;             because the projection has no field for it.
+;;
+;; The grammar is closed. An unknown tag, an unknown reference or a malformed
+;; type is not satisfied, so a broken contract fails closed.
 (ns ui.internal.split.protocol)
 
-(defn wire-resolve
+(def max-depth
+  "How many lists and records may nest in one wire value."
+  24)
+
+(def tags
+  "Every vector type the grammar knows, with the shape of its declaration."
+  {:text   "[:text min max]"
+   :int    "[:int min max]"
+   :one-of "[:one-of :a :b …]"
+   :list   "[:list max T]"
+   :record "[:record {:key T …}]"})
+
+(defn spec-type
   "The type a spec denotes: a named reference is looked up in `types`; a
    primitive keyword or a vector type is itself."
   [types spec]
@@ -51,99 +52,179 @@
     (vector? spec) spec
     :else nil))
 
-(defn wire-text-length
-  "The length a `[:text min max]` bound measures: Unicode CODEPOINTS, on both
-   targets. `count` of a string does not agree across them (graphemes on BEAM,
-   UTF-16 units in JavaScript: \"🍌\" is 1 there and 2 here), so the wire never
-   asks it. The JS codec measures the same way (split-codec.mjs `textLength`)."
+(defn text-length
+  "The length a `[:text min max]` bound measures: Unicode codepoints."
   [s]
-  (ec.core.collections.seq/count (unicode/characters_to_list s)))
+  (count (ec.str/codepoints s)))
 
-(defn wire-max-depth
-  "How many lists and records may nest in one wire value. A recursive type
-   admits trees of any depth; the wire does not. The JS codec holds the same
-   bound (split-codec.mjs MAX_DEPTH)."
-  [] 24)
+(defn- fail [problem expected got]
+  {:path [] :problem problem :expected expected :got got})
 
-(defn wire-every? [types spec xs depth]
-  (cond
-    (empty? xs) true
-    (wire-ok-at types spec (first xs) depth) (wire-every? types spec (rest xs) depth)
-    :else false))
+(defn- under
+  "Problem `p`, found one step (`k`) deeper."
+  [k p]
+  (when (some? p) (assoc p :path (into [k] (:path p)))))
 
-(defn wire-fields-ok? [types fields ks v depth]
-  (cond
-    (empty? ks) true
-    (not (contains? v (first ks))) false
-    (wire-ok-at types (get fields (first ks)) (get v (first ks)) depth)
-      (wire-fields-ok? types fields (rest ks) v depth)
-    :else false))
+(declare problem-at)
 
-(defn wire-ok-at
-  "`wire-ok?` for a value found `depth` containers deep."
+(defn- list-problem [types item-spec xs depth]
+  (loop [i 0 xs (seq xs)]
+    (when (some? xs)
+      (let [p (problem-at types item-spec (first xs) depth)]
+        (if (some? p) (under i p) (recur (inc i) (next xs)))))))
+
+(defn- record-problem [types fields v depth]
+  (loop [ks (seq (keys fields))]
+    (when (some? ks)
+      (let [k (first ks)]
+        (if (not (contains? v k))
+          (under k (fail :missing-key (get fields k) nil))
+          (let [p (problem-at types (get fields k) (get v k) depth)]
+            (if (some? p) (under k p) (recur (next ks)))))))))
+
+(defn- extra-key [fields v]
+  (some (fn [k] (when (not (contains? fields k)) k)) (keys v)))
+
+(defn- problem-at
+  "nil when `v` satisfies `spec` at `depth` containers deep, else the first
+   problem (see `explain`)."
   [types spec v depth]
-  (let [t (wire-resolve types spec)]
+  (let [t (spec-type types spec)]
     (cond
-      (nil? t) false
-      (= t :bool) (boolean? v)
-      (= t :exact) (int? v)
-      (not (vector? t)) false
+      (nil? t) (fail :unknown-type spec v)
+      (= t :bool) (when (not (boolean? v)) (fail :not-a-boolean spec v))
+      (= t :exact) (when (not (int? v)) (fail :not-an-integer spec v))
+      (not (vector? t)) (fail :malformed-type spec v)
       :else
-        (let [k (first t)]
+      (let [k (first t)]
+        (cond
+          (= k :text)
           (cond
-            (= k :text) (and (string? v) (<= (nth t 1) (wire-text-length v)) (<= (wire-text-length v) (nth t 2)))
-            (= k :int) (and (int? v) (<= (nth t 1) v) (<= v (nth t 2)))
-            (= k :one-of) (and (keyword? v) (some? (some (fn [x] (if (= x v) x nil)) (rest t))))
-            (< (wire-max-depth) (inc depth)) false
-            (= k :list) (and (vector? v) (<= (count v) (nth t 1))
-                             (wire-every? types (nth t 2) (seq v) (inc depth)))
-            (= k :record) (let [fields (nth t 1)]
-                            (and (map? v) (map? fields)
-                                 (= (count v) (count fields))
-                                 (wire-fields-ok? types fields (keys fields) v (inc depth))))
-            :else false)))))
+            (not (string? v)) (fail :not-text t v)
+            (< (text-length v) (nth t 1)) (fail :text-too-short t v)
+            (< (nth t 2) (text-length v)) (fail :text-too-long t v)
+            :else nil)
 
-(defn wire-ok?
+          (= k :int)
+          (cond
+            (not (int? v)) (fail :not-an-integer t v)
+            (or (< v (nth t 1)) (< (nth t 2) v)) (fail :out-of-range t v)
+            :else nil)
+
+          (= k :one-of)
+          (when (not (and (keyword? v) (some (fn [x] (= x v)) (rest t))))
+            (fail :not-a-choice t v))
+
+          (< max-depth (inc depth)) (fail :nested-too-deep t nil)
+
+          (= k :list)
+          (cond
+            (not (vector? v)) (fail :not-a-list t v)
+            (< (nth t 1) (count v)) (fail :list-too-long t (count v))
+            :else (list-problem types (nth t 2) v (inc depth)))
+
+          (= k :record)
+          (let [fields (nth t 1)]
+            (cond
+              (not (map? fields)) (fail :malformed-type t v)
+              (not (map? v)) (fail :not-a-record t v)
+              :else
+              (or (record-problem types fields v (inc depth))
+                  (when-let [extra (extra-key fields v)]
+                    (under extra (fail :undeclared-key nil (get v extra)))))))
+
+          :else (fail :unknown-type t v))))))
+
+(defn explain
+  "Why `v` does not satisfy `spec` under the named `types`, or nil when it
+   does. The answer names the first offending part:
+
+     {:path [:items 2 :qty] :problem :out-of-range :expected [:int 1 99] :got 120}
+
+   `:path` walks record keys and list positions from the value's root."
+  [types spec v]
+  (problem-at types spec v 0))
+
+(defn ok?
   "Does `v` satisfy `spec` under the named `types`?"
   [types spec v]
-  (wire-ok-at types spec v 0))
+  (nil? (problem-at types spec v 0)))
 
-(defn wire-project-fields [types fields ks v acc]
-  (if (empty? ks)
-    acc
-    (let [k (first ks)]
-      (wire-project-fields types fields (rest ks) v
-                           (if (contains? v k)
-                             (assoc acc k (wire-project types (get fields k) (get v k)))
-                             acc)))))
+(declare project)
 
-(defn wire-project
+(defn- project-record [types fields v]
+  (reduce (fn [acc k]
+            (if (contains? v k)
+              (assoc acc k (project types (get fields k) (get v k)))
+              acc))
+          {} (keys fields)))
+
+(defn project
   "The declared view of `v`: records keep only declared keys, lists project
-   each item, everything else is itself. The result still needs `wire-ok?`."
+   each item, everything else is itself. The result still needs `ok?`."
   [types spec v]
-  (let [t (wire-resolve types spec)]
+  (let [t (spec-type types spec)]
     (cond
       (not (vector? t)) v
-      (and (= :record (first t)) (map? v))
-        (wire-project-fields types (nth t 1) (keys (nth t 1)) v {})
-      (and (= :list (first t)) (vector? v))
-        (mapv (fn [x] (wire-project types (nth t 2) x)) v)
+      (and (= :record (first t)) (map? v) (map? (nth t 1))) (project-record types (nth t 1) v)
+      (and (= :list (first t)) (vector? v)) (mapv (fn [x] (project types (nth t 2) x)) v)
       :else v)))
 
-(defn wire-intent
+;; ── a contract's own questions ───────────────────────────────────────────────
+
+(defn intent
   "The contract entry for intent `op`, or nil for an undeclared intent."
   [contract op]
   (get (:intents contract) op))
 
-(defn wire-args-ok?
+(defn args-spec [contract op]
+  [:record (or (:params (intent contract op)) {})])
+
+(defn args-ok?
   "Do `args` satisfy intent `op`'s declared parameter record?"
   [contract op args]
-  (let [intent (wire-intent contract op)]
-    (and (some? intent)
-         (wire-ok? (:wire contract) [:record (:params intent)] args))))
+  (and (some? (intent contract op))
+       (ok? (:wire contract) (args-spec contract op) args)))
 
-(defn wire-snapshot-ok? [contract board]
-  (wire-ok? (:wire contract) (:snapshot contract) board))
+(defn explain-args
+  "Why `args` do not satisfy intent `op`'s parameters, or nil."
+  [contract op args]
+  (if (nil? (intent contract op))
+    (fail :unknown-intent (vec (keys (:intents contract))) op)
+    (explain (:wire contract) (args-spec contract op) args)))
 
-(defn wire-snapshot [contract state]
-  (wire-project (:wire contract) (:snapshot contract) state))
+(defn board-ok? [contract board]
+  (ok? (:wire contract) (:snapshot contract) board))
+
+(defn explain-board [contract board]
+  (explain (:wire contract) (:snapshot contract) board))
+
+(defn board
+  "The board a state shows: its projection onto the declared snapshot type."
+  [contract state]
+  (project (:wire contract) (:snapshot contract) state))
+
+(defn problem-text
+  "One line a person can act on, for a problem `explain` found."
+  [p]
+  (when (some? p)
+    (let [at (if (empty? (:path p)) "the value" (str "at " (pr-str (:path p))))
+          exp (:expected p)]
+      (case (:problem p)
+        :unknown-type     (str at ": " (pr-str exp) " is not a declared wire type")
+        :malformed-type   (str at ": " (pr-str exp) " is not a wire type")
+        :not-a-boolean    (str at ": expected true or false, got " (pr-str (:got p)))
+        :not-an-integer   (str at ": expected an integer, got " (pr-str (:got p)))
+        :not-text         (str at ": expected text, got " (pr-str (:got p)))
+        :text-too-short   (str at ": text needs at least " (nth exp 1) " character" (if (= 1 (nth exp 1)) "" "s"))
+        :text-too-long    (str at ": text may have at most " (nth exp 2) " character" (if (= 1 (nth exp 2)) "" "s"))
+        :out-of-range     (str at ": " (pr-str (:got p)) " is outside " (nth exp 1) ".." (nth exp 2))
+        :not-a-choice     (str at ": " (pr-str (:got p)) " is not one of " (pr-str (vec (rest exp))))
+        :nested-too-deep  (str at ": nested deeper than " max-depth)
+        :not-a-list       (str at ": expected a vector, got " (pr-str (:got p)))
+        :list-too-long    (str at ": " (:got p) " items, at most " (nth exp 1) " allowed")
+        :not-a-record     (str at ": expected a map, got " (pr-str (:got p)))
+        :missing-key      (str at ": the key is missing")
+        :undeclared-key   (str at ": the key is not declared")
+        :unknown-intent   (str (pr-str (:got p)) " is not a declared intent; known: " (pr-str exp))
+        (str at ": " (name (:problem p)))))))

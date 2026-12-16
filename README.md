@@ -252,7 +252,7 @@ Smell preserves local aliases when migrating component and display imports.
 | `ec.ui`, `ec.ui.live`, `ec.ui.gui` | `ui.render`, `ui.render.session`, `ui.render.desktop` |
 | `connector`, `connector.http` | `integrations`, `integrations.providers.http` |
 | `apis`, `apis.wire`, `apis.broker` | `integrations`, `gateway.protocol`, `gateway` |
-| `split/defapp` | `ui/defapp` |
+| `split/defapp`, other `split/…` | `ui/defapp`, `ui.split` |
 | `proof.certificate`, `formal.temporal` | `logic.proof.certificate`, `logic.proof.temporal` |
 | `model.onnx`, `ec.compute.ml.onnx`, `onnx` | `compute.model.onnx` |
 

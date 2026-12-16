@@ -35,7 +35,7 @@
 ; The model the server owns
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(ns showcase (:require [split]))
+(ns showcase (:require [ui]))
 
 (defn initial-board
   "The server's state. `:next-id` and `:audit` never cross the wire: the
@@ -322,7 +322,7 @@
 ; The declaration the build reads
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(split/defapp launch-board
+(ui/defapp launch-board
   {:wire {:task [:record {:id [:int 1 9999] :title [:text 1 48] :done :bool}]
           :board [:record {:tasks [:list 12 :task]}]}
    :server {:init initial-board :snapshot :board :private [blocked-words]}

@@ -696,6 +696,15 @@ pub(crate) fn member<'a>(ns: &str, name: &'a str) -> &'a str {
         ("rig.state", "open!") => "open",
         ("rig.state", "history") => "timeline",
         ("rig.graph", "check") => "problems",
+        ("split.wire" | "ui.internal.split.protocol", "wire-ok?") => "ok?",
+        ("split.wire" | "ui.internal.split.protocol", "wire-project") => "project",
+        ("split.wire" | "ui.internal.split.protocol", "wire-resolve") => "spec-type",
+        ("split.wire" | "ui.internal.split.protocol", "wire-text-length") => "text-length",
+        ("split.wire" | "ui.internal.split.protocol", "wire-intent") => "intent",
+        ("split.wire" | "ui.internal.split.protocol", "wire-args-ok?") => "args-ok?",
+        ("split.wire" | "ui.internal.split.protocol", "wire-snapshot-ok?") => "board-ok?",
+        ("split.wire" | "ui.internal.split.protocol", "wire-snapshot") => "board",
+        ("split.core" | "ui.internal.split.authority", "current-of") => "current",
         _ => name,
     }
 }
@@ -720,7 +729,7 @@ fn workbench_target(name: &str) -> Result<&'static str, String> {
 fn divided_target(ns: &str, name: &str) -> Option<&'static str> {
     match (ns, name) {
         ("split", "" | "defapp") => Some("ui"),
-        ("split", _) => Some("ui.internal.split"),
+        ("split", _) => Some("ui.split"),
         ("apis.access.acl" | "apis.acl" | "connector.acl", member) => Some(match member {
             "drive-role" => "integrations.providers.google.drive",
             "graph-role" => "integrations.providers.microsoft.graph",
@@ -818,7 +827,7 @@ impl Source {
                 0 | 1 => ns,
                 3 if self.text(xs[1]) == ":as" => self.sym(xs[2]),
                 _ if ns == "split" => {
-                    edits.insert(self.span(module), "ui.internal.split".to_owned());
+                    edits.insert(self.span(module), "ui.split".to_owned());
                     return Ok(());
                 }
                 _ => return Err(format!("review referred ACL bindings in {}", self.text(id))),
@@ -1287,6 +1296,22 @@ mod tests {
         assert_eq!(
             upgrade("(ns x (:require [rig :as r] [rig.sim :as sim])) (r/start! h bp) (r/stop! h) (sim/simulate bp)"),
             "(ns x (:require [rig :as r] [rig.sim :as sim])) (r/apply! h bp) (r/close! h) (sim/fuzz bp)"
+        );
+    }
+
+    #[test]
+    fn split_tools_and_renamed_members() {
+        assert_eq!(
+            upgrade("(ns x (:require [split :as s])) (s/defapp demo {}) (s/digest c)"),
+            "(ns x (:require [ui] [ui.split])) (ui/defapp demo {}) (ui.split/digest c)"
+        );
+        assert_eq!(
+            upgrade("(ns x (:require [split.core :as core] [split.wire :as wire])) (core/current-of a w) (wire/wire-ok? {} :bool v)"),
+            "(ns x (:require [ui.internal.split.authority :as core] [ui.internal.split.protocol :as wire])) (core/current a w) (wire/ok? {} :bool v)"
+        );
+        assert_eq!(
+            upgrade("(ns x (:require [ui.internal.split.protocol :as wire])) (wire/wire-snapshot c s)"),
+            "(ns x (:require [ui.internal.split.protocol :as wire])) (wire/board c s)"
         );
     }
 

@@ -24,7 +24,7 @@
 ; The model the server owns
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(ns groceries (:require [split]))
+(ns groceries (:require [ui]))
 
 (defn item [id name qty aisle got]
   {:id id :name name :qty qty :aisle aisle :got got})
@@ -262,7 +262,7 @@
 
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(split/defapp groceries
+(ui/defapp groceries
   {:wire {:item [:record {:id [:int 0 9999] :name [:text 1 32] :qty [:int 1 99]
                           :aisle :aisle :got :bool}]
           :aisle [:one-of :produce :bakery :dairy :pantry :other]

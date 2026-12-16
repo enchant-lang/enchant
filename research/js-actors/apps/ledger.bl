@@ -18,7 +18,7 @@
 ; The ledger the server owns
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(ns ledger (:require [split]))
+(ns ledger (:require [ui]))
 
 (defn line-item [id what cat cents] {:id id :what what :cat cat :cents cents})
 
@@ -209,7 +209,7 @@
 
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(split/defapp ledger
+(ui/defapp ledger
   {:wire {:entry [:record {:id [:int 0 9999] :what [:text 1 40] :cat :cat :cents :exact}]
           :cat [:one-of :income :home :food :travel :reserve :other]
           :book [:record {:entries [:list 60 :entry]}]}

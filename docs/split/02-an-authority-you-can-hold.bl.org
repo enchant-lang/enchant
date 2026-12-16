@@ -4,7 +4,7 @@
 * What this page shows
 
 A split app's server half is not a server you have to start to understand. It
-is an ordinary BL value — the app — and one pure function over it:
+is an ordinary value — the app — and one pure function over it:
 =ui.internal.split.authority/propose=. You can feed it proposals in a REPL and watch it decide.
 The HTTP transport, the log and the browser are all built on top of that one
 function; none of them decides anything.
@@ -19,10 +19,10 @@ declaration, its contract and digest, and every role resolved to its
 function.
 
 #+begin_src beam-lisp :id load
-(ns split-doc-2 (:require [ui.internal.split.authority :as core] [ui.internal.split.protocol :as wire]))
-(BeamLisp.Env/add_search_path "research/js-actors/apps")
-(BeamLisp.Loader/ensure_loaded "groceries")
-(def app (BeamLisp.Compiler/eval_string "groceries/groceries"))
+(ns split-doc-2 (:require [ui.internal.split.authority :as authority] [ui.internal.split.protocol :as wire]))
+(ec.sys/add-load-path "research/js-actors/apps")
+(ec.sys/ensure-loaded "groceries")
+(def app (ec.ns/fetch "groceries" "groceries"))
 
 (println "name     " (:name app))
 (println "digest   " (subs (:digest app) 0 16) "…")
@@ -34,25 +34,23 @@ function.
 : digest    bbf37e375d12248c …
 : intents   (:add-item :change-qty :clear-basket :remove-item :tick-item)
 : snapshot  :basket
-: :ok
 
 
 * The first world
 
-=core/initial= runs the app's =:server :init= and checks that its projection
+=authority/initial= runs the app's =:server :init= and checks that its projection
 satisfies the snapshot type. A world is the authority's whole memory:
 state, revision, remembered nonces, history.
 
 #+begin_src beam-lisp :id initial
-(def w0 (core/initial app))
-(def board0 (wire/wire-snapshot (:contract app) (:state w0)))
+(def w0 (authority/initial app))
+(def board0 (wire/board (:contract app) (:state w0)))
 (println "revision" (:revision w0) "·" (count (:items board0)) "items")
 (println "first item" (first (:items board0)))
 #+end_src
 #+RESULTS: initial
 : revision 0 · 7 items
-: first item {:id 1, :name "Oat milk", :qty 2, :aisle :dairy, :got false}
-: :ok
+: first item {:id 1, :name Oat milk, :qty 2, :aisle :dairy, :got false}
 
 
 * One decision
@@ -66,7 +64,7 @@ and the commit for the log (or nil).
 (defn proposal [req rev nonce op args]
   {:request req :revision rev :digest (:digest app) :nonce nonce :actor nil :op op :args args})
 
-(let [[w1 result snapshot commit] (core/propose app w0 (proposal 1 0 "doctab01:1" :tick-item {:id 3 :got true}))]
+(let [[w1 result snapshot commit] (authority/propose app w0 (proposal 1 0 "doctab01:1" :tick-item {:id 3 :got true}))]
   (def w1 w1)
   (println "ok?      " (:ok result) "→ revision" (:revision result))
   (println "snapshot " (some? snapshot) "(goes to every open tab)")
@@ -76,7 +74,6 @@ and the commit for the log (or nil).
 : ok?       true → revision 1
 : snapshot  true (goes to every open tab)
 : commit    :tick-item {:id 3, :got true} (goes to the log first)
-: :ok
 
 
 * Every refusal is a value
@@ -91,17 +88,16 @@ them publishes or logs anything.
                    ["args outside their type"     (proposal 4 1 "doctab01:4" :change-qty {:id 1 :delta 5})]
                    ["an older build of the page"  (assoc (proposal 5 1 "doctab01:5" :clear-basket {}) :digest "0000")]
                    ["an op nobody declared"       (proposal 6 1 "doctab01:6" :drop-table {})]]]
-  (let [[w r s c] (core/propose app w1 p)]
+  (let [[w r s c] (authority/propose app w1 p)]
     (println (str label ": " (:reason r) " · published " (some? s) " · logged " (some? c)
                   " · revision still " (:revision w)))))
 #+end_src
 #+RESULTS: refusals
-: someone else committed first: stale-revision · published false · logged false · revision still 1
-: the shared :check says no: no-such-item · published false · logged false · revision still 1
-: args outside their type: malformed-args · published false · logged false · revision still 1
-: an older build of the page: client-outdated · published false · logged false · revision still 1
-: an op nobody declared: unknown-intent · published false · logged false · revision still 1
-: nil
+: someone else committed first: :stale-revision · published false · logged false · revision still 1
+: the shared :check says no: :no-such-item · published false · logged false · revision still 1
+: args outside their type: :malformed-args · published false · logged false · revision still 1
+: an older build of the page: :client-outdated · published false · logged false · revision still 1
+: an op nobody declared: :unknown-intent · published false · logged false · revision still 1
 
 
 * At most once
@@ -112,12 +108,11 @@ committing twice — which is why a browser may always resend.
 
 #+begin_src beam-lisp :id nonce
 (let [again (proposal 7 1 "doctab01:1" :tick-item {:id 3 :got true})
-      [w r s c] (core/propose app w1 again)]
+      [w r s c] (authority/propose app w1 again)]
   (println "ok" (:ok r) "· duplicate" (:duplicate r) "· revision" (:revision w) "· logged" (some? c)))
 #+end_src
 #+RESULTS: nonce
 : ok true · duplicate true · revision 1 · logged false
-: :ok
 
 
 * A restart is a replay
@@ -130,27 +125,31 @@ and refuses to start if any of them no longer holds.
 (def log [(proposal 1 0 "doctab01:1" :tick-item {:id 3 :got true})
           (proposal 2 1 "doctab01:2" :add-item {:name "Eggs" :aisle :dairy})])
 
-(let [pid (core/start app {:replay log})
-      now (core/call pid [:current] :split/current 2000)]
+(let [pid (authority/start app {:replay log})
+      now (authority/ask pid :current)]
   (println "replayed to revision" (:revision now) "·" (count (:items (:board now))) "items"))
 
 (let [bad (conj log (proposal 3 7 "doctab01:3" :clear-basket {}))]
   (println "a log that no longer holds:"
-           (try (core/start app {:replay bad}) :started (catch e (ex-message e)))))
+           (try (authority/start app {:replay bad}) :started (catch e (ex-message e)))))
 #+end_src
 #+RESULTS: replay
 : replayed to revision 2 · 8 items
-: a log that no longer holds: split: groceries log revision 7 does not replay: :stale-revision
-: :ok
+: a log that no longer holds: ui.split: groceries log revision 7 does not replay: :stale-revision
 
 
 * Where this goes next
 
-=ui.internal.split.web= wraps exactly this: it decodes a browser's JSON by the contract,
-stamps the signed-in person, calls the authority, and streams each snapshot to
-every open tab. =ui.internal.split.persistence= is the =:commit!= hook: it writes the commit to
-datom on fjall and fsyncs before the authority answers. Serve all of it with
+=ui.split= puts the same decision behind a few questions you can ask at a
+REPL: =(split/why app op args)= walks the gates and names the one that
+refused, and =(split/play app [[op args] …])= decides a whole script.
+
+=ui.internal.split.web= wraps exactly this function: it decodes a client's
+JSON by the contract, stamps the signed-in person, calls the authority, and
+streams each snapshot to every open stream. =ui.internal.split.persistence= is
+the =:commit!= hook: it writes the commit to datom on fjall and syncs before
+the authority answers. To seat people at an app on a surface:
 
 #+begin_example
-bl serve research/split-beam/serve.bl -- groceries
+ec run examples/split/run.ec -- --target web --port 4040
 #+end_example

@@ -24,7 +24,7 @@
 ; The model the server owns
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(ns outline (:require [split]))
+(ns outline (:require [ui]))
 
 (defn leaf [id text done] {:id id :text text :done done :kids []})
 
@@ -332,7 +332,7 @@
 ; The declaration the build reads
 ; ─────────────────────────────────────────────────────────────────────────────
 
-(split/defapp outline
+(ui/defapp outline
   {:wire {:item [:record {:id [:int 1 9999] :text [:text 1 60] :done :bool :kids [:list 16 :item]}]
           :plan [:record {:items [:list 16 :item]}]}
    :server {:init initial-plan :snapshot :plan}

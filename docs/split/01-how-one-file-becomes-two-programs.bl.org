@@ -230,9 +230,9 @@ small /dispatch/ layer.
 
 | shell                     | runs on | owns                                                        |
 |---------------------------+---------+-------------------------------------------------------------|
-| =priv/lib/split/wire.bl=  | both    | =wire-ok?= and =wire-project=: the shape grammar, one source |
-| =priv/lib/split/core.bl=  | BEAM    | the authority: decide, commit, history, nonces, feed        |
-| =priv/lib/split/web.bl=   | BEAM    | HTTP: codec, sessions, streams, presence, static files      |
+| =packages/ui/src/internal/split/protocol.ec= | both | =ok?= and =project=: the shape grammar, one source |
+| =packages/ui/src/internal/split/authority.ec= | server | the authority: decide, commit, history, nonces, feed |
+| =packages/ui/src/internal/split/web.ec= | server | HTTP: codec, sessions, streams, presence, static files |
 | =split-client.bl=         | browser | the tab loop: predict, queue, send, settle, rebase, offline |
 
 The dispatch layer is what makes a generic shell call an app function, and it
@@ -267,9 +267,9 @@ compute the same contract digest from it. This cell loads groceries natively
 and asks the BEAM app value for its digest:
 
 #+begin_src beam-lisp :id beam-digest
-(BeamLisp.Env/add_search_path "research/js-actors/apps")
-(BeamLisp.Loader/ensure_loaded "groceries")
-(def app (BeamLisp.Compiler/eval_string "groceries/groceries"))
+(ec.sys/add-load-path "research/js-actors/apps")
+(ec.sys/ensure-loaded "groceries")
+(def app (ec.ns/fetch "groceries" "groceries"))
 (println "BEAM digest = browser digest:" (= (:digest app) (get contract "digest")))
 (println "roles resolved to functions:" (fn? (get-in app [:intents :tick-item :check]))
          (fn? (get-in app [:intents :tick-item :apply])))
@@ -377,7 +377,7 @@ The design has exactly three seams, and each is closed by a rule, not by
 convention.
 
 1. *The wire.* Only contract shapes cross. The server re-checks every argument
-   with =wire-ok?=; it /projects/ every state onto the snapshot shape before
+   with =ok?=; it /projects/ every state onto the snapshot shape before
    publishing, so a field the shape does not name (a counter, an audit trail)
    cannot leak even if =:apply= stored it.
 2. *The runtime.* Shared functions run on two runtimes. A difference in

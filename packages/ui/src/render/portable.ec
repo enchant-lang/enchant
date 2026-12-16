@@ -203,17 +203,49 @@
          "<script data-patches-only src=\"/__ec/wasm_abi.js\"></script><script src=\"/__ec/loom-fold.js\"></script><script>" web-client-js "</script>"
          "</body></html>"))))
 
-(defn visible-click
-  "Resolve a click against server-owned terms. No reader or symbol creation
-   on client input. Only explicitly admitted action tags can be dispatched."
-  [node tags wire]
+(defn- admitted?
+  "Is `tag` one the transport lets through? `tags` is a set of action tags,
+   or `:offered` for whatever the current view offers."
+  [tags tag]
+  (or (= :offered tags) (contains? tags tag)))
+
+(defn visible-term
+  "Resolve an event against server-owned terms: the term under `attr`
+   (`:on-click`, `:on-input`, `:on-keydown.enter`) of some element the view
+   shows now, whose printed form is `wire`. No reader or symbol creation on
+   client input. Only explicitly admitted action tags can be dispatched."
+  [node tags wire attr]
   (when (vector? node)
     (let [attrs (second node)
-          ev (when (map? attrs) (:on-click attrs))]
-      (if (and (vector? ev) (contains? tags (first ev))
+          ev (when (map? attrs) (get attrs attr))]
+      (if (and (vector? ev) (admitted? tags (first ev))
                (not= :repl/eval-code (first ev)) (= wire (pr-str ev)))
         ev
-        (some #(visible-click % tags wire) (rest node))))))
+        (some #(visible-term % tags wire attr) (rest node))))))
+
+(defn visible-click
+  "Resolve a click against server-owned terms (see `visible-term`)."
+  [node tags wire]
+  (visible-term node tags wire :on-click))
+
+(def ^:private max-web-input
+  "The longest typed value a restricted page may send."
+  8192)
+
+(defn- restricted-event
+  "The event a restricted page may dispatch for `msg`, or nil. Clicks are
+   always resolved against the view; typed values (`input`, `enter`) only
+   when the page opted in with `:web-inputs`, and never longer than
+   `max-web-input`."
+  [tree tags inputs? msg]
+  (let [kind (get msg "kind") term (get msg "term") val (get msg "value" "")]
+    (when (string? term)
+      (cond
+        (= "click" kind) (visible-term tree tags term :on-click)
+        (not (and inputs? (string? val) (<= (count val) max-web-input))) nil
+        (= "input" kind) (when-let [ev (visible-term tree tags term :on-input)] (conj ev val))
+        (= "enter" kind) (visible-term tree tags term :on-keydown.enter)
+        :else nil))))
 
 (defn- handle-web-event! [session msg]
   (let [kind (or (get msg "kind") (:kind msg))
@@ -269,7 +301,9 @@
   "Mount `session` as a live Web server (`ec.http/serve!` + `ec.ws/upgrade` +
    instant `ec.pubsub` push on every REPL eval!). Non-blocking: returns server map
    With :web-clicks #{:app/action ...}, disable HTTP eval and admit only
-   clicks declared by the current view. This is a transport filter. The
+   clicks declared by the current view (`:web-clicks :offered` admits any
+   tag the view offers). `:web-inputs true` also admits typed values for
+   `:on-input` and `:on-keydown.enter` terms the view shows. This is a transport filter. The
    application still owns authorization and concurrent decision checks.
    The server registers `:web` in `(:surfaces session)` so it can run simultaneously
    alongside GUI and TUI on one shared REPL port."
@@ -280,7 +314,8 @@
         port  (or (:port opts) 4040)
         topic (str "ui.render.portable/" (name (:id session)) "/" (swap! web-topic-seq inc))
         restricted? (contains? opts :web-clicks)
-        tags (if (set? (:web-clicks opts)) (:web-clicks opts) #{})
+        tags (let [t (:web-clicks opts)] (if (or (set? t) (= :offered t)) t #{}))
+        inputs? (boolean (:web-inputs opts))
         views (atom {})
         fold-js (app/read-text-safe "packages/ui/src/fold.js")
         abi (app/read-text-safe "packages/ui/src/render/wasm_abi.js")
@@ -326,9 +361,8 @@
                        (let [client (or (:client ws-st) session) before @(:rev client)]
                          (when (and (map? msg) (or (:client ws-st) (not (:new-view opts))))
                            (if restricted?
-                             (when (and (= "click" (get msg "kind")) (string? (get msg "term"))
-                                        (= @(:rev client) (get-in ws-st [:frame :rev])))
-                               (when-let [ev (visible-click (live/render-hiccup client :web) tags (get msg "term"))]
+                             (when (= @(:rev client) (get-in ws-st [:frame :rev]))
+                               (when-let [ev (restricted-event (live/render-hiccup client :web) tags inputs? msg)]
                                  (live/dispatch! client ev)))
                              (handle-web-event! client msg)))
                          (if (= before @(:rev client)) [:ok ws-st]

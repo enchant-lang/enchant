@@ -1,25 +1,24 @@
-; split/log.bl — a split app's durable history, as datom facts on fjall.
-;
-; An app that declares `:server {:history n}` keeps every commit. One commit is
-; one entity:
-;
-;   :split.commit/app       the app's name
-;   :split.commit/revision  the revision it produced (1, 2, 3, …)
-;   :split.commit/actor     the signed-in person's id (absent: nobody)
-;   :split.commit/op        the intent (a keyword)
-;   :split.commit/args      its decoded arguments (BL data, stored as itself)
-;   :split.commit/nonce     the proposal's nonce
-;
-; The log holds INTENTS, not states: the state is what replaying them through
-; the same authority produces. So a restart decides every commit again — with
-; the same rules, the same permissions — and a line the authority refuses
-; stops the start (ui.internal.split.authority/start), rather than serving a history nobody
-; can explain.
-;
-; `append!` returns only once the transaction is fsync'd; the authority calls
-; it BEFORE it acknowledges the commit, so an answer the browser sees is
-; never ahead of the log.
-
+;; ui.internal.split.persistence — a split app's durable history, as datom facts on fjall.
+;;
+;; An app that declares `:server {:history n}` and is started with a `:data`
+;; directory keeps every commit. One commit is one entity:
+;;
+;;   :split.commit/app       the app's name
+;;   :split.commit/revision  the revision it produced (1, 2, 3, …)
+;;   :split.commit/actor     the signed-in person's id (absent: nobody)
+;;   :split.commit/op        the intent (a keyword)
+;;   :split.commit/args      its arguments (Enchant data, stored as itself)
+;;   :split.commit/nonce     the proposal's nonce
+;;
+;; The log holds INTENTS, not states: the state is what deciding them again
+;; produces. So a restart decides every commit again, with the same rules and
+;; the same permissions, and a line the authority refuses stops the start
+;; (ui.internal.split.authority/replay) rather than serving a history nobody can
+;; explain.
+;;
+;; `append!` returns only once the transaction is fsync'd; the authority calls
+;; it BEFORE it acknowledges the commit, so an answer a seat sees is never
+;; ahead of the log.
 (ns ui.internal.split.persistence
   (:require [datom] [datom.store.fjall]))
 
@@ -28,61 +27,78 @@
    {:db/ident :split.commit/revision :db/valueType :db.type/long}
    {:db/ident :split.commit/actor :db/valueType :db.type/string}
    {:db/ident :split.commit/op :db/valueType :db.type/keyword}
-   ; no value type: any BL term, stored as itself
+   ;; no value type: any term, stored as itself
    {:db/ident :split.commit/args}
    {:db/ident :split.commit/nonce :db/valueType :db.type/string}])
 
-; ── one owner per keyspace ─────────────────────────────────────────────────────
-;
-; fjall does not lock its directory: two servers opening the same keyspace
-; would each replay it, then commit DIFFERENT next revisions into it. So a log
-; is owned: `<path>.owner`, created exclusively, holds the owning OS process
-; id. A second open while that process lives refuses; an owner file left by a
-; process that is gone (a crash, a kill -9) is taken over. The same VM asking
-; twice (one stem mounted twice) is refused too.
+;; ── one owner per keyspace ───────────────────────────────────────────────────
+;;
+;; Two servers opening the same keyspace would each replay it, then commit
+;; DIFFERENT next revisions into it. So a log is owned: `<path>.owner` is a
+;; symbolic link whose target is the owning OS process id. Creating a link is
+;; atomic and fails when one exists, so exactly one server wins. A second open
+;; while that process lives refuses; a link left by a process that is gone (a
+;; crash, a kill -9) is taken over. The same process asking twice (one name
+;; mounted twice) is refused too.
 
-(defn- os-pid [] (ec.data.bytes/from-iolist (os/getpid)))
+(defn- os-pid [] (str (ec.sys/pid)))
 
-(defn- alive? [pid] (and (string? pid) (not (= "" pid)) (File/exists? (str "/proc/" pid))))
+(defn- alive? [pid] (and (string? pid) (not (= "" pid)) (ec.io.files/dir? (str "/proc/" pid))))
+
+(defn- take! [owner]
+  (= :ok (first (let [r (ec.io.files/symlink (os-pid) owner)] (if (vector? r) r [r])))))
+
+(defn owner
+  "The OS process id that owns the log at `path`, or nil."
+  [path]
+  (let [r (ec.io.files/read-link (str path ".owner"))]
+    (when (and (vector? r) (= :ok (first r))) (str (second r)))))
 
 (defn- claim!
   "Own `path`'s keyspace for this OS process, or raise naming the owner."
   [path]
-  (let [owner-file (str path ".owner")
-        take (fn [] (let [r (file/open owner-file (list :write :exclusive))]
-                      (if (= :ok (ec.core.collections.tuple/element-at-1 1 r))
-                        (do (file/write (ec.core.collections.tuple/element-at-1 2 r) (os-pid)) (file/close (ec.core.collections.tuple/element-at-1 2 r)) :ok)
-                        :taken)))]
-    (when (= :taken (take))
-      (let [holder (String/trim (try (File/read! owner-file) (catch _ "")))]
-        (if (alive? holder)
-          (throw (ex-info (str "split: " path " is already served by OS process " holder
+  (let [link (str path ".owner")]
+    (when (not (take! link))
+      (let [holder (owner path)]
+        (cond
+          (alive? holder)
+          (throw (ex-info (str "ui.split: " path " is already served by OS process " holder
                                " — one server per log") {:path path :owner holder}))
-          (do (File/rm owner-file)
-              (when (= :taken (take))
-                (throw (ex-info (str "split: " path " was claimed by another server while starting") {:path path})))))))
-    owner-file))
+          :else
+          (do (ec.io.files/rm link)
+              (when (not (take! link))
+                (throw (ex-info (str "ui.split: " path " was claimed by another server while starting")
+                                {:path path})))))))
+    link))
 
 (defn open
   "Open (or create) the log for app `app-name` in the fjall keyspace `path`,
-   owning it for this OS process (see `claim!`)."
+   owning it for this OS process (see the note above)."
   [path app-name]
+  (ec.io.files/mkdir-p (ec.io.path/dirname path))
   (claim! path)
   (let [store (datom.store.fjall/open path)]
     {:conn (datom/connect-with store schema) :store store :app app-name :path path}))
 
+(defn close
+  "Give up this process's ownership of the log, so another server may open it."
+  [log]
+  (when (= (owner (:path log)) (os-pid))
+    (ec.io.files/rm (str (:path log) ".owner")))
+  :closed)
+
 (defn- refuse-if-asked!
-  "Fault injection for the durable-ack proof (verify-durable-ack.mjs): while
-   the file named by SPLIT_LOG_REFUSE exists, every append raises exactly as a
-   full or failed disk would. Unset (always, outside that proof), it is a no-op."
+  "Fault injection for the durable-acknowledgement proof: while the file named
+   by SPLIT_LOG_REFUSE exists, every append raises exactly as a full or failed
+   disk would. Unset (always, outside that proof), it does nothing."
   []
-  (let [flag (System/get_env "SPLIT_LOG_REFUSE")]
-    (when (and (some? flag) (File/exists? flag))
-      (throw (ex-info "split: the log refused the commit (SPLIT_LOG_REFUSE)" {:flag flag})))))
+  (let [flag (ec.sys/env "SPLIT_LOG_REFUSE")]
+    (when (and (string? flag) (not (= "" flag)) (ec.io.files/exists? flag))
+      (throw (ex-info "ui.split: the log refused the commit (SPLIT_LOG_REFUSE)" {:flag flag})))))
 
 (defn append!
-  "Record one commit (ui.internal.split.authority's commit record). Raises when the store
-   refuses — which stops the authority before anything is acknowledged."
+  "Record one commit (ui.internal.split.authority's commit record). Raises when the
+   store refuses, which stops the authority before anything is acknowledged."
   [log commit]
   (refuse-if-asked!)
   (let [e (:entry commit)]
@@ -93,8 +109,8 @@
                               :split.commit/args (:args commit)
                               :split.commit/nonce (:nonce commit)}
                              (if (nil? (:actor commit)) {} {:split.commit/actor (:actor commit)}))])
-    ; fjall journals every write but fsyncs only when asked: ask, so the
-    ; commit is on disk before the authority acknowledges it
+    ;; fjall journals every write but fsyncs only when asked: ask, so the
+    ;; commit is on disk before the authority acknowledges it
     (datom.store.fjall/sync! (:store log))
     :ok))
 
@@ -113,8 +129,8 @@
        vec))
 
 (defn proposals
-  "The log as proposals the authority decides again at boot (ui.internal.split.authority/start
-   `:replay`), each against the revision before it."
+  "The log as proposals the authority decides again at boot
+   (ui.internal.split.authority/replay), each against the revision before it."
   [log digest]
   (vec (map-indexed (fn [i c]
                       {:request (inc i) :revision (dec (:revision c)) :digest digest
