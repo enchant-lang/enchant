@@ -658,6 +658,15 @@ Loads the project namespace. Checks integer\-list identity, polynomial/coordinat
 .B \-\-assume <NAME>
 Assume a same\-namespace integer inequality (repeatable)
 .TP
+.B \-\-machine
+Check \-\-assume against the signed 64\-bit word and BigInt overflow model
+.TP
+.B \-\-pass <NAME>
+Translation\-validate a compiler pass on the target function (optimize)
+.TP
+.B \-\-policy <NAME>
+Explicit kernel axiom policy: none, propext, quot, or classical
+.TP
 .B \-\-cases <JSON>
 Execute a predicate on a nonempty JSON array of argument arrays
 .TP
@@ -670,7 +679,8 @@ Examples:
 .nf
   ec prove my.app/restore
   ec prove my.app/grid\-law
-  ec prove my.app/bound \-\-assume limit
+  ec prove my.app/fold\-me \-\-pass optimize
+  ec prove my.app/bound \-\-assume limit \-\-machine \-\-policy quot
 .fi
 .RE
 .TP

@@ -121,7 +121,7 @@
                   :required ["target"]}}
 
    {:name        "enchant_verify"
-    :description "Run static & deep formal verification (`ec.anf/inspect`) on an Enchant file. For individual function laws use `ec prove ns/fn --json` in the project."
+    :description "Run static & deep formal verification (`ec.anf/inspect`) on an Enchant file. For individual function laws and compiler-pass translation validation use `ec prove ns/fn [--assume|--machine|--pass optimize|--policy|--cases] --json` in the project."
     :inputSchema {:type "object"
                   :properties {"file" {:type "string"}}
                   :required ["file"]}}
