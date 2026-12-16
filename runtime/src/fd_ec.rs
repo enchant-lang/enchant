@@ -108,15 +108,11 @@ impl ReLock {
     }
 }
 
-pub(crate) fn new_lock() -> Value {
+fn new_lock() -> Value {
     Value::alloc(HeapPayload::Resource(Arc::new(ReLock {
         state: Mutex::new((None, 0)),
         cv: Condvar::new(),
     })))
-}
-
-pub(crate) fn is_relock(res: &Arc<dyn std::any::Any + Send + Sync>) -> bool {
-    res.is::<ReLock>()
 }
 
 // Nested transactions on the same thread may use the same handle.
@@ -269,7 +265,7 @@ pub fn dispatch(
             });
             Value::int(ord as i64)
         }
-        "ec.system.process/lock" => new_lock(),
+        "ec.system.process/lock" | "ec.system.process/raw-lock" => new_lock(),
         _ => return Ok(None),
     };
     Ok(Some(v))

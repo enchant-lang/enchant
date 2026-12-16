@@ -59,7 +59,6 @@ const TAG_RATIO: u8 = 26;
 const TAG_WITH_META: u8 = 27;
 const TAG_SORTED_MAP: u8 = 28;
 const TAG_SORTED_SET: u8 = 29;
-const TAG_RELOCK: u8 = 30;
 
 #[derive(Clone, Debug)]
 pub struct ImageOptions {
@@ -277,6 +276,21 @@ impl<'a> Shaker<'a> {
     }
 
     fn trace_val(&mut self, def_ns: &str, v: &Value, trace_syms: bool) {
+        if let Some(h) = v.as_heap() {
+            if let HeapPayload::WithMeta(inner, meta) = &h.payload {
+                if inner.is_atom_ref()
+                    && meta
+                        .map_get(&Value::keyword("ec.image/ephemeral"))
+                        .is_truthy()
+                {
+                    self.visited_cells.insert(inner.unwrap_meta().raw_bits());
+                } else {
+                    self.trace_val(def_ns, inner, trace_syms);
+                }
+                self.trace_val(def_ns, meta, false);
+                return;
+            }
+        }
         // The two native dispatches on :eduction resolve their callees by
         // name at runtime. Neither call appears in the user's bytecode.
         if v.as_atom().is_some_and(|id| id == intern_atom("eduction")) {
@@ -371,7 +385,15 @@ impl<'a> Shaker<'a> {
                     self.trace_val(def_ns, &inner, false);
                 }
                 HeapPayload::WithMeta(inner, meta) => {
-                    self.trace_val(def_ns, inner, trace_syms);
+                    if inner.is_atom_ref()
+                        && meta
+                            .map_get(&Value::keyword("ec.image/ephemeral"))
+                            .is_truthy()
+                    {
+                        self.visited_cells.insert(inner.raw_bits());
+                    } else {
+                        self.trace_val(def_ns, inner, trace_syms);
+                    }
                     self.trace_val(def_ns, meta, false);
                 }
                 HeapPayload::SortedMap { entries, cmp } => {
@@ -585,6 +607,7 @@ struct Writer {
     // Deduplicated graph tables
     atom_cells: Vec<Value>,
     atom_cell_ids: HashMap<u64, u32>,
+    ephemeral_atom_cells: HashSet<u64>,
     env_frames: Vec<Arc<EnvFrame>>,
     env_frame_ids: HashMap<usize, u32>,
     boxed_fns: Vec<Arc<UserFn>>,
@@ -604,6 +627,7 @@ impl Writer {
             old_to_new_fn: HashMap::with_capacity(64),
             atom_cells: Vec::new(),
             atom_cell_ids: HashMap::new(),
+            ephemeral_atom_cells: HashSet::new(),
             env_frames: Vec::new(),
             env_frame_ids: HashMap::new(),
             boxed_fns: Vec::new(),
@@ -709,13 +733,14 @@ impl Writer {
     }
 
     fn intern_atom_cell(&mut self, cell: &Value) -> u32 {
-        let key = cell.raw_bits();
+        let bare = cell.unwrap_meta();
+        let key = bare.raw_bits();
         if let Some(&id) = self.atom_cell_ids.get(&key) {
             return id;
         }
         let id = self.atom_cells.len() as u32;
         self.atom_cell_ids.insert(key, id);
-        self.atom_cells.push(cell.clone());
+        self.atom_cells.push(bare.clone());
         id
     }
 
@@ -748,6 +773,21 @@ impl Writer {
     }
 
     fn collect_val(&mut self, v: &Value) {
+        if let Some(h) = v.as_heap() {
+            if let HeapPayload::WithMeta(inner, meta) = &h.payload {
+                if inner.is_atom_ref()
+                    && meta
+                        .map_get(&Value::keyword("ec.image/ephemeral"))
+                        .is_truthy()
+                {
+                    self.ephemeral_atom_cells
+                        .insert(inner.unwrap_meta().raw_bits());
+                }
+                self.collect_val(inner);
+                self.collect_val(meta);
+                return;
+            }
+        }
         if let Some(a) = v.as_atom() {
             self.remap_atom(a);
             return;
@@ -757,9 +797,10 @@ impl Writer {
             return;
         }
         if v.is_atom_ref() {
+            let key = v.unwrap_meta().raw_bits();
             let before = self.atom_cells.len();
             let _ = self.intern_atom_cell(v);
-            if self.atom_cells.len() > before {
+            if self.atom_cells.len() > before && !self.ephemeral_atom_cells.contains(&key) {
                 if let Ok(inner) = atom_deref(v) {
                     self.collect_val(&inner);
                 }
@@ -831,6 +872,13 @@ impl Writer {
                     self.collect_val(&tv);
                 }
                 HeapPayload::WithMeta(inner, meta) => {
+                    if inner.is_atom_ref()
+                        && meta
+                            .map_get(&Value::keyword("ec.image/ephemeral"))
+                            .is_truthy()
+                    {
+                        self.ephemeral_atom_cells.insert(inner.raw_bits());
+                    }
                     self.collect_val(inner);
                     self.collect_val(meta);
                 }
@@ -923,6 +971,14 @@ impl Writer {
     }
 
     fn write_val(&mut self, v: &Value) -> Result<(), String> {
+        if let Some(h) = v.as_heap() {
+            if let HeapPayload::WithMeta(inner, meta) = &h.payload {
+                self.u8(TAG_WITH_META);
+                self.write_val(inner)?;
+                self.write_val(meta)?;
+                return Ok(());
+            }
+        }
         if v.is_nil() {
             self.u8(TAG_NIL);
             return Ok(());
@@ -1118,12 +1174,8 @@ impl Writer {
                     }
                     self.write_val(cmp.as_ref().unwrap_or(&Value::nil()))?;
                 }
-                HeapPayload::Resource(res) => {
-                    if crate::fd_ec::is_relock(res) {
-                        self.u8(TAG_RELOCK);
-                    } else {
-                        return Err("ecimg: unsupported native resource (cannot serialize open OS handle)".to_string());
-                    }
+                HeapPayload::Resource(_) => {
+                    return Err("ecimg: unsupported native resource (cannot serialize open OS handle; wrap rehydratable handles in ec.system/ephemeral-atom)".to_string());
                 }
                 _ => return Err(format!("ecimg: unsupported heap payload {}", v)),
             }
@@ -1706,6 +1758,9 @@ pub fn save_ecimg_with_options(
         while scanned_cells < out.atom_cells.len() {
             let c = out.atom_cells[scanned_cells].clone();
             scanned_cells += 1;
+            if out.ephemeral_atom_cells.contains(&c.raw_bits()) {
+                continue;
+            }
             if let Ok(inner) = atom_deref(&c) {
                 out.collect_val(&inner);
             }
@@ -1807,10 +1862,14 @@ pub fn save_ecimg_with_options(
         }
     }
 
-    // 2g. AtomCell values
+    // 2g. AtomCell values (ephemeral cells serialize as nil while preserving cell identity)
     let cell_list = out.atom_cells.clone();
     for cell in &cell_list {
-        let val = atom_deref(cell).unwrap_or_else(|_| Value::nil());
+        let val = if out.ephemeral_atom_cells.contains(&cell.raw_bits()) {
+            Value::nil()
+        } else {
+            atom_deref(cell).unwrap_or_else(|_| Value::nil())
+        };
         out.write_val(&val)?;
     }
 
@@ -2212,7 +2271,6 @@ impl<'a> ImgReader<'a> {
                 let cmp = if cmp_v.is_nil() { None } else { Some(cmp_v) };
                 Value::sorted_set(elems, cmp)
             }
-            TAG_RELOCK => crate::fd_ec::new_lock(),
             _ => return Err(format!("ecimg: unknown value tag {}", tag)),
         })
     }
@@ -2935,17 +2993,26 @@ mod shake_make_closure_tests {
                   (defprotocol PStore (-bump [s n]))
                   (extend-type :map PStore
                     (-bump [s n] (+ (:base s) n)))
+                  (defn lock-cell-a [] (:cell top-lock))
+                  (defn lock-cell-b [] (:cell top-lock))
                   (defn use-all [x]
                     (ec.system.process/with-lock top-lock
                       (fn []
                         (ec.table/put :ecimg_custom_tbl :k x)
                         (+ (-bump {:base 10} (ec.table/get :ecimg_custom_tbl :k 0))
                            (if (= :__ec_agents__ (ec.table/whereis :__ec_agents__)) 1 0)))))
+                  ;; Exercise top-lock BEFORE image snapshot so its ephemeral atom already
+                  ;; holds a live native ReLock during save_ecimg.
+                  (use-all 1)
                 "#)
                 .expect("eval");
                 let opts = ImageOptions {
                     shake: true,
-                    roots: vec!["ecimg.res-demo/use-all".to_string()],
+                    roots: vec![
+                        "ecimg.res-demo/use-all".to_string(),
+                        "ecimg.res-demo/lock-cell-a".to_string(),
+                        "ecimg.res-demo/lock-cell-b".to_string(),
+                    ],
                     compile_bytecode: true,
                     strip_bytecode_ast: true,
                     keep_macros: false,
@@ -2964,6 +3031,13 @@ mod shake_make_closure_tests {
                     .eval_source(b"(ecimg.res-demo/use-all 31)")
                     .expect("run restored relock + protocol + tables");
                 assert_eq!(res.as_int(), Some(42));
+
+                // Two distinct compiled functions referencing `top-lock` must share the
+                // EXACT SAME underlying ReLock after `.ecimg` reload (true mutual exclusion).
+                let shared = rt2
+                    .eval_source(b"(identical? @(ecimg.res-demo/lock-cell-a) @(ecimg.res-demo/lock-cell-b))")
+                    .expect("check shared relock identity");
+                assert_eq!(shared.as_bool(), Some(true));
             })
             .expect("spawn")
             .join()

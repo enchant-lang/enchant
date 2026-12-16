@@ -6154,7 +6154,7 @@ impl EvalRuntime {
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            "ec.system.process/with-lock" => {
+            "ec.system.process/with-lock" | "ec.system.process/with-raw-lock" => {
                 if args.len() != 2 {
                     return Err("ec.system.process/with-lock expects a lock and a function".into());
                 }

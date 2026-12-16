@@ -32,3 +32,10 @@
   :ok)
 
 (on-boot! :ec.table/restore-boot-tables ec.table/restore-boot-tables!)
+
+(defn ephemeral-atom
+  "Create an atom whose live value is omitted (serialized as `nil`) when
+   snapshotting an `.ecimg` image, preserving deduplicated cell identity so
+   lazily materialized native resources rehydrate cleanly on first use."
+  ([] (ephemeral-atom nil))
+  ([init] (with-meta (atom init) {:ec.image/ephemeral true})))
