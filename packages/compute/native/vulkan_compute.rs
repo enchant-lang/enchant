@@ -329,6 +329,7 @@ mod linux_vk {
         destroy_sm: extern "C" fn(VkDevice, VkShaderModule, *const c_void),
         create_dsl: extern "C" fn(VkDevice, *const VkDescriptorSetLayoutCreateInfo, *const c_void, *mut VkDescriptorSetLayout) -> i32,
         create_dp: extern "C" fn(VkDevice, *const VkDescriptorPoolCreateInfo, *const c_void, *mut VkDescriptorPool) -> i32,
+        destroy_dp: extern "C" fn(VkDevice, VkDescriptorPool, *const c_void),
         alloc_ds: extern "C" fn(VkDevice, *const VkDescriptorSetAllocateInfo, *mut VkDescriptorSet) -> i32,
         free_ds: extern "C" fn(VkDevice, VkDescriptorPool, u32, *const VkDescriptorSet) -> i32,
         update_ds: extern "C" fn(VkDevice, u32, *const VkWriteDescriptorSet, u32, *const c_void),
@@ -362,6 +363,51 @@ mod linux_vk {
         dsl: VkDescriptorSetLayout,
         layout: VkPipelineLayout,
         pipeline: VkPipeline,
+    }
+
+    // A set describes addresses, so the same set can serve several dispatches
+    // even when a preceding dispatch has changed the contents of a buffer.
+    #[derive(Default)]
+    struct GraphBindings<'a> {
+        slots: HashMap<(VkDescriptorSetLayout, &'a [u64]), usize>,
+        layouts: Vec<VkDescriptorSetLayout>,
+        buffers: Vec<&'a [u64]>,
+        descriptors: u32,
+    }
+
+    impl<'a> GraphBindings<'a> {
+        fn slot(&mut self, layout: VkDescriptorSetLayout, ids: &'a [u64]) -> Result<usize, String> {
+            if let Some(&i) = self.slots.get(&(layout, ids)) {
+                return Ok(i);
+            }
+            self.descriptors = u32::try_from(ids.len())
+                .ok()
+                .and_then(|n| self.descriptors.checked_add(n))
+                .ok_or("too many graph buffer bindings")?;
+            let i = self.layouts.len();
+            self.slots.insert((layout, ids), i);
+            self.layouts.push(layout);
+            self.buffers.push(ids);
+            Ok(i)
+        }
+    }
+
+    const POOL_SETS: u32 = 64;
+    const POOL_BUFFERS: u32 = 256;
+
+    #[test]
+    fn graph_bindings_reuse_only_an_identical_layout_and_ordered_tuple() {
+        let mut plan = GraphBindings::default();
+        let a = vec![4, 7];
+        let copy = a.clone();
+        for _ in 0..1000 {
+            assert_eq!(plan.slot(11, &a).unwrap(), 0);
+            assert_eq!(plan.slot(11, &copy).unwrap(), 0);
+        }
+        assert_eq!(plan.slot(11, &[7, 4]).unwrap(), 1);
+        assert_eq!(plan.slot(12, &a).unwrap(), 2);
+        assert_eq!(plan.layouts, [11, 11, 12]);
+        assert_eq!(plan.descriptors, 6);
     }
 
     struct MpkPinnedRing {
@@ -442,6 +488,7 @@ mod linux_vk {
                     destroy_sm: load_sym(lib, "vkDestroyShaderModule").ok_or("missing vkDestroyShaderModule")?,
                     create_dsl: load_sym(lib, "vkCreateDescriptorSetLayout").ok_or("missing vkCreateDescriptorSetLayout")?,
                     create_dp: load_sym(lib, "vkCreateDescriptorPool").ok_or("missing vkCreateDescriptorPool")?,
+                    destroy_dp: load_sym(lib, "vkDestroyDescriptorPool").ok_or("missing vkDestroyDescriptorPool")?,
                     alloc_ds: load_sym(lib, "vkAllocateDescriptorSets").ok_or("missing vkAllocateDescriptorSets")?,
                     free_ds: load_sym(lib, "vkFreeDescriptorSets").ok_or("missing vkFreeDescriptorSets")?,
                     update_ds: load_sym(lib, "vkUpdateDescriptorSets").ok_or("missing vkUpdateDescriptorSets")?,
@@ -566,11 +613,11 @@ mod linux_vk {
                     return Err("vkAllocateCommandBuffers failed".into());
                 }
 
-                let ps = VkDescriptorPoolSize { typ: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptor_count: 256 };
+                let ps = VkDescriptorPoolSize { typ: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, descriptor_count: POOL_BUFFERS };
                 let dp_ci = VkDescriptorPoolCreateInfo {
                     s_type: VK_STYPE_DESC_POOL_CI, p_next: std::ptr::null(),
                     flags: VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-                    max_sets: 64, pool_size_count: 1, p_pool_sizes: &ps,
+                    max_sets: POOL_SETS, pool_size_count: 1, p_pool_sizes: &ps,
                 };
                 let mut desc_pool: VkDescriptorPool = 0;
                 if (fns.create_dp)(dev, &dp_ci, std::ptr::null(), &mut desc_pool) != 0 {
@@ -1449,29 +1496,60 @@ mod linux_vk {
             if steps.is_empty() || repeats == 0 {
                 return Ok(0.0);
             }
-            let mut prepared: Vec<(VkPipeline, VkPipelineLayout, VkDescriptorSet, u32)> = Vec::with_capacity(steps.len());
-            let mut alloc_sets: Vec<VkDescriptorSet> = Vec::with_capacity(steps.len());
-
+            // Validate the entire graph before acquiring any descriptor sets.
+            // A failure late in the graph must leave the shared pool usable.
+            let mut prepared = Vec::with_capacity(steps.len());
+            let mut plan = GraphBindings::default();
             for (spv_bytes, bindings, groups_x) in steps {
                 let key = self.ensure_pipeline(spv_bytes, bindings.len())?;
                 let cp = self.pipelines.get(&key).unwrap();
-                let mut buf_infos = Vec::with_capacity(bindings.len());
-                for &bid in bindings {
-                    let ent = self.buffers.get(&bid).ok_or_else(|| format!("unknown SSBO handle {}", bid))?;
-                    buf_infos.push(VkDescriptorBufferInfo { buffer: ent.dev_buf, offset: 0, range: ent.byte_len });
-                }
-                let dsa = VkDescriptorSetAllocateInfo {
-                    s_type: VK_STYPE_DESC_SET_ALLOC_INFO, p_next: std::ptr::null(),
-                    pool: self.desc_pool, set_count: 1, p_set_layouts: &cp.dsl,
-                };
-                let mut ds: VkDescriptorSet = 0;
-                if (self.fns.alloc_ds)(self.dev, &dsa, &mut ds) != 0 {
-                    if !alloc_sets.is_empty() {
-                        (self.fns.free_ds)(self.dev, self.desc_pool, alloc_sets.len() as u32, alloc_sets.as_ptr());
+                let slot = plan.slot(cp.dsl, bindings)?;
+                prepared.push((cp.pipeline, cp.layout, slot, (*groups_x).max(1)));
+            }
+            for ids in &plan.buffers {
+                for id in *ids {
+                    if !self.buffers.contains_key(id) {
+                        return Err(format!("unknown SSBO handle {}", id));
                     }
-                    return Err("vkAllocateDescriptorSets failed in dispatch_graph".into());
                 }
-                alloc_sets.push(ds);
+            }
+            let count = u32::try_from(plan.layouts.len()).map_err(|_| "too many graph sets")?;
+            let temporary = count > POOL_SETS || plan.descriptors > POOL_BUFFERS;
+            let mut pool = self.desc_pool;
+            if temporary {
+                let size = VkDescriptorPoolSize {
+                    typ: VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                    descriptor_count: plan.descriptors.max(1),
+                };
+                let info = VkDescriptorPoolCreateInfo {
+                    s_type: VK_STYPE_DESC_POOL_CI, p_next: std::ptr::null(), flags: 0,
+                    max_sets: count, pool_size_count: 1, p_pool_sizes: &size,
+                };
+                let rc = (self.fns.create_dp)(self.dev, &info, std::ptr::null(), &mut pool);
+                if rc != 0 {
+                    return Err(format!("vkCreateDescriptorPool graph failed rc={}", rc));
+                }
+            }
+            let dsa = VkDescriptorSetAllocateInfo {
+                s_type: VK_STYPE_DESC_SET_ALLOC_INFO, p_next: std::ptr::null(),
+                pool, set_count: count, p_set_layouts: plan.layouts.as_ptr(),
+            };
+            let mut alloc_sets = vec![0; plan.layouts.len()];
+            let rc = (self.fns.alloc_ds)(self.dev, &dsa, alloc_sets.as_mut_ptr());
+            if rc != 0 {
+                if temporary {
+                    (self.fns.destroy_dp)(self.dev, pool, std::ptr::null());
+                }
+                return Err(format!(
+                    "vkAllocateDescriptorSets graph failed rc={} sets={} buffers={}",
+                    rc, count, plan.descriptors
+                ));
+            }
+            for (&ds, ids) in alloc_sets.iter().zip(plan.buffers) {
+                let buf_infos: Vec<_> = ids.iter().map(|id| {
+                    let ent = &self.buffers[id];
+                    VkDescriptorBufferInfo { buffer: ent.dev_buf, offset: 0, range: ent.byte_len }
+                }).collect();
                 let writes: Vec<VkWriteDescriptorSet> = buf_infos
                     .iter()
                     .enumerate()
@@ -1483,7 +1561,6 @@ mod linux_vk {
                     })
                     .collect();
                 (self.fns.update_ds)(self.dev, writes.len() as u32, writes.as_ptr(), 0, std::ptr::null());
-                prepared.push((cp.pipeline, cp.layout, ds, (*groups_x).max(1)));
             }
 
             let t0 = Instant::now();
@@ -1511,7 +1588,8 @@ mod linux_vk {
                 dst_access: VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
             };
             for _ in 0..repeats {
-                for &(pipe, layout, ds, gx) in &prepared {
+                for &(pipe, layout, slot, gx) in &prepared {
+                    let ds = alloc_sets[slot];
                     (self.fns.cmd_bind_pipe)(self.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, pipe);
                     (self.fns.cmd_bind_ds)(self.cmd_buf, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &ds, 0, std::ptr::null());
                     (self.fns.cmd_dispatch)(self.cmd_buf, gx, 1, 1);
@@ -1545,7 +1623,11 @@ mod linux_vk {
                 (self.fns.wait_fences)(self.dev, 1, &self.fence, 1, u64::MAX);
             }
             let elapsed_us = t0.elapsed().as_secs_f64() * 1e6;
-            (self.fns.free_ds)(self.dev, self.desc_pool, alloc_sets.len() as u32, alloc_sets.as_ptr());
+            if temporary {
+                (self.fns.destroy_dp)(self.dev, pool, std::ptr::null());
+            } else {
+                (self.fns.free_ds)(self.dev, pool, count, alloc_sets.as_ptr());
+            }
             if rc_q != 0 {
                 return Err(format!("vkQueueSubmit graph failed rc={}", rc_q));
             }

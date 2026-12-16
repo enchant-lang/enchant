@@ -79,8 +79,8 @@
      (when m
        (if (= 1 (count m)) (first m) m)))))
 (defn re-matches [re s]
-  (let [m (ec.re/find re s)]
-    (when (and m (= (first m) s))
+  (let [m (ec.re/find-full re s)]
+    (when m
       (if (= 1 (count m)) (first m) m))))
 (defn re-seq [re s]
   (let [rows (ec.re/scan re s)]
@@ -6596,6 +6596,21 @@
                            (inc i)
                            (conj parts (str ks " " vs)))))))))))))
 
+(defn- format-vector-items [xs depth readably?]
+  ;; Walk the vector directly. A print limit must stop before visiting
+  ;; hidden elements, so keep the bounded sequence traversal in that case.
+  (cond
+    (some? *print-length*)
+    (format-seq-items xs "[" "]" depth readably?)
+
+    (and (some? *print-level*) (>= depth *print-level*))
+    "#"
+
+    :else
+    (let [next-d (inc depth)
+          parts (mapv (fn [v] (ec-print-val v next-d readably?)) xs)]
+      (str "[" (ec.str/join " " parts) "]"))))
+
 (defn- ec-print-val [x depth readably?]
   (let [rm (ec.val/raw-meta x)
         is-var? (and (map? rm) (:__ec_var rm))
@@ -6620,7 +6635,7 @@
             x)
 
           (vector? x)
-          (format-seq-items x "[" "]" depth readably?)
+          (format-vector-items x depth readably?)
 
           (set? x)
           (format-seq-items x "#{" "}" depth readably?)

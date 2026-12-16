@@ -1536,7 +1536,15 @@ impl<'a> BcCompiler<'a> {
                     self.next_reg = saved;
                     return Ok(());
                 }
-                "fn" | "fn*" => {
+                "fn" | "fn*" | "__anon_fn__" => {
+                    let shorthand = short_name == "__anon_fn__";
+                    let expanded;
+                    let args = if shorthand {
+                        expanded = crate::macro_eval::reader_fn_forms(args, u8::MAX as usize).ok_or(())?;
+                        &expanded[..]
+                    } else {
+                        args
+                    };
                     // Compile inner (fn ...) into a registered UserFn:
                     //   - Zero-capture lambdas become a zero-alloc constant `Value::closure(fid, ...)`
                     //     which auto-promotes to Tier-0 bytecode & Tier-1 x86_64 JIT!
@@ -1561,7 +1569,8 @@ impl<'a> BcCompiler<'a> {
                     uf.def_ns_id = self.def_ns_id;
                     let arity = uf.clauses.first().map(|c| c.params.len() as u8).unwrap_or(0);
                     let fid = self.rt.push_user_fn(uf) as u32;
-                    if captures.is_empty() && self.captured_env.is_none() {
+                    // The reader creates a fresh boxed function even without captures.
+                    if !shorthand && captures.is_empty() && self.captured_env.is_none() {
                         let ci = self.add_const(Value::closure(fid, arity, Vec::new()));
                         self.code.push(Op::LoadConst(dst, ci));
                     } else if captures.len() <= 255 {
@@ -2918,15 +2927,14 @@ fn exec_bc_loop(
                             ),
                         };
                     }
+                    _ if va.is_integer() && vb.is_integer() => {
+                        let args = [va.clone(), vb.clone()];
+                        rt.vm_regs[bp + dst as usize] = match rt.call_builtin("quot", &args) {
+                            Ok(v) => v,
+                            Err(e) => break Err(e),
+                        };
+                    }
                     _ => {
-                        if let (Some(x), Some(y)) = (va.as_bigint(), vb.as_bigint()) {
-                            rt.vm_regs[bp + dst as usize] = match x.div_rem(&y) {
-                                Ok(pair) => Value::bigint(pair.0),
-                                Err(error) => break Err(error),
-                            };
-                            pc += 1;
-                            continue;
-                        }
                         let y = num_as_f64(vb);
                         if y == 0.0 {
                             break Err("division by zero".into());
@@ -2946,15 +2954,14 @@ fn exec_bc_loop(
                         }
                         rt.vm_regs[bp + dst as usize] = Value::int(x.wrapping_rem(y));
                     }
+                    _ if va.is_integer() && vb.is_integer() => {
+                        let args = [va.clone(), vb.clone()];
+                        rt.vm_regs[bp + dst as usize] = match rt.call_builtin("rem", &args) {
+                            Ok(v) => v,
+                            Err(e) => break Err(e),
+                        };
+                    }
                     _ => {
-                        if let (Some(x), Some(y)) = (va.as_bigint(), vb.as_bigint()) {
-                            rt.vm_regs[bp + dst as usize] = match x.div_rem(&y) {
-                                Ok(pair) => Value::bigint(pair.1),
-                                Err(error) => break Err(error),
-                            };
-                            pc += 1;
-                            continue;
-                        }
                         let y = num_as_f64(vb);
                         if y == 0.0 {
                             break Err("division by zero".into());
@@ -4303,6 +4310,61 @@ fn is_eager_vm_builtin(full_name: &str, short_name: &str) -> bool {
 #[cfg(test)]
 mod call_builtin_tests {
     use super::*;
+
+    #[test]
+    fn reader_functions_keep_the_parent_in_bytecode() {
+        let mut rt = EvalRuntime::new(false);
+        rt.eval_source(br#"
+            (ns vm.reader)
+            (defn shifted [k]
+              (let [f #(+ k %1 %2) g #(* % 2)]
+                (g (f 1 3))))
+            (defn rest-count [x]
+              (let [f #(+ % (count %&))] (f x 2 3)))
+            (defn nested [x]
+              (let [f #(let [g #(+ 2 %)] (+ (g 3) %))] (f x)))
+            (defn factory [] #(inc %))
+        "#).unwrap();
+        for n in 0..12 {
+            let src = format!(
+                "(and (= (shifted {n}) {}) (= (rest-count {n}) {}) (= (nested {n}) {})                  (not (identical? (factory) (factory))))",
+                2 * (n + 4), n + 2, n + 5
+            );
+            assert_eq!(rt.eval_source(src.as_bytes()).unwrap().as_bool(), Some(true), "call {n}");
+        }
+        for name in ["shifted", "rest-count", "nested", "factory"] {
+            let fid = {
+                let world = rt.world.read().unwrap();
+                let value = &world.ns_vars["vm.reader"][&intern_atom(name)];
+                match &value.as_heap().unwrap().payload {
+                    HeapPayload::Closure { func_id, .. } => *func_id as usize,
+                    _ => panic!("expected function {name}"),
+                }
+            };
+            assert!(rt.get_bc_fn_cached(fid).is_some(), "{name} failed to promote");
+        }
+    }
+
+    #[test]
+    fn promoted_quot_and_rem_preserve_bigints() {
+        let mut rt = EvalRuntime::new(true);
+        rt.eval_source(b"(defn qr [x y] [(quot x y) (rem x y)])").unwrap();
+        let inputs = [
+            ("1000000000000000000000000N", "3", "[333333333333333333333333 1]"),
+            ("-1000000000000000000000000N", "3", "[-333333333333333333333333 -1]"),
+            ("-3", "1000000000000000000000000N", "[0 -3]"),
+            ("1000000000000000000000000N", "-3", "[-333333333333333333333333 1]"),
+            ("1000000000000000000000000N", "1000000000000000000000001N", "[0 1000000000000000000000000]"),
+        ];
+        for _ in 0..90 {
+            for (a, b, expected) in inputs {
+                let source = format!("(qr {a} {b})");
+                let got = rt.eval_source(source.as_bytes()).unwrap();
+                assert_eq!(got.to_string(), expected, "{source}");
+            }
+        }
+        assert!(rt.eval_source(b"(qr 1000000000000000000000000N 0)").is_err());
+    }
     use crate::ecimg::{load_ecimg, save_ecimg_with_options, ImageOptions};
 
     #[test]

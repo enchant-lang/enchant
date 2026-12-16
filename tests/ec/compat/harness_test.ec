@@ -510,6 +510,16 @@
     (is (= "(0 (1 #))" (binding [*print-level* 2] (print-str '(0 (1 (2)))))))
     (is (= "#:u{:a 1}" (binding [*print-namespace-maps* true] (pr-str {:u/a 1}))))
     (is (= "hi\n" (with-out-str (println "hi")))))
+  ;; Vector rendering preserves the recursive printer and its controls.
+  (is (= "[]" (pr-str [])))
+  (is (= "[\"x\" [1 \"λ\"] nil true]" (pr-str ["x" [1 "λ"] nil true])))
+  (is (= "[x [1 λ] nil true]" (print-str ["x" [1 "λ"] nil true])))
+  (is (= "[1 #]" (binding [*print-level* 1] (pr-str [1 [2 3]]))))
+  (is (= "[1 ...]" (binding [*print-length* 1] (pr-str [1 2 3]))))
+  (is (= "[...]" (binding [*print-length* 0] (pr-str [1]))))
+  (is (= "[^{:seen true} [1]]" (binding [*print-meta* true] (pr-str [(with-meta [1] {:seen true})]))))
+  (let [values (vec (range 4096))]
+    (is (= values (edn/read-string (pr-str values)))))
   ;; Real transients + post-persistent! guard + empty?
   (let [t (conj! (transient [1 2]) 3)
         _ (is (false? (empty? t)))

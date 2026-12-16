@@ -2770,20 +2770,8 @@ impl EvalRuntime {
                     return Ok(EvalFlow::Val(Value::nil()));
                 }
                 "__anon_fn__" => {
-                    let body_list = Value::list_from_slice(args);
-                    let mut max_arg = 0usize;
-                    let mut has_rest = false;
-                    collect_anon_params(&body_list, &mut max_arg, &mut has_rest);
-                    let mut params = Vec::new();
-                    for i in 1..=max_arg {
-                        params.push(Value::symbol(&format!("__p{}", i)));
-                    }
-                    if has_rest {
-                        params.push(Value::symbol("&"));
-                        params.push(Value::symbol("__prest"));
-                    }
-                    let rewritten = rewrite_anon_body(&body_list);
-                    let uf = self.make_user_fn(None, &[Value::vec(params), rewritten], env, false)?;
+                    let expanded = reader_fn_forms(args, usize::MAX).expect("unrestricted arity");
+                    let uf = self.make_user_fn(None, &expanded, env, false)?;
                     return Ok(EvalFlow::Val(Value::boxed_closure(Arc::new(uf))));
                 }
                 "receive" => {
@@ -10167,6 +10155,27 @@ impl EvalRuntime {
             }
         }
     }
+}
+
+/// Expand reader parameters once for both interpreted and bytecode closures.
+pub(crate) fn reader_fn_forms(args: &[Value], limit: usize) -> Option<[Value; 2]> {
+    let body_list = Value::list_from_slice(args);
+    let mut max_arg = 0usize;
+    let mut has_rest = false;
+    collect_anon_params(&body_list, &mut max_arg, &mut has_rest);
+    if max_arg > limit {
+        return None;
+    }
+    let mut params = Vec::new();
+    for i in 1..=max_arg {
+        params.push(Value::symbol(&format!("__p{}", i)));
+    }
+    if has_rest {
+        params.push(Value::symbol("&"));
+        params.push(Value::symbol("__prest"));
+    }
+    let rewritten = rewrite_anon_body(&body_list);
+    Some([Value::vec(params), rewritten])
 }
 
 fn collect_anon_params(v: &Value, max_arg: &mut usize, has_rest: &mut bool) {

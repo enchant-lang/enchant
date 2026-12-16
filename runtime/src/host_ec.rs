@@ -1297,6 +1297,15 @@ impl EcRegex {
         chars: &[char],
         start: usize,
     ) -> Option<(usize, Vec<Option<(usize, usize)>>)> {
+        self.exec_from(chars, start, false)
+    }
+
+    fn exec_from(
+        &self,
+        chars: &[char],
+        start: usize,
+        whole: bool,
+    ) -> Option<(usize, Vec<Option<(usize, usize)>>)> {
         let flags = ReFlags {
             ci: self.case_insensitive,
             ml: self.multi_line,
@@ -1305,7 +1314,16 @@ impl EcRegex {
         let mut caps = vec![None; self.group_count + 1];
         caps[0] = Some((start, start));
         let mut steps = 0usize;
-        let end = Self::eval_node(&self.root, chars, start, flags, &mut caps, &mut steps, &mut |end_pos, _, _| Some(end_pos))?;
+        // Reject a partial path while alternation and repetition can still backtrack.
+        let end = Self::eval_node(
+            &self.root,
+            chars,
+            start,
+            flags,
+            &mut caps,
+            &mut steps,
+            &mut |end_pos, _, _| (!whole || end_pos == chars.len()).then_some(end_pos),
+        )?;
         caps[0] = Some((start, end));
         Some((end, caps))
     }
@@ -1627,10 +1645,14 @@ impl EcRegex {
     }
 
     pub fn find_first(&self, text: &str) -> Option<Vec<Option<String>>> {
+        self.captures(text, false)
+    }
+
+    pub fn captures(&self, text: &str, whole: bool) -> Option<Vec<Option<String>>> {
         let chars: Vec<char> = text.chars().collect();
-        let max_start = if Self::is_start_anchored(&self.root, self.multi_line) { 0 } else { chars.len() };
+        let max_start = if whole || Self::is_start_anchored(&self.root, self.multi_line) { 0 } else { chars.len() };
         for start in 0..=max_start {
-            if let Some((_, caps)) = self.exec_at(&chars, start) {
+            if let Some((_, caps)) = self.exec_from(&chars, start, whole) {
                 let out = caps
                     .into_iter()
                     .map(|c| c.map(|(a, b)| chars[a..b].iter().collect()))
@@ -1779,6 +1801,40 @@ impl EcRegex {
             out.push(tail);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod whole_regex_tests {
+    use super::EcRegex;
+
+    #[test]
+    fn alternation_can_reconsider_a_successful_prefix() {
+        let re = EcRegex::compile("(a|aa)", "").unwrap();
+        assert_eq!(re.find_first("aa").unwrap()[1].as_deref(), Some("a"));
+        assert_eq!(re.captures("aa", true).unwrap()[1].as_deref(), Some("aa"));
+        assert!(re.captures("ba", true).is_none());
+        assert!(re.captures("aaa", true).is_none());
+        assert!(re.is_match("ba"));
+    }
+
+    #[test]
+    fn reluctant_repetition_includes_the_last_character() {
+        let re = EcRegex::compile("(.*?)([0-9]+)?", "").unwrap();
+        let groups = re.captures("λβ12", true).unwrap();
+        assert_eq!(groups[1].as_deref(), Some("λβ"));
+        assert_eq!(groups[2].as_deref(), Some("12"));
+        assert_eq!(re.captures("", true).unwrap()[0].as_deref(), Some(""));
+        assert_eq!(re.find_first("λβ12").unwrap()[0].as_deref(), Some(""));
+    }
+
+    #[test]
+    fn full_match_boundary_is_independent_of_line_mode() {
+        let re = EcRegex::compile("(?m)^a$", "").unwrap();
+        assert!(re.is_match("a\nb"));
+        assert!(re.captures("a\nb", true).is_none());
+        assert!(re.captures("b\na", true).is_none());
+        assert!(re.captures("a", true).is_some());
     }
 }
 
@@ -5688,14 +5744,14 @@ pub fn dispatch_ec_native(
             let re = get_or_compile_regex(&pat, "")?;
             Value::bool(re.is_match(&text))
         }
-        "ec.re/find" => {
+        "ec.re/find" | "ec.re/find-full" => {
             let pat = args[0]
                 .as_regex()
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| value_to_string_loose(&args[0]));
             let text = value_to_string_loose(&args[1]);
             let re = get_or_compile_regex(&pat, "")?;
-            match re.find_first(&text) {
+            match re.captures(&text, name == "ec.re/find-full") {
                 None => Value::nil(),
                 Some(mut caps) => {
                     while caps.len() > 1 && caps.last().map(|c| c.is_none()).unwrap_or(false) {
