@@ -49,6 +49,8 @@ pub mod kvm_ec;
 pub mod struct_pack;
 #[path = "../../packages/ui/native/ft_font.rs"]
 pub mod ft_font;
+#[path = "../../packages/ui/native/ttf_font.rs"]
+pub mod ttf_font;
 #[path = "../../packages/ui/native/wl_ec.rs"]
 pub mod wl_ec;
 #[path = "../../packages/ui/native/wl_font8x8.rs"]

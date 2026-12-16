@@ -83,6 +83,8 @@ mod kvm_ec;
 mod struct_pack;
 #[path = "../../packages/ui/native/ft_font.rs"]
 mod ft_font;
+#[path = "../../packages/ui/native/ttf_font.rs"]
+mod ttf_font;
 #[path = "../../packages/ui/native/wl_ec.rs"]
 mod wl_ec;
 #[path = "../../packages/ui/native/wl_font8x8.rs"]

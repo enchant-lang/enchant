@@ -208,6 +208,16 @@ fn as_i64(v: &Value, ctx: &str) -> Result<i64, String> {
     Err(format!("{ctx}: expected int"))
 }
 
+fn as_f32(v: &Value, ctx: &str) -> Result<f32, String> {
+    if let Some(f) = v.as_float() {
+        return Ok(f as f32);
+    }
+    if let Some(n) = v.as_int() {
+        return Ok(n as f32);
+    }
+    Err(format!("{ctx}: expected number"))
+}
+
 fn as_str(v: &Value, _ctx: &str) -> Result<String, String> {
     Ok(value_to_string_loose(v))
 }
@@ -2210,13 +2220,23 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             ])))
         }
 
+        "ec.gfx/load-font!" => {
+            if args.len() != 2 {
+                return Err("ec.gfx/load-font! expects (font-kind path)".into());
+            }
+            let kind = crate::ft_font::FontKind::parse(&as_str(&args[0], "ec.gfx/load-font!")?);
+            let path = as_str(&args[1], "ec.gfx/load-font!")?;
+            let ok = crate::ft_font::load_font(kind, &path)?;
+            Ok(Some(Value::bool(ok)))
+        }
+
         "ec.gfx/measure-text" => {
             if args.len() != 3 {
                 return Err("ec.gfx/measure-text expects (text font-kind px)".into());
             }
             let text = as_str(&args[0], "ec.gfx/measure-text")?;
             let kind = crate::ft_font::FontKind::parse(&as_str(&args[1], "ec.gfx/measure-text")?);
-            let px = as_i64(&args[2], "ec.gfx/measure-text")?.clamp(8, 96) as u32;
+            let px = as_i64(&args[2], "ec.gfx/measure-text")?.clamp(8, 160) as u32;
             let (w, h, asc, desc) = crate::ft_font::measure_text(&text, kind, px);
             Ok(Some(mk_map(vec![
                 ("w", Value::int(w as i64)),
@@ -2236,7 +2256,7 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             let text = as_str(&args[3], "ec.gfx/draw-text-aa")?;
             let argb = as_i64(&args[4], "ec.gfx/draw-text-aa")? as u32;
             let kind = crate::ft_font::FontKind::parse(&as_str(&args[5], "ec.gfx/draw-text-aa")?);
-            let px = as_i64(&args[6], "ec.gfx/draw-text-aa")?.clamp(8, 96) as u32;
+            let px = as_i64(&args[6], "ec.gfx/draw-text-aa")?.clamp(8, 160) as u32;
             let cx = as_i64(&args[7], "ec.gfx/draw-text-aa")? as i32;
             let cy = as_i64(&args[8], "ec.gfx/draw-text-aa")? as i32;
             let cw = as_i64(&args[9], "ec.gfx/draw-text-aa")? as i32;
@@ -2251,6 +2271,143 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 }
             }
             Ok(Some(Value::bool(true)))
+        }
+
+        // (ec.gfx/draw-stroke fb x0 y0 x1 y1 radius argb) -> [bx by bw bh] or nil
+        "ec.gfx/draw-stroke" => {
+            if args.len() != 7 {
+                return Err("ec.gfx/draw-stroke expects (fb x0 y0 x1 y1 radius argb)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/draw-stroke")?;
+            let x0 = as_f32(&args[1], "ec.gfx/draw-stroke")?;
+            let y0 = as_f32(&args[2], "ec.gfx/draw-stroke")?;
+            let x1 = as_f32(&args[3], "ec.gfx/draw-stroke")?;
+            let y1 = as_f32(&args[4], "ec.gfx/draw-stroke")?;
+            let radius = as_f32(&args[5], "ec.gfx/draw-stroke")?;
+            let argb = as_i64(&args[6], "ec.gfx/draw-stroke")? as u32;
+            if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
+                if let Some((bx, by, bw, bh)) = crate::ft_font::draw_stroke(
+                    &mut fb.pixels, fb.w, fb.h, x0, y0, x1, y1, radius, argb,
+                ) {
+                    return Ok(Some(Value::vec(vec![
+                        Value::int(bx as i64),
+                        Value::int(by as i64),
+                        Value::int(bw as i64),
+                        Value::int(bh as i64),
+                    ])));
+                }
+            }
+            Ok(Some(Value::nil()))
+        }
+
+        // (ec.gfx/draw-circle fb cx cy radius argb) -> [bx by bw bh] or nil
+        "ec.gfx/draw-circle" => {
+            if args.len() != 5 {
+                return Err("ec.gfx/draw-circle expects (fb cx cy radius argb)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/draw-circle")?;
+            let cx = as_f32(&args[1], "ec.gfx/draw-circle")?;
+            let cy = as_f32(&args[2], "ec.gfx/draw-circle")?;
+            let radius = as_f32(&args[3], "ec.gfx/draw-circle")?;
+            let argb = as_i64(&args[4], "ec.gfx/draw-circle")? as u32;
+            if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
+                if let Some((bx, by, bw, bh)) = crate::ft_font::draw_circle(
+                    &mut fb.pixels, fb.w, fb.h, cx, cy, radius, argb,
+                ) {
+                    return Ok(Some(Value::vec(vec![
+                        Value::int(bx as i64),
+                        Value::int(by as i64),
+                        Value::int(bw as i64),
+                        Value::int(bh as i64),
+                    ])));
+                }
+            }
+            Ok(Some(Value::nil()))
+        }
+
+        // (ec.gfx/blit-alpha fb x y w h alpha-bytes argb [cx cy cw ch]) -> bool
+        // Native rationale: blends a pure-Enchant rasterized 8-bit coverage mask
+        // into the framebuffer's contiguous ARGB slice in one pass.
+        "ec.gfx/blit-alpha" => {
+            if args.len() != 7 && args.len() != 11 {
+                return Err("ec.gfx/blit-alpha expects (fb x y w h alpha-bytes argb [cx cy cw ch])".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/blit-alpha")?;
+            let x = as_i64(&args[1], "ec.gfx/blit-alpha")? as i32;
+            let y = as_i64(&args[2], "ec.gfx/blit-alpha")? as i32;
+            let w = as_i64(&args[3], "ec.gfx/blit-alpha")?.max(0) as usize;
+            let h = as_i64(&args[4], "ec.gfx/blit-alpha")?.max(0) as usize;
+            let argb = as_i64(&args[6], "ec.gfx/blit-alpha")? as u32;
+            let owned_alpha: Vec<u8>;
+            let alpha_slice: &[u8] = if let Some(b) = args[5].as_bytes() {
+                b
+            } else {
+                owned_alpha = crate::host_ec::value_bytes(&args[5]);
+                &owned_alpha
+            };
+            if w == 0 || h == 0 || alpha_slice.len() < w * h {
+                return Ok(Some(Value::bool(false)));
+            }
+            if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
+                let (cx0, cy0, cw, ch) = if args.len() == 11 {
+                    (
+                        as_i64(&args[7], "ec.gfx/blit-alpha")? as i32,
+                        as_i64(&args[8], "ec.gfx/blit-alpha")? as i32,
+                        as_i64(&args[9], "ec.gfx/blit-alpha")? as i32,
+                        as_i64(&args[10], "ec.gfx/blit-alpha")? as i32,
+                    )
+                } else {
+                    (0, 0, fb.w as i32, fb.h as i32)
+                };
+                crate::ft_font::blit_alpha_mask(
+                    &mut fb.pixels, fb.w, fb.h, x, y, w, h, alpha_slice, argb, cx0, cy0, cw, ch,
+                );
+                return Ok(Some(Value::bool(true)));
+            }
+            Ok(Some(Value::bool(false)))
+        }
+
+        // (ec.gfx/blit-run fb x y run argb cx cy cw ch) -> bool
+        // Native rationale: composites a pure-Enchant shaped glyph run
+        // `[[dx dy w h alpha-bytes] ...]` into the framebuffer under one lock.
+        "ec.gfx/blit-run" => {
+            if args.len() != 9 {
+                return Err("ec.gfx/blit-run expects (fb x y run argb cx cy cw ch)".into());
+            }
+            let fid = as_i64(&args[0], "ec.gfx/blit-run")?;
+            let x = as_i64(&args[1], "ec.gfx/blit-run")? as i32;
+            let y = as_i64(&args[2], "ec.gfx/blit-run")? as i32;
+            let argb = as_i64(&args[4], "ec.gfx/blit-run")? as u32;
+            let cx0 = as_i64(&args[5], "ec.gfx/blit-run")? as i32;
+            let cy0 = as_i64(&args[6], "ec.gfx/blit-run")? as i32;
+            let cw = as_i64(&args[7], "ec.gfx/blit-run")? as i32;
+            let ch = as_i64(&args[8], "ec.gfx/blit-run")? as i32;
+            let items = match args[3].as_heap().map(|h| &h.payload) {
+                Some(crate::value::HeapPayload::Vec(xs)) => xs,
+                _ => return Err("ec.gfx/blit-run: run must be a vector".into()),
+            };
+            if let Some(fb) = state().lock().unwrap().fbs.get_mut(&fid) {
+                for item in items {
+                    if let Some(crate::value::HeapPayload::Vec(g)) = item.as_heap().map(|h| &h.payload) {
+                        if g.len() >= 5 {
+                            let dx = g[0].as_int().unwrap_or(0) as i32;
+                            let dy = g[1].as_int().unwrap_or(0) as i32;
+                            let gw = g[2].as_int().unwrap_or(0).max(0) as usize;
+                            let gh = g[3].as_int().unwrap_or(0).max(0) as usize;
+                            if let Some(alpha) = g[4].as_bytes() {
+                                if gw > 0 && gh > 0 && alpha.len() >= gw * gh {
+                                    crate::ft_font::blit_alpha_mask(
+                                        &mut fb.pixels, fb.w, fb.h,
+                                        x + dx, y + dy, gw, gh, alpha, argb, cx0, cy0, cw, ch,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                return Ok(Some(Value::bool(true)));
+            }
+            Ok(Some(Value::bool(false)))
         }
 
         "ec.gfx/drop-shadow" => {
