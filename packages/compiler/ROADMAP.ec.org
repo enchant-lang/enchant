@@ -49,3 +49,46 @@ Pin a verified seed with provenance and a documented rebuild path. Test missing
 and corrupt seeds, rollback and a rebuild from the previous release. Remove
 native compiler passes only after parity, reproducibility and recovery pass.
 Keep the minimal loader and host ABI independently testable.
+
+* Verified compilation alongside self-hosting
+C01–C08 ask whether Enchant can rebuild its compiler. V01–V05 ask which
+program meanings that compiler preserves. Track both on each release.
+A reproducible compiler can reproduce a bug. A correct lowering pass can
+still be shipped by a compromised or broken bootstrap. Report the evidence
+for each claim separately.
+
+** TODO V01 Give C01 and C02 a semantic contract
+Start with a closed, pure fragment of literals, lexical bindings, conditionals
+and exact integer operations with explicit range checks. Specify evaluation
+order, truthiness, faults and the observation used to compare executions.
+List every trusted primitive. Refuse unknown operations. Extend the model to
+effects, exceptions, divergence and ownership before claiming coverage there.
+
+** TODO V02 Validate individual translations during C03 and C04
+Replay the [[file:../../research/formal-logic/ELABORATION.ec.org][ANF and Core experiment]] against current compiler output.
+Bind source bytes, resolved names, expansion environment, ANF and typed Core
+to the actual compilation. Reject a captured binder, an omitted evaluation
+and an altered branch. Distinguish validating ANF against Core from proving
+that the reader and macro expander produced the intended ANF.
+
+** TODO V03 Prove one pass during C05
+Start with constant folding on V01. Define both interpreters, prove that the
+pass preserves observations for every admitted input and check the proof
+independently. Connect the theorem to the pass that ran. Retain a translation
+validator wherever that link is missing. Repeat for lowering, tail calls and
+ECVM emission per target. Run the [[file:../../research/2612-checked-semantics/README.ec.org][tier laws]] as differential tests throughout.
+
+** TODO V04 Replay the evidence during C06 and C07
+For stages two and three retain the seed, pass and artifact digests, semantic
+profile, checker version, axioms, discharged obligations and uncovered paths.
+Replay using a pinned checker outside the compiler under test. Fail a claimed
+verified build on stale evidence, unknown obligations or a changed target.
+Keep proof tools out of the bootstrap dependency graph.
+
+** TODO V05 Publish a coverage statement with C08
+Compose proofs only across matching intermediate semantics. Label each pass
+tested, validated for this build, or proved for a specified fragment. Rehearse
+a reproducible but deliberately incorrect pass and require the semantic check
+to reject it. Keep the previous seed and checker available for recovery.
+
+See [[file:../logic/src/kernel.ec][logic.kernel]], [[file:../logic/src/lean.ec][logic.lean]], and [[file:../dev/src/verify/replay.ec][dev.verify.replay]] for the trusted kernel, Lean import boundary, and replay verification implementation.

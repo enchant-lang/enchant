@@ -21,7 +21,7 @@
 ; The Barliman principle stands: an unbound logic variable in an answer
 ; is a HOLE — a partially synthesized program.
 
-(ns logic)
+(ns logic (:require [logic.question :as question] [logic.kernel :as kernel]))
 
 ; ── logic vars & state ────────────────────────────────────────────────
 
@@ -196,3 +196,24 @@
 (defmacro run [n q & goals]
   (list 'logic/run* n
         (list 'fn [q] (list 'logic/conj* (delay-all goals)))))
+
+;; Finite questions. Plans are data with a deferred lexical execution closure.
+(defn between [lo hi] (range lo (inc hi)))
+(defn list-of [element] {:domain :list :element element})
+(defmacro query [columns & clauses] (question/plan columns clauses))
+(defmacro forall [bindings body] (question/quantify :forall bindings body))
+(defmacro exists [bindings body] (question/quantify :exists bindings body))
+(defn answer [p] (question/execute p))
+(defn prove
+  ([p] (question/execute p))
+  ([goal evidence] (kernel/check goal evidence)))
+(defn explain [p] (assoc (answer p) :goal (:goal p)))
+(defn unique-value [p]
+  (let [rows ((:run p))
+        hits (set (map first (filter second rows)))]
+    (if (= 1 (count hits))
+      (ffirst hits)
+      (throw (ex-info "Expected exactly one witness" {:witnesses hits})))))
+(defmacro the [bindings body]
+  (when-not (= 2 (count bindings)) (throw "the expects one binder"))
+  (list 'logic/unique-value (question/quantify :exists bindings body)))

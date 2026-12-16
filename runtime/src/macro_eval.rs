@@ -8359,7 +8359,65 @@ impl EvalRuntime {
                 }
                 Ok(m)
             }
+            // Return the evaluator's forms, never a rendering of them. Expose
+            // the presence of captures without publishing their values.
+            "ec.fn/definition" => {
+                let Some(payload) = args.first().and_then(Value::payload_ref) else {
+                    return Ok(Value::nil());
+                };
+                let (function, captured) = match payload {
+                    HeapPayload::Closure { func_id, captures, .. } => {
+                        (self.get_user_fn(*func_id as usize), !captures.is_empty())
+                    }
+                    HeapPayload::BoxedClosure(value) => {
+                        let Ok(f) = Arc::clone(value).downcast::<UserFn>() else {
+                            return Ok(Value::nil());
+                        };
+                        (f, false)
+                    }
+                    _ => return Ok(Value::nil()),
+                };
+                let clauses = function.clauses.iter().map(|c| {
+                    Value::empty_map()
+                        .map_assoc(Value::keyword("params"), Value::vec(c.params.clone()))
+                        .map_assoc(Value::keyword("body"), Value::vec(c.body.clone()))
+                        .map_assoc(Value::keyword("guarded?"), Value::bool(c.guard.is_some()))
+                        .map_assoc(Value::keyword("variadic?"), Value::bool(c.variadic.is_some()))
+                }).collect();
+                // Conservative lookup for unqualified operators. A local,
+                // referred, dynamic or global binding rules out assuming
+                // primitive dispatch even if its current value is nil.
+                let ns = &function.def_ns;
+                let mut bound = Vec::new();
+                if let Some(names) = args.get(1) {
+                    for name in as_vec_items(names).ok_or("expected a vector of symbols")? {
+                        let sym = name.as_symbol().ok_or("expected a symbol")?;
+                        if atom_name(sym).contains('/') {
+                            return Err("expected an unqualified symbol".into());
+                        }
+                        let dynamic = self.lookup_dynamic(ns, sym).is_some();
+                        let w = self.world.read().unwrap();
+                        if dynamic || w.globals.contains_key(&sym) || w.macros.contains_key(&sym)
+                            || w.ns_vars.get(ns).is_some_and(|m| m.contains_key(&sym))
+                            || w.ns_refers.get(ns).is_some_and(|m| m.contains_key(&sym))
+                            || w.ns_macros.get(ns).is_some_and(|m| m.contains_key(&sym))
+                        {
+                            bound.push(name.clone());
+                        }
+                    }
+                }
+                Ok(Value::empty_map()
+                    .map_assoc(Value::keyword("ns"), Value::string(ns))
+                    .map_assoc(Value::keyword("name"), function.name.map(|id| Value::string(&atom_name(id))).unwrap_or_else(Value::nil))
+                    .map_assoc(Value::keyword("macro?"), Value::bool(function.is_macro))
+                    .map_assoc(Value::keyword("captured?"), Value::bool(captured || function.env.is_some()))
+                    .map_assoc(Value::keyword("bound"), Value::vec(bound))
+                    .map_assoc(Value::keyword("clauses"), Value::vec(clauses)))
+            }
             "ec.env/generation" => Ok(Value::int(self.world_ver.load(Ordering::Acquire) as i64)),
+            // Bytecode promotion also advances world_ver. Only binding changes
+            // invalidate observations of resolved executable forms.
+            "ec.env/binding-generation" => Ok(Value::int(REDEF_EPOCH.load(Ordering::Acquire) as i64)),
             "ec.env/ns-vars" => {
                 let ns = args.first().map(crate::host_ec::value_to_string_loose);
                 Ok(self.namespace_vars(ns.as_deref().unwrap_or(&self.current_ns)))
@@ -8616,7 +8674,7 @@ impl EvalRuntime {
                     "ec.eval/with-condition-hook", "ec.eval/frames", "ec.eval/in-frame",
                     "ec.eval/eval-captured",
                     "ec.idx/ask", "ec.idx/callers", "ec.idx/impact", "ec.idx/symbols", "ec.idx/reload!",
-                    "ec.anf/inspect", "ec.anf/source-view", "ec.fn/source", "ec.edn/read-string", "ec.edn/read-string-all", "ec.edn/form-status",
+                    "ec.anf/inspect", "ec.anf/source-view", "ec.fn/source", "ec.fn/definition", "ec.edn/read-string", "ec.edn/read-string-all", "ec.edn/form-status",
                     "ec.data.json/encode", "ec.data.json/decode", "ec.io/read-line",
                     "ec.io.files/read", "ec.io.files/write", "ec.io.files/exists?", "ec.io.files/ls", "ec.io.files/glob",
                     "ec.io.net/listen-unix", "ec.io.net/connect-unix", "ec.io.net/listen-tcp",

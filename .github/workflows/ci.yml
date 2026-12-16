@@ -45,6 +45,8 @@ jobs:
           fi
 
   native:
+    outputs:
+      proof_runner_sha: ${{ steps.proof_runner.outputs.sha }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -181,6 +183,65 @@ jobs:
           name: enchant-linux-x86_64-${{ github.sha }}
           path: dist/
           if-no-files-found: error
+
+      - name: Identify the tested proof runner
+        id: proof_runner
+        run: echo "sha=$(sha256sum "$ENCHANT_NATIVE_BIN" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Pass the tested binary to proof replay
+        uses: actions/upload-artifact@v4
+        with:
+          name: proof-runner-${{ github.sha }}
+          path: runtime/target/release/enchant-native
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+  proof-replay:
+    needs: native
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ENCHANT_NATIVE_BIN: ${{ github.workspace }}/runtime/target/release/enchant-native
+      ENCHANT_SKIP_SELF_BUILD: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: proof-runner-${{ github.sha }}
+          path: runtime/target/release
+      - name: Verify the native job's binary
+        env:
+          EXPECTED_SHA: ${{ needs.native.outputs.proof_runner_sha }}
+        run: |
+          set -euo pipefail
+          printf '%s  %s\n' "$EXPECTED_SHA" "$ENCHANT_NATIVE_BIN" | sha256sum -c -
+          chmod +x "$ENCHANT_NATIVE_BIN"
+      - name: Cache independent Lean checker
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/lean-checker/nanoda_bin
+          key: nanoda-linux-x64-8241c5e6baa29490aa118d382f97961b208ae730fdb96545c2abed74c9ece5a8
+      - name: Compare Enchant and Nanoda on pinned proofs and mutations
+        id: differential
+        run: |
+          set -euo pipefail
+          checker="$RUNNER_TEMP/lean-checker/nanoda_bin"
+          if [[ ! -f "$checker" ]]; then
+            mkdir -p "$(dirname "$checker")"
+            release=lean-4.36.0-rc1-linux
+            curl -fsSL --retry 3 "https://github.com/leanprover/lean4/releases/download/v4.36.0-rc1/$release.tar.zst" -o "$RUNNER_TEMP/lean.tar.zst"
+            tar --zstd -xOf "$RUNNER_TEMP/lean.tar.zst" "$release/bin/nanoda_bin" > "$checker"
+          fi
+          echo "8241c5e6baa29490aa118d382f97961b208ae730fdb96545c2abed74c9ece5a8  $checker" | sha256sum -c -
+          chmod +x "$checker"
+          bash tests/scripts/lean_differential.sh "$RUNNER_TEMP/lean-results" "$checker"
+      - name: Preserve proof comparisons and counterexamples
+        if: always() && steps.differential.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean-replay-results
+          path: ${{ runner.temp }}/lean-results
+          retention-days: 14
 
   native-arm:
     strategy:

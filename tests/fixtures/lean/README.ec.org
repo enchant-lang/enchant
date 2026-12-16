@@ -1,0 +1,892 @@
+#+title: Offline Lean fixture and optional independent checks
+
+=reverse.ndjson= is the unmodified output for List.reverse_reverse from
+Lean Init 4.36.0-rc1, revision c9afcddf514a6772bd4d649f7cfc04eff0b9f15e.
+The upstream [[https://github.com/leanprover/lean4][Lean distribution]] is Apache 2.0. See [[file:LICENSE][LICENSE]].
+Sources include Init.Prelude (copyright 2020 Microsoft Corporation),
+Init.Data.List.Basic (copyright 2016 Microsoft Corporation) and
+Init.Data.List.Lemmas (copyright 2014 Parikshit Khanna). The export retains
+the complete declaration closure, including the propext axiom.
+
+Build [[https://github.com/leanprover/lean4export/tree/26cd00e9c7aee06dffe313226ada0edafb58a717][lean4export at 26cd00e9]] with its pinned toolchain using lake build.
+From the exporter checkout run the following to regenerate the data.
+
+#+begin_src sh
+lake env .lake/build/bin/lean4export Init -- List.reverse_reverse > reverse.ndjson
+#+end_src
+
+Run the examples from the Enchant repository root with nanoda_bin 0.4.17
+from the same Lean toolchain on PATH. The two configurations deliberately
+specify different permitted axiom lists. Check the exit codes. These are
+optional external checks. Ordinary ec tests run offline without these tools.
+
+#+begin_src sh
+set -eo pipefail
+./bin/ec run examples/proof/transport.ec | nanoda_bin tests/fixtures/lean/transport.json
+./bin/ec run examples/proof/reverse.ec | nanoda_bin tests/fixtures/lean/reverse.json
+#+end_src
+
+* Local replay corpus
+All files use Lean 4.36.0-rc1 and the 3.1.0 format described above.
+The additional closures include Init code from the same Apache-licensed
+distribution. Reproduce more.ndjson with the pinned exporter.
+
+#+begin_src sh
+lake env .lake/build/bin/lean4export Init -- Quot.sound Classical.choice Nat.add_comm String.append Nat.div > more.ndjson
+#+end_src
+
+The original local test module Mutual.lean used for trees and word follows.
+
+#+begin_example
+mutual
+inductive Tree (α : Type u) where
+  | leaf : α → Tree α
+  | node : Forest α → Tree α
+inductive Forest (α : Type u) where
+  | nil : Forest α
+  | cons : Tree α → Forest α → Forest α
+end
+theorem make_tree (x : α) : Tree.leaf x = Tree.leaf x := rfl
+def word := "λ"
+inductive Rose (α : Type u) where
+  | branch : α → List (Rose α) → Rose α
+def enormous : Nat := 1000000000000000000000000000000000000000000
+#+end_example
+
+From the directory containing Mutual.lean use the bundled Lean tools.
+
+#+begin_src sh
+lean -o Mutual.olean Mutual.lean
+LEAN_PATH="$PWD" leanexport Mutual -- make_tree Rose enormous > trees.ndjson
+LEAN_PATH="$PWD" leanexport Mutual -- word > word.ndjson
+#+end_src
+
+From the Enchant root the local checks need only ec. The loop is an
+optional second opinion from the independent checker.
+
+#+begin_src sh
+./bin/ec test tests/ec/compiler/kernel_replay_test.ec tests/ec/compiler/live_law_test.ec
+for name in more trees word; do
+  nanoda_bin "tests/fixtures/lean/$name.json" < "tests/fixtures/lean/$name.ndjson" || exit 1
+done
+#+end_src
+
+The indexed proposition fixture =acc.ndjson= comes from =leanexport Init -- Acc=
+at the same Lean pin. It exercises elimination with an argument fixed by the result index.
+
+* Mathlib
+=functions.ndjson= includes Mathlib.Logic.Function.Defs, copyright 2014
+Microsoft Corporation, authors Leonardo de Moura, Jeremy Avigad and Haitao
+Zhang. Mathlib and Lean are Apache 2.0. From [[https://github.com/leanprover-community/mathlib4/tree/625d8914199bc567cca9b91f90e8e5afafa5ae51][Mathlib at 625d8914]] run
+
+#+begin_src sh
+lake exe cache get Mathlib/Logic/Function/Defs.lean
+lake env leanexport Mathlib.Logic.Function.Defs -- Function.comp_assoc Function.prod_ext_iff >functions.ndjson
+nanoda_bin functions.json <functions.ndjson
+#+end_src
+
+Both checkers admit 60 declarations using propext and Quot.sound.
+
+* Nested container test
+Create =Nested.lean= containing the following declaration, then run
+=lean -o Nested.olean Nested.lean= and
+=LEAN_PATH=. leanexport Nested -- ForestNode > nested.ndjson=.
+
+#+begin_src lean
+inductive ForestNode where
+  | node (children : Array ForestNode)
+#+end_src
+
+The closure requires both Array and List motives.
+
+* Mathlib number theory
+=prime.ndjson= comes from the same Mathlib revision and includes
+Mathlib.Data.Nat.Prime.Basic, copyright 2015 Microsoft Corporation,
+authors Leonardo de Moura, Jeremy Avigad and Mario Carneiro (Apache 2.0).
+Reproduce from the Mathlib checkout and compare with the local replay
+in =tests/ec/compiler/kernel_replay_test.ec=.
+
+#+begin_src sh
+lake exe cache get Mathlib/Data/Nat/Prime/Basic.lean
+lake env leanexport Mathlib.Data.Nat.Prime.Basic -- Nat.Prime.eq_two_or_odd >prime.ndjson
+nanoda_bin prime.json <prime.ndjson
+#+end_src
+
+The two checkers admit 695 declarations with propext. The fixture includes
+Lean.Syntax, the nested Array and List recursors, and Nat.div_eq_ite.
+
+* Differential CI
+Run =bash tests/scripts/lean_differential.sh "$(mktemp -d)" "$(command -v nanoda_bin)"=
+from the checkout. The native CI job pins the Linux checker by SHA-256.
+Ordinary Enchant tests work offline. Both implementations read the same
+list, function and prime exports. The Enchant runner then alters the last
+list theorem's body, type and universe parameters in three separate files.
+A negative case must reach the intended theorem in Enchant. Nanoda 0.4.17
+uses Rust assertions for these judgments. Check its exact assertion and
+exit code so unrelated crashes cannot pass. CI retains generated inputs
+and logs on failure. The list.json configuration prints the upstream
+theorem from reverse.ndjson. The existing reverse.json prints the
+Enchant-authored declaration from the reverse example.
+
+* Natural subtraction and equality
+=primitives.ndjson= was exported from the pinned Lean Init and the following
+=Primitives.lean=. Run =lean -o Primitives.olean Primitives.lean= followed by
+=LEAN_PATH=. leanexport Primitives -- truncatedSub underflowSub equalNat unequalNat >primitives.ndjson=.
+
+#+begin_src lean
+theorem truncatedSub : Nat.sub 100000000000 99999999999 = 1 := rfl
+theorem underflowSub : Nat.sub 2 100000000000 = 0 := rfl
+theorem equalNat : Nat.beq 99999999999 99999999999 = true := rfl
+theorem unequalNat : Nat.beq 99999999999 99999999998 = false := rfl
+#+end_src
+
+Both checkers accept 41 declarations with no axioms. The comparison suite
+requires both to reject a change to the numeric conclusion. It also
+retains a known disagreement on a separate 31-declaration prefix. This
+case replaces Nat.sub by the first projection, then asks whether five
+minus four is one under this new definition. Enchant checks the actual
+definition and rejects the theorem. Nanoda 0.4.17 with nat_extension
+enabled accepts it. Disabling that extension rejects the file on the
+first natural literal before reaching the theorem. Record this separately
+from the agreed negative tests. The comparison job uploads its inputs
+and logs even when required checks pass.
+
+* Rejected axiom and dependent definition
+The negative fixture =missing.ndjson= contains the declaration
+=def missing : Bool := sorryAx Bool false= in =Missing.lean=. Reproduce
+with =lean -o Missing.olean Missing.lean= and
+=LEAN_PATH=. leanexport Missing -- missing >missing.ndjson=.
+Both checkers reject the axiom. Enchant's audit refuses to admit the
+dependent definition. Removing the declaration while leaving its use
+changes the failure to an unknown constant.
+
+* Overloaded relations and function eta
+=rawle.ndjson= comes from =leanexport Init -- String.Pos.Raw.le_iff=
+at the Lean pin above. Init.Data.String.PosRaw is copyright 2016
+Microsoft Corporation, authors Leonardo de Moura and Mario Carneiro,
+licensed under Apache 2.0. The relation on string positions reduces to
+the relation on their natural byte indices. Comparing the two relations
+at partial application requires checking their distinct domains before
+eta expansion. Both checkers accept 24 declarations without axioms.
+In the negative case, the left side compares the first position to
+itself while the right side still relates the two byte indices.
+
+* Reflective arithmetic
+=poly.ndjson= contains =Nat.Internal.Linear.Expr.denote_toPoly_go=
+from Init.Data.Nat.Internal.Linear, copyright 2022 Microsoft Corporation,
+author Leonardo de Moura, licensed under Apache 2.0. Reproduce with
+the same Lean and exporter pins.
+
+#+begin_src sh
+leanexport Init -- Nat.Internal.Linear.Expr.denote_toPoly_go >poly.ndjson
+nanoda_bin poly.json <poly.ndjson
+#+end_src
+
+Both checkers admit 262 declarations with propext and Quot.sound.
+The differential script also replaces the proof of the last theorem
+with its proposition. Both checkers reject the replacement.
+
+* Shared dependent proof
+=largest.ndjson= contains the largest expanded theorem body in the
+pinned Init, from Init.WFExtrinsicFix, copyright 2025 Lean FRO, LLC,
+author Paul Reichert, licensed under Apache 2.0. Regenerate it with
+the same exporter and Lean toolchain.
+
+#+begin_src sh
+leanexport Init -- WellFounded.partialExtrinsicFix₃_eq_partialExtrinsicFix >largest.ndjson
+nanoda_bin largest.json <largest.ndjson
+#+end_src
+
+Both checkers accept all 206 declarations with propext,
+Classical.choice and Quot.sound. The negative case at application
+7653 substitutes variable 1 (wire record 5) for variable 0 (record 3)
+in a dependent pair. It must fail on the last theorem.
+
+* Natural square root
+=sqrt.ndjson.gz= is the dependency closure of a private Omega proof in
+Init.Data.Nat.Sqrt.Lemmas, copyright 2016 Microsoft Corporation, authors
+Leonardo de Moura, Jeremy Avigad and Mario Carneiro, Apache 2.0.
+Regenerate with the pinned exporter and Lean toolchain.
+
+#+begin_src sh
+leanexport Init -- _private.Init.Data.Nat.Sqrt.Lemmas.0.Nat.sqrt.iter_sq_le._proof_1_2 >sqrt.ndjson
+nanoda_bin sqrt.json <sqrt.ndjson
+gzip -cn sqrt.ndjson >sqrt.ndjson.gz
+#+end_src
+
+CI checks the decompressed SHA-256 before replay. It requires all 1,534
+declarations to check locally with the default reduction limit and only
+propext and Quot.sound permitted. The last proof exercises a Nat.rec
+step that exceeds the ordinary tree substitution limit.
+
+* Deep Init expressions
+The two deepest declaration roots in the pinned Init export come from
+Init.Grind.Config (copyright 2025 Amazon.com, Inc. or its affiliates,
+Leonardo de Moura) and Init.Meta.Defs (copyright 2019 Microsoft Corporation,
+Leonardo de Moura and Sebastian Ullrich), under Apache 2.0.
+
+#+begin_src sh
+leanexport Init -- Lean.Grind.Config.mk.injEq >grind-deep.ndjson
+leanexport Init -- Lean.Meta.instReprConfig_1.repr >repr-deep.ndjson
+for name in grind-deep repr-deep; do
+  nanoda_bin "$name.json" <"$name.ndjson"
+  gzip -cn "$name.ndjson" >"$name.ndjson.gz"
+done
+#+end_src
+
+CI permits only propext for the first closure and no axioms for the
+second. The negative case replaces the final argument of Eq.ndrec at
+wire node 5552 with variable 1 instead of variable 0. Both checkers must
+reject that argument after traversing the long binder prefix.
+
+* Semiring addition under a quotient
+=add-semiring.ndjson.gz= comes from Init.Grind.Ring.Envelope,
+copyright 2025 Amazon.com, Inc. or its affiliates, authors Leonardo
+de Moura and Kim Morrison, Apache 2.0.
+
+#+begin_src sh
+leanexport Init -- Lean.Grind.Ring.OfSemiring.add._proof_1 >add-semiring.ndjson
+nanoda_bin add-semiring.json <add-semiring.ndjson
+gzip -cn add-semiring.ndjson >add-semiring.ndjson.gz
+#+end_src
+
+The 889 declarations require propext and Quot.sound. The negative
+case changes the argument of application 30775 from variable 0
+(record 2) to variable 1 (record 3) in the match expression.
+
+* Division and remainder
+Compile the following as =Division.lean= with the pinned Lean toolchain.
+
+#+begin_src lean
+theorem divideZero : Nat.div 42 0 = 0 := rfl
+theorem divideBelow : Nat.div 3 8 = 0 := rfl
+theorem divideExact : Nat.div 84 7 = 12 := rfl
+theorem divideTail : Nat.div 100 7 = 14 := rfl
+theorem remainZero : Nat.mod 42 0 = 42 := rfl
+theorem remainBelow : Nat.mod 3 8 = 3 := rfl
+theorem remainExact : Nat.mod 84 7 = 0 := rfl
+theorem remainTail : Nat.mod 100 7 = 2 := rfl
+#+end_src
+
+#+begin_src sh
+lean -o Division.olean Division.lean
+LEAN_PATH=. leanexport Division -- divideZero divideBelow divideExact divideTail \
+  remainZero remainBelow remainExact remainTail > division.ndjson
+leanexport Init -- '_private.Init.Data.String.Decode.0.ByteArray.utf8DecodeChar?.assemble₂._proof_1' > decode2.ndjson
+gzip -n -9 decode2.ndjson
+#+end_src
+
+Both checkers accept all 192 entries of division.ndjson without axioms.
+Changing the expected remainder from 2 to 17 at expression 4612 fails
+in both. Replacing the division or remainder helper with a projection
+of the dividend, or replacing the quotient increment with zero, changes
+the definitions. Enchant rejects the resulting false equalities.
+Nanoda 0.4.17 accepts the altered definitions and equalities under its
+natural-number extension. CI records each disagreement separately.
+
+Run [[file:../../scripts/lean_unary.ec][lean_unary.ec]] with the directory of generated mutations to check
+the same changes independently of Nanoda's natural extension.
+For subtraction use the prefix through truncatedSub with operands
+five and four in both versions. The test rewrites small literals
+through 128 into Nat.zero and Nat.succ and rebuilds expression
+indices, sharing identical rows. It is specific to these fixtures.
+The gate pins every resulting file and requires the unmodified
+constructor versions to pass before testing any mutation.
+
+#+begin_src sh
+./bin/ec run tests/scripts/lean_unary.ec -- "$dir"
+"$nanoda" tests/fixtures/lean/unary.json <"$dir/unary-division.ndjson"
+#+end_src
+
+Turning the extension off on the original bytes rejects the literal
+encoding even on the positive control. That error cannot distinguish
+a failed proof from unsupported syntax. The constructor test requires
+a definitional equality failure in the reference type checker and a
+conclusion failure at the expected declaration locally.
+
+The decoder fixture exercises the same recursions inside a larger
+constraint proof. Run both checkers on all 1,860 entries under
+propext and Quot.sound. The independent configuration lists the same
+two axioms as the local policy.
+
+** UTF-8 encoder arithmetic
+#+begin_src sh
+leanexport Init -- '_private.Init.Data.String.Decode.0.String.utf8EncodeChar_eq_utf8EncodeCharFast._proof_1_12' > encode12.ndjson
+gzip -n -9 encode12.ndjson
+#+end_src
+
+Use the same two-axiom policy as the decoder. The last theorem compares
+two ways of encoding a character. Replacing the innermost proof body
+(expression 75560 in lambda 75561) with the bound variable (expression
+5) keeps the statement and dependency graph in place. Require a
+conclusion mismatch on the last of 1,533 declarations.
+
+** Proof projections from Exists
+Save these four declarations as Project.lean with no imports.
+
+#+begin_src lean
+theorem recoverProof {p : Prop} (h : ∃ _ : p, True) : p := h.1
+theorem recoverNext {p : Prop} (q : p → Prop) (h : ∃ x : p, q x) : q h.1 := h.2
+def keepData {α : Type} (x : α) (_h : ∃ _ : α, True) : α := x
+theorem keepTruth {α : Type} (q : α → Prop) (_h : ∃ x : α, q x) : True := True.intro
+#+end_src
+
+#+begin_src sh
+lean -o Project.olean Project.lean
+LEAN_PATH=. leanexport Project -- recoverProof recoverNext keepData keepTruth > project.ndjson
+#+end_src
+
+The two theorems project a proof directly and through a dependent
+field. CI changes the body of lambda 81 from variable 6 to projection
+59, then independently changes lambda 88 from True.intro to projection
+69. Both malformed exports use a witness in Type. The second attempts
+to smuggle a data projection into the type of the proof. Require both
+checkers to reject the offending projection before comparing the
+result type to the declaration.
+
+** Fork comparison
+Use the same pinned Mathlib checkout as the limit fixture.
+
+#+begin_src sh
+lake env leanexport Mathlib.CategoryTheory.Abelian.CommSq -- \
+  CategoryTheory.Preadditive.isLimitForkOfKernelFork._proof_2 > fork2.ndjson
+gzip -n -9 fork2.ndjson
+#+end_src
+
+Both checkers must accept 909 declarations with the classical policy.
+The negative case returns the nearest binder in lambda 37214 in place
+of proof 37213. Keep the entire statement and all preceding proofs.
+
+** Natural arithmetic across the signed word boundary
+Save the following as Wide.lean without imports. The expected results
+are decimal literals. Neither fixture needs an axiom.
+
+#+begin_src lean
+theorem wordPower : Nat.pow 2 64 = 18446744073709551616 := rfl
+theorem wideSum : Nat.add 18446744073709551615 9223372036854775919 = 27670116110564327534 := rfl
+theorem wideSub : Nat.sub 18446744073709551615 9223372036854775919 = 9223372036854775696 := rfl
+theorem wideFloor : Nat.sub 9223372036854775919 18446744073709551615 = 0 := rfl
+theorem wideProduct : Nat.mul 18446744073709551615 9223372036854775919 = 170141183460469233770052523860789559185 := rfl
+theorem wideLess : Nat.ble 9223372036854775919 18446744073709551615 = true := rfl
+theorem wideDifferent : Nat.beq 18446744073709551615 9223372036854775919 = false := rfl
+theorem wideQuotient : Nat.div 170141183460469233770052523860789559256 18446744073709551615 = 9223372036854775919 := rfl
+theorem wideResidue : Nat.mod 170141183460469233770052523860789559256 18446744073709551615 = 71 := rfl
+#+end_src
+
+#+begin_src sh
+lean -o Wide.olean Wide.lean
+LEAN_PATH=. leanexport Wide -- wordPower wideSum wideSub wideFloor wideProduct wideLess wideDifferent wideQuotient wideResidue > wide.ndjson
+leanexport Init -- Int64.toInt_minValue > min64.ndjson
+gzip -n -9 min64.ndjson
+#+end_src
+
+The full exports contain 197 and 332 declarations respectively. Change
+the expected remainder in expression 4670 from 71 to 72. Both checkers
+must reject the last theorem. This tests the large dividend and divisor
+against an independent expected result.
+
+** Multiplication by a numeral with an unknown multiplicand
+Save this theorem as OpenProduct.lean. The induction unfolds into
+addition on the right operand. Eagerly forcing the left operand made
+the host stack grow with the multiplier.
+
+#+begin_src lean
+theorem openProduct (x : Nat) : Nat.mul x 512 = Nat.add (Nat.mul x 511) x := rfl
+#+end_src
+
+#+begin_src sh
+lean -o OpenProduct.olean OpenProduct.lean
+LEAN_PATH=. leanexport OpenProduct -- openProduct > openprod.ndjson
+#+end_src
+
+Check 30 declarations without axioms. Change expression 389 from 511
+to 510. Both checkers must reject the conclusion.
+
+** Comparing sparse linear combinations under a dot product
+Save this as Sparse.lean. The lists and subtraction come from the first
+expensive equality in Array.extract_append_extract._proof_1_1. Twelve
+arbitrary integers stand in for the array expressions. The first theorem
+isolates coefficient reduction and the second checks the evaluation.
+
+#+begin_src lean
+import Init.Omega.LinearCombo
+open Lean.Omega
+
+def sparseDelta : LinearCombo :=
+  (⟨0, [0,0,0,0,0,0,0,0,0,0,0,1]⟩ : LinearCombo) - ⟨0, [0,0,0,0,0,0,1]⟩
+
+def sparseExpected : Coeffs := [0,0,0,0,0,0,-1,0,0,0,0,1]
+
+theorem sparseCoeffs : sparseDelta.coeffs = sparseExpected := rfl
+
+theorem sparseEval (a b c d e f g h i j k l : Int) :
+    sparseDelta.eval (.ofList [a,b,c,d,e,f,g,h,i,j,k,l]) =
+      0 + sparseExpected.dot (.ofList [a,b,c,d,e,f,g,h,i,j,k,l]) := rfl
+#+end_src
+
+#+begin_src sh
+lean -o Sparse.olean Sparse.lean
+LEAN_PATH=. leanexport Sparse -- sparseCoeffs sparseEval > sparse.ndjson
+#+end_src
+
+Both checkers must accept all 144 declarations without axioms. In node
+1658 change the function from 1657 to 1637, replacing the negative unit
+coefficient with a positive unit. Both must reject sparseCoeffs.
+
+** Omega and division by two
+The bitwise proof compares large linear combinations with common inputs.
+Run these commands under the pinned Lean exporter.
+
+#+begin_src sh
+leanexport Init -- _private.Init.Data.Nat.Bitwise.Lemmas.0.Nat.two_pow_succ_sub_succ_div_two._proof_1_1 > powdiv.ndjson
+sha256sum powdiv.ndjson
+gzip -n -9 -c powdiv.ndjson > powdiv.ndjson.gz
+#+end_src
+
+The omega worker uses the full Init audit limit of 150,000 reductions
+per declaration. The other differential fixtures retain 30,000.
+Require all 1,629 declarations and exactly propext and Quot.sound.
+For the mutation, replace the last proof expression 84136 with its
+statement 80680. The independent checker must report a conversion
+failure and Enchant must reject the last theorem at the conclusion.
+
+** Universe order and guarded maxima
+Save as Universes.lean. Lean warns that the parameters occur together.
+This deliberately exercises comparison of equivalent reordered maxima
+and of an impredicative maximum with two possible guards.
+
+#+begin_src lean
+universe a b c d e f g h i j k l m n o p
+
+def permutedSort (α : Sort (max a b c d e f g h i j k l m n o p)) :
+    Sort (max p o n m l k j i h g f e d c b a) := α
+
+def guardedSort (α : Sort (imax (max a b c d e f g h i j k l m n o p) (max a b))) :
+    Sort (imax (max p o n m l k j i h g f e d c b a) (max b a)) := α
+#+end_src
+
+#+begin_src sh
+lean -o Universes.olean Universes.lean
+LEAN_PATH=. leanexport Universes -- permutedSort guardedSort > universes.ndjson
+#+end_src
+
+Require two checked declarations without axioms. In level 49 replace
+the right operand 32 with 2, dropping a guard. Setting a to one and b
+to zero distinguishes the sorts. Both checkers must reject guardedSort.
+
+** Open natural arithmetic across the word boundary
+Export the checked definitions and the reflexivity constructor with
+the pinned toolchain. No axioms are permitted.
+
+#+begin_src sh
+leanexport Init -- Nat.add Nat.sub Eq.refl > offsetbase.ndjson
+sha256sum offsetbase.ndjson
+#+end_src
+
+The digest is =657ebfb2c41e9d7418a84e0d1eafe1f3d281f8b716018db934b42783e06b9d18=.
+The differential driver appends a theorem quantified over x. Both
+checkers must accept =(x + 17) - 16 = succ x= by reflexivity and
+reject the same claim with x as the result. The offline kernel suite
+uses the same 32-declaration base for the large open cases at 2^64.
+The independent comparison only covers the small pair.
+
+* Shared statements in the subarray iterator
+Use the pinned Init export to reproduce the theorem whose statement
+exceeds the unshared expansion limit. Keep the export unmodified.
+
+#+begin_src sh
+leanexport Init -- _private.Init.Data.Slice.Array.Lemmas.0.SubarrayIterator.step_eq > subarray.ndjson
+sha256sum subarray.ndjson
+gzip -n -9 -c subarray.ndjson > subarray.ndjson.gz
+#+end_src
+
+SHA-256 =cb45dcf1cdfc3e09ee446a72f2ed37da0a0d9ba1b09c37708d0465e6f3a093f9=.
+Require 1,637 declarations with only propext and Quot.sound and
+reconcile the full audit at 30,000 reductions per group. The mutation
+replaces proof 80295 by statement 78680. Require 1,636 prior local
+admissions and a conclusion mismatch on the last theorem. Nanoda
+must reject the same bytes at its definitional equality assertion.
+
+* Computing through nested containers
+Save the following as =NestedCompute.lean=. Both examples compute through
+=Array.mk= and the list recursor. Neither primary family has the same
+parameter count as its containers.
+
+#+begin_src lean
+inductive ForestNode where
+  | node (children : Array ForestNode)
+
+inductive Grove (α β : Type) where
+  | leaf (a : α) (b : β)
+  | node (children : Array (Grove α β))
+
+noncomputable def fromForest (X : Type) (empty : X) (xs : Array ForestNode) : X :=
+  @ForestNode.rec_1 (fun _ => X) (fun _ => X) (fun _ => X)
+    (fun _ ih => ih) (fun _ ih => ih) empty (fun _ _ ih _ => ih) xs
+
+theorem forestEmpty (X : Type) (empty : X) :
+    fromForest X empty (Array.mk List.nil) = empty := rfl
+
+noncomputable def fromGrove (α β X : Type) (leaf : α → β → X) (empty : X)
+    (xs : Array (Grove α β)) : X :=
+  @Grove.rec_1 α β (fun _ => X) (fun _ => X) (fun _ => X)
+    leaf (fun _ ih => ih) (fun _ ih => ih) empty (fun _ _ ih _ => ih) xs
+
+theorem groveLeaf (α β X : Type) (leaf : α → β → X) (empty : X) (a : α) (b : β) :
+    fromGrove α β X leaf empty (Array.mk (List.cons (Grove.leaf a b) List.nil)) =
+      leaf a b := rfl
+#+end_src
+
+#+begin_src sh
+lean -o NestedCompute.olean NestedCompute.lean
+LEAN_PATH=. leanexport NestedCompute -- forestEmpty groveLeaf >nestedcompute.ndjson
+sha256sum nestedcompute.ndjson
+#+end_src
+
+The digest is =54da540afc53a1b21a0e535646466d6573bb52688bb18559b933e260234a18ab=.
+All 26 declarations check under the empty axiom policy. Change expression
+576's argument from 31 to 13 to replace =leaf a b= by =empty= without
+changing its type. Both checkers must reject =groveLeaf=.
+
+Save these as =NestedPairs.lean=. =Canopy= puts the recursive family in
+one parameter of =Prod=. =Branch= puts it in both.
+
+#+begin_src lean
+inductive Canopy (α : Type) where
+  | leaf (x : α)
+  | node (children : Prod α (Canopy α))
+
+inductive Branch where
+  | tip
+  | fork (children : Branch × Branch)
+
+noncomputable def fromPair (α : Type) (ab : α × Canopy α) : α :=
+  @Canopy.rec_1 α (fun _ => α) (fun _ => α) (fun a => a)
+    (fun _ ih => ih) (fun _ _ ih => ih) ab
+
+theorem pairLeaf (α : Type) (a b : α) :
+    fromPair α (a, Canopy.leaf b) = b := rfl
+
+noncomputable def foldFork (X : Type) (tip : X) (join : X → X → X)
+    (ab : Branch × Branch) : X :=
+  @Branch.rec_1 (fun _ => X) (fun _ => X) tip (fun _ ih => ih)
+    (fun _ _ left right => join left right) ab
+
+theorem forkTips (X : Type) (tip : X) (join : X → X → X) :
+    foldFork X tip join (.tip, .tip) = join tip tip := rfl
+#+end_src
+
+#+begin_src sh
+lean -o NestedPairs.olean NestedPairs.lean
+LEAN_PATH=. leanexport NestedPairs -- pairLeaf forkTips >nestedpairs.ndjson
+sha256sum nestedpairs.ndjson
+#+end_src
+
+The digest is =13e92e288bec4c531d05794cafcf10c8d6905685e3d36623ccbfec3efe1e97b4=.
+All 21 declarations check under the empty axiom policy. Change expression
+344's argument from 343 to 2. This replaces =join tip tip= by =tip=.
+Both checkers must reject =forkTips=.
+
+* Repeated containers and mutual nesting
+Use the pinned toolchain and save this block as =Garden.lean=. Orchard needs
+two motives for List. The first consumes rows, the second consumes cells.
+TreeX reaches itself through List and TreeY. Both conclusions compute by
+reflexivity with distinct variables for success and fallback.
+
+#+begin_src lean
+inductive Orchard (α : Type) where
+  | leaf (x : α)
+  | block (rows : List (List (Orchard α)))
+
+mutual
+  inductive TreeX where
+    | leaf
+    | branches (xs : List TreeY)
+  inductive TreeY where
+    | node (t : TreeX)
+end
+
+noncomputable def firstCell (α : Type) (fallback : α) (rows : List (List (Orchard α))) : α :=
+  @Orchard.rec_1 α (fun _ => α) (fun _ => α) (fun _ => α)
+    (fun x => x) (fun _ ih => ih) fallback (fun _ _ ih _ => ih)
+    fallback (fun _ _ ih _ => ih) rows
+
+theorem chooseCell (α : Type) (x y : α) :
+    firstCell α y [[Orchard.leaf x]] = x := rfl
+
+noncomputable def visit (X : Type) (tip empty : X) (xs : List TreeY) : X :=
+  @TreeX.rec_1 (fun _ => X) (fun _ => X) (fun _ => X)
+    tip (fun _ ih => ih) (fun _ ih => ih) empty (fun _ _ ih _ => ih) xs
+
+theorem visitTip (X : Type) (tip empty : X) :
+    visit X tip empty [TreeY.node TreeX.leaf] = tip := rfl
+#+end_src
+
+#+begin_src sh
+lean -o Garden.olean Garden.lean
+LEAN_PATH=. leanexport Garden -- chooseCell visitTip >garden.ndjson
+sha256sum garden.ndjson
+#+end_src
+
+Expect 26 declarations with no axioms. In application 587 replace argument
+2 by 1 to claim the empty case in =visitTip=. Separately swap right hand
+sides 234 and 283 in the two List.cons rules of Orchard. Both checkers
+must reject both changes. The offline test also duplicates motive selection
+by assigning type 246 to the first auxiliary recursor.
+
+* Universe comparison assurance
+[[file:../../../research/2612-proof-language/SOUNDNESS.ec.org][The formal specification]] contains the complete Lean source, export
+instructions, changed lookup offset and reversed comparison. Compress the generated
+=level.ndjson= with =gzip -n -9 -c= to obtain =levelsound.ndjson.gz=.
+CI pins the uncompressed digest and checks all three judgments with no axioms.
+
+* Sharing recursive natural values
+The final theorem computes the bitwise complement of minus one in UInt32.
+Its proof is reflexivity. Both checkers accept 616 declarations using only
+propext and Quot.sound. Rebuild the fixture in the pinned Lean environment.
+
+#+begin_src sh
+leanexport Init -- UInt32.not_neg_one >notnegone.ndjson
+sha256sum notnegone.ndjson
+gzip -n -9 -c notnegone.ndjson >notnegone.ndjson.gz
+#+end_src
+
+The uncompressed SHA-256 is
+=bafa084b2caab63f661a1390329f740af43e053bb2549191d50205c624770578=.
+Changing the argument of expression 20152 from 20151 to 20145 replaces
+the expected zero by one. Both values have the same type. The original
+proof must fail at the last declaration.
+
+* Executable universe plans
+The final two Lean blocks in [[file:../../../research/2612-proof-language/SOUNDNESS.ec.org][the formal specification]] extend the
+map proof with an executable normalizer and plan validator. Compress
+=plan.ndjson= using =gzip -n -9 -c= for =levelplan.ndjson.gz=.
+Both checkers must reject the mutation that assumes a failed run.
+
+The [[file:../../../examples/proof/partition.ec][partition example]] produces the concrete bound and a missing split
+from that pinned base. =bound.json= is the empty-policy reference
+configuration. See [[file:../../../research/2612-proof-language/SOUNDNESS.ec.org][the specification]] for the expected digest and mutation.
+
+* Proper list buffer correspondence
+See [[file:../../../research/2612-proof-language/CORRESPONDENCE.ec.org][the list model and assumptions]] for the source and exact export command.
+The SHA-256 of native-list.ndjson is
+=30580d86ab0e96a529c8a31e19bc695f2b9ac9f3f6565e0e2746790dc6b37776=.
+At expression 851 replace argument 850 with 849, skipping reversal
+between collection and reconstruction. Both checkers must reject
+=Enchant.NativeList.primitive= under the empty axiom policy.
+
+** Interpreting universe numbers as names
+Follow the Names.lean and Paths.lean reproduction in
+[[file:../../../research/2612-proof-language/SOUNDNESS.ec.org][the assurance proofs]]. Compress =levelnames.ndjson= with =gzip -n -9 -c=
+to produce =levelnames.ndjson.gz=. At expression 17133 replace
+argument 8 with 18, changing the right reading to refer to the
+left named operand while preserving both numeric expressions.
+In the generated named-bound example change function 17326 to
+17324 at expression 17327 to alias the entries of the path table.
+The policy admits no axioms.
+
+** Closed arguments and pending binder scopes
+Regenerate the axiom-free =scan.ndjson= with
+[[file:../../../research/2612-proof-language/SCOPES.ec.org][the scope proofs]] and compress with =gzip -n -9 -c=. The mutations
+accept a truncated traversal and skip lifting an open term respectively.
+
+* Integer certificate reconstruction
+=linear.ndjson.gz= contains 744 declarations including the proof of
+weighted cancellation. See [[file:../../../research/2612-proof-language/LINEAR.ec.org][the source and reproduction commands]].
+=transitive.json= permits only propext. The differential job generates
+the last declaration from a mixed Boolean and integer problem, then
+separately weakens a premise and changes one weight. Each must fail.
+
+* Core typing
+=typing.ndjson.gz= contains [[file:../../../research/2612-proof-language/TYPING.ec.org][the model and inference proof]] with its
+two executable examples. =typing.json= admits only propext.
+Changing the inferred codomain of the identity example from the
+empty proposition to the sort of propositions must fail.
+
+=batch.ndjson.gz= is the second block in the same document.
+It checks simultaneous substitution over a product spine.
+The mutation replaces the lift distance at expression 3770 by zero.
+The shared expression changes more than one definition. The first
+failure must be the shift cancellation lemma.
+
+=head.ndjson.gz= contains the bounded reduction model and its cache
+lemma in the third block. The mutation at expression 29009 treats
+a definition as neutral and must fail at the local lookup lemma.
+=head.json= and =batch.json= permit only propext.
+
+=guard.ndjson.gz= extends the cache rule to a decision tree of
+local lookups and typed index comparisons. See the fourth block of
+[[file:../../../research/2612-proof-language/TYPING.ec.org][the core typing model]]. =guard.json= permits only propext. The mutation
+at expression 15011 reports zero comparisons on the blocked branch.
+
+* Indexed list programs
+Regenerate =program.ndjson= from the two Lean blocks in
+[[file:../../../research/2612-proof-language/CORRESPONDENCE.ec.org][the program correspondence experiment]]. The export contains 105 declarations
+and no axioms. =examples/proof/program.ec= reads the live definition,
+adds one theorem and creates a control using the wrong program as evidence.
+=restored.json= checks both outputs independently with an empty axiom list.
+
+=rename.ndjson.gz= comes from the Rename block in [[file:../../../research/2612-proof-language/TYPING.ec.org][the typing model]].
+Compile Typing and Batch first. Compress the export with =gzip -n -9=.
+The negative control changes the range of a dependent product after
+weakening. Both checkers use only propext.
+
+=ordered.ndjson.gz= is the four-root export in [[file:../../../research/2612-proof-language/ORDERED.ec.org][the ordered replay model]],
+compressed with =gzip -n -9=. The empty policy checks the independence
+theorem and the example of a blocked pair. Changing false to true in
+that example must fail at =blocked=.
+
+=memo.ndjson.gz= comes from [[file:../../../research/2612-proof-language/MEMO.ec.org][the proof of cache preservation]] with
+=gzip -n -9=. Both checkers use an empty policy. Claiming that a key
+survived a second rotation without a fresh access must fail at =lost=.
+
+* A different prelude
+
+Save this as =Look.lean=. The universe parameter occurs only in the body.
+The arithmetic probe must leave all four definitions alone. Nanoda runs
+with its natural extension disabled. Replacing value 18 by 10 assigns
+the unary identity to a binary operation and must fail in both checkers.
+
+#+begin_src lean
+prelude
+def Nat : Type 1 := (α : Type) → α → α
+noncomputable def Nat.zero : Nat := fun _ x => x
+noncomputable def Nat.succ (n : Nat) : Nat := n
+noncomputable def Nat.add.{u} (n _ : Nat) : Nat := (fun (_ : Sort (u+1)) => n) (Sort u)
+#+end_src
+
+#+begin_src sh
+lean -o Look.olean Look.lean
+LEAN_PATH=. leanexport Look -- Nat.zero Nat.succ Nat.add >look.ndjson
+sha256sum look.ndjson
+#+end_src
+
+* Nested arrays in the first scheduled Mathlib module
+
+The export reaches Node through Array, List and Entry. Regenerate the
+pinned closure with the Lean toolchain in the replay journal. The
+mutation assigns the Entry.ref rule to Array.mk. Both constructors
+have one field. The equations are different.
+
+#+begin_src sh
+leanexport Lean.Data.PersistentHashMap -- Lean.PersistentHashMap.Node >hashnode.ndjson
+sha256sum hashnode.ndjson
+gzip -n -9 -c hashnode.ndjson >hashnode.ndjson.gz
+sed 's/"rhs":1308/"rhs":1080/' hashnode.ndjson >bad-hashnode.ndjson
+#+end_src
+
+Expect 66 declarations with no axioms. In the mutated file Enchant
+rejects the seven-member group after 59 and Nanoda rejects the equation.
+
+* Two names for a shared binary tree
+
+Each definition uses its predecessor twice. The two sides have disjoint
+names. Definitional equality needs to visit each corresponding pair only
+once. The control changes the right leaf to the other constructor.
+
+#+begin_src bash
+cat >Diamond.lean <<'LEAN'
+inductive Tree where
+  | leaf
+  | other
+  | fork (a b : Tree)
+LEAN
+for side in left right; do
+  echo "def ${side}0 : Tree := .leaf" >>Diamond.lean
+  for i in {1..18}; do
+    child="$side$((i - 1))"
+    echo "def $side$i : Tree := .fork $child $child" >>Diamond.lean
+  done
+done
+echo 'theorem same : left18 = right18 := rfl' >>Diamond.lean
+lean -o Diamond.olean Diamond.lean
+LEAN_PATH=. leanexport Diamond -- same >diamond.ndjson
+sha256sum diamond.ndjson
+sed '/"name":45,"safety"/s/"value":47/"value":49/' diamond.ndjson >bad-diamond.ndjson
+#+end_src
+
+Expect 48 declarations under an empty policy and a failed conclusion
+at =same= after 47 in the control.
+
+* Comparing dependent bodies under a binder
+Tangle the three modules below from [[file:../../../research/2612-proof-language/TYPING.ec.org][the typing model]].
+
+#+begin_src sh
+export LEAN_PATH=.
+for mod in Typing Head Congruence; do lean -o "$mod.olean" "$mod.lean"; done
+leanexport Congruence -- Enchant.Typing.accepted Enchant.Typing.refused Enchant.Typing.shallow >congr.ndjson
+sha256sum congr.ndjson
+sed 's/"arg":3376,"fn":33073/"arg":13885,"fn":33073/' congr.ndjson >bad-congr.ndjson
+#+end_src
+
+The positive closure has 597 declarations with only =propext=.
+The mutation raises the comparison depth in =shallow= from one to
+three while retaining its claim that inference fails. Both checkers
+must reject the conclusion after 596 declarations in the local log.
+
+* Successful equations and collisions
+Tangle the modules from [[file:../../../research/2612-proof-language/MEMO.ec.org][the cache model]]
+and [[file:../../../research/2612-proof-language/TYPING.ec.org][the typing model]]. Use the same pinned tools as above.
+
+#+begin_src sh
+export LEAN_PATH=.
+for mod in Memo Typing Head Congruence Equations; do lean -o "$mod.olean" "$mod.lean"; done
+leanexport Equations -- Enchant.Typing.saved_sound Enchant.Typing.saved Enchant.Typing.warm Enchant.Typing.collision >equations.ndjson
+sha256sum equations.ndjson
+sed 's/"arg":404,"fn":36675/"arg":406,"fn":36675/' equations.ndjson >bad-equations.ndjson
+#+end_src
+
+The positive closure checks 658 declarations with only =propext=.
+The mutation claims a cache hit despite a different local value.
+Both checkers must reject the conclusion of =collision=.
+
+* A dependent container with a constant value family
+=Document.table= specializes a dependent field to the same type for
+every key. The branch receives a value of type =(fun _ => Document) k=.
+The induction hypothesis must call the original recursor on that value.
+
+#+begin_src lean :tangle Branch.lean
+inductive Branch (Key : Type) (Value : Key → Type) where
+  | pair (k : Key) (v : Value k)
+
+inductive Document where
+  | atom
+  | table (fields : Branch Unit (fun _ => Document))
+
+noncomputable def countLayers : Document → Nat :=
+  @Document.rec (fun _ => Nat) (fun _ => Nat) 0 (fun _ n => n+1) (fun _ _ n => n)
+theorem oneLayer : countLayers (.table (.pair () .atom)) = 1 := rfl
+#print axioms oneLayer
+#+end_src
+
+#+begin_src sh
+lean -o Branch.olean Branch.lean
+LEAN_PATH=. leanexport Branch -- oneLayer >branch.ndjson
+sha256sum branch.ndjson
+sed 's/"arg":579,"fn":608/"arg":560,"fn":608/' branch.ndjson >bad-branch.ndjson
+sed 's/"arg":1,"fn":181/"arg":125,"fn":181/' branch.ndjson >bad-field.ndjson
+#+end_src
+
+The positive file has 49 declarations and no axioms. One mutation
+claims zero layers. The other uses =Document.atom= in the recursive
+call instead of the constructor field. The local kernel must detect
+the latter while reconstructing the equations of =Document=.
+
+* Charging both cached children
+After building Equations, tangle Meter from
+[[file:../../../research/2612-proof-language/MEMO.ec.org][the cache model]] into the same working directory.
+
+#+begin_src sh
+export LEAN_PATH=.
+lean -o Meter.olean Meter.lean
+leanexport Meter -- Enchant.Typing.metered_book Enchant.Typing.paid Enchant.Typing.stale Enchant.Typing.shortfall >meter.ndjson
+sha256sum meter.ndjson
+sed 's/"arg":13442,"fn":25797/"arg":13671,"fn":25797/' meter.ndjson >bad-meter.ndjson
+gzip -n -9 -c meter.ndjson >meter.ndjson.gz
+#+end_src
+
+The fixture with SHA-256
+=a7cf52169db8555e1cadf7ced02ba4d8c2fd6441b7691a307161d52344d0cd89=
+has 606 declarations under propext. The mutation replaces the two
+requests in =shortfall= with the literal three, keeping the assertion
+that no conclusion was reached. Both checkers reject the conclusion.

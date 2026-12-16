@@ -54,9 +54,26 @@
   (if (<= g 1) row
    {:coeff (into {} (map (fn [[x n]] [x (ec.core.numbers/quot n g)]) (:coeff row)))
     :bound (floor-div (:bound row) g)})))
-(defn- relation [a b strict? ground?]
+(defn- difference-row [a b strict? ground?]
  (let [difference (affine-add (affine a ground?) (affine b ground?) -1)]
-  (tighten {:coeff (:coeff difference) :bound (- (if strict? -1 0) (:constant difference))})))
+  {:coeff (:coeff difference) :bound (- (if strict? -1 0) (:constant difference))}))
+
+(defn- relation [a b strict? ground?]
+ (tighten (difference-row a b strict? ground?)))
+
+(defn normalization-witness
+ "Propose a positive divisor and remainder for a nonconstant integer
+  inequality. A caller must still check the proposed row equivalence."
+ [term]
+ (t/validate! [term])
+ (require! (= :le (:op term)) "expected an inequality")
+ (let [[a b] (:args term)
+       raw (difference-row a b false false)
+       row (tighten raw)
+       g (reduce t/gcd 0 (vals (:coeff raw)))]
+  (require! (pos? g) "constant comparison")
+  {:row (assoc row :kind :linear)
+   :factor g :remainder (- (:bound raw) (* g (:bound row)))}))
 
 (defn- integer-choice [term]
  (when (= t/Int (:sort term))

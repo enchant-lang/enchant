@@ -1,0 +1,12 @@
+(ns example.proof.live (:require [logic :refer [forall list-of]] [dev.verify.law :as law] [datom :as d]))
+
+(defn restore [xs] (reverse (reverse xs)))
+(def conn (law/open (ec.sys/env "ENCHANT_LAW_LEDGER" nil)))
+(def library (File/read! "tests/fixtures/lean/program.ndjson"))
+(def prove (law/prover conn "example.proof.live" library))
+(def restored (forall [xs (list-of int?)] (= (restore xs) xs)))
+(println (prove restored))
+(println (prove restored))
+(defn restore [xs] (reverse xs))
+(println (prove restored))
+(d/close! conn)
