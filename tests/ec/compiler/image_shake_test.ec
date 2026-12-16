@@ -57,7 +57,6 @@
                    "-put" {:fns [4]}
                    "-unused" {:fns [6]}}
        :protocol-methods {"datom.store/Store" ["-put"]}
-       :multimethods {}
        :cells [{:fns [7]}]
        :envs []
        :boxed []}

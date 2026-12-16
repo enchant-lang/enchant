@@ -80,14 +80,6 @@
       (push-bag st2 "core" (get (:protocols graph) sym)))
     st))
 
-(defn- mark-multimethod [st graph sym reason]
-  (if (and (contains? (:multimethods graph) sym)
-           (not (contains? (:kept-multimethods st) sym)))
-    (let [st1 (assoc st :kept-multimethods (conj (:kept-multimethods st) sym))
-          st2 (record-reason st1 [:multimethod sym] reason)]
-      (push-bag st2 "core" (get (:multimethods graph) sym)))
-    st))
-
 (defn- mark-protocol-methods [st graph pname reason]
   (let [ms (get (:protocol-methods graph) pname)]
     (if (nil? ms)
@@ -116,30 +108,25 @@
             st1 (mark-ns-var st0 graph target-ns var-part why)
             st2 (if (core-ns? target-ns) (mark-global st1 graph var-part why) st1)
             st3 (mark-protocol st2 graph fq why)
-            st4 (mark-multimethod st3 graph fq why)
-            st5 (mark-protocol st4 graph var-part why)
-            st6 (mark-multimethod st5 graph var-part why)]
-        (mark-protocol-methods st6 graph fq why))
-      ;; Unqualified symbol: check def-ns -> ns-refers -> protocol-methods -> globals -> protocols -> multimethods
+            st4 (mark-protocol st3 graph var-part why)]
+        (mark-protocol-methods st4 graph fq why))
+      ;; Unqualified symbol: check def-ns -> ns-refers -> protocol-methods -> globals -> protocols
       (let [why [:ref def-ns sym]
             fq-local (str def-ns "/" sym)
             st1 (mark-ns-var st graph def-ns sym why)
             st2 (mark-protocol st1 graph fq-local why)
-            st3 (mark-multimethod st2 graph fq-local why)
             ref-ns (get (get (:ns-refers graph) def-ns) sym)
-            st4 (if (some? ref-ns)
+            st3 (if (some? ref-ns)
                   (let [fq-ref (str ref-ns "/" sym)
-                        r1 (assoc st3 :kept-ns-refers (add-nested-set (:kept-ns-refers st3) def-ns sym))
+                        r1 (assoc st2 :kept-ns-refers (add-nested-set (:kept-ns-refers st2) def-ns sym))
                         r2 (mark-ns-var r1 graph ref-ns sym why)
-                        r3 (mark-protocol r2 graph fq-ref why)
-                        r4 (mark-multimethod r3 graph fq-ref why)]
-                    (mark-protocol-methods r4 graph fq-ref why))
-                  st3)
-            st5 (mark-protocol-methods st4 graph sym why)
-            st6 (mark-protocol-methods st5 graph fq-local why)
-            st7 (mark-global st6 graph sym why)
-            st8 (mark-protocol st7 graph sym why)]
-        (mark-multimethod st8 graph sym why)))))
+                        r3 (mark-protocol r2 graph fq-ref why)]
+                    (mark-protocol-methods r3 graph fq-ref why))
+                  st2)
+            st4 (mark-protocol-methods st3 graph sym why)
+            st5 (mark-protocol-methods st4 graph fq-local why)
+            st6 (mark-global st5 graph sym why)]
+        (mark-protocol st6 graph sym why)))))
 
 (defn- trace-vec [xs f st]
   (if (nil? xs)
@@ -192,12 +179,11 @@
           st6 (trace-vec (:vars bag)
                          (fn [s pair] (trace-symbol s graph (nth pair 0) (nth pair 1)))
                          st5)]
-      ;; Constant-folded symbol values (e.g. protocol methods / multimethods in
-      ;; bytecode constants or `ns-vars`) preserve their dispatch tables.
+      ;; Constant-folded protocol method values (`:__ec_proto` metadata) preserve
+      ;; their protocol dispatch tables without colliding with quoted data symbols.
       (trace-vec (:const-syms bag)
                  (fn [s sym]
-                   (let [why [:const-sym def-ns sym]]
-                     (mark-multimethod (mark-protocol s graph sym why) graph sym why)))
+                   (mark-protocol s graph sym [:const-sym def-ns sym]))
                  st6))))
 
 (defn- mark-root [st graph root]
@@ -229,7 +215,6 @@
                :kept-ns-vars {}
                :kept-globals #{}
                :kept-protocols #{}
-               :kept-multimethods #{}
                :kept-ns-aliases {}
                :kept-ns-refers {}
                :seen-cells #{}
@@ -259,7 +244,6 @@
               :ns-vars (:kept-ns-vars done)
               :globals (:kept-globals done)
               :protocols (:kept-protocols done)
-              :multimethods (:kept-multimethods done)
               :ns-aliases (:kept-ns-aliases done)
               :ns-refers (:kept-ns-refers done)}]
      (if explain?

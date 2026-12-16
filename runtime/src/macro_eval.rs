@@ -547,10 +547,8 @@ pub struct SharedWorld {
     pub bc_fns: Vec<Option<Arc<crate::ec_vm::BytecodeFn>>>,
     pub macros: HashMap<AtomId, usize>,
     pub ns_macros: HashMap<String, HashMap<AtomId, usize>>,
-    pub multimethods: HashMap<AtomId, (Value, Vec<(Value, Value)>)>,
     pub protocols: HashMap<AtomId, HashMap<String, Value>>,
     pub protocol_methods: HashMap<String, Vec<AtomId>>,
-    pub protocol_meta_ext: HashMap<AtomId, (AtomId, String)>,
     pub loaded_ns: HashSet<String>,
     pub load_paths: Vec<PathBuf>,
     pub ns_paths: HashMap<String, PathBuf>,
@@ -589,7 +587,6 @@ pub struct EvalRuntime {
     var_cache: HashMap<u64, Option<Value>>,
     macro_cache: HashMap<u64, Option<Arc<UserFn>>>,
     proto_syms: HashSet<AtomId>,
-    multi_syms: HashSet<AtomId>,
     fn_cache: Vec<Arc<UserFn>>,
     bc_cache: Vec<Option<Arc<crate::ec_vm::BytecodeFn>>>,
     fn_hot_calls: Vec<u32>,
@@ -618,10 +615,8 @@ impl EvalRuntime {
             bc_fns: Vec::with_capacity(512),
             macros: HashMap::with_capacity(128),
             ns_macros: HashMap::with_capacity(64),
-            multimethods: HashMap::new(),
             protocols: HashMap::new(),
             protocol_methods: HashMap::new(),
-            protocol_meta_ext: HashMap::new(),
             loaded_ns: HashSet::from([
                 "core".to_string(),
                 "ec.core".to_string(),
@@ -657,7 +652,6 @@ impl EvalRuntime {
             var_cache: HashMap::with_capacity(32),
             macro_cache: HashMap::new(),
             proto_syms: HashSet::new(),
-            multi_syms: HashSet::new(),
             fn_cache: Vec::new(),
             bc_cache: Vec::new(),
             fn_hot_calls: Vec::new(),
@@ -701,7 +695,6 @@ impl EvalRuntime {
             var_cache: HashMap::with_capacity(32),
             macro_cache: HashMap::new(),
             proto_syms: HashSet::new(),
-            multi_syms: HashSet::new(),
             fn_cache: Vec::new(),
             bc_cache: Vec::new(),
             fn_hot_calls: Vec::new(),
@@ -752,10 +745,6 @@ impl EvalRuntime {
             self.proto_syms.clear();
             for &k in w.protocols.keys() {
                 self.proto_syms.insert(k);
-            }
-            self.multi_syms.clear();
-            for &k in w.multimethods.keys() {
-                self.multi_syms.insert(k);
             }
             // Redefinition discards bytecode across the shared world. A
             // successful promotion also marked this evaluator's counter as
@@ -1167,12 +1156,6 @@ impl EvalRuntime {
     fn is_protocol_sym_cached(&mut self, sym: AtomId) -> bool {
         self.sync_cache();
         self.proto_syms.contains(&sym)
-    }
-
-    #[inline]
-    fn is_multi_sym_cached(&mut self, sym: AtomId) -> bool {
-        self.sync_cache();
-        self.multi_syms.contains(&sym)
     }
 
     pub fn global_get(&self, name: &str) -> Option<Value> {
@@ -3474,15 +3457,19 @@ impl EvalRuntime {
                                     } else {
                                         w.protocols.entry(msym).or_default();
                                     }
-                                    if extend_via_meta {
-                                        let qmsym = intern_atom(&format!("{}/{}", self.current_ns, atom_name(msym)));
-                                        w.protocol_meta_ext.insert(msym, (qmsym, qname.clone()));
-                                    } else {
-                                        w.protocol_meta_ext.remove(&msym);
-                                    }
                                 }
                                 self.bump_world_ver();
-                                self.define_var(msym, Value::symbol(&atom_name(msym)));
+                                let mut pmeta = Value::empty_map()
+                                    .map_assoc(Value::keyword("__ec_proto"), Value::bool(true));
+                                if extend_via_meta {
+                                    let qmsym = intern_atom(&format!("{}/{}", self.current_ns, atom_name(msym)));
+                                    pmeta = pmeta
+                                        .map_assoc(Value::keyword("__ec_proto_meta_ext"), Value::bool(true))
+                                        .map_assoc(Value::keyword("__ec_proto_qmsym"), Value::sym_id(qmsym))
+                                        .map_assoc(Value::keyword("__ec_proto_qname"), Value::string(&qname));
+                                }
+                                let mval = Value::symbol(&atom_name(msym)).with_raw_meta(pmeta);
+                                self.define_var(msym, mval);
                                 mlist.push(msym);
                             }
                         }
@@ -4792,8 +4779,23 @@ impl EvalRuntime {
                         if let Some(mfn) = impls.get(&ttag) {
                             return self.apply_value_flow(mfn, &cur_args);
                         }
-                        // 3. `:extend-via-metadata true` lookup on target metadata
-                        let meta_ext = self.world.read().unwrap().protocol_meta_ext.get(&sym).cloned();
+                        // 3. `:extend-via-metadata true` lookup carried directly on protocol method value
+                        let crm = callee.raw_meta();
+                        let meta_ext = if crm.is_map_like()
+                            && crm.map_get(&Value::keyword("__ec_proto_meta_ext")).is_truthy()
+                        {
+                            let qmsym = crm
+                                .map_get(&Value::keyword("__ec_proto_qmsym"))
+                                .as_symbol()
+                                .unwrap_or(sym);
+                            let pqname = crm
+                                .map_get(&Value::keyword("__ec_proto_qname"))
+                                .as_str_owned()
+                                .unwrap_or_default();
+                            Some((qmsym, pqname))
+                        } else {
+                            None
+                        };
                         if let Some((qmsym, ref _pqname)) = meta_ext {
                             let um = target.meta();
                             if um.is_map_like() {
@@ -4851,29 +4853,6 @@ impl EvalRuntime {
                         }
                         return Err(msg);
                     }
-                }
-                // Check multimethod dispatch first!
-                let mm_opt = self.world.read().unwrap().multimethods.get(&sym).cloned();
-                if let Some((df, methods)) = mm_opt {
-                    let dval = self.apply_value(&df, &cur_args)?;
-                    let default_kw = Value::keyword("default");
-                    let mut fallback = None;
-                    for (mv, mfn) in methods {
-                        if mv == dval {
-                            return self.apply_value_flow(&mfn, &cur_args);
-                        }
-                        if mv == default_kw {
-                            fallback = Some(mfn);
-                        }
-                    }
-                    if let Some(fb) = fallback {
-                        return self.apply_value_flow(&fb, &cur_args);
-                    }
-                    return Ok(EvalFlow::Throw(Value::string(&format!(
-                        "No method in multimethod {} for dispatch value {}",
-                        atom_name(sym),
-                        dval
-                    ))));
                 }
                 if let Some(&op) = fast_op_table().get(&sym) {
                     match self.try_fast_op(op, &cur_args) {
@@ -6188,6 +6167,10 @@ impl EvalRuntime {
             }
             "fn?" | "ec.core.types/fn?" => Ok(Value::bool(
                 args[0].is_prim()
+                    || args[0]
+                        .raw_meta()
+                        .map_get(&Value::keyword("__ec_proto"))
+                        .is_truthy()
                     || matches!(
                         args[0].payload_ref(),
                         Some(HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_))
@@ -8159,10 +8142,8 @@ impl EvalRuntime {
                         bc_fns: parent.bc_fns.clone(),
                         macros: parent.macros.clone(),
                         ns_macros: parent.ns_macros.clone(),
-                        multimethods: parent.multimethods.clone(),
                         protocols: parent.protocols.clone(),
                         protocol_methods: parent.protocol_methods.clone(),
-                        protocol_meta_ext: parent.protocol_meta_ext.clone(),
                         loaded_ns: parent.loaded_ns.clone(),
                         load_paths: parent.load_paths.clone(),
                         ns_paths: parent.ns_paths.clone(),
@@ -8773,11 +8754,7 @@ impl EvalRuntime {
             "ec.env/multimethods" => {
                 let w = self.world.read().unwrap();
                 let mut out = Value::empty_map();
-                for (&msym, (_, methods)) in &w.multimethods {
-                    let dvals: Vec<Value> = methods.iter().map(|(dv, _)| dv.clone()).collect();
-                    out = out.map_assoc(Value::string(&atom_name(msym)), Value::vec(dvals));
-                }
-                // Also discover pure-Enchant multimethods (closures tagged with :__ec_multi atom).
+                // Discover pure-Enchant multimethods (closures tagged with :__ec_multi atom).
                 let multi_kw = Value::keyword("__ec_multi");
                 let methods_kw = Value::keyword("methods");
                 for vars in w.ns_vars.values() {
