@@ -10859,13 +10859,13 @@ mod fast_op_ext_tests {
         let mut rt = EvalRuntime::new(true);
         rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl"))
             .expect("boot_standard_env");
-        // Verify core.bl closures no longer shadow native Rust builtins
-        assert_eq!(rt.eval_source(b"(pr-str mapv)").unwrap().as_str_owned().as_deref(), Some("mapv"));
-        assert_eq!(rt.eval_source(b"(pr-str filterv)").unwrap().as_str_owned().as_deref(), Some("filterv"));
-        assert_eq!(rt.eval_source(b"(pr-str reduce)").unwrap().as_str_owned().as_deref(), Some("reduce"));
-        assert_eq!(rt.eval_source(b"(pr-str reverse)").unwrap().as_str_owned().as_deref(), Some("reverse"));
-        assert_eq!(rt.eval_source(b"(pr-str into)").unwrap().as_str_owned().as_deref(), Some("into"));
-        assert_eq!(rt.eval_source(b"(pr-str group-by)").unwrap().as_str_owned().as_deref(), Some("group-by"));
+        // Verify core.ec binds native Rust fast paths as first-class Value::Prim handles
+        assert_eq!(rt.eval_source(b"(pr-str mapv)").unwrap().as_str_owned().as_deref(), Some("#<prim mapv>"));
+        assert_eq!(rt.eval_source(b"(pr-str filterv)").unwrap().as_str_owned().as_deref(), Some("#<prim filterv>"));
+        assert_eq!(rt.eval_source(b"(pr-str reduce)").unwrap().as_str_owned().as_deref(), Some("#<prim reduce>"));
+        assert_eq!(rt.eval_source(b"(pr-str reverse)").unwrap().as_str_owned().as_deref(), Some("#<prim reverse>"));
+        assert_eq!(rt.eval_source(b"(pr-str into)").unwrap().as_str_owned().as_deref(), Some("#<prim into>"));
+        assert_eq!(rt.eval_source(b"(pr-str group-by)").unwrap().as_str_owned().as_deref(), Some("#<prim group-by>"));
 
         // Verify keyword fast paths and full collection semantics
         assert_eq!(
