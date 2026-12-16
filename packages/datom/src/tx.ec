@@ -151,6 +151,9 @@
    dynamic runtime registration is refused before it can change a catalogue."
   [name f]
   (declaration/require-development!)
+  (when-not (fn? f)
+    (throw (ex-info "transaction function is not callable"
+                    {:name name :value f})))
   (Agent/update (tx-fn-registry) (fn [m] (assoc m name f)) 30000)
   name)
 
@@ -162,12 +165,21 @@
     (:provider (declaration/lookup :tx name))
     (Agent/get (tx-fn-registry) (fn [m] (get m name)) 30000)))
 
+(defn- ensure-callable-tx-fn
+  [name v]
+  (if (fn? v)
+    v
+    (throw (ex-info "transaction function is not callable"
+                    {:name name :value v}))))
+
 (defn- tx-fn-call
-  "Extract `[target args]` when `form` invokes a transaction function, or nil.
+  "Extract `[target args resolved]` when `form` invokes a transaction function,
+   or nil. `resolved` carries the already-looked-up registry entry for direct
+   keyword calls so callers never perform a second registry lookup.
 
    Recognizes:
      [:db/fn f & args]   explicit form (inline fn, registered name, or qualified symbol)
-     ['ns/f & args]      direct symbol call (qualified var or registered symbol)
+     ['ns/f & args]      direct symbol call (public qualified var or registered symbol)
      [:app/f & args]     direct registered keyword call (never shadows :db/* ops)"
   [form]
   (when (and (vector? form) (pos? (count form)))
@@ -176,50 +188,66 @@
         (= head :db/fn)
           (do (when (< (count form) 2)
                 (throw (ex-info "Missing transaction function" {:kind :invalid-tx-function-result})))
-              [(get form 1) (into [] (rest (rest form)))])
+              [(get form 1) (into [] (rest (rest form))) nil])
 
         (symbol? head)
-          [head (into [] (rest form))]
+          [head (into [] (rest form)) nil]
 
         (and (keyword? head)
-             (not= "db" (namespace head))
-             (some? (registered-fn head)))
-          [head (into [] (rest form))]
+             (not= "db" (namespace head)))
+          (let [reg (registered-fn head)]
+            (when (some? reg)
+              [head (into [] (rest form)) reg]))
 
         :else nil))))
 
 (defn- resolve-symbol-tx-fn
   "Resolve a namespace-qualified symbol (`'ns/fn`, `` `alias/fn ``, `` `fn ``)
-   directly to its bound function so ordinary `defn`s work as transaction
-   functions without `register-tx-fn!` boilerplate.
+   directly to its bound public function so ordinary `defn`s work as
+   transaction functions without `register-tx-fn!` boilerplate.
 
-   Disabled in managed reload mode (`declaration/managed?`), where only
-   compiler-declared `:tx` bindings may execute."
-  [sym]
-  (when (and (not (declaration/managed?))
+   Rejects macros (`:macro true`) and private vars (`:private true`).
+   Disabled in managed reload mode (`declaration/managed?`) and closed-policy
+   stores (`closed?`), where only explicitly registered / declared bindings
+   may execute."
+  [sym closed?]
+  (when (and (not closed?)
+             (not (declaration/managed?))
              (symbol? sym)
              (some? (namespace sym)))
-    (let [res (ec.ns/peek (namespace sym) (name sym))]
-      (when (and (not= res :error)
+    (let [ns-s (namespace sym)
+          var-s (name sym)
+          res (ec.ns/peek ns-s var-s)]
+      (when (and (ec.core.types/tuple? res)
                  (= :ok (ec.core.collections.tuple/element-at-1 1 res)))
-        (let [v (ec.core.collections.tuple/element-at-1 2 res)]
-          (if (fn? v)
-            v
-            (throw (ex-info "transaction function is not callable"
-                            {:name sym :value v}))))))))
+        (let [v (ec.core.collections.tuple/element-at-1 2 res)
+              meta (ec.env/var-meta ns-s var-s)]
+          (cond
+            (and (map? meta) (:macro meta))
+              (throw (ex-info "transaction function is not callable"
+                              {:name sym :reason :macro}))
+
+            (and (map? meta) (:private meta))
+              (throw (ex-info "transaction function is private"
+                              {:name sym :reason :private}))
+
+            :else
+              (ensure-callable-tx-fn sym v)))))))
 
 (defn- resolve-tx-fn
   "The callable for a transaction function invocation: `f` itself when it is
-   already a function, otherwise its registry entry, otherwise — for a
-   namespace-qualified symbol outside managed mode — the function bound to
-   that var. Raises naming the missing or non-callable fn rather than failing
-   obscurely deep in `apply`."
-  [f]
+   already a function, otherwise its registry entry, otherwise — for a public
+   namespace-qualified symbol outside managed/closed mode — the function bound
+   to that var. Raises naming the missing, private, or non-callable fn rather
+   than failing obscurely deep in `apply`."
+  [f closed?]
   (if (fn? f)
     f
-    (or (registered-fn f)
-        (resolve-symbol-tx-fn f)
-        (throw (ex-info "unknown transaction function" {:name f})))))
+    (let [reg (registered-fn f)]
+      (if (some? reg)
+        (ensure-callable-tx-fn f reg)
+        (or (resolve-symbol-tx-fn f closed?)
+            (throw (ex-info "unknown transaction function" {:name f})))))))
 
 (defn assert-eager-closed-input!
  "Denial-only finite input check for a native closed-policy Store. Functions
@@ -266,14 +294,16 @@
       (when (neg? next-produced)
        (throw (ex-info "Transaction function expansion budget exhausted"
                        {:kind :tx-function-expansion-limit :limit :produced-forms})))
-      (if-let [[target args] (tx-fn-call form)]
+      (if-let [[target args resolved] (tx-fn-call form)]
        (do
         (when (or (zero? calls-left) (>= depth 64))
          (throw (ex-info "Transaction function expansion budget exhausted"
                          {:kind :tx-function-expansion-limit
                           :limit (if (zero? calls-left) :calls :depth)})))
         (let [action (fn []
-                       (let [f (resolve-tx-fn target)
+                       (let [f (if (some? resolved)
+                                 (ensure-callable-tx-fn target resolved)
+                                 (resolve-tx-fn target closed?))
                              produced (apply f db args)]
                         (when closed? (assert-eager-closed-input! produced)) produced))
               produced (if (ec.core.functions/exported? :Elixir.BeamLisp.Env :with_native_command_callback! 1)
