@@ -9,6 +9,7 @@
   (:require [compiler.image.audit :as audit]
             [compiler.image.target :as target]
             [dev.prim-oracle :as oracle]
+            [dev.perf-smells :as perf-smells]
             [ec.protocol.engine :as proto]
             [datom.codec :as codec]
             [live.hiccup :as hiccup]
@@ -140,5 +141,19 @@
   (assert (= :admin-lane ((:fn route) {:role :admin :priority 500})))
   (assert (= :fast-lane ((:fn route) {:role :user :priority 500})))
   (assert (= :standard-lane ((:fn route) {:role :user :priority 1}))))
+
+;; ── Frontier 7: Live VM Bailout Audit & Enchant Bad-Pattern Auto-Converter ─
+(let [vm-rep (perf-smells/audit-vm "logic.")
+      sample "(defn hot [env op k] [(contains? #{:def :rec :quot} op) (get {:a 1 :b 2} k) (get-in env [:defs op :kind])])"
+      conv (perf-smells/auto-convert-source sample)
+      adv-sample "(defn slow [table] (some (fn [[id v]] (when (= :x v) id)) @table))"
+      adv-res (perf-smells/auto-convert-source adv-sample)]
+  (assert (>= (:coverage-pct vm-rep) 95.0)
+          (str "expected >=95% Tier-0 bytecode coverage on logic.*, got " (:coverage-pct vm-rep)))
+  (assert (= 3 (:changed conv)) (str "expected 3 auto-conversions, got " (:applied conv)))
+  (assert (= "(defn hot [env op k] [(case op (:def :quot :rec) true false) (case k :a 1 :b 2 nil) (:kind (get (:defs env) op))])"
+             (:source conv)))
+  (assert (some #(= :linear-reverse-scan (:rule %)) (:advisories adv-res))
+          "perf-smells detects O(N) linear reverse scan on deref table"))
 
 :ok

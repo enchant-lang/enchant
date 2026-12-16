@@ -10,7 +10,7 @@
 ;; reduction have stronger requirements and keep their own metadata.
 (defn- projection [env ctx name idx obj]
   (let [[[op path us] args] (c/spine (c/whnf env (infer-local env ctx obj)))
-        d (get-in env [:defs name]) ctor (get-in env [:defs (:projection-ctor d)])]
+        d (get (:defs env) name) ctor (get (:defs env) (:projection-ctor d))]
     (c/ensure! (and (= op :const) (= name path) ctor (int? idx)
                     (= (count args) (+ (:parameters d) (:indices d)))
                     (<= 0 idx) (< idx (:fields ctor))) :projection {:name name :index idx})
@@ -111,7 +111,7 @@
                         :natural {:literal a})
              nat)
       :sort [:sort (level/validate! [:succ a])]
-      :const (let [d (get-in env [:defs a])]
+      :const (let [d (get (:defs env) a)]
                (c/ensure! d :unknown-constant {:name a})
                (c/instance d b (:type d)))
       :pi (telescope env ctx t op)

@@ -44,7 +44,7 @@
 (defn- theorem-header [g d]
   (try (header g d)
        (catch Exception e
-         (if (contains? #{:expansion-budget :depth-budget} (:reason (ex-data e)))
+         (if (case (:reason (ex-data e)) (:depth-budget :expansion-budget) true false)
            (let [decl (signature g d)
                  levels (zipmap (:params decl) (:us decl))
                  nodes (atom {})
@@ -96,12 +96,12 @@
       (shared-term g decl root leaf nodes)
       (try (lean/term g root leaf)
            (catch Exception e
-             (if (contains? #{:expansion-budget :depth-budget} (:reason (ex-data e)))
+             (if (case (:reason (ex-data e)) (:depth-budget :expansion-budget) true false)
                (shared-term g decl root leaf nodes)
                (throw e)))))))
 
 (defn- judgment [env nodes]
-  (assoc env :nodes nodes :redexes (atom {})
+  (assoc env :nodes nodes :redexes (atom {}) :redexes-rev (atom {})
          :verdicts (atom {})
          :inferred (atom {}) :index-checks (atom 0) :support (atom {}) :heads (atom {}) :equations (atom {})))
 
@@ -115,7 +115,7 @@
         u (typing/universe (judgment env (:nodes env)) [] t)
         _ (when (= kind :thm) (c/ensure! (level/equivalent? u :zero) :theorem-not-prop {}))
         nodes (atom (get env :nodes {}))
-        body (when (contains? #{:thm :def :opaque} kind)
+        body (when (case kind (:def :opaque :thm) true false)
                (import-body g decl kind (get d "value") nodes))]
     (cond
       (= kind :quot) (c/ensure! (= t (quot/signature name (:us decl))) :quotient {:name name})
@@ -224,7 +224,7 @@
   ;; Keep literal dependencies, primitive registration and quotient
   ;; support on the ordered path, even for unusual export names.
   (not (or (contains? division/helpers name)
-           (contains? #{"Nat" "String" "List" "Char" "Bool" "Quot"} (first name)))))
+           (case (first name) ("Bool" "Char" "List" "Nat" "Quot" "String") true false))))
 
 (defn- bundle-worker [policy limit state [g row name]]
   ;; Workers have no access to the bundle index. Return the local
@@ -232,7 +232,7 @@
   (let [fuel (atom limit)]
     [g row (try
              (let [env (admit-row (assoc (:env state) :fuel fuel) g policy :thm (get row "thm"))]
-               {:entry (get-in env [:defs name]) :steps (- limit @fuel)})
+               {:entry (get (:defs env) name) :steps (- limit @fuel)})
              (catch Exception e {:error (select-keys (or (ex-data e) {}) [:reason :name :phase :index])}))]))
 
 ;; Each export starts in the empty environment. The only reusable entries
@@ -267,11 +267,11 @@
                     (every? #(contains? (:defs out) %) names)) :inventory {:name name})
     (when report!
       (doseq [member names]
-        (let [event {:name member :kind (get-in g [:declarations member :kind])
+        (let [event {:name member :kind (:kind (get (:declarations g) member))
                      :status (cond (:restored identity) :restored reuse :reused :else :checked)
                      :group-steps (if job (:steps job) (- limit @(:fuel fresh)))}]
           (report! (if catalog (assoc event :content (get catalog member)) event)))))
-    {:prior (bundle/record! session prior identity (get-in out [:defs name]))
+    {:prior (bundle/record! session prior identity (get (:defs out) name))
      :env out :catalog catalog :reused (+ (:reused state) (if reuse 1 0))}))
 
 (defn- run-bundle [session paths policy limit report!]
@@ -302,7 +302,7 @@
                                (lean/fold-file path step initial)
                                (window/fold path workers initial step #(bundle-worker policy limit %1 %2)
                                             publish eligible?))
-               defs (get-in state [:env :defs])
+               defs (:defs (:env state))
                n (count (:declarations graph))]
            (c/ensure! (and (pos? n) (= n (count defs) (count (:prior state)))) :inventory {})
            (swap! axioms into (keep (fn [[name d]] (when (= :axiom (:kind d)) name)) defs))
@@ -382,7 +382,7 @@
         event (assoc (dissoc result :env) :group-steps (- limit @fuel))]
     ;; A sink error aborts the audit. It is never a kernel rejection.
     (doseq [name names]
-      (report! (assoc event :name name :kind (get-in g [:declarations name :kind]))))
+      (report! (assoc event :name name :kind (:kind (get (:declarations g) name)))))
     (cond-> (assoc state :env next-env)
       (not ok) (update :rejected into names)
       (not ok) (update (:status result) + (count names)))))
@@ -418,7 +418,7 @@
                      (lean/fold-file path step initial)
                      (window/fold path workers initial step #(check-member policy limit %1 %2)
                                   #(publish-member report! %1 %2) isolated?))
-         defs (get-in state [:env :defs])
+         defs (:defs (:env state))
          n (count (:declarations g)) rejected (:rejected state)]
      (c/ensure! (and (pos? n) (= n (+ (count defs) (count rejected)))
                      (= (count rejected) (+ (:failed state) (:dependent state)))
