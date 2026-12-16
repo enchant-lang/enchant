@@ -549,6 +549,8 @@ impl<'a> Shaker<'a> {
                 self.mark_global(sym);
             }
         }
+        // Always keep Enchant's runtime boot lifecycle entrypoint when present.
+        self.mark_ns_var("ec.system", intern_atom("boot!"));
 
         while !self.work_fns.is_empty() || !self.work_vals.is_empty() {
             while let Some((ns, v)) = self.work_vals.pop() {
@@ -1947,13 +1949,6 @@ pub fn save_ecimg_with_options(
         out.str(ns);
     }
 
-    // 2i. Named runtime ETS tables created during boot/load (recreated empty on image load)
-    let named_tables = crate::host_ec::tables().named_table_names(w_guard.realm_id);
-    out.varu32(named_tables.len() as u32);
-    for tname in &named_tables {
-        out.str(tname);
-    }
-
     let report = ImageReport {
         bytes: out.buf.len(),
         total_fns_before,
@@ -2668,16 +2663,6 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         loaded_ns.insert(r.str_slice()?.to_string());
     }
 
-    crate::host_ec::ensure_runtime_tables(0);
-    if r.pos < r.data.len() {
-        let n_tables = r.varu32()? as usize;
-        let tbls = crate::host_ec::tables();
-        for _ in 0..n_tables {
-            let tname = r.str_slice()?;
-            tbls.create(0, intern_atom(tname));
-        }
-    }
-
     let world = SharedWorld {
         globals,
         var_meta: HashMap::new(),
@@ -2705,13 +2690,17 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
     };
 
     crate::host_ec::init_process_clock();
-    Ok(EvalRuntime::from_shared(
+    let mut rt = EvalRuntime::from_shared(
         Arc::new(RwLock::new(world)),
         Arc::new(AtomicU64::new(1)),
         "user".to_string(),
         1,
         false,
-    ))
+    );
+    if let Some(boot_fn) = rt.resolve_symbol(intern_atom("ec.system/boot!")) {
+        rt.apply_value(&boot_fn, &[])?;
+    }
+    Ok(rt)
 }
 
 /// Promote all pure read-only constant values (maps, vectors, long strings, tuples)

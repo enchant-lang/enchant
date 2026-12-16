@@ -483,6 +483,29 @@
 (defn whereis [server query]
   (proc.server/call server [:whereis (or query {})] 5000))
 
+(ns ^:native ec.table)
+
+;; Named tables created at module-load time in the root realm are recorded in
+;; this SharedWorld atom so `.ecimg` loads and isolated Realms recreate them
+;; purely in Enchant via `ec.system/boot!` (no hardcoded Rust table list).
+(def ^:private *boot-tables* (atom #{}))
+
+(defn new [name]
+  (let [nm (ec.table/raw-new name)]
+    (when (zero? (ec.realm/current-id))
+      (swap! *boot-tables* conj nm))
+    nm))
+
+(defn drop [name]
+  (when (zero? (ec.realm/current-id))
+    (let [k (if (keyword? name) name (keyword (str name)))]
+      (swap! *boot-tables* disj k)))
+  (ec.table/raw-drop name))
+
+(defn restore-boot-tables! []
+  (reduce (fn [_ nm] (ec.table/raw-new nm) nil) nil @*boot-tables*)
+  :ok)
+
 (ns proc.server)
 (defmacro extend-clause! [_head _f] nil)
 (defn ok [state] [:ok state])
@@ -1932,13 +1955,11 @@
 (defn- agent-entry [initial]
   {:state (atom initial) :lock (ec.system.process/lock)})
 (defn- registry-lock []
-  (ec.table/new :__ec_agents__)
   (let [key [:agent/registry-lock]]
     (or (ec.table/get :__ec_agents__ key nil)
         (do (ec.table/put-new :__ec_agents__ key (ec.system.process/lock))
             (ec.table/get :__ec_agents__ key nil)))))
 (defn- start-agent [nm entry]
-  (ec.table/new :__ec_agents__)
   (if-let [existing (when nm (ec.system.process/whereis nm))]
     (tuple :error (tuple :already_started existing))
     (let [pid (ec.system.process/spawn (fn [] (receive [:__ec_agent_stop__] :ok)))]
@@ -1962,7 +1983,6 @@
   ([f] (start_link f nil))
   ([f opts] (start_link f opts)))
 (defn- resolve-agent [a]
-  (ec.table/new :__ec_agents__)
   (let [id (if (keyword? a) (or (ec.system.process/whereis a) a) a)]
     (or (ec.table/get :__ec_agents__ id nil)
         (when (keyword? id)

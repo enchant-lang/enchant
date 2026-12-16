@@ -1872,6 +1872,9 @@ impl TableStore {
     }
 
     pub fn create(&self, realm_id: u64, name: AtomId) -> AtomId {
+        if self.tables.read().unwrap().contains_key(&(realm_id, name)) {
+            return name;
+        }
         let mut w = self.tables.write().unwrap();
         w.entry((realm_id, name))
             .or_insert_with(|| Arc::new(RwLock::new(std::collections::BTreeMap::new())));
@@ -2006,26 +2009,6 @@ impl TableStore {
             Vec::new()
         }
     }
-
-    pub fn named_table_names(&self, realm_id: u64) -> Vec<String> {
-        let mut names: Vec<String> = self
-            .tables
-            .read()
-            .unwrap()
-            .keys()
-            .filter_map(|&(rid, aid)| {
-                if rid == realm_id {
-                    let s = atom_name(aid);
-                    if !s.starts_with("__ec_tid_") {
-                        return Some(s);
-                    }
-                }
-                None
-            })
-            .collect();
-        names.sort();
-        names
-    }
 }
 
 
@@ -2113,31 +2096,6 @@ pub fn dbsp_hub() -> &'static DbspHub {
 static TABLES: OnceLock<TableStore> = OnceLock::new();
 pub fn tables() -> &'static TableStore {
     TABLES.get_or_init(TableStore::new)
-}
-
-/// Ensure all standard `compat/host.ec` & runtime named ETS tables exist in `realm_id`.
-/// Required when booting from a precompiled `.ecimg` snapshot where top-level
-/// `(ec.table/new ...)` side effects from `host.ec` do not re-execute.
-pub fn ensure_runtime_tables(realm_id: u64) {
-    let t = tables();
-    for name in [
-        "__ec_agents__",
-        "__ec_ets_owners__",
-        "__ec_sup_children__",
-        "__ec_persistent_term__",
-        "__ec_app_env__",
-        "ec_execution_registrations",
-        "ec_beam_lisp_env_own",
-        "__ec_global_names__",
-        "ec_persistent_term",
-        "ec_logger_state",
-        "__ec_reload_state__",
-        "__ec_dyn_sups__",
-        "__ec_sig_traps__",
-        "ec_timers",
-    ] {
-        t.create(realm_id, intern_atom(name));
-    }
 }
 
 // ============================================================================
@@ -6246,7 +6204,7 @@ pub fn dispatch_ec_native(
         }
 
         // ── ec.table/* ───────────────────────────────────────────────
-        "ec.table/new" => {
+        "ec.table/new" | "ec.table/raw-new" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             tables().create(realm_id, name);
             Value::keyword(&atom_name(name))
@@ -6256,7 +6214,7 @@ pub fn dispatch_ec_native(
             let id = tables().create_anon(realm_id, &hint);
             Value::keyword(&atom_name(id))
         }
-        "ec.table/drop" => {
+        "ec.table/drop" | "ec.table/raw-drop" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             Value::bool(tables().drop_table(realm_id, name))
         }
