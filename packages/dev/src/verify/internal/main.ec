@@ -46,6 +46,15 @@
     (if (and (= :refuted (:status r)) (not (contains? r :counterexample)))
       (assoc r :counterexample [(:input r)] :expected (:input r)) r)))
 
+(defn- polynomial [conn root namespace name policy-name]
+  (let [[policy-label policy] (resolve-policy policy-name "propext")
+        linear-loader (fn [] (ec.data.bytes/gunzip (File/read! (str root "/linear.ndjson.gz"))))
+        r (affine/check-polynomial namespace name {:conn conn :linear-base linear-loader :policy policy})]
+    (if (:model r)
+      (assoc r :policy policy-label
+             :model (select-keys (:model r) [:status :checked :branches :axioms :reason :message]))
+      r)))
+
 (defn- decided? [r]
   (contains? #{:conditional :holds :refuted} (:status r)))
 
@@ -69,8 +78,8 @@
         (let [form (get-in (ec.fn/definition f []) [:clauses 0 :body 0])
               op (when (list? form) (first form))]
           (if (contains? #{'= '<= '>= '< '> 'let 'if 'and} op)
-            (let [poly (affine/check-polynomial namespace name {:conn conn})]
-              (if (decided? poly)
+            (let [poly (polynomial conn root namespace name policy)]
+              (if (or (decided? poly) (:model poly))
                 poly
                 (let [sym (law/check-symmetry namespace name conn)]
                   (if (decided? sym)

@@ -184,15 +184,14 @@
     :linear (let [n (count (:weights proof))] (* n (+ 3 n)))
     :boolean 0))
 
-(defn propose-linear
-  "Construct a refutation of the normalized formulas over integer
-   valuations and Boolean atoms. Pass the raw linear.ndjson text as base.
-   The result requires full replay with the propext policy."
-  [base name problem certificate]
+(def ^:private linear-digest "2d2ded09b28192c327f14d87084f93c088511220cb58612463be25374043d15c")
+
+(defn- check-linear-base! [base]
   ;; Bind the meanings of row, Point and refute before generating a theorem.
-  (when-not (= "2d2ded09b28192c327f14d87084f93c088511220cb58612463be25374043d15c"
-               (ec.io.crypto/hex-encode (ec.io.crypto/sha256 base)))
-    (throw "Expected the pinned Enchant.Linear export"))
+  (when-not (= linear-digest (ec.io.crypto/hex-encode (ec.io.crypto/sha256 base)))
+    (throw "Expected the pinned Enchant.Linear export")))
+
+(defn- build-linear-item [problem certificate]
   (let [validation (cert/check problem certificate)]
     (when-not (= :checked (:status validation)) (throw "Invalid certificate"))
     (let [{:keys [atoms formulas statement]} (cert/prepare problem (:rules certificate))
@@ -203,13 +202,40 @@
                      (<= (* (inc (count columns)) (row-cost (:proof certificate))) 65536)
                      (within-budget? formulas (* (inc (count columns)) (:nodes validation))))
         (throw "Unsupported reconstruction or expansion limit"))
-      (let [rows (mapv #(encode-row columns %) atoms)
-            goal (mixed :pi rows formulas nil)
-            evidence (mixed :lambda rows formulas (:proof certificate))]
-        {:graph (lean/propose (lean/decode base) name [] goal evidence)
+      (let [rows (mapv #(encode-row columns %) atoms)]
+        {:goal (mixed :pi rows formulas nil)
+         :evidence (mixed :lambda rows formulas (:proof certificate))
          :columns columns :booleans (mapv :name (filter #(= :boolean (:kind %)) atoms))
-         :statement statement :scope :normalized-integer-refutation
-         :source-connection :not-established :compiler-proof-authority false}))))
+         :statement statement}))))
+
+(defn propose-linear
+  "Construct a refutation of the normalized formulas over integer
+   valuations and Boolean atoms. Pass the raw linear.ndjson text as base.
+   The result requires full replay with the propext policy."
+  [base name problem certificate]
+  (check-linear-base! base)
+  (let [{:keys [goal evidence columns booleans statement]} (build-linear-item problem certificate)]
+    {:graph (lean/propose (lean/decode base) name [] goal evidence)
+     :columns columns :booleans booleans :statement statement
+     :scope :normalized-integer-refutation
+     :source-connection :not-established :compiler-proof-authority false}))
+
+(defn propose-linear-batch
+  "Construct one Lean graph extending the pinned Enchant.Linear export with
+   multiple normalized integer refutations. All branches share one replay."
+  [base items]
+  (check-linear-base! base)
+  (when-not (and (vector? items) (seq items) (<= (count items) 32))
+    (throw "Expected 1 to 32 linear branch obligations"))
+  (let [built (mapv (fn [{:keys [name problem certificate]}]
+                      (assoc (build-linear-item problem certificate) :name name))
+                    items)
+        graph (reduce (fn [g {:keys [name goal evidence]}]
+                        (lean/propose g name [] goal evidence))
+                      (lean/decode base) built)]
+    {:graph graph :branches (count built) :statements (mapv :statement built)
+     :scope :normalized-integer-refutation
+     :source-connection :not-established :compiler-proof-authority false}))
 
 (defn- replay-proposal [make policy]
   (try
@@ -229,6 +255,12 @@
    fall within this judgment."
   [base name problem certificate policy]
   (replay-proposal #(propose-linear base name problem certificate) policy))
+
+(defn check-linear-batch
+  "Reconstruct and locally check a batch of normalized integer refutations
+   in one kernel replay over the pinned Enchant.Linear export."
+  [base items policy]
+  (replay-proposal #(propose-linear-batch base items) policy))
 
 ;; Reflect only the affine syntax represented by Enchant.Linear.Expr.
 ;; Bound expanded occurrences before invoking the arithmetic collector.

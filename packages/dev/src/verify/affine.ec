@@ -423,12 +423,17 @@
               nil (sort-by first p))
       (t/int 0)))
 
-(defn- discharge-linear? [guards lhs rhs]
+(defn- discharge-linear? [guards lhs rhs obligations]
   (when (and (seq guards) (linear-poly? lhs) (linear-poly? rhs)
              (every? (fn [[_ a b]] (and (linear-poly? a) (linear-poly? b))) guards))
     (let [assums (mapv (fn [[_ a b]] (t/le (poly->term a) (poly->term b))) guards)
-          goal (t/le (poly->term lhs) (poly->term rhs))]
-      (= :checked (:status (proof/produce (q/prove goal {:assumptions assums})))))))
+          goal (t/le (poly->term lhs) (poly->term rhs))
+          query (q/prove goal {:assumptions assums})
+          produced (proof/produce query)]
+      (when (= :checked (:status produced))
+        (when obligations
+          (swap! obligations conj {:problem query :certificate (:certificate produced)}))
+        true))))
 
 (defn- poly-constants [polys]
   (->> polys
@@ -480,7 +485,7 @@
 (defn- guards-hold? [guards args]
   (every? (fn [[_ a b]] (<= (evaluate a args) (evaluate b args))) guards))
 
-(defn- check-scalar-branch [guards op left right n]
+(defn- check-scalar-branch [guards op left right n obligations]
   (let [one {[] 1}
         [eff-op a b] (case op
                        =  ['= left right]
@@ -495,8 +500,8 @@
                               (univariate-nonneg-quadratic? delta)))
       {:status :conditional :used-cert? false}
       (if (= eff-op '=)
-        (and (discharge-linear? guards a b) (discharge-linear? guards b a))
-        (discharge-linear? guards a b))
+        (and (discharge-linear? guards a b obligations) (discharge-linear? guards b a obligations))
+        (discharge-linear? guards a b obligations))
       {:status :conditional :used-cert? true}
       :else
       (let [extra (poly-constants (into [left right] (mapcat rest guards)))
@@ -510,7 +515,7 @@
            :left (evaluate left bad) :right (evaluate right bad)}
           {:status :unknown :reason :inconclusive})))))
 
-(defn- check-comparison-branch [guards op left right n]
+(defn- check-comparison-branch [guards op left right n obligations]
   (cond
     (and (= op '=) (vec-poly? left) (vec-poly? right))
     (do
@@ -518,17 +523,17 @@
       (loop [xs (second left) ys (second right) used-cert? false]
         (if (empty? xs)
           {:status :conditional :used-cert? used-cert?}
-          (let [r (check-comparison-branch guards '= (first xs) (first ys) n)]
+          (let [r (check-comparison-branch guards '= (first xs) (first ys) n obligations)]
             (case (:status r)
               :conditional (recur (rest xs) (rest ys) (or used-cert? (:used-cert? r)))
               :refuted (assoc r :left (evaluate left (:counterexample r))
                                 :right (evaluate right (:counterexample r)))
               r)))))
     (and (scalar-poly? left) (scalar-poly? right))
-    (check-scalar-branch guards op left right n)
+    (check-scalar-branch guards op left right n obligations)
     :else (require! false :expression)))
 
-(defn- check-pred-form [namespace locals form n depth fuel guards deps]
+(defn- check-pred-form [namespace locals form n depth fuel guards deps obligations]
   (require! (and (< depth 32) (pos? (swap! fuel dec))) :depth)
   (cond
     ;; Handle unexpanded (and p1 p2 ...) as well as macroexpanded (let [t a] (if t b t))
@@ -538,7 +543,7 @@
       (loop [ps (rest form) used-cert? false]
         (if (empty? ps)
           {:status :conditional :used-cert? used-cert?}
-          (let [r (check-pred-form namespace locals (first ps) n (inc depth) fuel guards deps)]
+          (let [r (check-pred-form namespace locals (first ps) n (inc depth) fuel guards deps obligations)]
             (if (= :conditional (:status r))
               (recur (rest ps) (or used-cert? (:used-cert? r)))
               r)))))
@@ -550,10 +555,10 @@
            (and (symbol? tmp) (list? body) (= 4 (count body)) (= 'if (first body))
                 (= tmp (second body)) (= tmp (nth body 3)))))
     (let [[_ [_ init] [_ _ rhs _]] form
-          r1 (check-pred-form namespace locals init n (inc depth) fuel guards deps)]
+          r1 (check-pred-form namespace locals init n (inc depth) fuel guards deps obligations)]
       (if (not= :conditional (:status r1))
         r1
-        (let [r2 (check-pred-form namespace locals rhs n (inc depth) fuel guards deps)]
+        (let [r2 (check-pred-form namespace locals rhs n (inc depth) fuel guards deps obligations)]
           (if (= :conditional (:status r2))
             (assoc r2 :used-cert? (or (:used-cert? r1) (:used-cert? r2)))
             r2))))
@@ -572,7 +577,7 @@
           (if (empty? rem)
             {:status :conditional :used-cert? used-cert?}
             (let [[gs env] (first rem)
-                  r (check-pred-form namespace env body n (inc depth) fuel gs deps)]
+                  r (check-pred-form namespace env body n (inc depth) fuel gs deps obligations)]
               (if (= :conditional (:status r))
                 (recur (rest rem) (or used-cert? (:used-cert? r)))
                 r))))))
@@ -581,10 +586,10 @@
     (let [[_ test then else] form]
       (cond
         (or (false? test) (nil? test))
-        (check-pred-form namespace locals else n (inc depth) fuel guards deps)
+        (check-pred-form namespace locals else n (inc depth) fuel guards deps obligations)
 
         (or (true? test) (int? test))
-        (check-pred-form namespace locals then n (inc depth) fuel guards deps)
+        (check-pred-form namespace locals then n (inc depth) fuel guards deps obligations)
 
         (and (list? test) (= 3 (count test)) (contains? #{'= '<= '>= '< '>} (first test)))
         (let [op (first test)
@@ -597,7 +602,7 @@
             (if (empty? rem)
               {:status :conditional :used-cert? used-cert?}
               (let [[gs truth?] (first rem)
-                    r (check-pred-form namespace locals (if truth? then else) n (inc depth) fuel gs deps)]
+                    r (check-pred-form namespace locals (if truth? then else) n (inc depth) fuel gs deps obligations)]
                 (if (= :conditional (:status r))
                   (recur (rest rem) (or used-cert? (:used-cert? r)))
                   r)))))
@@ -611,18 +616,50 @@
         (if (empty? rem)
           {:status :conditional :used-cert? used-cert?}
           (let [[gs [l r]] (first rem)
-                res (check-comparison-branch gs op l r n)]
+                res (check-comparison-branch gs op l r n obligations)]
             (if (= :conditional (:status res))
               (recur (rest rem) (or used-cert? (:used-cert? res)))
               res)))))
 
     :else (require! false :comparison)))
 
+(defn- replay-branch-obligations [conn source dep-list obligations linear-base policy]
+  (let [base-text (if (fn? linear-base) (linear-base) linear-base)
+        items (vec (map-indexed (fn [i o] (assoc o :name ["Enchant" "Branch" (str "b" i)])) obligations))
+        proposal (try (r/propose-linear-batch base-text items)
+                      (catch Exception e
+                        {:status :unverified :reason :reconstruction :detail (str e)
+                         :source-connection :not-established :compiler-proof-authority false}))]
+    (if-not (:graph proposal)
+      {:status :unknown :reason (:reason proposal) :method :polynomial-branch-kernel
+       :model proposal}
+      (let [library (identity/hash base-text)
+            profile (replay/profile-id (law/verifier-revision) policy 30000)
+            dependencies (identity/hash [dep-list library])
+            proof-hash (identity/hash (lean/encode (:graph proposal)))
+            key (identity/hash [:integer-polynomial-kernel-v1 source dependencies profile])
+            [model cache _]
+            (law/record-verified! conn
+              {:key key :source source :library library :theorem "\"polynomial-branch-kernel\""
+               :profile profile :dependencies dependencies
+               :depends-on (set (map first dep-list)) :proof proof-hash
+               :stamp [policy (:records (:graph proposal))]}
+              (fn []
+                (let [res (kernel/replay (:graph proposal) policy)
+                      merged (merge proposal (select-keys res [:status :checked :axioms :declaration
+                                                               :reason :message :reduction-limit :peak-reduction]))]
+                  [(= :checked (:status merged)) merged])))]
+        (if (= :checked (:status model))
+          (merge {:status :conditional :method :polynomial-branch-kernel :model model}
+                 (when conn {:key key :profile profile :dependencies dependencies
+                             :proof proof-hash :cache cache}))
+          {:status :unknown :reason (:reason model) :method :polynomial-branch-kernel :model model})))))
+
 (defn check-polynomial
   "Normalize integer equalities, coordinate vectors, piecewise branches and
    sufficient nonnegativity conditions. Concrete failures refute a claim.
-   Sampling never establishes it. Pass optional `{:conn conn}` to record
-   and verify content-addressed K10 entries."
+   Sampling never establishes it. Pass optional `{:conn conn :linear-base text-or-fn :policy p}`
+   for K10 Datom caching and K08 kernel replay of piecewise linear branches."
   ([namespace name] (check-polynomial namespace name nil))
   ([namespace name opts]
    (try
@@ -632,33 +669,42 @@
            n (count params)
            locals (zipmap params (mapv (fn [i] {[i] 1}) (range n)))
            deps (atom [[source params (pr-str form)]])
-           res (check-pred-form namespace locals form n 0 (atom 2048) [] deps)]
+           obligations (atom [])
+           res (check-pred-form namespace locals form n 0 (atom 2048) [] deps obligations)]
        (require! (= generation (ec.env/binding-generation)) :definition-changed)
-       (let [base (merge {:scope :integer-polynomial :compiler-proof-authority false
-                          :assumptions [:integer-arguments :exact-integer-primitives :faithful-reflection]}
-                         (case (:status res)
-                           :conditional {:status :conditional
-                                         :method (if (:used-cert? res)
-                                                   :polynomial-branch-certificate
-                                                   :polynomial-normalization)}
-                           :refuted (dissoc res :used-cert?)
-                           (dissoc res :used-cert?)))
-             conn (:conn opts)]
-         (if (and conn (= :conditional (:status base)))
-           (let [dep-list (vec (distinct @deps))
-                 dependencies (identity/hash dep-list)
-                 profile (replay/profile-id (law/verifier-revision) {} 0)
-                 key (identity/hash [:integer-polynomial-v1 source dependencies profile])
-                 proof-hash (identity/hash [(:method base) dep-list])
-                 [verdict cache _]
-                 (law/record-verified! conn
-                   {:key key :source source :library "" :theorem (ec.data.json/encode (name (:method base)))
-                    :profile profile :dependencies dependencies
-                    :depends-on (set (map first dep-list)) :proof proof-hash
-                    :stamp [:integer-polynomial (:method base)]}
-                   (fn [] [true base]))]
-             (assoc verdict :key key :profile profile :dependencies dependencies :proof proof-hash :cache cache))
-           base)))
+       (let [common {:scope :integer-polynomial :compiler-proof-authority false
+                     :assumptions [:integer-arguments :exact-integer-primitives :faithful-reflection]}
+             conn (:conn opts)
+             dep-list (vec (distinct @deps))]
+         (cond
+           (and (= :conditional (:status res)) (:used-cert? res) (seq @obligations) (:linear-base opts))
+           (let [policy (if (contains? opts :policy) (:policy opts) kernel/propext)
+                 verdict (replay-branch-obligations conn source dep-list @obligations (:linear-base opts) policy)]
+             (require! (= generation (ec.env/binding-generation)) :definition-changed)
+             (merge common verdict))
+
+           (= :conditional (:status res))
+           (let [base (assoc common :status :conditional
+                             :method (if (:used-cert? res)
+                                       :polynomial-branch-certificate
+                                       :polynomial-normalization))]
+             (if conn
+               (let [dependencies (identity/hash dep-list)
+                     profile (replay/profile-id (law/verifier-revision) {} 0)
+                     key (identity/hash [:integer-polynomial-v1 source dependencies profile])
+                     proof-hash (identity/hash [(:method base) dep-list])
+                     [verdict cache _]
+                     (law/record-verified! conn
+                       {:key key :source source :library "" :theorem (ec.data.json/encode (name (:method base)))
+                        :profile profile :dependencies dependencies
+                        :depends-on (set (map first dep-list)) :proof proof-hash
+                        :stamp [:integer-polynomial (:method base)]}
+                       (fn [] [true base]))]
+                 (assoc verdict :key key :profile profile :dependencies dependencies :proof proof-hash :cache cache))
+               base))
+
+           :else
+           (merge common (dissoc res :used-cert?)))))
      (catch Exception e
        {:status :unknown :reason (or (:reason (ex-data e)) :resolution)
         :compiler-proof-authority false}))))

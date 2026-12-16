@@ -1,6 +1,7 @@
 (ns test.ec.compiler.prove
   (:require [dev.verify.law :as law] [dev.verify.affine :as affine]
-            [dev.verify.replay :as replay] [logic.kernel :as kernel] [datom :as d]))
+            [dev.verify.replay :as replay] [logic.kernel :as kernel]
+            [logic.lean :as lean] [datom :as d]))
 
 (def here "test.ec.compiler.prove")
 (defn distribute [k x y] (= (* k (+ x y)) (+ (* k x) (* k y))))
@@ -42,6 +43,34 @@
     (assert (false? (:compiler-proof-authority result)))))
 (assert (= :refuted (:status (affine/check-polynomial here "max-wrong"))))
 (assert (= [0 1] (:counterexample (affine/check-polynomial here "max-wrong"))))
+
+;; K08: Piecewise linear obligations reconstructed and kernel-replayed in one batch
+(let [linear-base (ec.data.bytes/gunzip (File/read! "tests/fixtures/lean/linear.ndjson.gz"))
+      kconn (law/open nil)]
+  (try
+    (let [k1 (affine/check-polynomial here "max-bounds" {:conn kconn :linear-base linear-base})
+          k2 (affine/check-polynomial here "max-bounds" {:conn kconn :linear-base linear-base})
+          blocked (affine/check-polynomial here "max-bounds" {:conn kconn :linear-base linear-base :policy {}})
+          model (:model k1)
+          branches (:branches model)]
+      (assert (= :conditional (:status k1)))
+      (assert (= :polynomial-branch-kernel (:method k1)))
+      (assert (= :checked (:status model)))
+      (assert (pos? branches))
+      (assert (= (+ 744 branches) (:checked model)))
+      (assert (= [["propext"]] (:axioms model)))
+      (assert (= :miss (:cache k1)))
+      (assert (= :memory (:cache k2)))
+      (assert (= :unknown (:status blocked)))
+      (assert (= :axiom (:reason blocked)))
+      ;; Mutate the last reconstructed branch theorem's proof body -> kernel MUST reject
+      (let [records (:records (:graph model))
+            last-thm (get (peek records) "thm")
+            bad-graph {:records (conj (vec (butlast records))
+                                      {"thm" (assoc last-thm "value" (get last-thm "type"))})}
+            tampered (kernel/replay bad-graph kernel/propext)]
+        (assert (= :unverified (:status tampered)))))
+    (finally (d/close! kconn))))
 
 ;; ARC 2D coordinate dihedral laws (rectangular grids, let destructuring, vectors)
 (defn rot90-coord [h w r c] [c (- (dec h) r)])
