@@ -102,6 +102,9 @@
 ;; returns MORE transaction data, named inside the transaction itself:
 ;;
 ;;   [[:db/fn f :person/email]]
+;;   [['app.tx/bump eid 10]]          ; normal defn by quoted symbol (no registry)
+;;   [[`app/bump eid 10]]             ; syntax-quoted (expands namespace aliases)
+;;   [[:app/bump eid 10]]             ; registered keyword (no :db/fn wrapper)
 ;;
 ;; At transact time it RUNS — against the database value as of the
 ;; transaction — and its output is SPLICED into the same transaction,
@@ -113,11 +116,14 @@
 ;; data and record that it did so in one indivisible step, closing the
 ;; "data fixed, schema not" window a multi-transaction migration leaves.
 ;;
-;; `f` is either a function value directly, or a name looked up in a
-;; registry. Datomic stores tx-fns as :db/fn entities in the database; a
-;; process registry is the same idea without the schema bootstrap, and it
-;; keeps a tx-fn an ordinary beam-lisp function — testable in isolation,
-;; with no install step.
+;; `f` is a function value (in `[:db/fn f & args]`), a registered keyword
+;; or symbol looked up in the process registry (or managed declaration
+;; catalogue), or a namespace-qualified symbol (`'app/bump`, `` `a/bump ``,
+;; `` `bump ``) resolved directly to an ordinary Enchant function without
+;; any registration boilerplate. Datomic stores tx-fns as :db/fn entities
+;; in the database; direct symbol resolution plus the registry keeps a
+;; tx-fn an ordinary Enchant function — pure data in tx-data, testable in
+;; isolation, with no install step.
 
 (def TX-FN-REGISTRY :datom-tx-fn-registry)
 
@@ -156,18 +162,63 @@
     (:provider (declaration/lookup :tx name))
     (Agent/get (tx-fn-registry) (fn [m] (get m name)) 30000)))
 
-(defn- tx-fn-form?
-  "Whether `form` is a `[:db/fn f & args]` operation."
+(defn- tx-fn-call
+  "Extract `[target args]` when `form` invokes a transaction function, or nil.
+
+   Recognizes:
+     [:db/fn f & args]   explicit form (inline fn, registered name, or qualified symbol)
+     ['ns/f & args]      direct symbol call (qualified var or registered symbol)
+     [:app/f & args]     direct registered keyword call (never shadows :db/* ops)"
   [form]
-  (and (vector? form) (= (get form 0) :db/fn)))
+  (when (and (vector? form) (pos? (count form)))
+    (let [head (get form 0)]
+      (cond
+        (= head :db/fn)
+          (do (when (< (count form) 2)
+                (throw (ex-info "Missing transaction function" {:kind :invalid-tx-function-result})))
+              [(get form 1) (into [] (rest (rest form)))])
+
+        (symbol? head)
+          [head (into [] (rest form))]
+
+        (and (keyword? head)
+             (not= "db" (namespace head))
+             (some? (registered-fn head)))
+          [head (into [] (rest form))]
+
+        :else nil))))
+
+(defn- resolve-symbol-tx-fn
+  "Resolve a namespace-qualified symbol (`'ns/fn`, `` `alias/fn ``, `` `fn ``)
+   directly to its bound function so ordinary `defn`s work as transaction
+   functions without `register-tx-fn!` boilerplate.
+
+   Disabled in managed reload mode (`declaration/managed?`), where only
+   compiler-declared `:tx` bindings may execute."
+  [sym]
+  (when (and (not (declaration/managed?))
+             (symbol? sym)
+             (some? (namespace sym)))
+    (let [res (ec.ns/peek (namespace sym) (name sym))]
+      (when (and (not= res :error)
+                 (= :ok (ec.core.collections.tuple/element-at-1 1 res)))
+        (let [v (ec.core.collections.tuple/element-at-1 2 res)]
+          (if (fn? v)
+            v
+            (throw (ex-info "transaction function is not callable"
+                            {:name sym :value v}))))))))
 
 (defn- resolve-tx-fn
-  "The callable for `[:db/fn f & args]`: `f` itself when it is already a
-   function, otherwise its registry entry. Raises naming the missing fn
-   rather than failing obscurely deep in `apply`."
+  "The callable for a transaction function invocation: `f` itself when it is
+   already a function, otherwise its registry entry, otherwise — for a
+   namespace-qualified symbol outside managed mode — the function bound to
+   that var. Raises naming the missing or non-callable fn rather than failing
+   obscurely deep in `apply`."
   [f]
-  (if (fn? f) f
+  (if (fn? f)
+    f
     (or (registered-fn f)
+        (resolve-symbol-tx-fn f)
         (throw (ex-info "unknown transaction function" {:name f})))))
 
 (defn assert-eager-closed-input!
@@ -215,14 +266,14 @@
       (when (neg? next-produced)
        (throw (ex-info "Transaction function expansion budget exhausted"
                        {:kind :tx-function-expansion-limit :limit :produced-forms})))
-      (if (tx-fn-form? form)
+      (if-let [[target args] (tx-fn-call form)]
        (do
         (when (or (zero? calls-left) (>= depth 64))
          (throw (ex-info "Transaction function expansion budget exhausted"
                          {:kind :tx-function-expansion-limit
                           :limit (if (zero? calls-left) :calls :depth)})))
         (let [action (fn []
-                       (let [f (resolve-tx-fn (get form 1)) args (into [] (rest (rest form)))
+                       (let [f (resolve-tx-fn target)
                              produced (apply f db args)]
                         (when closed? (assert-eager-closed-input! produced)) produced))
               produced (if (ec.core.functions/exported? :Elixir.BeamLisp.Env :with_native_command_callback! 1)
