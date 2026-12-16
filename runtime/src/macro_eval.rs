@@ -9416,7 +9416,31 @@ impl EvalRuntime {
             "ec.math/exp" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).exp())),
             "ec.math/expm1" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).exp_m1())),
             "ec.math/log" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).ln())),
+            "ec.math/log2" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).log2())),
             "ec.math/log10" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).log10())),
+            "ec.math/clamp" => {
+                if args.len() < 3 { return Err("ec.math/clamp requires 3 args (x lo hi)".into()); }
+                let x = numeric_as_f64(&args[0]).unwrap_or(f64::NAN);
+                let lo = numeric_as_f64(&args[1]).unwrap_or(f64::NAN);
+                let hi = numeric_as_f64(&args[2]).unwrap_or(f64::NAN);
+                Ok(Value::float(x.max(lo).min(hi)))
+            }
+            "ec.math/lerp" => {
+                if args.len() < 3 { return Err("ec.math/lerp requires 3 args (a b t)".into()); }
+                let a = numeric_as_f64(&args[0]).unwrap_or(f64::NAN);
+                let b = numeric_as_f64(&args[1]).unwrap_or(f64::NAN);
+                let t = numeric_as_f64(&args[2]).unwrap_or(f64::NAN);
+                Ok(Value::float(a + (b - a) * t))
+            }
+            "ec.math/smoothstep" => {
+                if args.len() < 3 { return Err("ec.math/smoothstep requires 3 args (edge0 edge1 x)".into()); }
+                let e0 = numeric_as_f64(&args[0]).unwrap_or(f64::NAN);
+                let e1 = numeric_as_f64(&args[1]).unwrap_or(f64::NAN);
+                let x = numeric_as_f64(&args[2]).unwrap_or(f64::NAN);
+                let denom = e1 - e0;
+                let t = if denom == 0.0 { 0.0 } else { ((x - e0) / denom).max(0.0).min(1.0) };
+                Ok(Value::float(t * t * (3.0 - 2.0 * t)))
+            }
             "ec.math/log1p" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).ln_1p())),
             "ec.math/pow" => Ok(Value::float(
                 numeric_as_f64(&args[0]).unwrap_or(f64::NAN)
