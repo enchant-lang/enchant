@@ -9,9 +9,12 @@
             [logic.kernel.quotient :as quot]
             [logic.kernel.inductive :as inductive]))
 
-(defn- import-term [g params us root]
-  (let [levels (zipmap params us)]
-    (lean/term g root #(c/specialize levels %))))
+(defn- import-term
+  ([g params us root] (import-term g params us root nil))
+  ([g params us root term-memo]
+   (let [mono? (empty? params)
+         leaf (c/leaf-specializer (if mono? {} (zipmap params us)))]
+     (lean/term g root leaf nil :ordinary (when mono? term-memo)))))
 
 (defn- signature [g d]
   (let [path (fn [id]
@@ -24,80 +27,88 @@
                     (= (count params) (count (set params)))) :unsafe-or-duplicate-parameter {})
     {:name (path (get d "name")) :params params :us us}))
 
-(defn- header [g d]
-  (let [{:keys [params us] :as decl} (signature g d)]
-    (assoc decl :type (import-term g params us (get d "type")))))
+(defn- header
+  ([g d] (header g d nil))
+  ([g d term-memo]
+   (let [{:keys [params us] :as decl} (signature g d)]
+     (assoc decl :type (import-term g params us (get d "type") term-memo)))))
 
-(defn- shared-term [g decl root leaf nodes]
-  ;; Retry only materialization. Discard partial templates before
-  ;; changing the cut points. No judgment or fuel allowance is reset.
-  (let [prior @nodes]
-    (try (lean/term g root leaf (c/node-builder nodes decl))
-         (catch Exception e
-           (if (= :distinct (:phase (ex-data e)))
-             (do (reset! nodes prior)
-                 (lean/term g root leaf (c/node-builder nodes decl) :compact))
-             (throw e))))))
+(defn- shared-term
+  ([g decl root leaf nodes] (shared-term g decl root leaf nodes nil))
+  ([g decl root leaf nodes term-memo]
+   ;; Retry only materialization. Discard partial templates before
+   ;; changing the cut points. No judgment or fuel allowance is reset.
+   (let [prior @nodes
+         sm (when (empty? (:params decl)) term-memo)]
+     (try (lean/term g root leaf (c/node-builder nodes decl) :ordinary sm)
+          (catch Exception e
+            (if (= :distinct (:phase (ex-data e)))
+              (do (reset! nodes prior)
+                  (lean/term g root leaf (c/node-builder nodes decl) :compact))
+              (throw e)))))))
 
 ;; A theorem's statement can outlive its proof. Keep exactly the templates
 ;; used by the type, including when a later export reuses this judgment.
-(defn- theorem-header [g d]
-  (try (header g d)
-       (catch Exception e
-         (if (case (:reason (ex-data e)) (:depth-budget :expansion-budget) true false)
-           (let [decl (signature g d)
-                 levels (zipmap (:params decl) (:us decl))
-                 nodes (atom {})
-                 t (shared-term g decl (get d "type") #(c/specialize levels %) nodes)]
-             (assoc decl :type t :type-nodes @nodes))
-           (throw e)))))
+(defn- theorem-header
+  ([g d] (theorem-header g d nil))
+  ([g d term-memo]
+   (try (header g d term-memo)
+        (catch Exception e
+          (if (case (:reason (ex-data e)) (:depth-budget :expansion-budget) true false)
+            (let [decl (signature g d)
+                  leaf (c/leaf-specializer (zipmap (:params decl) (:us decl)))
+                  nodes (atom {})
+                  t (shared-term g decl (get d "type") leaf nodes term-memo)]
+              (assoc decl :type t :type-nodes @nodes))
+            (throw e))))))
 
 (defn- install-type [env decl]
   (if-let [nodes (:type-nodes decl)]
     (assoc env :nodes (merge (get env :nodes {}) nodes))
     env))
 
-(defn- recursor [g r]
-  (let [rec (header g r) eqs (get r "rules")
+(defn- recursor [g r term-memo]
+  (let [rec (header g r term-memo) eqs (get r "rules")
         rules (into {} (map (fn [rule] [(lean/name-at g (get rule "ctor"))
-                                         (import-term g (:params rec) (:us rec) (get rule "rhs"))]) eqs))]
+                                         (import-term g (:params rec) (:us rec) (get rule "rhs") term-memo)]) eqs))]
     (c/ensure! (= (count eqs) (count rules)) :duplicate-rule {})
     (assoc rec :rules rules)))
 
-(defn- family [g ctors d r]
+(defn- family [g ctors d r term-memo]
   (let [owned (filter #(= (get d "name") (get % "induct")) ctors)]
     (c/ensure! (= (get d "ctors") (mapv #(get % "name") owned)) :constructor-order {})
-    (assoc (header g d) :constructors (mapv #(header g %) owned) :rec r)))
+    (assoc (header g d term-memo) :constructors (mapv #(header g % term-memo) owned) :rec r)))
 
 (defn- admit-family [env g group]
   (let [types (get group "types") recs (get group "recs") ctors (get group "ctors")
-        n (get (first types) "numParams")]
+        n (get (first types) "numParams")
+        tm (:term-memo env)]
     (c/ensure! (and (seq types) (<= (count types) (count recs))
                     (every? #(= n (get % "numParams")) types)
                     (= (count ctors) (count (mapcat #(get % "ctors") types))))
                :unsupported-family {})
     ;; Auxiliary recursors can precede the primary families in the file.
     ;; Resolve them by motive position before reconstructing every rule.
-    (let [decoded (mapv #(recursor g %) recs)
+    (let [decoded (mapv #(recursor g % tm) recs)
           ordered (if (= (count types) (count recs)) decoded
                     (inductive/order-recursors n decoded))]
-      (inductive/admit env (mapv #(family g ctors %1 %2) types (take (count types) ordered)) n
+      (inductive/admit env (mapv #(family g ctors %1 %2 tm) types (take (count types) ordered)) n
                        (drop (count types) ordered)))))
 
 ;; Namespace nodes by declaration. A single wire expression may be
 ;; shared by declarations with different universe parameter orderings.
-(defn- import-body [g decl kind root nodes]
-  (let [levels (zipmap (:params decl) (:us decl))
-        leaf #(c/specialize levels %)]
+(defn- import-body [g decl kind root nodes term-memo]
+  (let [mono? (empty? (:params decl))
+        leaf (c/leaf-specializer (if mono? {} (zipmap (:params decl) (:us decl))))]
     ;; Conversion can duplicate a proof argument even when the input
     ;; itself fits the tree limit. Share theorem applications up front.
     ;; Preserve ordinary definition syntax for equation recognition.
     (if (= kind :thm)
-      (shared-term g decl root leaf nodes)
-      (try (lean/term g root leaf)
+      (shared-term g decl root leaf nodes term-memo)
+      (try (lean/term g root leaf nil :ordinary (when mono? term-memo))
            (catch Exception e
              (if (case (:reason (ex-data e)) (:depth-budget :expansion-budget) true false)
-               (shared-term g decl root leaf nodes)
+               (shared-term g decl root leaf nodes term-memo)
                (throw e)))))))
 
 (defn- judgment [env nodes]
@@ -106,7 +117,8 @@
          :inferred (atom {}) :index-checks (atom 0) :support (atom {}) :heads (atom {}) :equations (atom {})))
 
 (defn- admit [env g policy kind d]
-  (let [decl (if (= kind :thm) (theorem-header g d) (header g d))
+  (let [tm (:term-memo env)
+        decl (if (= kind :thm) (theorem-header g d tm) (header g d tm))
         env (install-type env decl)
         name (:name decl) t (:type decl)
         ;; An ordinary statement can still expand when a dependent domain
@@ -116,7 +128,7 @@
         _ (when (= kind :thm) (c/ensure! (level/equivalent? u :zero) :theorem-not-prop {}))
         nodes (atom (get env :nodes {}))
         body (when (case kind (:def :opaque :thm) true false)
-               (import-body g decl kind (get d "value") nodes))]
+               (import-body g decl kind (get d "value") nodes tm))]
     (cond
       (= kind :quot) (c/ensure! (= t (quot/signature name (:us decl))) :quotient {:name name})
       body (let [local (judgment env @nodes)
@@ -187,7 +199,7 @@
                        out)))))]
     (try
       (c/ensure! (and (int? limit) (<= 1 limit 1000000)) :invalid-reduction-limit {})
-      (let [[g env] (source step {:defs {} :arithmetic #{}})]
+      (let [[g env] (source step {:defs {} :arithmetic #{} :term-memo (atom {})})]
         (c/ensure! (seq (:declarations g)) :empty-environment {})
         (c/ensure! (= (count (:defs env)) (count (:declarations g))) :inventory {})
         (c/ensure! (= generation (ec.env/binding-generation)) :bindings-changed {})
@@ -297,7 +309,7 @@
                eligible? #(and (isolated? %) (not (contains? @(:signatures session) %))
                                (not (get-in session [:previous :signatures %])))
                initial {:prior {} :catalog (when (and report! (:incremental session)) {})
-                        :env {:defs {} :arithmetic #{}} :reused 0}
+                        :env {:defs {} :arithmetic #{} :term-memo (when (= 1 workers) (atom {}))} :reused 0}
                [graph state] (if (= 1 workers)
                                (lean/fold-file path step initial)
                                (window/fold path workers initial step #(bundle-worker policy limit %1 %2)

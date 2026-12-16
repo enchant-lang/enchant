@@ -1489,14 +1489,27 @@ impl<'a> BcCompiler<'a> {
                 }
                 "get-in" if args.len() == 2 => {
                     if let Some(HeapPayload::Vec(path_items)) = args[1].as_heap().map(|h| &h.payload) {
-                        if !path_items.is_empty() && path_items.iter().all(|p| p.as_atom().is_some()) {
+                        let all_lit = !path_items.is_empty()
+                            && path_items.len() <= 8
+                            && path_items.iter().all(|p| {
+                                p.as_atom().is_some()
+                                    || p.as_int().is_some()
+                                    || p.as_str(&mut [0u8; 5]).is_some()
+                            });
+                        if all_lit {
                             let saved = self.next_reg;
                             let cur = self.alloc_reg();
+                            let rk = self.alloc_reg();
                             self.emit_expr(&args[0], cur)?;
                             for (pi, item) in path_items.iter().enumerate() {
-                                let aid = item.as_atom().unwrap();
                                 let target = if pi + 1 == path_items.len() { dst } else { cur };
-                                self.code.push(Op::GetKw(target, cur, aid.0));
+                                if let Some(aid) = item.as_atom() {
+                                    self.code.push(Op::GetKw(target, cur, aid.0));
+                                } else {
+                                    let ci = self.add_const(item.clone());
+                                    self.code.push(Op::LoadConst(rk, ci));
+                                    self.code.push(Op::MapGet(target, cur, rk));
+                                }
                             }
                             self.next_reg = saved;
                             return Ok(());
@@ -2280,6 +2293,10 @@ fn shift_op_regs(op: &Op, ro: u16, co: u16) -> Option<Op> {
         Op::Identical(d, a, b) => Op::Identical(d + ro, a + ro, b + ro),
         Op::IsPos(d, s) => Op::IsPos(d + ro, s + ro),
         Op::GetKw(d, m, aid) => Op::GetKw(d + ro, m + ro, aid),
+        Op::GetKwDefault(d, m, aid, def) => Op::GetKwDefault(d + ro, m + ro, aid, def + ro),
+        Op::MapGet(d, m, k) => Op::MapGet(d + ro, m + ro, k + ro),
+        Op::MapGetDefault(d, m, k, def) => Op::MapGetDefault(d + ro, m + ro, k + ro, def + ro),
+        Op::Contains(d, m, k) => Op::Contains(d + ro, m + ro, k + ro),
         Op::Count(d, c) => Op::Count(d + ro, c + ro),
         Op::Nth(d, c, i) => Op::Nth(d + ro, c + ro, i + ro),
         Op::First(d, c) => Op::First(d + ro, c + ro),
@@ -2290,6 +2307,20 @@ fn shift_op_regs(op: &Op, ro: u16, co: u16) -> Option<Op> {
         Op::IsVec(d, s) => Op::IsVec(d + ro, s + ro),
         Op::IsMap(d, s) => Op::IsMap(d + ro, s + ro),
         Op::IsInt(d, s) => Op::IsInt(d + ro, s + ro),
+        Op::IsString(d, s) => Op::IsString(d + ro, s + ro),
+        Op::IsSymbol(d, s) => Op::IsSymbol(d + ro, s + ro),
+        Op::IsEmpty(d, s) => Op::IsEmpty(d + ro, s + ro),
+        Op::ToBool(d, s) => Op::ToBool(d + ro, s + ro),
+        Op::StrLen(d, s) => Op::StrLen(d + ro, s + ro),
+        Op::StrStartsWith(d, s, p) => Op::StrStartsWith(d + ro, s + ro, p + ro),
+        Op::MakeVec(d, base, n) => Op::MakeVec(d + ro, base + ro, n),
+        Op::MakeMap(d, base, pairs) => Op::MakeMap(d + ro, base + ro, pairs),
+        Op::MakeShapeMap(d, sid, base, n) => Op::MakeShapeMap(d + ro, sid, base + ro, n),
+        Op::Str(d, base, n) => Op::Str(d + ro, base + ro, n),
+        Op::Assoc(d, m, k, v) => Op::Assoc(d + ro, m + ro, k + ro, v + ro),
+        Op::CallBuiltin(sym, d, base, argc) => Op::CallBuiltin(sym, d + ro, base + ro, argc),
+        Op::CallPrim(pid, d, base, argc) => Op::CallPrim(pid, d + ro, base + ro, argc),
+        Op::Throw(r) => Op::Throw(r + ro),
         Op::Add(d, a, b) => Op::Add(d + ro, a + ro, b + ro),
         Op::Sub(d, a, b) => Op::Sub(d + ro, a + ro, b + ro),
         Op::Mul(d, a, b) => Op::Mul(d + ro, a + ro, b + ro),
@@ -2322,8 +2353,13 @@ fn shift_op_regs(op: &Op, ro: u16, co: u16) -> Option<Op> {
 /// compile the entire caller+callee loop with a single hoisted `world_ver` epoch guard!
 #[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
 fn try_inline_leaf_calls(rt: &mut EvalRuntime, ch: &ArityChunk) -> Option<(ArityChunk, bool)> {
+    try_inline_leaf_calls_depth(rt, ch, 2)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
+fn try_inline_leaf_calls_depth(rt: &mut EvalRuntime, ch: &ArityChunk, depth: u8) -> Option<(ArityChunk, bool)> {
     let has_call = ch.code.iter().any(|op| matches!(op, Op::CallUserFn(..)));
-    if !has_call {
+    if !has_call || depth == 0 {
         return None;
     }
     let mut new_consts = ch.consts.clone();
@@ -2341,8 +2377,17 @@ fn try_inline_leaf_calls(rt: &mut EvalRuntime, ch: &ArityChunk) -> Option<(Arity
                     crate::ec_vm::compile_user_fn(rt, &uf).map(Arc::new)
                 })?;
                 let cai = callee_bc.select_index(argc as usize)?;
-                let cch = &callee_bc.arities[cai];
-                if cch.is_variadic || cch.code.len() > 48 || cch.code.is_empty() {
+                let raw_cch = &callee_bc.arities[cai];
+                if raw_cch.is_variadic || raw_cch.code.len() > 64 || raw_cch.code.is_empty() {
+                    return None;
+                }
+                let nested_inlined = if depth > 1 && raw_cch.code.iter().any(|o| matches!(o, Op::CallUserFn(..))) {
+                    Some(try_inline_leaf_calls_depth(rt, raw_cch, depth - 1)?.0)
+                } else {
+                    None
+                };
+                let cch = nested_inlined.as_ref().unwrap_or(raw_cch);
+                if cch.code.len() > 160 {
                     return None;
                 }
                 let ro = next_reg;

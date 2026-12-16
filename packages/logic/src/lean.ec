@@ -220,157 +220,233 @@
    index, raw node, ordered child results and number of completed nodes.
    An optional memo belongs to one append-only graph and stable step."
   [g step & [shared]]
-  (let [memo (or shared (atom {}))]
+  (let [memo (or shared (atom {}))
+        terms (:terms g)
+        vec-terms? (vector? terms)
+        tsize (if vec-terms? (count terms) (:size terms))]
     (fn [root]
       ;; Each frame stores the continuation explicitly. Graph edges must
       ;; point backwards even when a caller supplies a hand-built graph.
-      (loop [stack (list [root]) depth 0]
-        (if (empty? stack)
-          (get @memo root)
-          (let [[i parent edges] (first stack)
-                todo (next stack)]
-            (cond
-              parent
-              (do (swap! memo assoc i (step i parent (mapv #(get @memo %) edges) (count @memo)))
-                  (recur todo (dec depth)))
-              (contains? @memo i) (recur todo depth)
-              :else
-              (let [node (term-at g i) ids (child-ids node)]
-                (if (seq ids)
-                  (do (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                      (recur (reduce (fn [pending j]
-                                       (demand (and (int? j) (<= 0 j) (< j i)) "Bad expression edge"
-                                               {:reason :reference :index i :child j})
-                                       (cons [j] pending))
-                                     (cons [i node ids] todo) (reverse ids))
-                             (inc depth)))
-                  (do (swap! memo assoc i (step i node [] (count @memo)))
-                      (recur todo depth)))))))))))
+      (let [final-m
+            (loop [stack (list [root nil]) depth 0 m @memo]
+              (if (empty? stack)
+                m
+                (let [frame (first stack)
+                      todo (next stack)
+                      i (first frame)
+                      parent (second frame)]
+                  (cond
+                    parent
+                    (let [op (first parent)
+                          children
+                          (case op
+                            (:app :pi :lambda) [(get m (second parent)) (get m (nth parent 2))]
+                            :let [(get m (second parent)) (get m (nth parent 2)) (get m (nth parent 3))]
+                            :project [(get m (nth parent 3))]
+                            :metadata [(get m (second parent))]
+                            [])]
+                      (recur todo (dec depth) (assoc m i (step i parent children (count m)))))
+
+                    (contains? m i) (recur todo depth m)
+
+                    :else
+                    (do
+                      (demand (and (int? i) (<= 0 i) (< i tsize)) "Invalid Lean reference" {:index i})
+                      (let [node (if vec-terms?
+                                   (nth terms i)
+                                   (nth (get terms (bit-shift-right i page-bits)) (bit-and i offset-mask)))
+                            op (first node)]
+                        (case op
+                          (:app :pi :lambda)
+                          (let [a (nth node 1) b (nth node 2)]
+                            (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
+                            (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
+                            (demand (and (int? b) (<= 0 b) (< b i)) "Bad expression edge" {:reason :reference :index i :child b})
+                            (recur (cons [a nil] (cons [b nil] (cons [i node] todo))) (inc depth) m))
+
+                          :let
+                          (let [a (nth node 1) b (nth node 2) c (nth node 3)]
+                            (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
+                            (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
+                            (demand (and (int? b) (<= 0 b) (< b i)) "Bad expression edge" {:reason :reference :index i :child b})
+                            (demand (and (int? c) (<= 0 c) (< c i)) "Bad expression edge" {:reason :reference :index i :child c})
+                            (recur (cons [a nil] (cons [b nil] (cons [c nil] (cons [i node] todo)))) (inc depth) m))
+
+                          :project
+                          (let [c (nth node 3)]
+                            (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
+                            (demand (and (int? c) (<= 0 c) (< c i)) "Bad expression edge" {:reason :reference :index i :child c})
+                            (recur (cons [c nil] (cons [i node] todo)) (inc depth) m))
+
+                          :metadata
+                          (let [a (nth node 1)]
+                            (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
+                            (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
+                            (recur (cons [a nil] (cons [i node] todo)) (inc depth) m))
+
+                          (recur todo depth (assoc m i (step i node [] (count m)))))))))))]
+        (reset! memo final-m)
+        (get final-m root)))))
 
 (defn- check-storage [index cost]
   (demand (<= cost 640000) "Lean shared storage limit"
           {:reason :expansion-budget :phase :templates :index index :weight cost}))
 
+(defn- term-run [g root leaf share mode shared-memo]
+  (let [compact? (= mode :compact)
+        threshold (if compact? 32 128)
+        terms (:terms g)
+        vec-terms? (vector? terms)
+        tsize (if vec-terms? (count terms) (:size terms))
+        depths (when share (:depths g))
+        use-sm? (and shared-memo (= mode :ordinary))
+        write-sm? (and use-sm? (nil? share))
+        sm-max-w (if share 127 50000)
+        sm0 (when use-sm?
+              (let [cur @shared-memo]
+                (if (> (count cur) 16384) {} cur)))]
+    (loop [stack (list [root nil]) depth 0 memo {} sm sm0 n 0 n-upper 0 retained 0]
+      (if (empty? stack)
+        (let [res (first (get memo root))]
+          (when (and write-sm? (not (identical? sm sm0)))
+            (reset! shared-memo sm))
+          res)
+        (let [frame (first stack)
+              todo (next stack)
+              i (first frame)
+              parent (second frame)]
+          (cond
+            parent
+            (let [op (first parent)
+                  [out weight height]
+                  (case op
+                    :app (let [c0 (get memo (second parent)) c1 (get memo (nth parent 2))]
+                           [[:app (first c0) (first c1)]
+                            (+ 1 (second c0) (second c1))
+                            (inc (max (nth c0 2) (nth c1 2)))])
+                    :pi (let [c0 (get memo (second parent)) c1 (get memo (nth parent 2))]
+                          [[:pi (first c0) (first c1)]
+                           (+ 1 (second c0) (second c1))
+                           (inc (max (nth c0 2) (nth c1 2)))])
+                    :lambda (let [c0 (get memo (second parent)) c1 (get memo (nth parent 2))]
+                              [[:lambda (first c0) (first c1)]
+                               (+ 1 (second c0) (second c1))
+                               (inc (max (nth c0 2) (nth c1 2)))])
+                    :let (let [c0 (get memo (second parent)) c1 (get memo (nth parent 2)) c2 (get memo (nth parent 3))]
+                           [[:let (first c0) (first c1) (first c2)]
+                            (+ 1 (second c0) (second c1) (second c2))
+                            (inc (max (max (nth c0 2) (nth c1 2)) (nth c2 2)))])
+                    :project (let [c0 (get memo (nth parent 3))]
+                               [[:project (second parent) (nth parent 2) (first c0)]
+                                (inc (second c0))
+                                (inc (nth c0 2))])
+                    :metadata (let [c0 (get memo (second parent))]
+                                [(if leaf (first c0) [:metadata (first c0) (nth parent 2)])
+                                 (inc (second c0))
+                                 (inc (nth c0 2))])
+                    [(if leaf (leaf parent) parent) 1 1])]
+              (demand (<= height 256) "Lean depth limit" {:reason :depth-budget :index i})
+              (when (and (>= n 20000) (not (and compact? (pos? retained))))
+                (demand false "Lean distinct node limit"
+                        {:reason :expansion-budget :phase :distinct :index i :weight weight}))
+              (demand (<= weight (max 50000 (* 32 (inc n))))
+                      "Lean expansion limit" {:reason :expansion-budget :index i :weight weight})
+              (when compact?
+                (check-storage i (+ (inc n) retained weight)))
+              (if-let [shared (when (and share (= op :app) (>= weight threshold))
+                                (share i (at depths i) out))]
+                (let [size (inc (count (nth shared 2)))
+                      next-ret (if compact? (+ retained weight size) retained)]
+                  (when compact?
+                    (check-storage i (+ (inc n) next-ret)))
+                  (recur todo (dec depth) (assoc memo i [shared size 2]) sm (inc n) (inc n-upper) next-ret))
+                (let [entry [out weight height]]
+                  (recur todo (dec depth) (assoc memo i entry)
+                         (if write-sm? (assoc sm i entry) sm)
+                         (inc n) (inc n-upper) retained))))
+
+            (contains? memo i)
+            (recur todo depth memo sm n n-upper retained)
+
+            :else
+            (let [cached (when use-sm?
+                           (when-let [c (get sm i)]
+                             (when (and (<= (second c) sm-max-w)
+                                        (< (+ n-upper (second c)) 20000)
+                                        (<= (+ depth (nth c 2)) 20000))
+                               c)))]
+              (if cached
+                (recur todo depth (assoc memo i cached) sm (inc n) (+ n-upper (second cached)) retained)
+                (do
+                  (demand (and (int? i) (<= 0 i) (< i tsize)) "Invalid Lean reference" {:index i})
+                  (let [node (if vec-terms?
+                               (nth terms i)
+                               (nth (get terms (bit-shift-right i page-bits)) (bit-and i offset-mask)))
+                        op (first node)]
+                    (case op
+                      (:app :pi :lambda)
+                      (let [a (nth node 1) b (nth node 2)]
+                        (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
+                        (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
+                        (demand (and (int? b) (<= 0 b) (< b i)) "Bad expression edge" {:reason :reference :index i :child b})
+                        (recur (cons [a nil] (cons [b nil] (cons [i node] todo)))
+                               (inc depth) memo sm n n-upper retained))
+
+                      :let
+                      (let [a (nth node 1) b (nth node 2) c (nth node 3)]
+                        (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
+                        (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
+                        (demand (and (int? b) (<= 0 b) (< b i)) "Bad expression edge" {:reason :reference :index i :child b})
+                        (demand (and (int? c) (<= 0 c) (< c i)) "Bad expression edge" {:reason :reference :index i :child c})
+                        (recur (cons [a nil] (cons [b nil] (cons [c nil] (cons [i node] todo))))
+                               (inc depth) memo sm n n-upper retained))
+
+                      :project
+                      (let [c (nth node 3)]
+                        (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
+                        (demand (and (int? c) (<= 0 c) (< c i)) "Bad expression edge" {:reason :reference :index i :child c})
+                        (recur (cons [c nil] (cons [i node] todo))
+                               (inc depth) memo sm n n-upper retained))
+
+                      :metadata
+                      (let [a (nth node 1)]
+                        (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
+                        (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
+                        (recur (cons [a nil] (cons [i node] todo))
+                               (inc depth) memo sm n n-upper retained))
+
+                      ;; Leaf node: materialize directly without pushing a parent frame
+                      (let [out (if leaf (leaf node) node)
+                            entry [out 1 1]]
+                        (when (and (>= n 20000) (not (and compact? (pos? retained))))
+                          (demand false "Lean distinct node limit"
+                                  {:reason :expansion-budget :phase :distinct :index i :weight 1}))
+                        (when compact?
+                          (check-storage i (+ (inc n) retained 1)))
+                        (recur todo depth (assoc memo i entry)
+                               (if write-sm? (assoc sm i entry) sm)
+                               (inc n) (inc n-upper) retained)))))))))))))
+
 (defn term
   "Materialize a single root with sharing. A supplied leaf transform runs
    once per referenced leaf and drops metadata for kernel conversion.
-   Compact mode cuts smaller templates and charges their aggregate size."
+   Compact mode cuts smaller templates and charges their aggregate size.
+   An optional 6th argument `shared-memo` (atom) reuses bounded monomorphic
+   subtrees across declarations in the same append-only graph."
   ([g root] (term g root nil))
   ([g root leaf] (term g root leaf nil))
   ([g root leaf share] (term g root leaf share :ordinary))
-  ([g root leaf share mode]
+  ([g root leaf share mode] (term g root leaf share mode nil))
+  ([g root leaf share mode shared-memo]
    (demand (or (= mode :ordinary) (and (= mode :compact) share))
            "Compact terms require a template builder" {:reason :term-mode})
-   (let [compact? (= mode :compact)
-         threshold (if compact? 32 128)
-         terms (:terms g)
-         vec-terms? (vector? terms)
-         tsize (if vec-terms? (count terms) (:size terms))
-         depths (when share (:depths g))]
-     (loop [stack (list [root nil]) depth 0 memo {} n 0 retained 0]
-       (if (empty? stack)
-         (first (get memo root))
-         (let [frame (first stack)
-               todo (next stack)
-               i (first frame)
-               parent (second frame)]
-           (cond
-             parent
-             (let [op (first parent)
-                   [out weight height]
-                   (case op
-                     :app (let [c0 (get memo (second parent)) c1 (get memo (nth parent 2))]
-                            [[:app (first c0) (first c1)]
-                             (+ 1 (second c0) (second c1))
-                             (inc (max (nth c0 2) (nth c1 2)))])
-                     :pi (let [c0 (get memo (second parent)) c1 (get memo (nth parent 2))]
-                           [[:pi (first c0) (first c1)]
-                            (+ 1 (second c0) (second c1))
-                            (inc (max (nth c0 2) (nth c1 2)))])
-                     :lambda (let [c0 (get memo (second parent)) c1 (get memo (nth parent 2))]
-                               [[:lambda (first c0) (first c1)]
-                                (+ 1 (second c0) (second c1))
-                                (inc (max (nth c0 2) (nth c1 2)))])
-                     :let (let [c0 (get memo (second parent)) c1 (get memo (nth parent 2)) c2 (get memo (nth parent 3))]
-                            [[:let (first c0) (first c1) (first c2)]
-                             (+ 1 (second c0) (second c1) (second c2))
-                             (inc (max (max (nth c0 2) (nth c1 2)) (nth c2 2)))])
-                     :project (let [c0 (get memo (nth parent 3))]
-                                [[:project (second parent) (nth parent 2) (first c0)]
-                                 (inc (second c0))
-                                 (inc (nth c0 2))])
-                     :metadata (let [c0 (get memo (second parent))]
-                                 [(if leaf (first c0) [:metadata (first c0) (nth parent 2)])
-                                  (inc (second c0))
-                                  (inc (nth c0 2))])
-                     [(if leaf (leaf parent) parent) 1 1])]
-               (demand (<= height 256) "Lean depth limit" {:reason :depth-budget :index i})
-               (when (and (>= n 20000) (not (and compact? (pos? retained))))
-                 (demand false "Lean distinct node limit"
-                         {:reason :expansion-budget :phase :distinct :index i :weight weight}))
-               (demand (<= weight (max 50000 (* 32 (inc n))))
-                       "Lean expansion limit" {:reason :expansion-budget :index i :weight weight})
-               (when compact?
-                 (check-storage i (+ (inc n) retained weight)))
-               (if-let [shared (when (and share (= op :app) (>= weight threshold))
-                                 (share i (at depths i) out))]
-                 (let [size (inc (count (nth shared 2)))
-                       next-ret (if compact? (+ retained weight size) retained)]
-                   (when compact?
-                     (check-storage i (+ (inc n) next-ret)))
-                   (recur todo (dec depth) (assoc memo i [shared size 2]) (inc n) next-ret))
-                 (recur todo (dec depth) (assoc memo i [out weight height]) (inc n) retained)))
-
-             (contains? memo i)
-             (recur todo depth memo n retained)
-
-             :else
-             (do
-               (demand (and (int? i) (<= 0 i) (< i tsize)) "Invalid Lean reference" {:index i})
-               (let [node (if vec-terms?
-                            (nth terms i)
-                            (nth (get terms (bit-shift-right i page-bits)) (bit-and i offset-mask)))
-                     op (first node)]
-                 (case op
-                   (:app :pi :lambda)
-                   (let [a (nth node 1) b (nth node 2)]
-                     (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                     (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
-                     (demand (and (int? b) (<= 0 b) (< b i)) "Bad expression edge" {:reason :reference :index i :child b})
-                     (recur (cons [a nil] (cons [b nil] (cons [i node] todo)))
-                            (inc depth) memo n retained))
-
-                   :let
-                   (let [a (nth node 1) b (nth node 2) c (nth node 3)]
-                     (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                     (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
-                     (demand (and (int? b) (<= 0 b) (< b i)) "Bad expression edge" {:reason :reference :index i :child b})
-                     (demand (and (int? c) (<= 0 c) (< c i)) "Bad expression edge" {:reason :reference :index i :child c})
-                     (recur (cons [a nil] (cons [b nil] (cons [c nil] (cons [i node] todo))))
-                            (inc depth) memo n retained))
-
-                   :project
-                   (let [c (nth node 3)]
-                     (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                     (demand (and (int? c) (<= 0 c) (< c i)) "Bad expression edge" {:reason :reference :index i :child c})
-                     (recur (cons [c nil] (cons [i node] todo))
-                            (inc depth) memo n retained))
-
-                   :metadata
-                   (let [a (nth node 1)]
-                     (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                     (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
-                     (recur (cons [a nil] (cons [i node] todo))
-                            (inc depth) memo n retained))
-
-                   ;; Leaf node: materialize directly without pushing a parent frame
-                   (let [out (if leaf (leaf node) node)]
-                     (when (and (>= n 20000) (not (and compact? (pos? retained))))
-                       (demand false "Lean distinct node limit"
-                               {:reason :expansion-budget :phase :distinct :index i :weight 1}))
-                     (when compact?
-                       (check-storage i (+ (inc n) retained 1)))
-                     (recur todo depth (assoc memo i [out 1 1]) (inc n) retained))))))))))))
+   (if (and shared-memo (= mode :ordinary))
+     (try (term-run g root leaf share :ordinary shared-memo)
+          (catch Exception e
+            (if (= :expansion-budget (:reason (ex-data e)))
+              (term-run g root leaf share :ordinary nil)
+              (throw e))))
+     (term-run g root leaf share mode nil))))
 
 (defn candidates [g goal]
   (vec (keep (fn [[name d]]

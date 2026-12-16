@@ -220,6 +220,24 @@
 (defn specialize [us t]
   (rewrite t 0 (level/specializer (or us {})) nil))
 
+(defn leaf-specializer
+  "Fast leaf specialization for `logic.lean/term`: skips `:var`, `:nat`, `:string`,
+   `:sort :zero`, and empty-universe `:const` in O(1) without allocating a level
+   budget atom or entering the `rewrite` stack loop."
+  [us]
+  (let [levels (or us {})]
+    (fn [t]
+      (let [op (first t)]
+        (case op
+          :sort (let [u (second t)]
+                  (if (= :zero u) t [:sort (level/substitute levels u)]))
+          :const (let [ls (nth t 2)]
+                   (if (empty? ls)
+                     t
+                     (let [spec (level/specializer levels)]
+                       [:const (second t) (mapv spec ls)])))
+          t)))))
+
 (defn instance [d us t]
   (ensure! (= (count (:params d)) (count us)) :universe-arity {:params (:params d) :us us})
   ;; Admission already validated universes and stripped metadata.

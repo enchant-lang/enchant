@@ -142,18 +142,37 @@
   (assert (= :fast-lane ((:fn route) {:role :user :priority 500})))
   (assert (= :standard-lane ((:fn route) {:role :user :priority 1}))))
 
-;; ── Frontier 7: Live VM Bailout Audit & Enchant Bad-Pattern Auto-Converter ─
-(let [vm-rep (perf-smells/audit-vm "logic.")
-      sample "(defn hot [env op k] [(contains? #{:def :rec :quot} op) (get {:a 1 :b 2} k) (get-in env [:defs op :kind])])"
+;; ── Frontier 7: Live VM Bailout Audit, Tiering Unification & Auto-Converter ─
+(defn- f7-checked-get-in [m]
+  (let [v (get-in m [:meta "format" "version"])]
+    (when-not (= "3.1.0" v)
+      (throw (ex-info "Bad version" {:got v})))
+    v))
+
+(let [tiers (perf-smells/audit-tiers "logic.")
+      vm-rep (:vm tiers)
+      sample "(defn hot [op k] [(contains? #{:def :rec :quot} op) (get {:a 1 :b 2} k)])"
       conv (perf-smells/auto-convert-source sample)
       adv-sample "(defn slow [table] (some (fn [[id v]] (when (= :x v) id)) @table))"
       adv-res (perf-smells/auto-convert-source adv-sample)]
   (assert (>= (:coverage-pct vm-rep) 95.0)
           (str "expected >=95% Tier-0 bytecode coverage on logic.*, got " (:coverage-pct vm-rep)))
-  (assert (= 3 (:changed conv)) (str "expected 3 auto-conversions, got " (:applied conv)))
-  (assert (= "(defn hot [env op k] [(case op (:def :quot :rec) true false) (case k :a 1 :b 2 nil) (:kind (get (:defs env) op))])"
+  (assert (map? (:jit tiers)) "audit-tiers exposes live compiler.tiering JIT telemetry")
+  (assert (= 2 (:changed conv)) (str "expected 2 auto-conversions, got " (:applied conv)))
+  (assert (= "(defn hot [op k] [(case op (:def :quot :rec) true false) (case k :a 1 :b 2 nil)])"
              (:source conv)))
   (assert (some #(= :linear-reverse-scan (:rule %)) (:advisories adv-res))
-          "perf-smells detects O(N) linear reverse scan on deref table"))
+          "perf-smells detects O(N) linear reverse scan on deref table")
+  ;; Warm `f7-checked-get-in` past auto-tier threshold (60 calls) to verify cold-throw
+  ;; uncommon-trap x86_64 JIT + generalized literal `get-in` lowering, then verify
+  ;; the error path still deopts cleanly and throws the exact ex-info!
+  (let [valid {:meta {"format" {"version" "3.1.0"}}}]
+    (dotimes [_ 80]
+      (assert (= "3.1.0" (f7-checked-get-in valid))))
+    (assert (= "bad"
+               (try (f7-checked-get-in {:meta {"format" {"version" "bad"}}})
+                    :unexpected
+                    (catch Exception e (:got (ex-data e)))))
+            "cold-throw uncommon-trap JIT deopts cleanly on error path")))
 
 :ok

@@ -10,7 +10,8 @@
       `case`, double O(N) list `count`+`nth` guards, missing `identical?`
       short-circuits, and O(N^2) linear reverse scans over atom tables)."
   (:require [dev.migrate :as mig]
-            [rewrite :as rw]))
+            [rewrite :as rw]
+            [compiler.tiering :as tiering]))
 
 (defn- const-scalar? [x]
   (or (keyword? x) (int? x) (string? x) (boolean? x)))
@@ -107,33 +108,6 @@
          :from form
          :to nil}))))
 
-(defn- rewrite-get-in-literal
-  "`(get-in m [:k1 expr])` -> `(get (:k1 m) expr)` and
-   `(get-in m [:k1 expr :k2])` -> `(:k2 (get (:k1 m) expr))` (avoids per-call vector allocation & `reduce`)."
-  [form]
-  (when (and (list? form) (= 3 (count form)) (= 'get-in (first form)))
-    (let [m (second form)
-          path (nth form 2)]
-      (when (and (vector? path) (keyword? (first path)))
-        (cond
-          (= 2 (count path))
-          (let [k1 (first path) k2 (second path)]
-            {:rule :get-in-literal-path
-             :severity :auto-fix
-             :reason "Inline 2-step `get-in` avoids allocating a path vector and looping in `reduce`."
-             :from form
-             :to (if (keyword? k2) (list k2 (list k1 m)) (list 'get (list k1 m) k2))})
-
-          (and (= 3 (count path)) (keyword? (nth path 2)))
-          (let [k1 (first path) k2 (second path) k3 (nth path 2)]
-            {:rule :get-in-literal-path
-             :severity :auto-fix
-             :reason "Inline 3-step `get-in` avoids allocating a path vector and looping in `reduce`."
-             :from form
-             :to (list k3 (if (keyword? k2) (list k2 (list k1 m)) (list 'get (list k1 m) k2)))})
-
-          :else nil)))))
-
 (defn- detect-local-atom-in-loop
   "Detect a private local `(atom {})` / `(atom [])` mutated inside a hot `loop`
    or recursive helper where a plain loop accumulator avoids CAS/deref overhead."
@@ -155,10 +129,11 @@
          :to nil}))))
 
 (def perf-detectors
-  "Ordered list of performance pattern recognizers and auto-converters."
+  "Ordered list of performance pattern recognizers and auto-converters.
+   Note: literal `(get-in m [:k1 ...])` is lowered directly to inline `Op::GetKw` /
+   `Op::MapGet` inside `ec_vm.rs` (harmonizing with `dev.migrate`'s `nested-kw->get-in`)."
   [rewrite-const-set-contains
    rewrite-const-map-get
-   rewrite-get-in-literal
    rewrite-double-list-nth
    rewrite-eq-without-identical
    detect-linear-reverse-scan
@@ -244,3 +219,14 @@
          compiled (:compiled raw)
          pct (if (pos? total) (/ (* 100.0 compiled) total) 100.0)]
      (assoc raw :coverage-pct pct))))
+
+(defn audit-tiers
+  "Unified Tier-0 + Tier-1.5 JIT report combining `ec.compiler.world/vm-audit`,
+   live x86_64 auto-tier counters (`compiler.tiering/live-stats`), and optional
+   static ANF eligibility (`compiler.tiering/audit-source`)."
+  ([] (audit-tiers "" nil))
+  ([prefix] (audit-tiers prefix nil))
+  ([prefix src]
+   (cond-> {:vm (audit-vm prefix)
+            :jit (tiering/live-stats)}
+     (string? src) (assoc :anf (tiering/audit-source src)))))
