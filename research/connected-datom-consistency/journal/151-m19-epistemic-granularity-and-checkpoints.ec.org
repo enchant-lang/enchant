@@ -1,0 +1,34 @@
+#+title: 151. Per-entity/per-tenant Epistemic DBSP, persistent WAL-tail checkpoints, and safe EDN
+#+date: 2026-12-16
+#+subtitle: Milestone 19 execution record
+
+* Summary
+
+Milestone 19 closes Production Gaps 3.3, 5.1, 5.3, and 7.2:
+
+- =datom.codec.safe-edn=: Size-bounded (4 MiB default), depth-bounded (64
+  default), data-only EDN decoder that rejects reader-eval (=#==), anonymous
+  functions (=#(=), var-quotes (=#'=), and non-allowlisted tagged literals
+  before invoking the reader.
+- =datom.change.dbsp.epistemic= (per-entity & per-tenant granularity): Added
+  =:entity-coverages {[eid :attr] cov}=, =:scope-coverages {[tenant :attr] cov}=,
+  =:scope-pos=, =update-entity-coverage=, and =update-scope-coverage=. When one
+  customer's or tenant's calendar token expires, ONLY that customer's/tenant's
+  rows degrade to =:unknown= while unaffected customers/tenants stay =:present=,
+  with O(Δ) fast-path preserved. =datom.change.dbsp.certified/certify= folds
+  matching entity and scope expiries into =:valid-until=.
+- =datom.change.dbsp.compiler= (persistent checkpoints + query ergonomics):
+  - Atomic temp+rename SHA-256 checkpoints (=save-checkpoint!= / =load-checkpoint=
+    via =safe-edn/decode=) with fail-closed tamper detection.
+  - =resume-from-checkpoint!= replays only post-checkpoint transactions from
+    Datom history (=tx > ckpt-basis=) rather than rescanning the full database.
+  - Sorted cursor pagination (=query-page=), left-outer =get-else= defaults
+    (=project-with-defaults=), and Kleene-OR multi-view unions (=union-views=).
+
+* Verification
+
+- =tests/ec/datom/m19_production_dbsp_test.ec=: PASS
+- =tests/ec/datom/frontiers_123_test.ec=: PASS
+- =tests/ec/datom/dbsp_compiler_test.ec=: PASS
+- =./bin/ec migrate --check=: 0 file(s) would change
+- =./bin/ec smell --git HEAD --json=: 0 errors, 0 reviews, 0 warnings

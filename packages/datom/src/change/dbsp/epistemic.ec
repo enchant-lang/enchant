@@ -1,28 +1,23 @@
 (ns datom.change.dbsp.epistemic
-  "Frontier 2: Epistemic DBSP — Three-Valued Incremental Z-Sets.
+  "Frontier 2 + Milestone 19: Epistemic DBSP — Three-Valued Incremental Z-Sets
+   with Attribute, Per-Entity, and Per-Scope/Per-Tenant Coverage Granularity.
 
    Lifts three-valued epistemic coverage (`:present`, `:absent-complete`,
    `:unknown`) directly into `datom.change.dbsp.compiler` so every incremental
    join, filter, negation (`[:not ...]`), and aggregate propagates BOTH:
      1. Exact Z-set data deltas in O(Δ) via telescoping bilinear joins, AND
-     2. Exact epistemic status as upstream sources expire, return partial pages,
-        suffer provider errors, lose grants, or recover.
+     2. Exact epistemic status at attribute, per-entity (`[eid :attr]`), AND
+        per-tenant/scope (`[scope-val :attr]`) granularity!
 
-   Key law for negation (`[:not [?x :cal/next-appt _]]`):
-     - If a positive join binding exists AND the negated attribute's coverage is
-       `:complete` (fresh & authorized) with zero matching negated tuples
-       => row is `:present` (safe to act!).
-     - If the negated attribute's coverage degrades to `:unknown` (`:stale-expired`,
-       `:incomplete-coverage`, `:provider-error`, `:revoked`, `:unobserved`)
-       => row smoothly transitions from `:present` to `:unknown` (carrying exact
-          upstream reasons!) — NEVER falsely pretending the appointment is absent!
-     - The instant coverage recovers to `:complete`, affected rows transition
-       back to `:present` (or vanish if an appointment arrived) in O(Δ)."
+   Example (multi-tenant CRM):
+     If Alice's Google Calendar token expires (`{[alice-eid :cust/next-appt]
+     {:complete? true :expires-at 2000}}`), ONLY Alice's rows degrade from
+     `:present` to `:unknown` at `t=2000` — Bob's rows stay `:present`!"
   (:require [datom :as d]
             [datom.change.dbsp.compiler :as dbsp]))
 
 (defn- eval-source-coverage
-  "Evaluate a single attribute source's coverage spec at logical time `now`."
+  "Evaluate a single source coverage spec at logical time `now`."
   [cov now]
   (cond
     (nil? cov)
@@ -46,80 +41,144 @@
     :else
     {:state :complete :reason nil}))
 
+(defn- row-eids
+  "Extract all entity IDs supporting `row` in `base-view` (for per-entity coverage)."
+  [base-view row]
+  (let [provs (get-in base-view [:row-prov row])]
+    (if (seq provs)
+      (reduce (fn [s entry]
+                (reduce (fn [s2 [e _ _]] (conj s2 e)) s (:datoms entry)))
+              #{}
+              provs)
+      #{})))
+
+(defn- row-scope-val [scope-pos row]
+  (when (and (int? scope-pos) (< scope-pos (count row)))
+    (nth row scope-pos)))
+
+(defn- bad-entity-covs [entity-coverages pos-attrs neg-attrs now]
+  (reduce-kv
+    (fn [m [eid attr] cov]
+      (let [st (eval-source-coverage cov now)]
+        (if (and (= :unknown (:state st))
+                 (or (contains? neg-attrs attr)
+                     (and (contains? pos-attrs attr)
+                          (not= :incomplete-coverage (:reason st)))))
+          (update m eid (fnil conj []) (assoc st :attr attr :eid eid))
+          m)))
+    {}
+    entity-coverages))
+
+(defn- bad-scope-covs [scope-coverages pos-attrs neg-attrs now]
+  (reduce-kv
+    (fn [m [scope-val attr] cov]
+      (let [st (eval-source-coverage cov now)]
+        (if (and (= :unknown (:state st))
+                 (or (contains? neg-attrs attr)
+                     (and (contains? pos-attrs attr)
+                          (not= :incomplete-coverage (:reason st)))))
+          (update m scope-val (fnil conj []) (assoc st :attr attr :scope scope-val))
+          m)))
+    {}
+    scope-coverages))
+
 (defn- recompute-epistemic
-  "Project the underlying DBSP view's rows + source coverages into explicit
-   three-valued epistemic sets:
-     :present-rows    — rows backed by fresh, authorized, complete negation coverage
-     :unknown-rows    — `{row {:reasons [...] :attrs [...]}}` rows whose positive
-                        or negated source coverage is degraded
-     :view-status     — `:complete` iff all query attributes have complete coverage,
-                        else `:degraded` with `:uncertain-attrs`
-     :newly-present / :newly-unknown / :newly-absent — exact epistemic deltas."
-  [prev-ev base-view coverages now]
+  "Project the underlying DBSP view's rows + attribute/entity/scope coverages
+   into explicit three-valued epistemic sets with an O(Δ) healthy fast-path."
+  [prev-ev base-view coverages entity-coverages scope-coverages scope-pos now]
   (let [plan (:plan base-view)
         pos-attrs (set (map :attr (:pos plan)))
         neg-attrs (set (map :attr (:neg plan)))
         all-attrs (into pos-attrs neg-attrs)
         attr-states (reduce (fn [m a] (assoc m a (eval-source-coverage (get coverages a) now)))
                             {} all-attrs)
-        ;; Negation uncertainty: any degraded negated attribute turns rows that relied on
-        ;; that negation into :unknown (because absence is no longer provable!).
-        ;; Revoked/errored/expired positive attributes also downgrade rows to :unknown.
         bad-neg (reduce-kv (fn [m a st] (if (and (contains? neg-attrs a) (= :unknown (:state st)))
                                           (assoc m a st) m))
                            {} attr-states)
         bad-pos (reduce-kv (fn [m a st]
                              (if (and (contains? pos-attrs a)
                                       (= :unknown (:state st))
-                                      ;; Partial positive scan still establishes presence of matched rows;
-                                      ;; revoked/expired/errored positive sources invalidate them.
                                       (not= :incomplete-coverage (:reason st)))
                                (assoc m a st) m))
                            {} attr-states)
-        bad-all (merge bad-pos bad-neg)
+        bad-attr (merge bad-pos bad-neg)
+        bad-ents (bad-entity-covs entity-coverages pos-attrs neg-attrs now)
+        bad-scopes (bad-scope-covs scope-coverages pos-attrs neg-attrs now)
         uncertain-attrs (reduce-kv (fn [m a st] (if (= :unknown (:state st)) (assoc m a st) m))
                                    {} attr-states)
         raw-rows (:rows base-view)
         prev-degraded? (and (some? prev-ev) (seq (:unknown-rows prev-ev)))
-        now-degraded? (seq bad-all)
+        any-bad? (or (seq bad-attr) (seq bad-ents) (seq bad-scopes))
         [present-rows unknown-rows newly-present removed newly-unknown newly-absent]
         (cond
-          ;; Fast O(Δ) path: healthy before AND healthy now -> reuse exact base-view deltas directly!
-          (and (some? prev-ev) (not prev-degraded?) (not now-degraded?))
+          ;; Fast O(Δ) path: healthy before AND healthy now -> reuse base-view deltas directly!
+          (and (some? prev-ev) (not prev-degraded?) (not any-bad?))
           (let [a (:added base-view)
                 r (:removed base-view)]
             [raw-rows {} a r #{} r])
 
           ;; Healthy initial materialize
-          (and (nil? prev-ev) (not now-degraded?))
+          (and (nil? prev-ev) (not any-bad?))
           [raw-rows {} raw-rows #{} #{} #{}]
 
-          ;; Degraded or transitioning between healthy <-> degraded
-          :else
-          (let [[pr ur] (if-not now-degraded?
-                          [raw-rows {}]
-                          (let [reasons (vec (distinct (keep :reason (vals bad-all))))
-                                attrs (vec (sort-by pr-str (keys bad-all)))
-                                u-map (reduce (fn [m r] (assoc m r {:state :unknown :reasons reasons :attrs attrs}))
-                                              {} raw-rows)]
-                            [#{} u-map]))
+          ;; Global attribute degradation (all rows degrade uniformly)
+          (seq bad-attr)
+          (let [reasons (vec (distinct (keep :reason (vals bad-attr))))
+                attrs (vec (sort-by pr-str (keys bad-attr)))
+                ur (reduce (fn [m r] (assoc m r {:state :unknown :reasons reasons :attrs attrs}))
+                           {} raw-rows)
                 prev-present (or (:present-rows prev-ev) #{})
                 prev-unknown (set (keys (or (:unknown-rows prev-ev) {})))
-                cur-unknown (set (keys ur))
-                np (reduce disj pr prev-present)
-                rm (reduce disj prev-present pr)
-                nu (reduce disj cur-unknown prev-unknown)
-                na (reduce disj (into prev-present prev-unknown) (into pr cur-unknown))]
-            [pr ur np rm nu na]))
-        view-status (if (empty? uncertain-attrs) :complete :degraded)]
+                cur-unknown (set (keys ur))]
+            [#{} ur
+             #{} prev-present
+             (reduce disj cur-unknown prev-unknown)
+             (reduce disj (into prev-present prev-unknown) cur-unknown)])
+
+          ;; Selective per-entity / per-scope degradation (unaffected entities/tenants stay :present!)
+          :else
+          (let [[pr ur]
+                (reduce
+                  (fn [[p-set u-map] r]
+                    (let [e-hits (when (seq bad-ents)
+                                   (mapcat #(get bad-ents %) (row-eids base-view r)))
+                          s-hits (when (and (seq bad-scopes) (some? scope-pos))
+                                   (get bad-scopes (row-scope-val scope-pos r)))
+                          hits (concat e-hits s-hits)]
+                      (if (seq hits)
+                        [p-set (assoc u-map r {:state :unknown
+                                               :reasons (vec (distinct (keep :reason hits)))
+                                               :attrs (vec (sort-by pr-str (distinct (keep :attr hits))))
+                                               :eids (vec (sort (distinct (keep :eid hits))))
+                                               :scopes (vec (distinct (keep :scope hits)))})]
+                        [(conj p-set r) u-map])))
+                  [#{} {}]
+                  raw-rows)
+                prev-present (or (:present-rows prev-ev) #{})
+                prev-unknown (set (keys (or (:unknown-rows prev-ev) {})))
+                cur-unknown (set (keys ur))]
+            [pr ur
+             (reduce disj pr prev-present)
+             (reduce disj prev-present pr)
+             (reduce disj cur-unknown prev-unknown)
+             (reduce disj (into prev-present prev-unknown) (into pr cur-unknown))]))
+        view-status (cond
+                      (seq uncertain-attrs) :degraded
+                      (or (seq bad-ents) (seq bad-scopes)) :partially-degraded
+                      :else :complete)]
     {:base base-view
      :query (:query base-view)
      :plan plan
      :basis (:basis base-view)
      :now now
      :coverages coverages
+     :entity-coverages entity-coverages
+     :scope-coverages scope-coverages
+     :scope-pos scope-pos
      :attr-states attr-states
      :uncertain-attrs uncertain-attrs
+     :uncertain-entities bad-ents
+     :uncertain-scopes bad-scopes
      :view-status view-status
      :rows present-rows
      :present-rows present-rows
@@ -137,14 +196,20 @@
 (defn materialize
   "Compile and materialize a three-valued Epistemic DBSP view over `db`.
    `opts`:
-     :now        initial logical clock ms
-     :coverages  map of `{:attr {:complete? bool :expires-at ms :grant-valid? bool :error ...}}`"
+     :now              initial logical clock ms
+     :coverages        attribute-wide `{:attr cov-map}`
+     :entity-coverages per-entity `{[eid :attr] cov-map}`
+     :scope-coverages  per-tenant/scope `{[scope-val :attr] cov-map}`
+     :scope-pos        column index of the tenant/scope value in `:find` rows"
   ([db query] (materialize db query {}))
   ([db query opts]
    (let [now (:now opts)
          covs (or (:coverages opts) {})
+         ecovs (or (:entity-coverages opts) {})
+         scovs (or (:scope-coverages opts) {})
+         spos (:scope-pos opts)
          base (dbsp/materialize db query opts)]
-     (recompute-epistemic nil base covs now))))
+     (recompute-epistemic nil base covs ecovs scovs spos now))))
 
 (defn advance
   "Advance an Epistemic DBSP view by one Datom transaction `report` in O(Δ)."
@@ -154,32 +219,59 @@
          covs (if (contains? opts :coverages)
                 (merge (:coverages eview) (:coverages opts))
                 (:coverages eview))
+         ecovs (if (contains? opts :entity-coverages)
+                 (merge (:entity-coverages eview) (:entity-coverages opts))
+                 (:entity-coverages eview))
+         scovs (if (contains? opts :scope-coverages)
+                 (merge (:scope-coverages eview) (:scope-coverages opts))
+                 (:scope-coverages eview))
          base2 (dbsp/advance (:base eview) report (assoc opts :now now))]
-     (recompute-epistemic eview base2 covs now))))
+     (recompute-epistemic eview base2 covs ecovs scovs (:scope-pos eview) now))))
 
 (defn update-coverage
-  "Update source coverage metadata for one or more attributes (e.g. calendar
-   token expired, partial page arrived, or sync recovered) in O(1)/O(Δ) without
-   rescanning the database."
-  ([eview attr-or-map]
-   (update-coverage eview attr-or-map (:now eview)))
-  ([eview attr-or-map now]
-   (let [covs2 (if (map? attr-or-map)
-                 (merge (:coverages eview) attr-or-map)
-                 (:coverages eview))]
-     (recompute-epistemic eview (:base eview) covs2 now))))
+  "Update attribute-wide source coverage metadata in O(1)/O(Δ)."
+  ([eview attr-map]
+   (update-coverage eview attr-map (:now eview)))
+  ([eview attr-map now]
+   (let [covs2 (if (map? attr-map) (merge (:coverages eview) attr-map) (:coverages eview))]
+     (recompute-epistemic eview (:base eview) covs2
+                          (:entity-coverages eview) (:scope-coverages eview)
+                          (:scope-pos eview) now))))
+
+(defn update-entity-coverage
+  "Update per-entity source coverage `{[eid :attr] cov-map}` so only rows
+   touching `eid` degrade or recover — leaving all other entities `:present`."
+  ([eview entity-attr-map]
+   (update-entity-coverage eview entity-attr-map (:now eview)))
+  ([eview entity-attr-map now]
+   (let [ecovs2 (merge (:entity-coverages eview) entity-attr-map)]
+     (recompute-epistemic eview (:base eview) (:coverages eview)
+                          ecovs2 (:scope-coverages eview)
+                          (:scope-pos eview) now))))
+
+(defn update-scope-coverage
+  "Update per-tenant/per-scope source coverage `{[scope-val :attr] cov-map}` so
+   only rows belonging to that tenant degrade or recover."
+  ([eview scope-attr-map]
+   (update-scope-coverage eview scope-attr-map (:now eview)))
+  ([eview scope-attr-map now]
+   (let [scovs2 (merge (:scope-coverages eview) scope-attr-map)]
+     (recompute-epistemic eview (:base eview) (:coverages eview)
+                          (:entity-coverages eview) scovs2
+                          (:scope-pos eview) now))))
 
 (defn advance-time
-  "Advance logical clock to `now` with ZERO Datom writes, firing BOTH entity
-   `:db/expires-at` retractions AND source coverage `:expires-at` degradations
-   in one atomic step."
+  "Advance logical clock to `now` with ZERO Datom writes, firing entity
+   `:db/expires-at` retractions AND attribute/entity/scope coverage expiries."
   [eview now]
   (let [base2 (dbsp/advance-time (:base eview) now)]
-    (recompute-epistemic eview base2 (:coverages eview) now)))
+    (recompute-epistemic eview base2 (:coverages eview)
+                         (:entity-coverages eview) (:scope-coverages eview)
+                         (:scope-pos eview) now)))
 
 (defn next-expiry
-  "Return the earliest upcoming `:db/expires-at` across BOTH participating
-   entities AND attribute source coverages, or `nil` if none."
+  "Return earliest upcoming expiry across participating entities AND all
+   attribute, entity, and scope coverages, or `nil`."
   [eview]
   (let [now (or (:now eview) 0)
         base (:base eview)
@@ -187,16 +279,12 @@
         ent-ts (keep (fn [[e t]] (when (and (int? t) (> t now) (not (contains? done e))) t))
                      (:expiries base))
         cov-ts (keep (fn [[_ c]] (when (and (int? (:expires-at c)) (> (:expires-at c) now)) (:expires-at c)))
-                     (:coverages eview))
+                     (concat (:coverages eview) (:entity-coverages eview) (:scope-coverages eview)))
         all-ts (concat ent-ts cov-ts)]
     (when (seq all-ts) (apply min all-ts))))
 
 (defn query-row
-  "Query the exact three-valued epistemic status of candidate `row` in `eview`:
-     {:row row :state :present :explain ...}
-     {:row row :state :unknown :reasons [...] :attrs [...]}
-     {:row row :state :absent-complete}
-     {:row row :state :unknown :reasons [...] :attrs [...] :absence-unproven? true}"
+  "Query exact three-valued epistemic status of candidate `row` in `eview`."
   [eview row]
   (cond
     (contains? (:present-rows eview) row)
@@ -209,9 +297,17 @@
       (assoc u :row row :explain (dbsp/explain (:base eview) row)))
 
     (empty? (:uncertain-attrs eview))
-    {:row row
-     :state :absent-complete
-     :explain (dbsp/explain (:base eview) row)}
+    (let [sv (row-scope-val (:scope-pos eview) row)
+          shits (when (some? sv) (get (:uncertain-scopes eview) sv))]
+      (if (seq shits)
+        {:row row
+         :state :unknown
+         :absence-unproven? true
+         :reasons (vec (distinct (keep :reason shits)))
+         :attrs (vec (sort-by pr-str (distinct (keep :attr shits))))}
+        {:row row
+         :state :absent-complete
+         :explain (dbsp/explain (:base eview) row)}))
 
     :else
     {:row row
@@ -226,10 +322,11 @@
   (query-row eview row))
 
 (defn eval-epistemic-oracle
-  "Pure from-scratch reference oracle computing `{:present-rows :unknown-rows}`
-   directly from `db`, `query`, `coverages`, and `now` for differential testing."
-  [db query coverages now]
-  (let [fresh (materialize db query {:now now :coverages coverages})]
-    {:present-rows (:present-rows fresh)
-     :unknown-rows (:unknown-rows fresh)
-     :view-status (:view-status fresh)}))
+  "Pure from-scratch reference oracle for differential testing."
+  ([db query coverages now]
+   (eval-epistemic-oracle db query {:coverages coverages :now now}))
+  ([db query opts]
+   (let [fresh (materialize db query opts)]
+     {:present-rows (:present-rows fresh)
+      :unknown-rows (:unknown-rows fresh)
+      :view-status (:view-status fresh)})))

@@ -40,11 +40,18 @@
    (when-let [lf (:lease-fence c)]
      [(:resource lf) (:owner lf) (:epoch lf) (:acquired-at lf) (:expires-at lf)])])
 
-(defn- min-valid-until [eview support-eids]
+(defn- min-valid-until [eview support-eids row]
   (let [base (:base eview)
         ent-exps (keep #(get (:expiries base) %) support-eids)
         cov-exps (keep (fn [[_ cov]] (:expires-at cov)) (:coverages eview))
-        all-exps (filter int? (concat ent-exps cov-exps))]
+        eid-set (set support-eids)
+        ecov-exps (keep (fn [[[e _] cov]] (when (contains? eid-set e) (:expires-at cov)))
+                        (:entity-coverages eview))
+        spos (:scope-pos eview)
+        sval (when (and (int? spos) (< spos (count row))) (nth row spos))
+        scov-exps (keep (fn [[[sv _] cov]] (when (and (some? sval) (= sv sval)) (:expires-at cov)))
+                        (:scope-coverages eview))
+        all-exps (filter int? (concat ent-exps cov-exps ecov-exps scov-exps))]
     (when (seq all-exps)
       (apply min all-exps))))
 
@@ -88,7 +95,7 @@
          support-datoms (vec (distinct (mapcat :datoms supports)))
          support-eids (vec (sort (distinct (map first support-datoms))))
          absent-guards (instantiate-neg-guards (:plan eview) supports)
-         valid-until (min-valid-until eview support-eids)
+         valid-until (min-valid-until eview support-eids row)
          lease-tok (:lease opts)
          lease-fence (when (lease/valid-token? lease-tok)
                        {:resource (:resource lease-tok)

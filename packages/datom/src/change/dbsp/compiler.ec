@@ -24,6 +24,7 @@
   (:require [compiler.datalog.agg :as agg]
             [compiler.datalog.parse :as parse]
             [datom :as d]
+            [datom.codec.safe-edn :as safe-edn]
             [datom.index :as idx]))
 
 (def ^:private pred-ops
@@ -863,3 +864,141 @@
               :rebuild-threshold (or (:rebuild-threshold ckpt) 0.35)
               :stats {:mode :restore :delta-tuples 0 :join-work (count filtered)}}]
     (apply-visible-delta base vis-deltas {:kind :restore})))
+
+;; ── Persistent disk checkpoints + WAL-tail resume ───────────────────────────
+
+(defn save-checkpoint!
+  "Persist a CRC/SHA-256 verified DBSP checkpoint atomically to `path` via
+   temp-file + rename so crashes never leave a half-written checkpoint."
+  [view path]
+  (let [ckpt (checkpoint view)
+        body (safe-edn/encode ckpt {:max-depth 128})
+        dig (ec.io.crypto/hex-encode (ec.io.crypto/sha256 body) :lower)
+        envelope (safe-edn/encode {:magic "ECDC/1" :sha256 dig :body body} {:max-depth 16})
+        tmp (str path ".tmp." (ec.sys/unique-id))]
+    (ec.io.files/write tmp envelope)
+    (ec.io.files/rename tmp path)
+    {:path path :basis (:basis view) :sha256 dig :bytes (ec.data.bytes/size envelope)}))
+
+(defn load-checkpoint
+  "Load and verify a persisted DBSP checkpoint from `path` using `safe-edn/decode`.
+   Fails closed on bad magic, SHA-256 tamper, or unsafe reader forms."
+  [path]
+  (let [raw (ec.io.files/read path)
+        env (safe-edn/decode raw {:max-bytes 67108864 :max-depth 16})]
+    (when-not (and (map? env) (= "ECDC/1" (:magic env)) (string? (:body env)) (string? (:sha256 env)))
+      (throw (ex-info "Invalid DBSP checkpoint envelope" {:kind :invalid-checkpoint :path path})))
+    (let [actual (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (:body env)) :lower)]
+      (when-not (ec.io.crypto/ct-eq actual (:sha256 env))
+        (throw (ex-info "DBSP checkpoint SHA-256 verification failed"
+                        {:kind :checkpoint-corrupted :path path :expected (:sha256 env) :actual actual})))
+      (restore (safe-edn/decode (:body env) {:max-bytes 67108864 :max-depth 128})))))
+
+(defn resume-from-checkpoint!
+  "Load persisted DBSP checkpoint at `path` (basis B0) and catch up to `db`
+   (basis B1 >= B0) by replaying ONLY transactions strictly after B0 across
+   the query's attributes — avoiding a full-database scan on restart."
+  ([db path] (resume-from-checkpoint! db path {}))
+  ([db path opts]
+   (let [v0 (load-checkpoint path)
+         b0 (:basis v0)
+         b1 (d/basis-t db)]
+     (cond
+       (> b0 b1)
+       (throw (ex-info "Checkpoint basis is ahead of target database"
+                       {:kind :checkpoint-ahead :checkpoint-basis b0 :db-basis b1}))
+
+       (= b0 b1)
+       (assoc-in v0 [:stats :mode] :checkpoint-exact)
+
+       :else
+       (let [hist (d/history db)
+             attrs (:attrs (:plan v0))
+             ;; Collect only datoms on relevant attributes committed strictly after b0
+             new-by-tx
+             (reduce
+               (fn [by-tx a]
+                 (reduce
+                   (fn [m dt]
+                     (let [t (idx/-tx dt)]
+                       (if (and (> t b0) (<= t b1))
+                         (update m t (fnil conj []) dt)
+                         m)))
+                   by-tx
+                   (d/datoms hist :aevt a)))
+               {}
+               attrs)
+             tx-ids (sort (keys new-by-tx))
+             resumed (reduce
+                       (fn [v tx]
+                         (advance v {:tx tx :tx-datoms (get new-by-tx tx) :db-after db} opts))
+                       v0
+                       tx-ids)]
+         (-> resumed
+             (assoc :basis b1)
+             (assoc-in [:stats :mode] :checkpoint-resumed)
+             (assoc-in [:stats :replayed-txs] (count tx-ids))))))))
+
+;; ── Extended CRM query ergonomics: cursor pagination, defaults, union views ─
+
+(defn query-page
+  "Sorted cursor pagination over any compiled or epistemic DBSP view.
+   `opts`:
+     :order-by  column index (int) or key-fn `(fn [row] sort-key)` (default identity)
+     :dir       `:asc` (default) or `:desc`
+     :limit     page size (default 50)
+     :after     exclusive cursor row from previous page's `:next-cursor`"
+  ([view] (query-page view {}))
+  ([view opts]
+   (let [rows (or (:present-rows view) (:rows view) #{})
+         ob (:order-by opts)
+         key-fn (cond
+                  (int? ob) (fn [r] [(nth r ob) r])
+                  (fn? ob)  (fn [r] [(ob r) r])
+                  :else     identity)
+         desc? (= :desc (:dir opts))
+         sorted (let [s (vec (sort-by key-fn rows))]
+                  (if desc? (vec (rseq s)) s))
+         after (:after opts)
+         sliced (if (some? after)
+                  (let [ak (key-fn after)]
+                    (vec (drop-while (fn [r]
+                                       (let [c (compare (key-fn r) ak)]
+                                         (if desc? (>= c 0) (<= c 0))))
+                                     sorted)))
+                  sorted)
+         lim (max 1 (or (:limit opts) 50))
+         page (vec (take lim sliced))
+         more? (> (count sliced) lim)]
+     {:rows page
+      :total (count sorted)
+      :more? more?
+      :next-cursor (when (and more? (seq page)) (peek page))})))
+
+(defn project-with-defaults
+  "Left-outer `get-else` enrichment over `rows` (e.g. from `query-page` or
+   `(:rows view)`): for each row whose entity ID is at `eid-col`, attaches
+   `(get-else db eid attr default)` for every `[attr default]` in `attr-defaults`."
+  [db rows eid-col attr-defaults]
+  (let [attrs (mapv first attr-defaults)]
+    (mapv (fn [row]
+            (let [eid (nth row eid-col)
+                  pulled (d/pull db attrs eid)
+                  extras (mapv (fn [[a dflt]]
+                                 (if (contains? pulled a) (get pulled a) dflt))
+                               attr-defaults)]
+              (into (vec row) extras)))
+          rows)))
+
+(defn union-views
+  "Combine multiple compiled or epistemic DBSP views (`or`-union semantics)
+   into a deduplicated row set, preserving source attribution."
+  [views]
+  (let [rows (reduce (fn [acc v] (into acc (or (:present-rows v) (:rows v) #{}))) #{} views)
+        unknowns (reduce (fn [acc v] (merge acc (or (:unknown-rows v) {}))) {} views)
+        ;; A row proven :present in at least one branch wins over :unknown in another (Kleene OR)
+        net-unknowns (apply dissoc unknowns (seq rows))]
+    {:rows rows
+     :present-rows rows
+     :unknown-rows net-unknowns
+     :view-status (if (empty? net-unknowns) :complete :degraded)}))
