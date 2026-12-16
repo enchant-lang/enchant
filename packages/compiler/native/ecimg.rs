@@ -28,6 +28,69 @@ use crate::value::{atom_alloc, atom_deref, atom_name, atom_reset, intern_atom, s
 use crate::ec_vm::compile_user_fn;
 
 pub(crate) const MAGIC: &[u8; 8] = b"ECIMG003";
+pub(crate) const MAGIC_PAGED: &[u8; 8] = b"ECIMG004";
+pub(crate) const PAGED_FN_NS: &str = "__ec_paged__";
+
+/// Backing store for demand-paged `ECIMG004` images.
+/// Keeps the raw image bytes + decoded remap tables so individual functions
+/// (`UserFn` + pre-compiled `BytecodeFn`) materialize lazily on first call.
+pub struct PagedImageStore {
+    data: Arc<[u8]>,
+    atom_remap: Vec<AtomId>,
+    shape_remap: Vec<ShapeId>,
+    atom_cells: Vec<Value>,
+    env_frames: Vec<Option<Arc<EnvFrame>>>,
+    boxed_fns: Vec<Option<Arc<UserFn>>>,
+    fn_spans: Vec<(usize, usize)>,
+}
+
+impl PagedImageStore {
+    pub(crate) fn decode_fn(&self, idx: usize) -> Result<(UserFn, Option<BytecodeFn>), String> {
+        let &(off, len) = self
+            .fn_spans
+            .get(idx)
+            .ok_or_else(|| format!("ecimg004: fn index {} out of range", idx))?;
+        if off + len > self.data.len() {
+            return Err(format!("ecimg004: fn {} span out of bounds", idx));
+        }
+        let mut r = ImgReader {
+            data: &self.data,
+            pos: off,
+            atom_remap: self.atom_remap.clone(),
+            shape_remap: self.shape_remap.clone(),
+            atom_cells: self.atom_cells.clone(),
+            env_frames: self
+                .env_frames
+                .iter()
+                .map(|v| ImageEntry { offset: None, value: v.clone() })
+                .collect(),
+            boxed_fns: self
+                .boxed_fns
+                .iter()
+                .map(|v| ImageEntry { offset: None, value: v.clone() })
+                .collect(),
+            indexing: false,
+        };
+        let uf = r.read_user_fn()?;
+        let bc = if r.u8()? != 0 {
+            Some(r.read_bytecode()?)
+        } else {
+            None
+        };
+        Ok((uf, bc))
+    }
+}
+
+fn paged_fn_sentinel() -> Arc<UserFn> {
+    Arc::new(UserFn {
+        name: None,
+        def_ns: PAGED_FN_NS.to_string(),
+        def_ns_id: intern_atom(PAGED_FN_NS),
+        clauses: Vec::new(),
+        env: None,
+        is_macro: false,
+    })
+}
 
 const TAG_NIL: u8 = 0;
 const TAG_FALSE: u8 = 1;
@@ -130,6 +193,7 @@ struct EdgeBag {
     envs: Vec<usize>,
     boxed: Vec<usize>,
     syms: Vec<AtomId>,
+    prims: Vec<AtomId>,
     vars: Vec<(AtomId, AtomId)>,
     const_syms: Vec<AtomId>,
     eduction: bool,
@@ -143,6 +207,7 @@ impl EdgeBag {
             && self.envs.is_empty()
             && self.boxed.is_empty()
             && self.syms.is_empty()
+            && self.prims.is_empty()
             && self.vars.is_empty()
             && self.const_syms.is_empty()
     }
@@ -220,6 +285,19 @@ impl EdgeBag {
                 Value::keyword("const-syms"),
                 Value::vec(
                     self.const_syms
+                        .into_iter()
+                        .map(|a| Value::string(&atom_name(a)))
+                        .collect(),
+                ),
+            );
+        }
+        if !self.prims.is_empty() {
+            self.prims.sort_unstable_by_key(|a| a.0);
+            self.prims.dedup();
+            m = m.map_assoc(
+                Value::keyword("prims"),
+                Value::vec(
+                    self.prims
                         .into_iter()
                         .map(|a| Value::string(&atom_name(a)))
                         .collect(),
@@ -315,6 +393,10 @@ impl GraphExtractor {
         }
         if v.as_atom() == Some(self.eduction_atom) {
             bag.eduction = true;
+            return;
+        }
+        if let Some((aid, _)) = v.as_prim() {
+            bag.prims.push(aid);
             return;
         }
         if let Some(sym) = v.as_symbol() {
@@ -447,6 +529,12 @@ impl GraphExtractor {
                     Op::CallBuiltin(sym_id, _, _, _) => {
                         bag.syms.push(AtomId(sym_id));
                     }
+                    Op::CallPrim(fast_id, _, _, _) => {
+                        if let Some(aid) = crate::macro_eval::fast_op_atom(fast_id) {
+                            bag.prims.push(aid);
+                            bag.syms.push(aid);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -480,6 +568,9 @@ impl GraphExtractor {
                 let mut entry = Value::empty_map().map_assoc(Value::keyword("edges"), bag.into_value());
                 if let Some(HeapPayload::Closure { func_id, .. }) = val.payload_ref() {
                     entry = entry.map_assoc(Value::keyword("fn-id"), Value::int(*func_id as i64));
+                }
+                if let Some((aid, _)) = val.as_prim() {
+                    entry = entry.map_assoc(Value::keyword("prim"), Value::string(&atom_name(aid)));
                 }
                 vm = vm.map_assoc(Value::string(&atom_name(sym)), entry);
             }
@@ -1058,6 +1149,11 @@ impl Writer {
                     | Op::CallBuiltin(aid, _, _, _) => {
                         self.remap_atom(AtomId(aid));
                     }
+                    Op::CallPrim(fast_id, _, _, _) => {
+                        if let Some(aid) = crate::macro_eval::fast_op_atom(fast_id) {
+                            self.remap_atom(aid);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -1466,6 +1562,12 @@ impl Writer {
                 Op::BufPush(a, b, c) => { self.u8(87); self.varu16(a); self.varu16(b); self.varu16(c); }
                 Op::BufPushU8(a, b, c) => { self.u8(88); self.varu16(a); self.varu16(b); self.varu16(c); }
                 Op::BufFreeze(a, b) => { self.u8(89); self.varu16(a); self.varu16(b); }
+                Op::CallPrim(fast_id, dst, base, argc) => {
+                    let aid = crate::macro_eval::fast_op_atom(fast_id)
+                        .ok_or_else(|| format!("ecimg: unknown fast_op_id {}", fast_id))?;
+                    let ns = self.remap_atom(aid);
+                    self.u8(90); self.varu32(ns); self.varu16(dst); self.varu16(base); self.u8(argc);
+                }
             }
             }
         }
@@ -1688,6 +1790,26 @@ pub fn save_ecimg_with_options(
     rt: &mut EvalRuntime,
     opts: &ImageOptions,
 ) -> Result<(Vec<u8>, ImageReport), String> {
+    save_ecimg_inner(rt, opts, false)
+}
+
+/// Save a demand-paged `ECIMG004` world image. Functions and pre-compiled
+/// bytecode chunks are indexed by a compact byte-length table so `load_ecimg`
+/// skips decoding uncalled functions at startup and materializes each function
+/// lazily on first call without perturbing `REDEF_EPOCH`.
+pub fn save_ecimg_paged(
+    rt: &mut EvalRuntime,
+    opts: &ImageOptions,
+) -> Result<(Vec<u8>, ImageReport), String> {
+    save_ecimg_inner(rt, opts, true)
+}
+
+fn save_ecimg_inner(
+    rt: &mut EvalRuntime,
+    opts: &ImageOptions,
+    paged: bool,
+) -> Result<(Vec<u8>, ImageReport), String> {
+    rt.materialize_all_paged_fns();
     if !opts.prune_pt_prefixes.is_empty() {
         prune_persistent_term_prefixes(rt, &opts.prune_pt_prefixes);
     }
@@ -1878,8 +2000,8 @@ pub fn save_ecimg_with_options(
         }
     }
 
-    // Step 2: Emit binary ECIMG003
-    out.buf.extend_from_slice(MAGIC);
+    // Step 2: Emit binary ECIMG003 (eager) or ECIMG004 (demand-paged)
+    out.buf.extend_from_slice(if paged { MAGIC_PAGED } else { MAGIC });
 
     // 2a. Packed single-blob UTF-8 Atom table (zero String heap allocs on load!)
     let atoms_final = out.new_atoms.clone();
@@ -1938,17 +2060,43 @@ pub fn save_ecimg_with_options(
     }
 
     // 2f. Surviving UserFns + Optional BytecodeChunks
-    for &old_fid in &kept_fn_ids {
-        let uf = &w_guard.user_fns[old_fid];
-        let bc = w_guard.bc_fns.get(old_fid).and_then(|o| o.as_ref());
-        let strip_ast = opts.strip_bytecode_ast && bc.is_some();
-        out.write_user_fn(uf, strip_ast)?;
-        match bc {
-            Some(chunk) => {
-                out.u8(1);
-                out.write_bytecode(chunk)?;
+    if paged {
+        let mut fn_blobs: Vec<u8> = Vec::new();
+        let mut fn_lens: Vec<u32> = Vec::with_capacity(kept_fn_ids.len());
+        for &old_fid in &kept_fn_ids {
+            let saved_buf = std::mem::take(&mut out.buf);
+            let uf = &w_guard.user_fns[old_fid];
+            let bc = w_guard.bc_fns.get(old_fid).and_then(|o| o.as_ref());
+            let strip_ast = opts.strip_bytecode_ast && bc.is_some();
+            out.write_user_fn(uf, strip_ast)?;
+            match bc {
+                Some(chunk) => {
+                    out.u8(1);
+                    out.write_bytecode(chunk)?;
+                }
+                None => out.u8(0),
             }
-            None => out.u8(0),
+            let chunk_bytes = std::mem::replace(&mut out.buf, saved_buf);
+            fn_lens.push(chunk_bytes.len() as u32);
+            fn_blobs.extend_from_slice(&chunk_bytes);
+        }
+        for len in fn_lens {
+            out.varu32(len);
+        }
+        out.buf.extend_from_slice(&fn_blobs);
+    } else {
+        for &old_fid in &kept_fn_ids {
+            let uf = &w_guard.user_fns[old_fid];
+            let bc = w_guard.bc_fns.get(old_fid).and_then(|o| o.as_ref());
+            let strip_ast = opts.strip_bytecode_ast && bc.is_some();
+            out.write_user_fn(uf, strip_ast)?;
+            match bc {
+                Some(chunk) => {
+                    out.u8(1);
+                    out.write_bytecode(chunk)?;
+                }
+                None => out.u8(0),
+            }
         }
     }
 
@@ -2569,6 +2717,18 @@ impl<'a> ImgReader<'a> {
                 87 => Op::BufPush(self.varu16()?, self.varu16()?, self.varu16()?),
                 88 => Op::BufPushU8(self.varu16()?, self.varu16()?, self.varu16()?),
                 89 => Op::BufFreeze(self.varu16()?, self.varu16()?),
+                90 => {
+                    let aid = self.atom_id()?;
+                    let dst = self.varu16()?;
+                    let base = self.varu16()?;
+                    let argc = self.u8()?;
+                    let fast_id = crate::macro_eval::fast_op_id(aid);
+                    if fast_id != 0 {
+                        Op::CallPrim(fast_id, dst, base, argc)
+                    } else {
+                        Op::CallBuiltin(aid.0, dst, base, argc)
+                    }
+                }
                 _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
             };
             code.push(op);
@@ -2589,9 +2749,14 @@ impl<'a> ImgReader<'a> {
 }
 
 pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
-    if bytes.len() < 8 || &bytes[0..8] != MAGIC {
-        return Err("ecimg: invalid magic header (expected ECIMG003)".to_string());
+    if bytes.len() < 8 {
+        return Err("ecimg: truncated magic header".to_string());
     }
+    let is_paged = match &bytes[0..8] {
+        b if b == MAGIC => false,
+        b if b == MAGIC_PAGED => true,
+        _ => return Err("ecimg: invalid magic header (expected ECIMG003 or ECIMG004)".to_string()),
+    };
     let mut r = ImgReader {
         data: bytes,
         pos: 8,
@@ -2667,15 +2832,36 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
     }
     r.indexing = false;
 
-    // 6. Named UserFns + BytecodeChunks
+    // 6. Named UserFns + BytecodeChunks (eager for ECIMG003; O(N) span-indexed for ECIMG004)
     let mut user_fns = Vec::with_capacity(n_user_fns);
     let mut bc_fns = Vec::with_capacity(n_user_fns);
-    for _ in 0..n_user_fns {
-        user_fns.push(Arc::new(r.read_user_fn()?));
-        if r.u8()? != 0 {
-            bc_fns.push(Some(Arc::new(r.read_bytecode()?)));
-        } else {
+    let mut paged_fn_spans: Option<Vec<(usize, usize)>> = None;
+    if is_paged {
+        let mut lens = Vec::with_capacity(n_user_fns);
+        for _ in 0..n_user_fns {
+            lens.push(r.varu32()? as usize);
+        }
+        let mut spans = Vec::with_capacity(n_user_fns);
+        let sentinel = paged_fn_sentinel();
+        for len in lens {
+            let off = r.pos;
+            if off + len > r.data.len() {
+                return Err("ecimg004: truncated paged function section".to_string());
+            }
+            spans.push((off, len));
+            r.pos += len;
+            user_fns.push(Arc::clone(&sentinel));
             bc_fns.push(None);
+        }
+        paged_fn_spans = Some(spans);
+    } else {
+        for _ in 0..n_user_fns {
+            user_fns.push(Arc::new(r.read_user_fn()?));
+            if r.u8()? != 0 {
+                bc_fns.push(Some(Arc::new(r.read_bytecode()?)));
+            } else {
+                bc_fns.push(None);
+            }
         }
     }
 
@@ -2801,6 +2987,28 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         loaded_ns.insert(r.str_slice()?.to_string());
     }
 
+    let paged_image = if let Some(fn_spans) = paged_fn_spans {
+        let mut resolved_envs = Vec::with_capacity(r.env_frames.len());
+        for i in 0..r.env_frames.len() {
+            resolved_envs.push(r.env_ref((i + 1) as u32)?);
+        }
+        let mut resolved_boxed = Vec::with_capacity(r.boxed_fns.len());
+        for i in 0..r.boxed_fns.len() {
+            resolved_boxed.push(Some(r.boxed_fn(i)?));
+        }
+        Some(Arc::new(PagedImageStore {
+            data: Arc::from(bytes),
+            atom_remap: r.atom_remap,
+            shape_remap: r.shape_remap,
+            atom_cells: r.atom_cells,
+            env_frames: resolved_envs,
+            boxed_fns: resolved_boxed,
+            fn_spans,
+        }))
+    } else {
+        None
+    };
+
     let world = SharedWorld {
         globals,
         var_meta: HashMap::new(),
@@ -2816,6 +3024,7 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         protocol_methods,
         loaded_ns,
         lazy_load_lock: Arc::new(std::sync::Mutex::new(())),
+        paged_image,
         load_paths: vec![PathBuf::from(".")],
         ns_paths: HashMap::new(),
         loaded_sources: HashMap::new(),
@@ -3162,6 +3371,107 @@ mod shake_make_closure_tests {
                 assert!(
                     !rt2.world.read().unwrap().protocols.contains_key(&intern_atom("collide-sym")),
                     "quoted data symbol should not pull in unused protocol"
+                );
+            })
+            .expect("spawn")
+            .join()
+            .expect("join");
+    }
+
+    #[test]
+    fn ecimg004_demand_paged_and_call_prim_roundtrip_and_bench() {
+        std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| {
+                let mut rt = EvalRuntime::new(true);
+                rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl"))
+                    .expect("boot");
+                rt.eval_source(br#"
+                  (ns ecimg.paged-demo)
+                  (def esc (ec.kernel/prim :ec.html/escape))
+                  (defn escape-wrap [s] (esc s))
+                  (defn compute-sum [n]
+                    (loop [i 0 acc 0]
+                      (if (< i n) (recur (+ i 1) (+ acc i)) acc)))
+                "#)
+                .expect("eval demo");
+
+                // 1. Verify Op::CallPrim is emitted for Value::Prim call
+                let esc_fid = {
+                    let w = rt.world.read().unwrap();
+                    let v = w.ns_vars.get("ecimg.paged-demo").unwrap().get(&intern_atom("escape-wrap")).unwrap();
+                    match v.payload_ref() {
+                        Some(HeapPayload::Closure { func_id, .. }) => *func_id as usize,
+                        _ => panic!("expected closure"),
+                    }
+                };
+                let uf = rt.get_user_fn_cached(esc_fid);
+                let bc = compile_user_fn(&mut rt, &uf).expect("compile escape-wrap");
+                assert!(
+                    bc.arities[0].code.iter().any(|op| matches!(op, Op::CallPrim(..))),
+                    "expected Op::CallPrim in compiled bytecode: {:?}",
+                    bc.arities[0].code
+                );
+
+                // 2. Save full world as eager ECIMG003 vs demand-paged ECIMG004
+                let opts = ImageOptions {
+                    shake: false,
+                    roots: Vec::new(),
+                    compile_bytecode: true,
+                    strip_bytecode_ast: false,
+                    keep_macros: false,
+                    optimize_ast: false,
+                    prune_pt_prefixes: Vec::new(),
+                };
+                let (eager_bytes, _) = save_ecimg_with_options(&mut rt, &opts).expect("save ECIMG003");
+                let (paged_bytes, _) = save_ecimg_paged(&mut rt, &opts).expect("save ECIMG004");
+                assert_eq!(&paged_bytes[0..8], b"ECIMG004");
+
+                // 3. Compare cold load times and verify lazy materialization
+                let t0 = std::time::Instant::now();
+                let mut rt_eager = load_ecimg(&eager_bytes).expect("load ECIMG003");
+                let eager_us = t0.elapsed().as_micros();
+
+                let t1 = std::time::Instant::now();
+                let mut rt_paged = load_ecimg(&paged_bytes).expect("load ECIMG004");
+                let paged_us = t1.elapsed().as_micros();
+
+                let stats_before = rt_paged.eval_source(b"(ec.image/paged-stats)").expect("stats");
+                let total_fns = stats_before.map_get(&Value::keyword("total-fns")).as_int().unwrap();
+                let mat_before = stats_before.map_get(&Value::keyword("materialized-fns")).as_int().unwrap();
+                assert!(total_fns > 500, "expected full world >500 fns, got {}", total_fns);
+                assert!(
+                    mat_before < 25,
+                    "expected <25 boot-only fns materialized on ECIMG004 load, got {} / {}",
+                    mat_before,
+                    total_fns
+                );
+
+                // 4. Verify REDEF_EPOCH (ec.env/binding-generation) is unchanged when paging fns in!
+                let gen_before = rt_paged.eval_source(b"(ec.env/binding-generation)").unwrap().as_int().unwrap();
+                let res_esc = rt_paged.eval_source(b"(ecimg.paged-demo/escape-wrap \"<b>hi & bye</b>\")").unwrap();
+                let res_sum = rt_paged.eval_source(b"(ecimg.paged-demo/compute-sum 100)").unwrap();
+                let res_eager = rt_eager.eval_source(b"(ecimg.paged-demo/escape-wrap \"<b>hi & bye</b>\")").unwrap();
+                let gen_after = rt_paged.eval_source(b"(ec.env/binding-generation)").unwrap().as_int().unwrap();
+
+                assert_eq!(res_esc, res_eager);
+                assert_eq!(res_esc.as_str_owned().as_deref(), Some("&lt;b&gt;hi &amp; bye&lt;/b&gt;"));
+                assert_eq!(res_sum.as_int(), Some(4950));
+                assert_eq!(gen_before, gen_after, "ECIMG004 demand-paging must not perturb binding-generation");
+
+                let stats_after = rt_paged.eval_source(b"(ec.image/paged-stats)").expect("stats after");
+                let mat_after = stats_after.map_get(&Value::keyword("materialized-fns")).as_int().unwrap();
+                assert!(mat_after > mat_before && mat_after < 40, "only called fns should materialize: {} -> {} / {}", mat_before, mat_after, total_fns);
+                eprintln!(
+                    "[ECIMG004 BENCH] eager_load={}us paged_load={}us speedup={:.2}x total_fns={} mat_boot={} mat_after_calls={} eager_kb={} paged_kb={}",
+                    eager_us,
+                    paged_us,
+                    (eager_us as f64) / (paged_us.max(1) as f64),
+                    total_fns,
+                    mat_before,
+                    mat_after,
+                    eager_bytes.len() / 1024,
+                    paged_bytes.len() / 1024
                 );
             })
             .expect("spawn")

@@ -106,6 +106,7 @@ pub enum Op {
     Dec(u16, u16),                      // dst, src (- x 1)
     CallUserFn(u32, u16, u16, u8),      // func_id, dst, base, argc
     CallBuiltin(u32, u16, u16, u8),     // sym_atom, dst, base, argc
+    CallPrim(u16, u16, u16, u8),        // fast_op_id, dst, base, argc
     CallDynamic(u16, u16, u16, u8),     // callee_reg, dst, base, argc
     BufNew(u16, u16),                   // dst, cap_reg (ec.buf/new)
     BufPush(u16, u16, u16),             // dst, buf_reg, val_reg (ec.buf/push!)
@@ -389,7 +390,8 @@ fn op_written_reg(op: &Op) -> Option<u16> {
         | Op::MapGetDefault(d, _, _, _) | Op::Contains(d, _, _) | Op::Assoc(d, _, _, _)
         | Op::Conj(d, _, _) | Op::MakeVec(d, _, _) | Op::MakeMap(d, _, _)
         | Op::MakeClosure(d, _, _, _, _) | Op::CallBuiltin(_, d, _, _)
-        | Op::CallDynamic(d, _, _, _) | Op::CallUserFn(_, d, _, _)
+        | Op::CallPrim(_, d, _, _)
+        | Op::CallDynamic(_, d, _, _) | Op::CallUserFn(_, d, _, _)
         | Op::Str(d, _, _) | Op::StrLen(d, _) | Op::StrStartsWith(d, _, _)
         | Op::StrSlice2(d, _, _) | Op::StrSlice3(d, _, _, _)
         | Op::StrDowncase(d, _) | Op::StrUpcase(d, _)
@@ -1621,7 +1623,7 @@ impl<'a> BcCompiler<'a> {
                     // Direct call to a known UserFn or first-class Value::Prim?
                     if self.lookup_local(sym).is_none() {
                         if let Some(val) = self.resolve_var_in_def_ns(sym) {
-                            if let Some((prim_atom, _)) = val.as_prim() {
+                            if let Some((prim_atom, fast_id)) = val.as_prim() {
                                 if args.len() > 255 {
                                     return Err(());
                                 }
@@ -1633,7 +1635,11 @@ impl<'a> BcCompiler<'a> {
                                 for (i, a) in args.iter().enumerate() {
                                     self.emit_expr(a, base + i as u16)?;
                                 }
-                                self.code.push(Op::CallBuiltin(prim_atom.0, dst, base, args.len() as u8));
+                                if fast_id != 0 {
+                                    self.code.push(Op::CallPrim(fast_id, dst, base, args.len() as u8));
+                                } else {
+                                    self.code.push(Op::CallBuiltin(prim_atom.0, dst, base, args.len() as u8));
+                                }
                                 self.next_reg = saved;
                                 return Ok(());
                             }
@@ -1702,7 +1708,12 @@ impl<'a> BcCompiler<'a> {
                         for (i, a) in args.iter().enumerate() {
                             self.emit_expr(a, base + i as u16)?;
                         }
-                        self.code.push(Op::CallBuiltin(sym.0, dst, base, args.len() as u8));
+                        let fast_id = crate::macro_eval::fast_op_id(sym);
+                        if fast_id != 0 {
+                            self.code.push(Op::CallPrim(fast_id, dst, base, args.len() as u8));
+                        } else {
+                            self.code.push(Op::CallBuiltin(sym.0, dst, base, args.len() as u8));
+                        }
                         self.next_reg = saved;
                         return Ok(());
                     }
@@ -1814,7 +1825,7 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         Op::MakeVec(_, base, n) | Op::MakeShapeMap(_, _, base, n)
         | Op::MakeClosure(_, _, _, base, n)
         | Op::Str(_, base, n) | Op::CallUserFn(_, _, base, n)
-        | Op::CallBuiltin(_, _, base, n) => {
+        | Op::CallBuiltin(_, _, base, n) | Op::CallPrim(_, _, base, n) => {
             reg >= base && reg < base + n as u16
         }
         Op::CallDynamic(f, _, base, n) => f == reg || (reg >= base && reg < base + n as u16),
@@ -3957,11 +3968,56 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = val;
                 pc += 1;
             }
+            Op::CallPrim(fast_id, dst, base, argc) => {
+                let arg_start = bp + base as usize;
+                let n = argc as usize;
+                let res = if n <= 8 {
+                    let mut stack_args: [Value; 8] = std::array::from_fn(|_| Value::nil());
+                    for i in 0..n {
+                        stack_args[i] = std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil());
+                    }
+                    rt.call_fast_op_id(fast_id, &stack_args[..n])
+                } else {
+                    let mut heap_args: Vec<Value> = Vec::with_capacity(n);
+                    for i in 0..n {
+                        heap_args.push(std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil()));
+                    }
+                    rt.call_fast_op_id(fast_id, &heap_args)
+                };
+                let val = match res {
+                    Ok(v) => v,
+                    Err(e) => break Err(e),
+                };
+                rt.vm_regs[bp + dst as usize] = val;
+                pc += 1;
+            }
             Op::CallDynamic(fn_r, dst, base, argc) => {
                 let callee = std::mem::replace(&mut rt.vm_regs[bp + fn_r as usize], Value::nil());
                 let arg_start = bp + base as usize;
                 let n = argc as usize;
-                let res = if n <= 8 {
+                let res = if let Some((prim_aid, fast_id)) = callee.as_prim() {
+                    if n <= 8 {
+                        let mut stack_args: [Value; 8] = std::array::from_fn(|_| Value::nil());
+                        for i in 0..n {
+                            stack_args[i] = std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil());
+                        }
+                        if fast_id != 0 {
+                            rt.call_fast_op_id(fast_id, &stack_args[..n])
+                        } else {
+                            rt.call_symbol_builtin(prim_aid, &stack_args[..n])
+                        }
+                    } else {
+                        let mut heap_args: Vec<Value> = Vec::with_capacity(n);
+                        for i in 0..n {
+                            heap_args.push(std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil()));
+                        }
+                        if fast_id != 0 {
+                            rt.call_fast_op_id(fast_id, &heap_args)
+                        } else {
+                            rt.call_symbol_builtin(prim_aid, &heap_args)
+                        }
+                    }
+                } else if n <= 8 {
                     let mut stack_args: [Value; 8] = std::array::from_fn(|_| Value::nil());
                     for i in 0..n {
                         stack_args[i] = std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil());
