@@ -1,5 +1,6 @@
 (ns test.ec.ml.npu-place-test
   (:require [compute.backend.npu.place :as place]
+            [compute.npu :as npu]
             [dev.test]))
 
 ;; ============================================================================
@@ -53,5 +54,9 @@
 (let [p (place/force {:cpu 1 :npu 2} :npu)]
   (dev.test/assert-eq! "force records tier" (:choice (:placement p)) :npu)
   (dev.test/assert-eq! "force records reason" (:reason (:placement p)) :forced))
+
+;; 4. Top-level compute.npu facade agrees with backend.npu.place
+(dev.test/assert-eq! "compute.npu/available? matches ec.npu/available?" (npu/available?) (ec.npu/available?))
+(dev.test/assert-eq! "compute.npu/decide delegates cleanly" (:choice (npu/decide 128 cpu-p npu-fast-exact)) :npu)
 
 (println "[npu_place_test] PASS | npu available?=" (ec.npu/available?))
