@@ -3,17 +3,19 @@
 (declare infer infer-local)
 (defn universe [env ctx t]
   (let [[op u] (c/whnf (c/in-scope env ctx) (infer env ctx t))]
-    (c/ensure! (= :sort op) :expected-type {:term t})
+    (when-not (= :sort op) (c/ensure! false :expected-type {:term t}))
     u))
 
 ;; Projection needs one constructor. Eta and structure recursor
 ;; reduction have stronger requirements and keep their own metadata.
 (defn- projection [env ctx name idx obj]
   (let [[[op path us] args] (c/spine (c/whnf env (infer-local env ctx obj)))
-        d (get-in env [:defs name]) ctor (get-in env [:defs (:projection-ctor d)])]
-    (c/ensure! (and (= op :const) (= name path) ctor (int? idx)
-                    (= (count args) (+ (:parameters d) (:indices d)))
-                    (<= 0 idx) (< idx (:fields ctor))) :projection {:name name :index idx})
+        defs (:defs env)
+        d (get defs name) ctor (get defs (:projection-ctor d))]
+    (when-not (and (= op :const) (= name path) ctor (int? idx)
+                   (= (count args) (+ (:parameters d) (:indices d)))
+                   (<= 0 idx) (< idx (:fields ctor)))
+      (c/ensure! false :projection {:name name :index idx}))
     (let [prop? (level/equivalent? :zero (level/substitute (zipmap (:params d) us) (:sort d)))
           base (reduce (fn [t a] (c/open env (nth t 2) a))
                        (c/instance ctor us (:type ctor)) (take (:parameters d) args))]
@@ -22,63 +24,70 @@
           ;; A proof may expose only proofs. A dependent field can also
           ;; expose a previous witness through its type.
           (when (and prop? (or (= i idx) (seq (second (c/capture body)))))
-            (c/ensure! (level/equivalent? :zero (universe env ctx field))
-                       :projection-data {:name name :index i}))
+            (when-not (level/equivalent? :zero (universe env ctx field))
+              (c/ensure! false :projection-data {:name name :index i})))
           (if (= i idx) field
             (recur (c/open env body [:project name i obj]) (inc i))))))))
 
 (defn- arguments [term]
   ;; Direct callers can supply raw terms. Check the entire left spine
   ;; before inferring its head, including partially applied functions.
-  (loop [f term xs '()]
-    (if (= :app (first f))
-      (do (c/ensure! (and (vector? f) (= 3 (count f))) :term-shape {})
-          (recur (second f) (cons (nth f 2) xs)))
-      [f (vec xs)])))
+  (loop [f term xs nil]
+    (let [[op a b] f]
+      (if (= :app op)
+        (do (when-not (and (vector? f) (= 3 (count f)))
+              (c/ensure! false :term-shape {}))
+            (recur a (cons b xs)))
+        [f (vec xs)]))))
 
 ;; Retain the current telescope while checking a nested application.
 ;; Application arguments stay in the same binder context. Remember
 ;; their types only when every argument has passed conversion.
 (defn- application [env ctx term]
-  (let [local (assoc env :ctx ctx :infer infer)
+  (let [local (if (identical? ctx (:ctx env)) (assoc env :infer infer) (c/in-scope (assoc env :infer infer) ctx))
         scope (:scope-id env) cache (:inferred env)
         [f xs] (arguments term)]
     (loop [head f args xs ty (infer-local env ctx f) start 0 i 0 pending nil]
       (cond
         (= i (count args))
-        (let [result (c/instantiate env ty args start i)]
+        (let [result (if (= start i) ty (c/instantiate env ty args start i))]
           (if-let [[parent ys rest-type first-arg j domain key] (first pending)]
             (do
               (when key (memo/remember! cache key result))
-              (c/ensure! (c/equal? local domain result) :argument-type {:expected domain :got result})
+              (when-not (c/equal? local domain result)
+                (c/ensure! false :argument-type {:expected domain :got result}))
               (recur parent ys rest-type first-arg (inc j) (rest pending)))
             result))
 
-        (= :pi (first ty))
-        (let [domain (c/instantiate env (second ty) args start i)
-              arg (nth args i) nested? (= :app (first arg))
+        (= :pi (nth ty 0))
+        (let [dom-raw (nth ty 1)
+              domain (if (= start i) dom-raw (c/instantiate env dom-raw args start i))
+              arg (nth args i) nested? (= :app (nth arg 0))
               key (when (and nested? scope) [scope arg])
               got (if nested? (when key (memo/lookup cache key)) (infer-local env ctx arg))]
           (if got
             (do
-              (c/ensure! (c/equal? local domain got) :argument-type {:expected domain :got got})
+              (when-not (c/equal? local domain got)
+                (c/ensure! false :argument-type {:expected domain :got got}))
               (recur head args (nth ty 2) start (inc i) pending))
             (let [[g zs] (arguments arg)]
               (recur g zs (infer-local env ctx g) 0 0
                      (cons [head args (nth ty 2) start i domain key] pending)))))
 
         :else
-        (let [pi (c/whnf env (c/instantiate env ty args start i))]
-          (c/ensure! (= :pi (first pi)) :not-function {:fn head})
+        (let [pi (c/whnf env (if (= start i) ty (c/instantiate env ty args start i)))]
+          (when-not (= :pi (nth pi 0))
+            (c/ensure! false :not-function {:fn head}))
           (recur head args pi i i pending))))))
 
 ;; Check homogeneous binder prefixes iteratively. Each domain is still
 ;; checked in its own prefix. Reassemble products from the inside out.
 (defn- telescope [env ctx term op]
-  (loop [body term scope ctx saved '()]
-    (if (= op (first body))
-      (do (c/ensure! (and (vector? body) (= 3 (count body))) :term-shape {})
-          (let [domain (second body) u (universe env scope domain)]
+  (loop [body term scope ctx saved nil]
+    (if (= op (nth body 0))
+      (do (when-not (and (vector? body) (= 3 (count body)))
+            (c/ensure! false :term-shape {}))
+          (let [domain (nth body 1) u (universe env scope domain)]
             (recur (nth body 2) (cons domain scope)
                    (cons (if (= :pi op) u domain) saved))))
       (if (= :pi op)
@@ -87,40 +96,48 @@
                          (universe env scope body) saved))]
         (reduce (fn [t domain] [:pi domain t]) (infer env scope body) saved)))))
 
+(def ^:private term-arity
+  {:var 2 :sort 2 :const 3 :pi 3 :lambda 3 :app 3
+   :let 4 :project 4 :shared 4 :nat 2 :string 2})
+
 (defn- infer-term [env ctx t]
   (let [[op a b v] t]
-    (c/ensure! (and (vector? t)
-                    (= (count t) (get {:var 2 :sort 2 :const 3 :pi 3 :lambda 3 :app 3
-                                       :let 4 :project 4 :shared 4 :nat 2 :string 2} op))) :term-shape {})
+    (when-not (and (vector? t) (= (count t) (term-arity op)))
+      (c/ensure! false :term-shape {}))
     (case op
       :shared (if-let [[small args slots] (when-let [cache (:support env)] (c/restrict cache ctx b))]
                 (c/weaken (infer env small [:shared a args v]) slots)
                 (infer-local env ctx (c/realize env a b v)))
-      :var (do (c/ensure! (and (int? a) (<= 0 a) (< a (count ctx))) :scope {:index a})
+      :var (do (when-not (and (int? a) (<= 0 a) (< a (count ctx)))
+                 (c/ensure! false :scope {:index a}))
                (let [entry (nth ctx a)]
-                 (c/lift (if (= :binding (first entry)) (second entry) entry) (inc a))))
+                 (c/lift (if (= :binding (nth entry 0)) (nth entry 1) entry) (inc a))))
       :string (do
-                (c/ensure! (and (string? a) (<= (count a) 1024)) :string-limit {})
+                (when-not (and (string? a) (<= (count a) 1024))
+                  (c/ensure! false :string-limit {}))
                 (let [ty (infer-local env ctx (c/string-term a))]
-                  (c/ensure! (= ty [:const ["String"] []]) :string-type {})
+                  (when-not (= ty [:const ["String"] []])
+                    (c/ensure! false :string-type {}))
                   ty))
       :nat (let [nat [:const ["Nat"] []]]
-             (c/ensure! (and (string? a) (seq a) (or (= "0" a) (not= "0" (first a)))
-                             (every? #(<= 48 % 57) (String/to_charlist a))
-                             (c/natural-literals? env))
-                        :natural {:literal a})
+             (when-not (and (string? a) (seq a) (or (= "0" a) (not= "0" (first a)))
+                            (every? #(<= 48 % 57) (String/to_charlist a))
+                            (c/natural-literals? env))
+               (c/ensure! false :natural {:literal a}))
              nat)
       :sort [:sort (level/validate! [:succ a])]
-      :const (let [d (get-in env [:defs a])]
-               (c/ensure! d :unknown-constant {:name a})
+      :const (let [d (get (:defs env) a)]
+               (when-not d (c/ensure! false :unknown-constant {:name a}))
                (c/instance d b (:type d)))
       :pi (telescope env ctx t op)
       :lambda (telescope env ctx t op)
-      :let (do (universe env ctx a)
-               (c/ensure! (c/equal? (assoc env :ctx ctx :infer infer) a (infer-local env ctx b)) :let-value {})
-               ;; Keep the definition in the context. Substitute only into
-               ;; the inferred result when leaving the local scope.
-               (c/open env (infer env (cons [:binding a b] ctx) v) b))
+      :let (let [local (if (identical? ctx (:ctx env)) (assoc env :infer infer) (c/in-scope (assoc env :infer infer) ctx))]
+             (universe env ctx a)
+             (when-not (c/equal? local a (infer-local env ctx b))
+               (c/ensure! false :let-value {}))
+             ;; Keep the definition in the context. Substitute only into
+             ;; the inferred result when leaving the local scope.
+             (c/open env (infer env (cons [:binding a b] ctx) v) b))
       :app (application env ctx t)
       :project (projection env ctx a b v)
       (c/ensure! false :unsupported-constructor {:term t}))))

@@ -16,7 +16,7 @@
     (cond
       (= x v) [:var depth]
       (= op :app) [:app (abstract v depth a) (abstract v depth b)]
-      (contains? #{:lambda :pi} op) [op (abstract v depth a) (abstract v (inc depth) b)]
+      (or (= op :lambda) (= op :pi)) [op (abstract v depth a) (abstract v (inc depth) b)]
       (= op :project) [:project a b (abstract v depth (nth x 3))]
       (= op :let) [:let (abstract v depth a) (abstract v depth b) (abstract v (inc depth) (nth x 3))]
       :else x)))
@@ -126,7 +126,8 @@
                       [name [n term]]))) equations)))
 
 (defn- insert [env d]
-  (c/ensure! (not (get-in env [:defs (:name d)])) :duplicate {:name (:name d)})
+  (when (get (:defs env) (:name d))
+    (c/ensure! false :duplicate {:name (:name d)}))
   (assoc-in env [:defs (:name d)] d))
 
 (defn- prepare [env n params family]
@@ -174,22 +175,23 @@
 
 ;; Specialize the admitted constructors and reconstruct every equation.
 (defn- nested [env params f rec owner data]
-  (let [container (get-in env [:defs owner]) us (:us f)
+  (let [defs (:defs env)
+        container (get defs owner) us (:us f)
         [[_ _ levels] args] (c/spine data)
         targets [[[:free :major] data]]
         sort-level (:sort f)]
-    (c/ensure! (and container (zero? (:indices container))
-                    (= (count args) (:parameters container))
-                    (level/equivalent? sort-level (level/substitute
-                      (zipmap (:params container) levels) (:sort container))))
-               :nested-container {:name owner})
+    (when-not (and container (zero? (:indices container))
+                   (= (count args) (:parameters container))
+                   (level/equivalent? sort-level (level/substitute
+                     (zipmap (:params container) levels) (:sort container))))
+      (c/ensure! false :nested-container {:name owner}))
     (t/universe env [] (bind :pi params data))
     {:name owner :params (:params f) :us us :rec rec :targets targets
      :view args :head-us levels :sort sort-level
      :motive [(motive [owner args]) (bind :pi targets [:sort (first (:us rec))])]
      :constructors
      (mapv (fn [name]
-             (let [ctor (get-in env [:defs name])
+             (let [ctor (get defs name)
                    signature (c/instance ctor levels (:type ctor))
                    fields (reduce (fn [ty arg] (c/open (nth ty 2) arg)) signature args)]
                {:name name :params (:params f) :type (bind :pi params fields)}))

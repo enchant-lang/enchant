@@ -9,7 +9,7 @@
 (defn remember! [cache k v]
   (let [current @cache]
     (if (< (count current) 2048)
-      (swap! cache assoc k v)
+      (reset! cache (assoc current k v))
       (reset! cache {:generation (inc (get current :generation 0))
                      :previous (dissoc current :generation :previous)
                      k v})))

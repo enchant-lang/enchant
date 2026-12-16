@@ -16,15 +16,16 @@
   (if (vector? table) (count table) (:size table)))
 
 (defn- at [table i]
-  (demand (and (int? i) (<= 0 i) (< i (size table))) "Invalid Lean reference" {:index i})
+  (when-not (and (int? i) (<= 0 i) (< i (size table)))
+    (demand false "Invalid Lean reference" {:index i}))
   (if (vector? table) (nth table i)
     (nth (get table (bit-shift-right i page-bits)) (bit-and i offset-mask))))
 
 (defn name-at
   "Resolve a name index in an editable graph or a streamed graph."
   [g i]
-  (demand (and (int? i) (<= 0 i) (< i (size (:names g)))) "Invalid Lean name index"
-          {:reason :name-index :id i})
+  (when-not (and (int? i) (<= 0 i) (< i (size (:names g))))
+    (demand false "Invalid Lean name index" {:reason :name-index :id i}))
   (at (:names g) i))
 
 (defn term-at
@@ -33,7 +34,8 @@
 
 (defn- append-node [g key id node]
   (let [table (get g key)]
-    (demand (and (int? id) (= (size table) id)) "Duplicate or nonsequential Lean index" {:table key :index id})
+    (when-not (and (int? id) (= (size table) id))
+      (demand false "Duplicate or nonsequential Lean index" {:table key :index id}))
     (assoc g key
       (if (vector? table) (conj table node)
         (let [page (bit-shift-right id page-bits)]
@@ -51,83 +53,94 @@
           "succ" (let [[n h] (at sizes v)]
                    [[:succ (at ls v)] (inc n) (inc h)])
           (do
-            (demand (and (contains? #{"max" "imax"} tag) (vector? v) (= 2 (count v)))
-                    "Malformed Lean universe" {:reason :level-shape :index i})
+            (when-not (and (or (= tag "max") (= tag "imax")) (vector? v) (= 2 (count v)))
+              (demand false "Malformed Lean universe" {:reason :level-shape :index i}))
             (let [[a b] v [n h] (at sizes a) [m k] (at sizes b)]
               (if (= a b) [(at ls a) n h]
                 [[(if (= tag "max") :max :imax) (at ls a) (at ls b)]
                  (+ 1 n m) (inc (max h k))]))))]
-    (demand (and (<= size 50000) (<= depth 256))
-            "Lean universe expansion limit"
-            {:reason :universe-budget :phase :levels :index i :weight size :depth depth})
+    (when-not (and (<= size 50000) (<= depth 256))
+      (demand false "Lean universe expansion limit"
+              {:reason :universe-budget :phase :levels :index i :weight size :depth depth}))
     (append-node (append-node g :levels i term) :level-sizes i [size depth])))
 
 (defn- expression [g tag v]
   (let [names (:names g) levels (:levels g)
-        ref (fn [i] (at (:terms g) i) i)
-        field (fn [k] (ref (get v k)))]
+        terms (:terms g)
+        ref (fn [i] (at terms i) i)]
     (case tag
-      "bvar" (do (demand (and (int? v) (<= 0 v)) "Bad binder" {:index v}) [:var v])
+      "bvar" (do (when-not (and (int? v) (<= 0 v))
+                   (demand false "Bad binder" {:index v}))
+                 [:var v])
       "sort" [:sort (at levels v)]
       "const" [:const (at names (get v "name")) (mapv #(at levels %) (get v "us"))]
-      "app" [:app (field "fn") (field "arg")]
-      "lam" [:lambda (field "type") (field "body") (at names (get v "name")) (get v "binderInfo")]
-      "forallE" [:pi (field "type") (field "body") (at names (get v "name")) (get v "binderInfo")]
-      "letE" [:let (field "type") (field "value") (field "body") (at names (get v "name")) (get v "nondep")]
-      "proj" [:project (at names (get v "typeName")) (get v "idx") (field "struct")]
+      "app" [:app (ref (get v "fn")) (ref (get v "arg"))]
+      "lam" [:lambda (ref (get v "type")) (ref (get v "body")) (at names (get v "name")) (get v "binderInfo")]
+      "forallE" [:pi (ref (get v "type")) (ref (get v "body")) (at names (get v "name")) (get v "binderInfo")]
+      "letE" [:let (ref (get v "type")) (ref (get v "value")) (ref (get v "body")) (at names (get v "name")) (get v "nondep")]
+      "proj" [:project (at names (get v "typeName")) (get v "idx") (ref (get v "struct"))]
       "natVal" [:nat v]
       "strVal" [:string v]
-      "mdata" [:metadata (field "expr") (get v "data")]
-      (throw (ex-info "Unknown Lean expression" {:tag tag})))))
+      "mdata" [:metadata (ref (get v "expr")) (get v "data")]
+      (demand false "Unknown Lean expression" {:tag tag}))))
 
 ;; Minimum enclosing binder count for each shared node, in topological order.
 (defn- add-term [g id node]
   (let [[op a b c] node
-        need (fn [i] (at (:depths g) i))
+        depths (:depths g)
         n (case op
             :var (inc a)
-            :app (max (need a) (need b))
-            :pi (max (need a) (dec (need b)))
-            :lambda (max (need a) (dec (need b)))
-            :let (max (need a) (need b) (dec (need c)))
-            :project (need c)
-            :metadata (need a)
+            :app (max (at depths a) (at depths b))
+            :pi (max (at depths a) (dec (at depths b)))
+            :lambda (max (at depths a) (dec (at depths b)))
+            :let (max (at depths a) (at depths b) (dec (at depths c)))
+            :project (at depths c)
+            :metadata (at depths a)
             0)]
     (append-node (append-node g :terms id node) :depths id n)))
 
 (defn- closed! [g i]
-  (demand (zero? (at (:depths g) i)) "Free variable in declaration" {:term i}))
+  (when-not (zero? (at (:depths g) i))
+    (demand false "Free variable in declaration" {:term i})))
+
+(def ^:private decl-kinds {"axiom" :axiom "def" :def "thm" :thm "opaque" :opaque "quot" :quot})
+(def ^:private ind-kinds {"types" :types "ctors" :ctors "recs" :recs})
 
 (defn- add-declaration [g kind d]
   (let [name (at (:names g) (get d "name")) t (get d "type") body (get d "value")]
     (closed! g t)
-    (when (contains? #{:def :thm :opaque} kind) (closed! g body))
+    (when (case kind :def true :thm true :opaque true false) (closed! g body))
     (doseq [rule (get d "rules" [])] (closed! g (get rule "rhs")))
-    (demand (not (contains? (:declarations g) name)) "Duplicate Lean declaration" {:name name})
+    (when (contains? (:declarations g) name)
+      (demand false "Duplicate Lean declaration" {:name name}))
     (assoc-in g [:declarations name] {:kind kind :type t :body body :source d})))
 
 (defn- ingest [g row]
-  (let [index (first (filter #(contains? row %) ["in" "il" "ie"]))
+  (let [index (cond (contains? row "ie") "ie"
+                    (contains? row "in") "in"
+                    (contains? row "il") "il")
         fields (if index (dissoc row index) row)
-        tag (first (keys fields)) v (get fields tag) i (get row index)]
-    (demand (= 1 (count fields)) "Expected one Lean constructor" {:fields (keys fields)})
+        tag (first (keys fields)) v (get fields tag) i (when index (get row index))]
+    (when-not (= 1 (count fields))
+      (demand false "Expected one Lean constructor" {:fields (keys fields)}))
     (cond
+      (= index "ie") (add-term g i (expression g tag v))
       (= index "in")
       (append-node g :names i
         (conj (at (:names g) (get v "pre"))
-          (case tag "str" (get v "str") "num" (get v "i") (throw "Unknown Lean name"))))
+          (case tag "str" (get v "str") "num" (get v "i") (demand false "Unknown Lean name" {}))))
       (= index "il") (add-level g i tag v)
-      (= index "ie") (add-term g i (expression g tag v))
       (= tag "inductive")
       (do
-        (demand (and (seq (get v "types"))
-                     (every? #(vector? (get v %)) ["types" "ctors" "recs"]))
-                "Malformed inductive group" {:reason :invalid-group})
-        (reduce (fn [acc k] (reduce #(add-declaration %1 (get {"types" :types "ctors" :ctors "recs" :recs} k) %2) acc (get v k)))
+        (when-not (and (seq (get v "types"))
+                       (vector? (get v "types")) (vector? (get v "ctors")) (vector? (get v "recs")))
+          (demand false "Malformed inductive group" {:reason :invalid-group}))
+        (reduce (fn [acc k] (reduce #(add-declaration %1 (ind-kinds k) %2) acc (get v k)))
                 g ["types" "ctors" "recs"]))
-      (contains? #{"axiom" "def" "thm" "opaque" "quot"} tag)
-      (add-declaration g (get {"axiom" :axiom "def" :def "thm" :thm "opaque" :opaque "quot" :quot} tag) v)
-      :else (throw (ex-info "Unknown Lean declaration" {:tag tag})))))
+      :else
+      (if-let [kind (decl-kinds tag)]
+        (add-declaration g kind v)
+        (demand false "Unknown Lean declaration" {:tag tag})))))
 
 (defn- start [row]
   (demand (= "3.1.0" (get-in row ["meta" "format" "version"]))
@@ -196,47 +209,82 @@
 (defn encode [g]
   (str (string/join "\n" (map ec.data.json/encode (:records g))) "\n"))
 
-(defn- child-ids [node]
-  (let [[op a b c] node]
-    (case op
-      :let [a b c] :project [c] :metadata [a]
-      :pi [a b] :lambda [a b] :app [a b] [])))
+(defn- check-edge! [i j]
+  (when-not (and (int? j) (<= 0 j) (< j i))
+    (demand false "Bad expression edge" {:reason :reference :index i :child j})))
 
 (defn term-reader
   "Build a memoized bottom-up reader for one graph. Step receives the
    index, raw node, ordered child results and number of completed nodes.
    An optional memo belongs to one append-only graph and stable step."
   [g step & [shared]]
-  (let [memo (or shared (atom {}))]
+  (let [memo-atom (or shared (atom {}))
+        terms (:terms g)]
     (fn [root]
       ;; Each frame stores the continuation explicitly. Graph edges must
       ;; point backwards even when a caller supplies a hand-built graph.
-      (loop [stack (list [root]) depth 0]
-        (if (empty? stack)
-          (get @memo root)
-          (let [[i parent edges] (first stack)
-                todo (next stack)]
+      (loop [stack (cons [root nil] nil) depth 0 memo @memo-atom cnt (count @memo-atom)]
+        (if (nil? stack)
+          (do (reset! memo-atom memo) (get memo root))
+          (let [frame (first stack)
+                todo (next stack)
+                i (nth frame 0)
+                parent (nth frame 1)]
             (cond
               parent
-              (do (swap! memo assoc i (step i parent (mapv #(get @memo %) edges) (count @memo)))
-                  (recur todo (dec depth)))
-              (contains? @memo i) (recur todo depth)
+              (let [[op a b c] parent
+                    children (case op
+                               :app [(get memo a) (get memo b)]
+                               :pi [(get memo a) (get memo b)]
+                               :lambda [(get memo a) (get memo b)]
+                               :let [(get memo a) (get memo b) (get memo c)]
+                               :project [(get memo c)]
+                               :metadata [(get memo a)]
+                               [])
+                    v (step i parent children cnt)]
+                (recur todo (dec depth) (assoc memo i v) (inc cnt)))
+              (contains? memo i) (recur todo depth memo cnt)
               :else
-              (let [node (term-at g i) ids (child-ids node)]
-                (if (seq ids)
-                  (do (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                      (recur (reduce (fn [pending j]
-                                       (demand (and (int? j) (<= 0 j) (< j i)) "Bad expression edge"
-                                               {:reason :reference :index i :child j})
-                                       (cons [j] pending))
-                                     (cons [i node ids] todo) (reverse ids))
-                             (inc depth)))
-                  (do (swap! memo assoc i (step i node [] (count @memo)))
-                      (recur todo depth)))))))))))
+              (let [node (at terms i)
+                    [op a b c] node]
+                (case op
+                  :app (do (when-not (< depth 20000)
+                             (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                           (check-edge! i b) (check-edge! i a)
+                           (recur (cons [a nil] (cons [b nil] (cons [i node] todo)))
+                                  (inc depth) memo cnt))
+                  :pi (do (when-not (< depth 20000)
+                            (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                          (check-edge! i b) (check-edge! i a)
+                          (recur (cons [a nil] (cons [b nil] (cons [i node] todo)))
+                                 (inc depth) memo cnt))
+                  :lambda (do (when-not (< depth 20000)
+                                (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                              (check-edge! i b) (check-edge! i a)
+                              (recur (cons [a nil] (cons [b nil] (cons [i node] todo)))
+                                     (inc depth) memo cnt))
+                  :let (do (when-not (< depth 20000)
+                             (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                           (check-edge! i c) (check-edge! i b) (check-edge! i a)
+                           (recur (cons [a nil] (cons [b nil] (cons [c nil] (cons [i node] todo))))
+                                  (inc depth) memo cnt))
+                  :project (do (when-not (< depth 20000)
+                                 (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                               (check-edge! i c)
+                               (recur (cons [c nil] (cons [i node] todo))
+                                      (inc depth) memo cnt))
+                  :metadata (do (when-not (< depth 20000)
+                                  (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                                (check-edge! i a)
+                                (recur (cons [a nil] (cons [i node] todo))
+                                       (inc depth) memo cnt))
+                  (let [v (step i node [] cnt)]
+                    (recur todo depth (assoc memo i v) (inc cnt))))))))))))
 
 (defn- check-storage [index cost]
-  (demand (<= cost 640000) "Lean shared storage limit"
-          {:reason :expansion-budget :phase :templates :index index :weight cost}))
+  (when-not (<= cost 640000)
+    (demand false "Lean shared storage limit"
+            {:reason :expansion-budget :phase :templates :index index :weight cost})))
 
 (defn term
   "Materialize a single root with sharing. A supplied leaf transform runs
@@ -246,31 +294,43 @@
   ([g root leaf] (term g root leaf nil))
   ([g root leaf share] (term g root leaf share :ordinary))
   ([g root leaf share mode]
-   (demand (or (= mode :ordinary) (and (= mode :compact) share))
-           "Compact terms require a template builder" {:reason :term-mode})
+   (when-not (or (= mode :ordinary) (and (= mode :compact) share))
+     (demand false "Compact terms require a template builder" {:reason :term-mode}))
    (let [retained (when (= mode :compact) (atom 0))
          threshold (if retained 32 128)
+         depths (:depths g)
          build
          (fn [i node children n]
            ;; Count repeated edges even when a child was already visited.
            (let [[op a b] node
-                 weight (reduce #(+ %1 (second %2)) 1 children)
-                 height (inc (reduce #(max %1 (nth %2 2)) 0 children))
-                 child (fn [j] (first (nth children j)))
-                 out (case op
-                       :let [:let (child 0) (child 1) (child 2)]
-                       :project [:project a b (child 0)]
-                       :metadata (if leaf (child 0) [:metadata (child 0) b])
-                       :pi [:pi (child 0) (child 1)]
-                       :lambda [:lambda (child 0) (child 1)]
-                       :app [:app (child 0) (child 1)]
-                       (if leaf (leaf node) node))]
-             (demand (<= height 256) "Lean depth limit" {:reason :depth-budget :index i})
+                 [out weight height]
+                 (case op
+                   :app (let [[c0 w0 h0] (nth children 0)
+                              [c1 w1 h1] (nth children 1)]
+                          [[:app c0 c1] (+ 1 w0 w1) (inc (if (> h0 h1) h0 h1))])
+                   :pi (let [[c0 w0 h0] (nth children 0)
+                             [c1 w1 h1] (nth children 1)]
+                         [[:pi c0 c1] (+ 1 w0 w1) (inc (if (> h0 h1) h0 h1))])
+                   :lambda (let [[c0 w0 h0] (nth children 0)
+                                 [c1 w1 h1] (nth children 1)]
+                             [[:lambda c0 c1] (+ 1 w0 w1) (inc (if (> h0 h1) h0 h1))])
+                   :let (let [[c0 w0 h0] (nth children 0)
+                              [c1 w1 h1] (nth children 1)
+                              [c2 w2 h2] (nth children 2)
+                              hm (if (> h0 h1) h0 h1)]
+                          [[:let c0 c1 c2] (+ 1 w0 w1 w2) (inc (if (> hm h2) hm h2))])
+                   :project (let [[c0 w0 h0] (nth children 0)]
+                              [[:project a b c0] (inc w0) (inc h0)])
+                   :metadata (let [[c0 w0 h0] (nth children 0)]
+                               [(if leaf c0 [:metadata c0 b]) (inc w0) (inc h0)])
+                   [(if leaf (leaf node) node) 1 1])]
+             (when-not (<= height 256)
+               (demand false "Lean depth limit" {:reason :depth-budget :index i}))
              (when (and (>= n 20000) (not (and retained (pos? @retained))))
                (demand false "Lean distinct node limit"
                        {:reason :expansion-budget :phase :distinct :index i :weight weight}))
-             (demand (<= weight (max 50000 (* 32 (inc n))))
-                     "Lean expansion limit" {:reason :expansion-budget :index i :weight weight})
+             (when-not (<= weight (max 50000 (* 32 (inc n))))
+               (demand false "Lean expansion limit" {:reason :expansion-budget :index i :weight weight}))
              ;; The compact reader charges each wire entry once and every
              ;; retained template by its expanded size up to nested handles.
              (when retained
@@ -278,10 +338,12 @@
              ;; Templates are bounded above. Only the free variable slots
              ;; are traversed by an enclosing substitution.
              (if-let [shared (when (and share (= op :app) (>= weight threshold))
-                               (share i (at (:depths g) i) out))]
+                               (share i (at depths i) out))]
                (let [size (inc (count (nth shared 2)))]
                  (when retained
-                   (check-storage i (+ (inc n) (swap! retained + (+ weight size)))))
+                   (let [next-ret (+ @retained weight size)]
+                     (reset! retained next-ret)
+                     (check-storage i (+ (inc n) next-ret))))
                  [shared size 2])
                [out weight height])))]
      (first ((term-reader g build) root)))))

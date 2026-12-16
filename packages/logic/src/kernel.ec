@@ -9,9 +9,28 @@
             [logic.kernel.quotient :as quot]
             [logic.kernel.inductive :as inductive]))
 
+(defn- leaf-validator [params us]
+  (let [levels (zipmap params us)
+        seen (atom {})]
+    (fn [node]
+      (case (nth node 0)
+        :sort (let [u (nth node 1)]
+                (if (= :zero u) node
+                  (let [m @seen]
+                    (or (get m node)
+                        (let [v (c/specialize levels node)]
+                          (reset! seen (assoc m node v))
+                          v)))))
+        :const (if (empty? (nth node 2)) node
+                 (let [m @seen]
+                   (or (get m node)
+                       (let [v (c/specialize levels node)]
+                         (reset! seen (assoc m node v))
+                         v))))
+        node))))
+
 (defn- import-term [g params us root]
-  (let [levels (zipmap params us)]
-    (lean/term g root #(c/specialize levels %))))
+  (lean/term g root (leaf-validator params us)))
 
 (defn- signature [g d]
   (let [path (fn [id]
@@ -28,29 +47,32 @@
   (let [{:keys [params us] :as decl} (signature g d)]
     (assoc decl :type (import-term g params us (get d "type")))))
 
-(defn- shared-term [g decl root leaf nodes]
-  ;; Retry only materialization. Discard partial templates before
-  ;; changing the cut points. No judgment or fuel allowance is reset.
-  (let [prior @nodes]
-    (try (lean/term g root leaf (c/node-builder nodes decl))
-         (catch Exception e
-           (if (= :distinct (:phase (ex-data e)))
-             (do (reset! nodes prior)
-                 (lean/term g root leaf (c/node-builder nodes decl) :compact))
-             (throw e))))))
+(defn- shared-term
+  ([g decl root leaf nodes] (shared-term g decl root leaf nodes :ordinary))
+  ([g decl root leaf nodes mode]
+   ;; Retry only materialization. Discard partial templates before
+   ;; changing the cut points. No judgment or fuel allowance is reset.
+   (let [prior @nodes]
+     (try (lean/term g root leaf (c/node-builder nodes decl) mode)
+          (catch Exception e
+            (if (and (= mode :ordinary) (= :distinct (:phase (ex-data e))))
+              (do (reset! nodes prior)
+                  (lean/term g root leaf (c/node-builder nodes decl) :compact))
+              (throw e)))))))
 
 ;; A theorem's statement can outlive its proof. Keep exactly the templates
 ;; used by the type, including when a later export reuses this judgment.
 (defn- theorem-header [g d]
   (try (header g d)
        (catch Exception e
-         (if (contains? #{:expansion-budget :depth-budget} (:reason (ex-data e)))
-           (let [decl (signature g d)
-                 levels (zipmap (:params decl) (:us decl))
-                 nodes (atom {})
-                 t (shared-term g decl (get d "type") #(c/specialize levels %) nodes)]
-             (assoc decl :type t :type-nodes @nodes))
-           (throw e)))))
+         (let [data (ex-data e)]
+           (if (or (= :expansion-budget (:reason data)) (= :depth-budget (:reason data)))
+             (let [decl (signature g d)
+                   nodes (atom {})
+                   mode (if (= :distinct (:phase data)) :compact :ordinary)
+                   t (shared-term g decl (get d "type") (leaf-validator (:params decl) (:us decl)) nodes mode)]
+               (assoc decl :type t :type-nodes @nodes))
+             (throw e))))))
 
 (defn- install-type [env decl]
   (if-let [nodes (:type-nodes decl)]
@@ -87,8 +109,7 @@
 ;; Namespace nodes by declaration. A single wire expression may be
 ;; shared by declarations with different universe parameter orderings.
 (defn- import-body [g decl kind root nodes]
-  (let [levels (zipmap (:params decl) (:us decl))
-        leaf #(c/specialize levels %)]
+  (let [leaf (leaf-validator (:params decl) (:us decl))]
     ;; Conversion can duplicate a proof argument even when the input
     ;; itself fits the tree limit. Share theorem applications up front.
     ;; Preserve ordinary definition syntax for equation recognition.
@@ -96,14 +117,18 @@
       (shared-term g decl root leaf nodes)
       (try (lean/term g root leaf)
            (catch Exception e
-             (if (contains? #{:expansion-budget :depth-budget} (:reason (ex-data e)))
-               (shared-term g decl root leaf nodes)
-               (throw e)))))))
+             (let [data (ex-data e)]
+               (if (or (= :expansion-budget (:reason data)) (= :depth-budget (:reason data)))
+                 (shared-term g decl root leaf nodes (if (= :distinct (:phase data)) :compact :ordinary))
+                 (throw e))))))))
 
 (defn- judgment [env nodes]
   (assoc env :nodes nodes :redexes (atom {})
          :verdicts (atom {})
          :inferred (atom {}) :index-checks (atom 0) :support (atom {}) :heads (atom {}) :equations (atom {})))
+
+(def ^:private arithmetic-names
+  #{["Nat" "ble"] ["Nat" "beq"] ["Nat" "sub"] ["Nat" "add"] ["Nat" "mul"] ["Nat" "pow"]})
 
 (defn- admit [env g policy kind d]
   (let [decl (if (= kind :thm) (theorem-header g d) (header g d))
@@ -115,21 +140,21 @@
         u (typing/universe (judgment env (:nodes env)) [] t)
         _ (when (= kind :thm) (c/ensure! (level/equivalent? u :zero) :theorem-not-prop {}))
         nodes (atom (get env :nodes {}))
-        body (when (contains? #{:thm :def :opaque} kind)
+        body (when (case kind :thm true :def true :opaque true false)
                (import-body g decl kind (get d "value") nodes))]
     (cond
       (= kind :quot) (c/ensure! (= t (quot/signature name (:us decl))) :quotient {:name name})
       body (let [local (judgment env @nodes)
                  inferred (typing/infer local [] body)]
-        (c/ensure! (c/equal? (assoc local :ctx [] :infer typing/infer) t inferred) :conclusion {:expected t :got inferred}))
+        (when-not (c/equal? (c/in-scope (assoc local :infer typing/infer) []) t inferred)
+          (c/ensure! false :conclusion {:expected t :got inferred})))
       :else (c/ensure! (and (= kind :axiom) (= [(:params decl) t] (get policy name))) :axiom {:name name}))
     ;; Only transparent definitions can be unfolded in later judgments.
     (let [base (if (= :def kind) (assoc env :nodes @nodes) env)
           out (assoc-in base [:defs name] (assoc decl :kind kind :body (when (= :def kind) body)))]
       (cond
         (contains? division/helpers name) (division/enable out name)
-        (contains? #{["Nat" "ble"] ["Nat" "beq"] ["Nat" "sub"] ["Nat" "add"] ["Nat" "mul"] ["Nat" "pow"]} name)
-        (c/enable-arithmetic out name)
+        (contains? arithmetic-names name) (c/enable-arithmetic out name)
         :else (if-let [table (when (= :def kind) (c/compile-cases env body))]
                 (assoc-in out [:defs name :dispatch] table) out)))))
 

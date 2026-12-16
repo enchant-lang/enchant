@@ -20,21 +20,26 @@
 
 (def ^:private capacity 8388608)
 
+(defn- fail-bundle! [msg data] (throw (ex-info msg data)))
+
 (defn- retain! [session n]
   ;; Charge the signature prefix and the additional proof nodes to one
   ;; budget. Index size is bounded independently of the number of groups.
-  (when (> (swap! (:retained session) + n) capacity)
-    (throw (ex-info "Bundle expression storage full" {:reason :bundle-budget :phase :retained}))))
+  (let [r (:retained session) next (+ @r n)]
+    (reset! r next)
+    (when (> next capacity)
+      (fail-bundle! "Bundle expression storage full" {:reason :bundle-budget :phase :retained}))))
 
 (defn- intern! [session value rows]
-  (let [ids (:ids session)]
-    (or (get @ids value)
-        (let [n (inc (count @ids))]
+  (let [ids (:ids session) m @ids]
+    (or (get m value)
+        (let [n (inc (count m))]
           (when (> n 1000000)
-            (throw (ex-info "Bundle index full" {:reason :bundle-budget})))
+            (fail-bundle! "Bundle index full" {:reason :bundle-budget}))
           (retain! session (count rows))
-          (let [id (or (get-in session [:previous :ids value]) (+ (:base session) n))]
-            (swap! ids assoc value id)
+          (let [prev (:previous session)
+                id (or (when prev (get (:ids prev) value)) (+ (:base session) n))]
+            (reset! ids (assoc m value id))
             id)))))
 
 ;; Expression IDs are local to the group. Only the entire ordered
@@ -82,13 +87,13 @@
       node)))
 
 (defn- encode! [ids nodes value]
-  (let [v (packed value)]
-    (or (get @ids v)
-        (let [k (count @ids)]
+  (let [v (packed value) m @ids]
+    (or (get m v)
+        (let [k (count m)]
           (when (>= k radix)
-            (throw (ex-info "Local expression table full" {:reason :bundle-budget :phase :group})))
-          (swap! ids assoc v k)
-          (swap! nodes conj v)
+            (fail-bundle! "Local expression table full" {:reason :bundle-budget :phase :group}))
+          (reset! ids (assoc m v k))
+          (reset! nodes (conj @nodes v))
           k))))
 
 (defn identify [session prior graph row]
@@ -109,11 +114,12 @@
         ;; absolute child and root indices, even for an empty suffix.
         proof (when theorem [signature (get item "value") (compact (subvec nodes (count statement)))])
         local (when theorem (get @(:proofs session) proof))
-        restored (when (and theorem (not local)) (get-in session [:previous :proofs proof]))]
+        prev (:previous session)
+        restored (when (and theorem (not local) prev) (get (:proofs prev) proof))]
     (doseq [name names]
       (when-let [old (get @(:signatures session) name)]
         (when-not (= old signature)
-          (throw (ex-info "Incompatible declaration across exports" {:reason :conflict :name name})))))
+          (fail-bundle! "Incompatible declaration across exports" {:reason :conflict :name name}))))
     {:names names :signature signature :proof proof
      :statement-size (count statement) :suffix-size (- (count nodes) (count statement))
      :reuse (or local restored) :restored (some? restored)}))
