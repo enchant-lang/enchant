@@ -1,0 +1,94 @@
+#+title: 137. How much work follows a change?
+#+date: 2026-12-15
+
+* Scope and revisions
+
+Both Datom and =research/proof-language= at =e82d9cb58= contained
+=origin/main= at =ee88151a2=. The proof branch also included hundreds
+of unrelated research commits. I selected =801091d66= with its regression
+test. Its exact positive weight bound avoids a masked machine shift
+when checking linear arithmetic certificates. I left the experimental
+kernel, Lean import and uncommitted work in their own worktree.
+
+* 7 and 9. Storage and planning
+
+At =025bc2793= a grouped count of job IDs through a tracked single-valued
+owner reference can keep one subtotal per owner. Each visible job belongs
+to at most one group. The identity being counted must be the job. Counting
+people can collapse several jobs into one binding, so that query keeps
+the ordinary plan. The exclusion may hide a completed job. Unlike sum,
+the count needs no amount attribute or extra :with variable.
+
+#+begin_src sh
+ec run examples/datom-live/team-counts.ec
+ec test tests/ec/datom/rollup_test.ec
+#+end_src
+
+The 128-job smoke run on work restored in 11,400 µs with two owner
+probes and zero job probes. The nearest-rank p50/p95/p99 for 100 checked
+edits with view updates were 12,349/18,303/20,231 µs. The process had a
+half CPU cap, 220 MiB memory limit and temporary storage in shared memory.
+The example uses a transducer to construct one batch at a time. No
+separate transducer timing was measured. These are process restart and
+query measurements. Shared memory cannot measure power-loss durability.
+
+* 8. Three writable stores
+
+At =2c4de073e= the [[file:../../../examples/datom-live/office-ring.ec][office ring]] writes independently in three stores,
+retries every local edit, then stops east and west during one-edit repair.
+After reopening, each office pulls from only one neighbor. All three
+reopened again with exactly the original three IDs and the same one
+free and one busy result. This is a deterministic single-host schedule.
+The example deliberately assigns different facts to different offices.
+
+* 10. Hardware placement
+
+I restricted Vulkan to Intel UHD Graphics 630 (CML GT2) on work and
+checked the device list. With EC 0.74.0, =DATOM_MOVE_GPU= set to 1 and
+the half CPU cap, =browser-move.ec= completed GPU → Chromium WASM → GPU
+with totals [2 0], [2 1], [1 0]. =move-query.ec= restored the 1,197
+byte checkpoint on three workers and refused a stale publication.
+
+#+begin_src sh
+DATOM_MOVE_GPU=1 ec run examples/datom-live/browser-move.ec
+DATOM_PLACEMENT=wide ec run examples/datom-live/placement.ec
+#+end_src
+
+Three alternating samples per plan. Medians in µs include execution and
+device transfer. Plan time is separate. Each answer passed a reference fold.
+
+| Rows | Groups | Active | Plan | CPU | Vulkan | Auto |
+|------+--------+--------+------+-----+--------+------|
+| 16385 | 32 | 32 | 299357 | 148069 | 256884 | CPU |
+| 32768 | 32 | 32 | 485677 | 321706 | 546391 | CPU |
+| 4096 | 8192 | 4096 | 216106 | 151260 | 109884 | GPU |
+| 8192 | 8192 | 8192 | 267340 | 217607 | 174768 | GPU |
+| 8192 | 8192 | 32 | 289860 | 76432 | 146888 | CPU |
+| 6144 | 6144 | 6144 | 227324 | 118286 | 120055 | GPU |
+| 6144 | 6144 | 64 | 229023 | 73518 | 131215 | CPU |
+| 6144 | 6144 | 128 | 208327 | 78791 | 114714 | CPU |
+
+At 8,192 active groups Vulkan saved 42,839 µs, about 9% including
+planning. With 32 active groups the CPU won on the same result width.
+The 6,144 active case was close. Host contention and a CPU cap limit
+generalization. Keep placement thresholds unchanged pending more devices.
+
+* 11. Provider observations
+
+At =0dcef0f52= the observation layer marks a row fresh only over
+[observed, expires). A clock earlier than the observation used to get
+a misleading freshness flag even though the higher-level connector
+declined reuse. Access and history tests passed at 99, 100, 159 and 160
+for a synthetic observation at 100 expiring at 160. No real accounts
+were used. A fresh row still needs completeness and authority checks.
+
+* 12. What the proof establishes
+
+At =549ae0fde= the certificate checker accepted four obligations about
+a transfer between two visible groups. The total changes by new amount
+minus old amount. Counts are conserved, the source stays nonnegative if
+it had a job, and the destination gains at least one given a nonnegative
+starting count. Replay rejected the amount proof against an unconditional
+conservation claim. The statements are integer algebra. They assume that
+the implementation selects the correct two contributions, which the
+Datalog differential tests check on concrete inputs.

@@ -1,0 +1,270 @@
+#+title: 140. Remote qualification and a late primary read
+#+date: 2026-12-15
+
+* Builder and scope
+
+The first remote-only KVM probe opened /dev/kvm inside the sandbox.
+Both the Work daemon and the bounded Build runner built the same EC
+0.74.0 derivation for =431282acc=. On that revision the runtime passed
+11/11 files, the disposable full-disk test and publisher power tests
+produced valid Nix outputs, the native suite passed 211/211 in 54.46 s,
+and the installed API suite passed 15/15 in 11.75 s. Two simultaneous
+long jobs lost their SSH connection during severe memory pressure.
+The peer exercise stopped after 18 subtests. The rolling report existed
+on disk but Nix did not recognize its output as valid. Neither was
+counted as a pass. After capacity was restored I repeated both jobs on
+the updated revision. The independent VM services stayed online.
+
+* Successor eligibility at 6142430ac
+
+A poll starts a primary read. After a delay it may overlap a read of
+a single independently authorized successor. If that successor answers
+offline and the primary remains stuck beyond the total budget, the
+poll must clear. On the next poll, the former implementation skipped
+both endpoints because it could not start another primary request.
+
+The old reply is addressed to a retired process alias. The new poll
+can ask the successor immediately. The original busy flag still prevents
+duplicate launches. The REPL trace changed from two clears and one
+successor request to a clear followed by a snapshot and two requests.
+The regression test holds the primary until both polls finish. The
+three focused test files also cover expiry, invalid replies, withdrawal,
+both endpoints blocking and permanent switch to the successor.
+
+* Full peer and rolling results at 6142430ac
+
+#+begin_src sh
+nix build -j0 -L --no-link .#datom-peers
+nix build -j0 -L --no-link .#datom-rolling
+#+end_src
+
+The three guests share one physical builder. All 31 peer subtests
+passed including power loss on both writable guests, loss of a publisher
+after a vote, recovering a count from surviving sources, and browser
+withdrawal. Result =gcmiz6sdrk9y5mr4yz5w0gmhrgb52acp-vm-test-run-datom-peers=.
+
+The TLS reader gap was 2,185 ms. West measured 1,319 ms detection,
+157 ms promotion and 83 ms delivery. Chromium reported replacement in
+2,200 ms. The earlier partial run had a 2,174 ms reader gap. The
+specific late-callback fix has no demonstrated benefit to that separate
+power-loss path. Do not promise continuous availability for this case.
+
+The rolling derivation =cxq44xnndkdvc0n3cmi7z67yp6xadl0h-datom-rolling=
+passed the 147-file engine gate, 100 replacements, 1,000 two-copy
+writes, 9,000 reads, 100 lost replies and 100 reconciled conflicts.
+Each reopened store retained 1,200 distinct edits. The independent
+continuous reader reported 7,036 samples and a maximum gap of 105 ms.
+The foreground workload reported p99 52.83 ms and a 1,833 ms maximum
+gap including restart. The separate 1 GiB storage exercise reopened
+and checked all 32,768 values. Its single replacement wrote 8,869
+checkpoint bytes. Values use repeated padding with a key suffix.
+
+At 64 rounds and 256 independent edits, a fixed three-edit repair limit
+ended with 34 missing edits before drain. A fixed limit of eight ended
+with two. Adaptive [3,8] with direct receipts ended with three. These
+are individual schedules. They support monitoring repair backlog under
+load, without establishing a universal page size.
+
+* Rolling across versions
+
+The extended run of =tests/scripts/durable/rolling.py= used
+=DATOM_ROLLING= set to =extended= and =ROLLING_PREVIOUS_BIN= pointing to
+the EC 0.71.0 runtime at store prefix =zq0jqxkgh8hihvl7c1axldy2j3m294w9=.
+The current runtime and libraries were the EC 0.74.0 build below.
+Both ran under the bounded Build account. Each of the 100 replacements
+included a lost reply. The fixture checked upgrade and rollback, 1,000
+two-copy writes, 9,000 foreground reads and 100 conflict reconciliations.
+All reopened stores retained 1,200 original IDs. The separate recovery
+probe completed 8,195 verified reads. Continuous reader p99 was 15.52 ms
+and its largest observed gap was 111.56 ms. Foreground p99 was 51.21 ms.
+The foreground gap including restart was 1,801 ms. These are test
+observations, not a guaranteed interruption bound.
+
+* Full checks of the handoff fix
+
+On Build I used a private copy of the tracked tree and updated just
+the two files changed by =6142430ac=. The Nix inputs used that source
+path. Installed checks copied the built libraries and examples outside
+the checkout. The EC 0.74.0 version string alone cannot distinguish the
+two library revisions.
+
+| Check | Result | Nix output prefix |
+|-------+--------+-------------------|
+| Full suite | 211/211 in 54.42 seconds | 5gdgx6dmzxq0psn0h75bkqq6hxfwf6z5 |
+| Installed API | 15/15 in 11.18 seconds | 5gdgx6dmzxq0psn0h75bkqq6hxfwf6z5 |
+| Runtime and process | 11/11 in 3.55 seconds | 3b6lb5xllnr2h2y2x92z26cgg02lc58f |
+| Publisher power cut | passed | kvklpdvgdf5ll9bfzjkk7sqqrcy5p721 |
+| Disposable disk exhaustion | passed | 5z2npssnshribd6rnni2rmywhv1fw04p |
+
+The manual comparison, migration checks, core gate, deep verification
+of packages/ec/src and ECVM tests passed. These checks cover specific
+properties. They cannot prove that external providers report complete
+data or that hosts fail independently.
+
+* Secondary benchmark
+
+The [[file:../../../nix/datom-comparison.nix][paired VM fixture]] used the same source tree as the rolling run.
+I adjusted the flake location and relative source paths for the archived
+checkout on Build. The workload and legacy adapter remained unchanged.
+One KVM vCPU, 2 GiB RAM, one ext4 guest disk, six trials per stack,
+alternating which stack ran first between blocks. Timings are medians
+in µs. Ratios are historical SDK time divided by native time.
+
+| Workload | Native | SDK | Ratio | First order | Reversed |
+|----------+--------+-----+-------+-------------+----------|
+| mixed field | 1797303.5 | 2326698.5 | 1.29 | 1.26 | 1.39 |
+| mixed entity | 1892272.5 | 2615899.5 | 1.38 | 1.26 | 1.46 |
+| fresh batch 16 | 79956.0 | 155069.5 | 1.94 | 1.77 | 2.11 |
+| fresh batch 96 | 27420.5 | 87035.5 | 3.17 | 2.81 | 3.46 |
+| checked batch 16 | 158900.5 | 963777.0 | 6.07 | 5.12 | 6.16 |
+| checked batch 96 | 111637.0 | 488515.5 | 4.38 | 4.33 | 4.27 |
+
+The earlier [[file:138-bounded-qualification.ec.org][short Btrfs run]] favored Fjall. These data support a
+workload-specific whole-stack advantage in the controlled guest.
+The runtime and store both differ. Do not project the ratio to other
+hardware, concurrent writers or every data distribution. Keep the
+durability and visibility checks as hard requirements.
+
+Native tracking raised 64-write median time from 557,087 to 569,260.5 µs.
+Recovery after one missed change fell from 23,185.5 to 1,160 µs.
+After 33 changes recovery took 24,873 µs with tracking versus 23,405 µs
+without. Tracking remains optional.
+
+* Raw guest measurements
+
+Output =g2p43339ikblqddpy1623p200y6yq31b-vm-test-run-datom-comparison/measurements=.
+The rows below can be passed to the report function in [[file:../../../examples/datom-live/compare.ec][compare.ec]].
+
+#+begin_example
+/dev/vda ext4
+Native /nix/store/y2grfjg2i8al8y3f9y0vrdd0dz7ygqak-enchant-0.74.0 and SDK /nix/store/4kvn4qam1lh1a6jc8l5jnzqsxg068i69-beam-lisp-sdk-image-0.1.0
+Measuring native/mixed
+Write and read-pair times are [median p99 maximum] in microseconds.
+:field :commits 4 :elapsed-us 100842 :write-us [23138 23138 34854] :read-pair-us [1223 1223 2369] :reopen-us 14409
+:entity :commits 4 :elapsed-us 61562 :write-us [12745 12745 14713] :read-pair-us [2699 2699 3428] :reopen-us 19090
+:field :commits 128 :elapsed-us 1765289 :write-us [12904 15198 15264] :read-pair-us [277 372 373] :reopen-us 56342
+:entity :commits 128 :elapsed-us 2044484 :write-us [13619 16244 90511] :read-pair-us [1351 1837 2891] :reopen-us 59223
+:entity :commits 128 :elapsed-us 1938205 :write-us [13123 16840 20836] :read-pair-us [1349 1665 3903] :reopen-us 58220
+:field :commits 128 :elapsed-us 1829318 :write-us [13402 16177 17330] :read-pair-us [286 385 429] :reopen-us 55922
+:field :commits 128 :elapsed-us 1872160 :write-us [13668 16233 19516] :read-pair-us [277 380 393] :reopen-us 56730
+:entity :commits 128 :elapsed-us 2090292 :write-us [13839 18943 93603] :read-pair-us [1327 1683 4743] :reopen-us 55886
+Measuring legacy/mixed
+Write and read-pair times are [median p99 maximum] in microseconds.
+:field :commits 4 :elapsed-us 70135 :write-us [16350 16350 18539] :read-pair-us [1395 1395 1470] :reopen-us 298329
+:entity :commits 4 :elapsed-us 72446 :write-us [17506 17506 18490] :read-pair-us [1001 1001 1925] :reopen-us 155510
+:field :commits 128 :elapsed-us 3511004 :write-us [24288 34138 99740] :read-pair-us [1497 3705 3924] :reopen-us 410919
+:entity :commits 128 :elapsed-us 2578611 :write-us [16709 19954 52691] :read-pair-us [1927 2976 144821] :reopen-us 153902
+:entity :commits 128 :elapsed-us 2530367 :write-us [16414 20110 62481] :read-pair-us [1928 3064 102106] :reopen-us 162006
+:field :commits 128 :elapsed-us 2308086 :write-us [16973 19850 20656] :read-pair-us [821 1609 1731] :reopen-us 448044
+:field :commits 128 :elapsed-us 2213702 :write-us [16178 19282 39023] :read-pair-us [816 1601 2450] :reopen-us 300862
+:entity :commits 128 :elapsed-us 2803377 :write-us [16600 33062 81451] :read-pair-us [1913 3224 243748] :reopen-us 154040
+nil
+Measuring legacy/throughput
+:fresh :rows 8 :batch 8 :write-us 56981 :reopen-us 223218 :read16-us 2802
+:fresh :rows 96 :batch 16 :write-us 142177 :reopen-us 198900 :read16-us 119398
+:fresh :rows 96 :batch 96 :write-us 66428 :reopen-us 258918 :read16-us 225185
+:checked :rows 96 :batch 16 :write-us 1427127 :reopen-us 470998 :read16-us 256715
+:checked :rows 96 :batch 96 :write-us 472227 :reopen-us 344957 :read16-us 125634
+:fresh :rows 96 :batch 16 :write-us 151680 :reopen-us 415168 :read16-us 221997
+:fresh :rows 96 :batch 96 :write-us 80297 :reopen-us 259640 :read16-us 93972
+:checked :rows 96 :batch 16 :write-us 819427 :reopen-us 246783 :read16-us 251933
+:checked :rows 96 :batch 96 :write-us 479799 :reopen-us 360706 :read16-us 73954
+:fresh :rows 96 :batch 16 :write-us 141723 :reopen-us 433055 :read16-us 9358
+:fresh :rows 96 :batch 96 :write-us 77503 :reopen-us 264554 :read16-us 58476
+:checked :rows 96 :batch 16 :write-us 844551 :reopen-us 228980 :read16-us 22022
+:checked :rows 96 :batch 96 :write-us 471605 :reopen-us 360979 :read16-us 53324
+:median :fresh :rows 96 :batch 16 :write-us 142177 :reopen-us 415168 :read16-us 119398
+:median :fresh :rows 96 :batch 96 :write-us 77503 :reopen-us 259640 :read16-us 93972
+:median :checked :rows 96 :batch 16 :write-us 844551 :reopen-us 246783 :read16-us 251933
+:median :checked :rows 96 :batch 96 :write-us 472227 :reopen-us 360706 :read16-us 73954
+nil
+Measuring native/throughput
+:fresh :rows 8 :batch 8 :write-us 17033 :reopen-us 17528 :read16-us 7278
+:fresh :rows 96 :batch 16 :write-us 92747 :reopen-us 34930 :read16-us 6264
+:fresh :rows 96 :batch 96 :write-us 30165 :reopen-us 12277 :read16-us 6156
+:checked :rows 96 :batch 16 :write-us 158325 :reopen-us 22891 :read16-us 6443
+:checked :rows 96 :batch 96 :write-us 108784 :reopen-us 12171 :read16-us 6401
+:fresh :rows 96 :batch 16 :write-us 79632 :reopen-us 21430 :read16-us 6595
+:fresh :rows 96 :batch 96 :write-us 27626 :reopen-us 12079 :read16-us 6223
+:checked :rows 96 :batch 16 :write-us 167902 :reopen-us 22008 :read16-us 6145
+:checked :rows 96 :batch 96 :write-us 108978 :reopen-us 11944 :read16-us 6023
+:fresh :rows 96 :batch 16 :write-us 80280 :reopen-us 20909 :read16-us 5795
+:fresh :rows 96 :batch 96 :write-us 26609 :reopen-us 11774 :read16-us 6010
+:checked :rows 96 :batch 16 :write-us 164914 :reopen-us 20806 :read16-us 5987
+:checked :rows 96 :batch 96 :write-us 110240 :reopen-us 11950 :read16-us 5978
+:median :fresh :rows 96 :batch 16 :write-us 80280 :reopen-us 21430 :read16-us 6264
+:median :fresh :rows 96 :batch 96 :write-us 27626 :reopen-us 12079 :read16-us 6156
+:median :checked :rows 96 :batch 16 :write-us 164914 :reopen-us 22008 :read16-us 6145
+:median :checked :rows 96 :batch 96 :write-us 108978 :reopen-us 11950 :read16-us 6023
+Measuring legacy/mixed
+Write and read-pair times are [median p99 maximum] in microseconds.
+:field :commits 4 :elapsed-us 69360 :write-us [15919 15919 17863] :read-pair-us [1279 1279 1385] :reopen-us 365268
+:entity :commits 4 :elapsed-us 75956 :write-us [17700 17700 19752] :read-pair-us [948 948 2310] :reopen-us 149906
+:field :commits 128 :elapsed-us 3470998 :write-us [23602 32893 100249] :read-pair-us [1514 3941 10104] :reopen-us 452681
+:entity :commits 128 :elapsed-us 2653188 :write-us [16762 19642 56447] :read-pair-us [1996 3239 191688] :reopen-us 157055
+:entity :commits 128 :elapsed-us 2680251 :write-us [16759 20342 62466] :read-pair-us [1978 3025 221335] :reopen-us 152023
+:field :commits 128 :elapsed-us 2309684 :write-us [16983 20022 22950] :read-pair-us [832 1575 1609] :reopen-us 434004
+:field :commits 128 :elapsed-us 2343713 :write-us [16664 19987 89103] :read-pair-us [831 1578 1918] :reopen-us 360230
+:entity :commits 128 :elapsed-us 2500912 :write-us [16804 20066 32895] :read-pair-us [1945 3281 74807] :reopen-us 153221
+nil
+Measuring native/mixed
+Write and read-pair times are [median p99 maximum] in microseconds.
+:field :commits 4 :elapsed-us 82278 :write-us [18567 18567 27010] :read-pair-us [907 907 1265] :reopen-us 14291
+:entity :commits 4 :elapsed-us 65146 :write-us [14351 14351 14961] :read-pair-us [2703 2703 3586] :reopen-us 19021
+:field :commits 128 :elapsed-us 1682399 :write-us [12682 15211 15285] :read-pair-us [274 374 412] :reopen-us 59121
+:entity :commits 128 :elapsed-us 1821967 :write-us [12792 13518 14507] :read-pair-us [1307 1614 1703] :reopen-us 61198
+:entity :commits 128 :elapsed-us 1846340 :write-us [12905 15304 19713] :read-pair-us [1298 1527 1580] :reopen-us 56239
+:field :commits 128 :elapsed-us 2114792 :write-us [12969 15934 318127] :read-pair-us [276 387 465] :reopen-us 57641
+:field :commits 128 :elapsed-us 1648197 :write-us [12293 14089 53896] :read-pair-us [277 460 468] :reopen-us 54991
+:entity :commits 128 :elapsed-us 1760394 :write-us [12245 14127 15295] :read-pair-us [1291 1506 1580] :reopen-us 56258
+Measuring native/throughput
+:fresh :rows 8 :batch 8 :write-us 15130 :reopen-us 18196 :read16-us 7684
+:fresh :rows 96 :batch 16 :write-us 85777 :reopen-us 34256 :read16-us 6173
+:fresh :rows 96 :batch 96 :write-us 27215 :reopen-us 11968 :read16-us 6019
+:checked :rows 96 :batch 16 :write-us 151937 :reopen-us 22827 :read16-us 6284
+:checked :rows 96 :batch 96 :write-us 113034 :reopen-us 12025 :read16-us 6286
+:fresh :rows 96 :batch 16 :write-us 74545 :reopen-us 20971 :read16-us 6196
+:fresh :rows 96 :batch 96 :write-us 26744 :reopen-us 12335 :read16-us 6158
+:checked :rows 96 :batch 16 :write-us 159057 :reopen-us 21169 :read16-us 6167
+:checked :rows 96 :batch 96 :write-us 118168 :reopen-us 12086 :read16-us 6051
+:fresh :rows 96 :batch 16 :write-us 76816 :reopen-us 21133 :read16-us 6268
+:fresh :rows 96 :batch 96 :write-us 30965 :reopen-us 11945 :read16-us 6210
+:checked :rows 96 :batch 16 :write-us 158744 :reopen-us 21306 :read16-us 5968
+:checked :rows 96 :batch 96 :write-us 119008 :reopen-us 11991 :read16-us 6023
+:median :fresh :rows 96 :batch 16 :write-us 76816 :reopen-us 21133 :read16-us 6196
+:median :fresh :rows 96 :batch 96 :write-us 27215 :reopen-us 11968 :read16-us 6158
+:median :checked :rows 96 :batch 16 :write-us 158744 :reopen-us 21306 :read16-us 6167
+:median :checked :rows 96 :batch 96 :write-us 118168 :reopen-us 12025 :read16-us 6051
+Measuring legacy/throughput
+:fresh :rows 8 :batch 8 :write-us 61071 :reopen-us 238636 :read16-us 2925
+:fresh :rows 96 :batch 16 :write-us 158459 :reopen-us 212197 :read16-us 40469
+:fresh :rows 96 :batch 96 :write-us 93774 :reopen-us 277470 :read16-us 217606
+:checked :rows 96 :batch 16 :write-us 1547631 :reopen-us 403806 :read16-us 256495
+:checked :rows 96 :batch 96 :write-us 497232 :reopen-us 345385 :read16-us 51080
+:fresh :rows 96 :batch 16 :write-us 162260 :reopen-us 452357 :read16-us 210205
+:fresh :rows 96 :batch 96 :write-us 94282 :reopen-us 279408 :read16-us 28124
+:checked :rows 96 :batch 16 :write-us 949286 :reopen-us 456542 :read16-us 179943
+:checked :rows 96 :batch 96 :write-us 505866 :reopen-us 367593 :read16-us 69409
+:fresh :rows 96 :batch 16 :write-us 181075 :reopen-us 408570 :read16-us 207774
+:fresh :rows 96 :batch 96 :write-us 96819 :reopen-us 270055 :read16-us 62182
+:checked :rows 96 :batch 16 :write-us 978268 :reopen-us 367626 :read16-us 205161
+:checked :rows 96 :batch 96 :write-us 504011 :reopen-us 362257 :read16-us 51096
+:median :fresh :rows 96 :batch 16 :write-us 162260 :reopen-us 408570 :read16-us 207774
+:median :fresh :rows 96 :batch 96 :write-us 94282 :reopen-us 277470 :read16-us 62182
+:median :checked :rows 96 :batch 16 :write-us 978268 :reopen-us 403806 :read16-us 205161
+:median :checked :rows 96 :batch 96 :write-us 504011 :reopen-us 362257 :read16-us 51096
+nil
+64 synced edits. Resume times after reopening, by number of missed edits [1 8 32 33 64]
+:tracking false :write-us 551657 :wal-bytes 149871 :new-keys 576 :frames 128 :resume-us [24826 25051 24846 24995 23143]
+:tracking true :write-us 552197 :wal-bytes 162991 :new-keys 608 :frames 128 :resume-us [1261 3642 8125 25542 25198]
+:tracking true :write-us 564641 :wal-bytes 162991 :new-keys 608 :frames 128 :resume-us [1711 2609 7381 24811 25058]
+:tracking false :write-us 554002 :wal-bytes 149871 :new-keys 576 :frames 128 :resume-us [23235 22922 22920 22775 22739]
+:tracking false :write-us 557580 :wal-bytes 149871 :new-keys 576 :frames 128 :resume-us [23080 22493 22713 22841 22867]
+:tracking true :write-us 585815 :wal-bytes 162991 :new-keys 608 :frames 128 :resume-us [1112 2573 7601 24561 24966]
+:tracking true :write-us 563765 :wal-bytes 162991 :new-keys 608 :frames 128 :resume-us [1009 2335 7267 24677 24232]
+:tracking false :write-us 556594 :wal-bytes 149871 :new-keys 576 :frames 128 :resume-us [23946 23593 23602 23893 23639]
+:tracking false :write-us 567740 :wal-bytes 149871 :new-keys 576 :frames 128 :resume-us [23078 23342 23638 22917 23078]
+:tracking true :write-us 580998 :wal-bytes 162991 :new-keys 608 :frames 128 :resume-us [1041 2554 7695 25200 25381]
+:tracking true :write-us 573880 :wal-bytes 162991 :new-keys 608 :frames 128 :resume-us [1208 2496 7441 24935 24141]
+:tracking false :write-us 568398 :wal-bytes 149871 :new-keys 576 :frames 128 :resume-us [23136 23059 23179 27832 23102]
+#+end_example

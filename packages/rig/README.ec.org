@@ -52,5 +52,6 @@ owner fiber, and a Datom-backed world.
 | =rig.core= | Pure blueprint & reconciler step | =canon=, =spec-hash=, =normalize=, =problems=, =stale=, =step=, =why=, =settled?=, =plan= |
 | =rig.store= | Datom-backed world & queries | =open=, =world=, =db-problems=, =preview=, =commit-want!=, =record!=, =downstream=, =timeline= |
 | =rig.ecinit= | ecinit service translator | =blueprint= |
+| =rig.mesh= | Distributed Datom topology driver | =blueprint=, =start!=, =status=, =db=, =q=, =transact!=, =acquire-lease!=, =handoff-lease!=, =transact-fenced!=, =import-stage!=, =put-register!=, =sync-register!=, =sync-all!=, =close!= |
 | =rig.sim= | Seeded fuzzing with reorder/loss | =random-blueprint=, =scenario=, =run-seed=, =ok?=, =fuzz= |
 | =rig.explore= | Exhaustive schedule exploration | =explore= |

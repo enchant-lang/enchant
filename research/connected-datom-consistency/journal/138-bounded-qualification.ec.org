@@ -1,0 +1,68 @@
+#+title: 138. Bounded qualification on EC 0.74.0
+#+date: 2026-12-15
+
+* Revision and test conditions
+
+At =e31cbd39c= the checkout ran with the 0.74.0 native runtime and the
+branch packages. Both remote Nix attempts failed during local source
+staging with ENOSPC. The store filesystem reported 16.52 of 17.03 GiB
+of duplicated metadata in use. Direct SSH as the workstation user was
+unavailable. I made no shared filesystem changes to free space.
+
+The isolated checkout passed 205/210 files in 615.08 s at a 95% CPU cap.
+The five failing files used absolute /tmp paths. These were broker,
+settings, unified_image_dbsp_lens, interactive_repl and continuity. All
+five passed unchanged in 17.22 s with a private tmpfs at /tmp. This is
+split-run evidence. Deep verification of the twelve changed EC files
+reported 22 heap bounds, zero concolic witnesses and zero IC3 invariants.
+
+* 64-fold growth in jobs at constant owner count
+
+#+begin_src sh
+DATOM_SCALE=1 ec run examples/datom-live/team-counts.ec
+#+end_src
+
+A private tmpfs and the process shared a 256 MiB ceiling. The CPU cap
+was 90%. One restore at each size followed a close, reopen and rename.
+Each restore visited two owner values and zero jobs. Percentiles measure
+100 individual checked edits plus dashboard maintenance, in µs.
+
+| Jobs | Restore | p50 | p95 | p99 |
+|------+---------+-----+-----+-----|
+| 128 | 8723 | 8044 | 12409 | 18424 |
+| 1024 | 12026 | 8103 | 12753 | 15928 |
+| 8192 | 4184 | 7663 | 14193 | 16473 |
+
+The stable number of probes is the main result. These inputs still fit
+in memory. Repeat with more owners, skew, compaction and a disk-backed
+working set larger than the cache before predicting larger workloads.
+
+* Small durable mixed comparison
+
+The [[file:../../../examples/datom-live/mixed.ec][mixed example]] ran on the separate home Btrfs disk with a private
+directory mounted at /tmp. Each invocation used one pinned CPU with
+50% quota, 780 MiB memory limit and low IO weight. Both stacks used
+32 synced transactions per mode and verified all 32 entities on reopen.
+The [[file:../../../nix/datom-comparison.nix][historical SDK adapter]] used the same namespace, layout, cleanup
+and clock substitutions with trials fixed to 1 and commits to 32.
+SDK store prefix =4kvn4qam1lh1a6jc8l5jnzqsxg068i69=. Each row below
+is one invocation. Elapsed and write medians are in µs.
+
+| Order | Stack | Field elapsed | Entity elapsed | Field write p50 | Entity write p50 |
+|-------+-------+---------------+----------------+-----------------+------------------|
+| 1 | Native | 3790597 | 3687045 | 107947 | 114174 |
+| 2 | Fjall SDK | 2368014 | 2718800 | 65813 | 57458 |
+| 3 | Fjall SDK | 3618337 | 1793406 | 90626 | 49360 |
+| 4 | Native | 5172922 | 3520607 | 141141 | 98248 |
+
+Fjall won both modes in both orders. Mean elapsed native/SDK ratios
+were 1.50 and 1.60. This differs from [[file:132-recovery-cost.ec.org][the earlier ext4 guest run]].
+Host IO contention, transaction count, filesystem and revision all
+differed. Native median paired read times were 454–464 µs for fields
+and 1662–1763 µs for entities. Most elapsed time went into the combined
+transaction and sync. This fixture does not request a sealed log.
+
+Next isolate validation, append and sync time separately, retain all
+durability barriers and repeat on the original guest. The production
+performance objective stays open. The small fixture cannot qualify
+independent servers, provider accounts or a dataset larger than RAM.

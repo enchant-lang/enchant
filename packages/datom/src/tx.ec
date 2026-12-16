@@ -293,14 +293,68 @@
       (throw (ex-info "compare-and-swap failed: the value changed"
                       {:entity e :attr a :expected old :actual held})))))
 
+(defn- fence-ops
+  "`[:db/fence resource owner epoch]` (or with explicit `now` ms) checks
+   atomically inside the writer turn that the lease for `resource` is `:active`,
+   held by `owner` at exact monotonic `epoch`, and strictly unexpired (`expires-at > now`).
+   Throws fail-closed on any mismatch or expiry; emits transaction audit facts
+   on `:db/current-tx` when `:lease/fenced-by` / `:lease/fenced-epoch` are in schema."
+  [store schema op]
+  (let [n (count op)
+        resource (when (>= n 2) (get op 1))
+        owner (when (>= n 3) (get op 2))
+        epoch (when (>= n 4) (get op 3))
+        now (if (>= n 5) (get op 4) (ec.core.time/system-time :millisecond))]
+    (when-not (and (<= 4 n 5)
+                   (string? resource) (pos? (count resource))
+                   (string? owner) (pos? (count owner))
+                   (int? epoch) (pos? epoch)
+                   (int? now))
+      (throw (ex-info "invalid :db/fence operation"
+                      {:kind :invalid-fence :op op})))
+    (when-not (datom.schema/known? schema :lease/resource)
+      (throw (ex-info "lease schema is not installed on this connection"
+                      {:kind :missing-lease-schema :resource resource})))
+    (let [lease-eid (current-holder store :lease/resource resource)]
+      (when (nil? lease-eid)
+        (throw (ex-info "fenced write refused: lease does not exist"
+                        {:kind :lease-missing :resource resource :owner owner :epoch epoch})))
+      (let [cur-state (first (current-values store lease-eid :lease/state []))
+            cur-owner (first (current-values store lease-eid :lease/owner []))
+            cur-epoch (first (current-values store lease-eid :lease/epoch []))
+            cur-exp (first (current-values store lease-eid :lease/expires-at []))]
+        (cond
+          (not= :active cur-state)
+          (throw (ex-info "fenced write refused: lease is not active"
+                          {:kind :lease-inactive :resource resource :state cur-state
+                           :expected-epoch epoch :actual-epoch cur-epoch}))
+
+          (or (not= owner cur-owner) (not= epoch cur-epoch))
+          (throw (ex-info "fenced write refused: stale owner or monotonic epoch"
+                          {:kind :lease-fenced :resource resource
+                           :expected-owner owner :actual-owner cur-owner
+                           :expected-epoch epoch :actual-epoch cur-epoch}))
+
+          (not (and (int? cur-exp) (> cur-exp now)))
+          (throw (ex-info "fenced write refused: lease expired"
+                          {:kind :lease-expired :resource resource :owner owner
+                           :epoch epoch :expires-at cur-exp :now now}))
+
+          :else
+          (cond-> []
+            (datom.schema/known? schema :lease/fenced-by)
+            (conj [:db/add TX-SELF :lease/fenced-by resource])
+            (datom.schema/known? schema :lease/fenced-epoch)
+            (conj [:db/add TX-SELF :lease/fenced-epoch epoch])))))))
+
 (defn expand-store-ops
   "Expand operations that need to READ the database to know what they
-   mean: `:db/retractEntity` and `:db/cas`.
+   mean: `:db/retractEntity`, `:db/cas`, and `:db/fence`.
 
    Kept separate from `expand` because `expand` is a pure syntactic
-   normalization over transaction data, while these two are questions
-   about current state. Running them here \u2014 after tempid resolution, so
-   `e` is a real id \u2014 means they compose with everything else: a
+   normalization over transaction data, while these are questions
+   about current state. Running them here — after tempid resolution, so
+   `e` is a real id — means they compose with everything else: a
    retracted entity's datoms go through the same validation, uniqueness
    and net-effect passes as any other retraction."
   [store schema ops]
@@ -314,6 +368,9 @@
 
                 (= kind :db/cas)
                   (into acc (cas-ops store schema (get op 1) (get op 2) (get op 3) (get op 4)))
+
+                (= kind :db/fence)
+                  (into acc (fence-ops store schema op))
 
                 :else (conj acc op))))
           []

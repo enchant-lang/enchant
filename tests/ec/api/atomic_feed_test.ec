@@ -77,3 +77,26 @@
                 (console/render-summary {:at 110 :feeds [f]})]]
     (assert (not (includes? text "private")))
     (assert (includes? text "503"))))
+
+;; Disk-backed staging removes the 16 MiB in-memory buffer limit while keeping
+;; single-transaction atomic visibility and scope checks.
+(let [sdir (str (ec.sys/tmp-dir) "/keep-disk-stage-" (ec.sys/unique-id))
+      source (fake/make {:page-size 2})
+      c (d/connect (keep/full-schema))
+      feed (drive/feed "disk-staged")
+      key (fn [id] [:gdrive "disk-staged" id])
+      mirror {:conn c :feed feed :get (fake/get-fn source) :staging-dir sdir
+              :roots (fn [_] [(key "rootf")])}]
+  (try
+    (fake/add! source "rootf" {:name "Root" :folder? true :parent "root"})
+    (doseq [i (range 6)]
+      (fake/add! source (str "f" i) {:name (str "Doc-" i) :parent "rootf" :content "x"}))
+    (let [before (d/basis-t (d/db c))
+          r (keep/step! mirror)]
+      (assert (= :seeded (:ok r)))
+      (assert (= 7 (:items r)))
+      (assert (= (inc before) (d/basis-t (d/db c))))
+      (assert (= 7 (count (d/q '[:find ?e :where [?e :file/name _]] (d/db c))))))
+    (finally
+      (d/close! c)
+      (ec.io.files/rm-rf sdir))))

@@ -1,0 +1,83 @@
+#+title: Datom Next Roadmap (Milestones 13–18)
+#+date: 2026-12-16
+#+subtitle: Live execution tracker, measurements, and qualification status
+
+* Completed Foundation (Milestones 1–12 + 12.5)
+
+| Wave | Scope | Status | Primary Evidence |
+|------+-------+--------+------------------|
+| M1–M6 (RC1) | Replicated attrs, repair, routing, movable integer DBSP, mock connectors, qualification | Done | [[file:../connected-datom-consistency/journal/135-datom-verification.ec.org][Journal 135]] |
+| M7–M12 (Post-RC1) | Native durable beats Fjall 1.29x–6.07x (KVM), 3-guest VM peers, rolling 0.71→0.74, GPU fallback, atomic feeds | Done (bounded) | [[file:../connected-datom-consistency/journal/139-operational-goal.ec.org][139]], [[file:../connected-datom-consistency/journal/140-remote-qualification.ec.org][140]]–[[file:../connected-datom-consistency/journal/144-provider-overlap.ec.org][144]] |
+| M12.5 (Datom Next Bootstrap) | Causal provenance retraction, native =:db/fence= leases & expiry, >16 MiB disk staging, =rig.mesh= v1 | Done (241/241) | [[file:../connected-datom-consistency/journal/145-retraction-leases-staging-mesh.ec.org][Journal 145]] |
+
+* Active Roadmap (Milestones 13–18)
+
+** Milestone 13 — Durable Processes, Pluggable Transport (Local / DST / Live) & Session Floors
+- Status: =PENDING=
+- Goals:
+  - Durable Datom-backed process engine (=rig.mesh= + durable actor state machines):
+    idempotent =command-id= deduplication, atomic ={state, receipt, outbox obligations, :db/expires-at deadline}=
+    commits guarded by native =[:db/fence]=, crash-safe outbox claiming/completion,
+    and automatic deadline timer recovery on restart.
+  - Pluggable =rig.mesh= transport: =:local=, =:sim= (seeded DST fault injection:
+    partitions, packet drop, duplicate, reorder, node crash/restart), and =:tls=
+    (real socket peer exchange).
+  - Explicit read consistency modes (=:local=, =:session= read-your-writes floor,
+    =:authoritative= fenced check).
+- Deliverables: code, tests, =examples/datom-live/durable-process.ec=, Journal 146.
+
+** Milestone 14 — General Datalog → DBSP Compiler, Time-Driven Retractions & Universal Provenance
+- Status: =PENDING=
+- Goals:
+  - General Datalog → weighted Z-set DBSP compiler (=datom.change.dbsp.compiler=):
+    multi-way joins with exact simultaneous cross-terms (=ΔL⋈R_old + L_new⋈ΔR=),
+    predicate filters, negation via zero-crossing support counts, grouping &
+    aggregates (=count=, =sum=, =min=, =max=), projections, and stratified
+    transitive reachability.
+  - Universal causal provenance & =(explain view row)= + automatic time-driven
+    =:db/expires-at= retractions without requiring a write.
+  - Adaptive cost selector (incremental delta vs bounded fresh rebuild) with
+    100% differential oracle verification against full =datom/q=.
+- Deliverables: code, differential law tests, benchmarks, =examples/datom-live/general-dbsp.ec=, Journal 147.
+
+** Milestone 15 — Pluggable Quorum Consensus (Raft Ordered Log) & Escrow Quotas
+- Status: =PENDING=
+- Goals:
+  - Pure-core + durable Raft replicated ordered log (=datom.replica.raft=) wired
+    into =datom.lease= and =datom.replica.apply= for ordered/exclusive domains
+    with zero split-brain fenced writes across leader election, partition, and
+    crash/reopen.
+  - Partitioned escrow quotas (=datom.replica.escrow=) enforcing
+    =unspent + in-transit + consumed = issued= across disconnected edge nodes
+    with crash-safe durable transfer receipts.
+  - Multi-seed 3-node & 5-node DST chaos qualification measuring failover time,
+    linearizability, stale-leader rejection, and zero lost commits.
+- Deliverables: code, DST chaos tests, =examples/datom-live/raft-mesh.ec=, Journal 148.
+
+** Milestone 16 — Bounded Retention, Backpressure & Compaction Benchmarks
+- Status: =PENDING=
+- Goals:
+  - Bounded subscriber retention & explicit slow-consumer expiry/resnapshot
+    protocol plus byte-budgeted staging/view admission.
+  - Multi-distribution foreground + compaction measurements (uniform, Zipfian
+    hot-key, large-batch staging) under bounded memory.
+- Deliverables: code, tests, benchmark measurements, Journal 149.
+
+** Milestone 17 — Three-Valued Coverage & Transactional External Effect Outbox
+- Status: =PENDING=
+- Goals:
+  - First-class three-valued coverage (=:present=, =:absent-complete=, =:unknown=)
+    propagating through observations, DBSP views, and disclosure boundaries.
+  - Transactional outbox + idempotent external dispatch + reconciliation for
+    ambiguous timeouts and grant revocation.
+- Deliverables: code, tests, example, Journal 150.
+
+** Milestone 18 — Distributed Trace Validator & Self-Invalidating Evidence Ledger
+- Status: =PENDING=
+- Goals:
+  - Trace-vs-spec validator checking recorded distributed traces against safety
+    invariants (monotonic fences, DBSP =Q(S+d) = Q(S) + ΔQ=, escrow conservation,
+    no stale-leader commit, no unauthorized disclosure).
+  - Self-invalidating evidence ledger stored in Datom with causal provenance so
+    code/schema/policy changes invalidate only affected proofs and tests.
+- Deliverables: code, tests, final consolidated qualification matrix, Journal 151.
