@@ -21,6 +21,7 @@
             [dev.mcp.workbench.lsp :as wb-lsp]
             [dev.mcp.workbench.view :as wb-view]
             [dev.notebook :as book]
+            [dev.review :as review]
             [dev.source.change :as ch]
             [dev.source.polyglot :as poly]
             [dev.source.transaction :as tx]
@@ -115,16 +116,11 @@
    {:db/ident :code.sym/end       :db/valueType :db.type/long   :db/cardinality :db.cardinality/one}
    {:db/ident :code.sym/basis     :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
    {:db/ident :code.sym/source    :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
-   ;; Tree-sitter code graph edges (calls & imports) + file content basis for incremental sync
-   {:db/ident :code.edge/key      :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
-   {:db/ident :code.edge/kind     :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/index true}
-   {:db/ident :code.edge/file     :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/index true}
-   {:db/ident :code.edge/from     :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/index true}
-   {:db/ident :code.edge/to       :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/index true}
-   {:db/ident :code.edge/line     :db/valueType :db.type/long   :db/cardinality :db.cardinality/one}
+   ;; File content basis + per-file Tree-sitter call/import edges (1 datom/file, zero truncation)
    {:db/ident :wb.file/path       :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
    {:db/ident :wb.file/basis      :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
    {:db/ident :wb.file/engine     :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
+   {:db/ident :wb.file/edges      :db/valueType :db.type/term   :db/cardinality :db.cardinality/one}
    ;; Live LSP diagnostics
    {:db/ident :code.diag/key      :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
    {:db/ident :code.diag/file     :db/valueType :db.type/string :db/cardinality :db.cardinality/one :db/index true}
@@ -399,20 +395,16 @@
       (when (:store (:memory wb)) (durable/sync! (:store (:memory wb)))))
     (count adds)))
 
-(defn- edge-tx-rows [rel-file tree next-tid-atom]
+(defn- file-edges [rel-file tree]
   (let [imp-rows (mapv (fn [im]
-                         {:db/id (swap! next-tid-atom dec)
-                          :code.edge/key (str "imp#" rel-file "#" (:line im) "#" (:module im))
-                          :code.edge/kind "imports"
+                         {:code.edge/kind "imports"
                           :code.edge/file rel-file
                           :code.edge/from rel-file
                           :code.edge/to (str (:module im))
                           :code.edge/line (or (:line im) 1)})
                        (or (:imports tree) []))
         call-rows (mapv (fn [cl]
-                          {:db/id (swap! next-tid-atom dec)
-                           :code.edge/key (str "call#" rel-file "#" (:caller cl) "#" (:callee cl))
-                           :code.edge/kind "calls"
+                          {:code.edge/kind "calls"
                            :code.edge/file rel-file
                            :code.edge/from (str (:caller cl))
                            :code.edge/to (str (:callee cl))
@@ -444,8 +436,7 @@
        (let [conn (:conn (:memory wb))
              db (datom/db conn)
              old-sym-eids (vec (datom/eids-by db :code.sym/file rel-file))
-             old-edge-eids (vec (datom/eids-by db :code.edge/file rel-file))
-             retracts (mapv (fn [eid] [:db/retractEntity eid]) (concat old-sym-eids old-edge-eids))
+             retracts (mapv (fn [eid] [:db/retractEntity eid]) old-sym-eids)
              next-tid (atom -1)
              tx-rows (mapv (fn [s]
                              {:db/id (swap! next-tid dec)
@@ -460,10 +451,11 @@
                               :code.sym/basis (:basis s)
                               :code.sym/source (:source s)})
                            (:symbols syms-res))
-             edges (edge-tx-rows rel-file tree next-tid)
+             edges (file-edges rel-file tree)
              file-rec {:db/id (swap! next-tid dec)
-                       :wb.file/path rel-file :wb.file/basis file-basis :wb.file/engine eng}
-             all-tx (vec (concat retracts tx-rows edges [file-rec]))
+                       :wb.file/path rel-file :wb.file/basis file-basis
+                       :wb.file/engine eng :wb.file/edges edges}
+             all-tx (vec (concat retracts tx-rows [file-rec]))
              diag-n (if (= "lsp" (:source syms-res))
                       (sync-file-diagnostics! wb rel-file (:diagnostics syms-res))
                       0)]
@@ -504,8 +496,7 @@
                  lang (:lang tree)
                  eng (name (or (:engine tree) :cst))
                  outline (poly/outline tree)
-                 old-eids (concat (datom/eids-by db :code.sym/file rel)
-                                  (datom/eids-by db :code.edge/file rel))]
+                 old-eids (datom/eids-by db :code.sym/file rel)]
              (doseq [eid old-eids]
                (swap! tx-ops conj [:db/retractEntity eid]))
              (doseq [nd outline]
@@ -520,10 +511,10 @@
                                    :code.sym/end (:end nd)
                                    :code.sym/basis cur-basis
                                    :code.sym/source eng}))
-             (let [edges (edge-tx-rows rel tree next-tid)]
-               (doseq [ed edges] (swap! tx-ops conj ed))
+             (let [edges (file-edges rel tree)]
                (swap! tx-ops conj {:db/id (swap! next-tid dec)
-                                   :wb.file/path rel :wb.file/basis cur-basis :wb.file/engine eng})
+                                   :wb.file/path rel :wb.file/basis cur-basis
+                                   :wb.file/engine eng :wb.file/edges edges})
                (swap! file-results conj {:ok true :file rel :lang (name lang) :basis cur-basis
                                          :engine eng :source eng :symbols_count (count outline)
                                          :edges_count (count edges) :diagnostics_count 0}))))))
@@ -578,7 +569,7 @@
 
 (defn- query-code-graph [wb query target file]
   (let [db (datom/db (:conn (:memory wb)))
-        edges (wb-view/pull-all db :code.edge/key)
+        edges (wb-view/all-edges db)
         t-str (str (or target ""))
         t-short (if (str/includes? t-str ".") (last (str/split t-str #"\.")) t-str)]
     (case query
@@ -1001,30 +992,57 @@
              :ms (- (now-ms) t0)
              :files (mapv #(select-keys % [:file :basis :after-basis :diff]) prepared)}))))))
 
+(defn- review-workers
+  ([wb] (review-workers wb nil))
+  ([wb publish-out]
+   {:prepare (fn [{:keys [proposal]}]
+               {:ok true :candidate proposal :tokens 0})
+    :check   (fn [_ {:keys [digest]}]
+               {:ok true :digest digest :tokens 0})
+    :verify  (fn [{:keys [digest]}]
+               {:ok true :digest digest :tokens 0})
+    :publish (fn [{:keys [id digest candidate]}]
+               (let [allow-nix? (boolean (:allow-nix? candidate))
+                     vspec (resolve-verify-spec wb (:verify candidate) allow-nix?)
+                     vlsp (resolve-lsp-argv wb (:verify-lsp candidate) allow-nix?)
+                     prepared (mapv #(prepare-edit (:root wb) %) (:raw-edits candidate))
+                     res (execute-prepared-change! wb id (:label candidate) prepared vspec vlsp {})]
+                 (when publish-out (reset! publish-out res))
+                 {:ok (boolean (:ok res)) :digest digest :receipt res}))}))
+
 (defn- approve-tx! [wb tid]
-  (if-let [pending (get @(:pending-approvals wb) tid)]
-    (do
-      (swap! (:pending-approvals wb) dissoc tid)
+  (let [conn (:conn (:memory wb))
+        q (review/view (datom/db conn) tid)]
+    (if-not (and q (= :awaiting-approval (:status q)))
+      {:ok false :error (str "no awaiting-approval review with id: " tid)}
       (try
-        (let [prepared (mapv #(prepare-edit (:root wb) %) (:raw-edits pending))]
-          (execute-prepared-change! wb tid (:label pending) prepared
-                                    (:verify-spec pending) (:verify-lsp pending) {}))
+        (let [ans (review/answer! conn q {:choice :approve :by "workbench-human"
+                                          :digest (:digest q) :target (:target q)})]
+          (if (:error ans)
+            {:ok false :tx_id tid :error (str (:error ans))}
+            (let [publish-out (atom nil)
+                  done (review/run! conn {:id tid} (review-workers wb publish-out))
+                  receipt (or (get-in done [:publish-result :receipt]) @publish-out)]
+              (when (:store (:memory wb)) (durable/sync! (:store (:memory wb))))
+              (if (map? receipt)
+                (assoc receipt :review_token (:token q))
+                {:ok (= :published (:status done)) :tx_id tid :status (name (:status done))}))))
         (catch e
-          (record-tx-receipt! wb tid (:label pending) (:files pending) "blocked" (:diffs pending)
-                              "approval-apply" (str e))
-          {:ok false :tx_id tid :status "blocked" :error (str e)})))
-    {:ok false :error (str "no pending approval with id: " tid)}))
+          {:ok false :tx_id tid :status "blocked" :error (str e)})))))
 
 (defn- reject-tx! [wb tid]
-  (if-let [pending (get @(:pending-approvals wb) tid)]
-    (do
-      (swap! (:pending-approvals wb) dissoc tid)
-      (datom/transact! (:conn (:memory wb))
-                       [{:db/id -1 :wb.tx/id tid :wb.tx/status "rejected"}])
-      (when (:store (:memory wb)) (durable/sync! (:store (:memory wb))))
-      (wb-view/notify! wb)
-      {:ok true :tx_id tid :status "rejected" :label (:label pending)})
-    {:ok false :error (str "no pending approval with id: " tid)}))
+  (let [conn (:conn (:memory wb))
+        q (review/view (datom/db conn) tid)]
+    (if-not (and q (= :awaiting-approval (:status q)))
+      {:ok false :error (str "no awaiting-approval review with id: " tid)}
+      (let [ans (review/answer! conn q {:choice :abandon :by "workbench-human" :reason "rejected"})]
+        (if (:error ans)
+          {:ok false :tx_id tid :error (str (:error ans))}
+          (do
+            (datom/transact! conn [{:db/id -1 :wb.tx/id tid :wb.tx/status "rejected"}])
+            (when (:store (:memory wb)) (durable/sync! (:store (:memory wb))))
+            (wb-view/notify! wb)
+            {:ok true :tx_id tid :status "rejected" :label (:goal q)}))))))
 
 (defn- pin-constraint! [wb entity note]
   (if (or (str/blank? (str (or entity ""))) (str/blank? (str (or note ""))))
@@ -1145,14 +1163,21 @@
               (if-let [syn-err (format-syntax-errors prepared)]
                 {:ok false :status "blocked" :verify_cmd "tree-sitter" :verify_out syn-err :diffs diffs}
                 (let [tid (gen-id "apr")
-                      file-names (mapv :file prepared)]
-                  (swap! (:pending-approvals wb) assoc tid
-                         {:id tid :label label :files file-names :diffs diffs
-                          :raw-edits raw-edits :verify-spec verify-spec :verify-lsp verify-lsp})
+                      file-names (mapv :file prepared)
+                      conn (:conn (:memory wb))
+                      rv (review/run! conn
+                                      {:id tid :goal label :target (str/join "," file-names)
+                                       :proposal {:label label :raw-edits raw-edits
+                                                  :verify (get args "verify")
+                                                  :verify-lsp (get args "verify_lsp")
+                                                  :allow-nix? allow-nix?}
+                                       :checks [:syntax]}
+                                      (review-workers wb))]
                   (record-tx-receipt! wb tid label file-names "pending-approval" diffs
                                       (when verify-argv (str/join " " verify-argv))
-                                      "Awaiting human approval in Workbench UI or change(approve=...)")
+                                      (str "Awaiting dev.review approval (token " (:token rv) ")"))
                   {:ok true :tx_id tid :status "pending-approval" :label label
+                   :review_token (:token rv) :review_digest (:digest rv)
                    :files file-names :diffs diffs}))
 
               :else
@@ -1475,7 +1500,6 @@
               :dir (when-not mem-only? sdir)
               :memory mem
               :tx-log (atom {})
-              :pending-approvals (atom {})
               :lsp-pool (atom {})
               :view-handle (atom nil)
               :cell-seq (atom 0)

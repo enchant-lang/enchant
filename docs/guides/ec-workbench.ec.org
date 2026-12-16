@@ -16,8 +16,8 @@ ec mcp --workbench --self-test
 
 | Tool | Purpose |
 | --- | --- |
-| =inspect= | Zero-link dynamic Tree-sitter engine (100+ languages via =dlopen=): incremental repo symbol + call/import graph (=scope: "repo"=), =query: "callers"|"callees"|"imports"|"ts_query"|"ast"=, symbol-enriched =search=, exact slices with automatic institutional =whispers= (human pins & lessons), plus warm LSP |
-| =change= | Tree-sitter pre-write syntax gate, structural =position: "replace"|"before"|"after"|"append_inside"=, transactional =create: true=, speculative =candidates= (+ =promote: "best"=), human =require_approval= gate (=approve=/=reject=), persistent Nix-cached =verify: "auto"=, auto-rollback + lesson distillation, and =undo= |
+| =inspect= | Pure-Enchant S-expression Tree-sitter engine over a minimal =dlopen= C-ABI (100+ languages, live =ts/register-query!=, automatic =queries/tags.scm=): incremental repo symbol + call/import graph (=scope: "repo"=), =query: "callers"|"callees"|"imports"|"ts_query"|"ast"=, symbol-enriched =search=, exact slices with automatic institutional =whispers= (human pins & lessons), plus warm LSP |
+| =change= | Tree-sitter pre-write syntax gate, structural =position: "replace"|"before"|"after"|"append_inside"=, transactional =create: true=, speculative =candidates= (+ =promote: "best"=), durable =dev.review= human approval gate (=require_approval=, =approve=/=reject= with cryptographic token/digest), persistent Nix-cached =verify: "auto"=, auto-rollback + lesson distillation, and =undo= |
 | =remember= | Persist facts, decisions, owners, or pricing rules into durable ECR2 (=:paged-ranges=) bitemporal memory with human ISO effective dates (=valid_from= / =valid_to=) |
 | =recall= | Filter or Datalog-join across =facts=, =symbols=, =diagnostics=, =changes=, and =transcript= with human date slicing (=on=) and step time-travel (=as_of=) |
 | =verify= | Certified =logic.proof= theorems (=prove=), exact integer/Ratio partitioning (=optimize=), uKanren search (=search=), and kernel-sealed =TenantCaps= what-if runs (=sandbox=) |

@@ -258,9 +258,12 @@
                                    "edits" [{"file" "billing.py" "basis" py-b2 "node" "compute_tax"
                                              "text" "def compute_tax(amount):\n    return amount * 4"}]})]
             (assert-eq! "gated change awaits approval" (get apr-r "status") "pending-approval")
+            (assert (string? (get apr-r "review_token")) "dev.review issued cryptographic review_token")
+            (assert (string? (get apr-r "review_digest")) "dev.review issued candidate digest")
             (assert-eq! "disk untouched while awaiting approval" (ec.io.files/read py-file) orig-py)
             (let [app-r (call-tool! srv 298 "change" {"approve" (get apr-r "tx_id")})]
               (assert-eq! "approved change applied" (get app-r "ok") true)
+              (assert-eq! "approval returned matching review_token" (get app-r "review_token") (get apr-r "review_token"))
               (assert (str/includes? (ec.io.files/read py-file) "amount * 4") "approved edit on disk")
               (call-tool! srv 299 "change" {"undo" (get apr-r "tx_id")})
               (assert-eq! "billing.py restored after approved undo" (ec.io.files/read py-file) orig-py)))))
@@ -318,16 +321,32 @@
           (assert-eq! "Nix argv shape" (first (:argv res)) "nix")
           (assert-eq! "Nix multi-package bundle" (:nix-pkgs res) ["cargo" "rustc"])))
 
-      (mcp/close-server! srv)
+      ;; Queue one pending dev.review approval before shutdown to verify restart durability!
+      (let [py-b3 (get (call-tool! srv 341 "inspect" {"file" "billing.py"}) "basis")
+            orig-py3 (ec.io.files/read py-file)
+            pending-r (call-tool! srv 342 "change"
+                                  {"label" "durable-review-across-restart"
+                                   "require_approval" true
+                                   "verify" "auto"
+                                   "edits" [{"file" "billing.py" "basis" py-b3 "node" "compute_tax"
+                                             "text" "def compute_tax(amount):\n    return amount * 9"}]})]
+        (assert-eq! "pre-restart review pending" (get pending-r "status") "pending-approval")
+        (mcp/close-server! srv)
 
-      ;; 10. Verify ECR2 durable store persisted across restart!
-      (let [srv2 (mcp/new-server repo-dir {:workbench? true :dir mem-dir})]
-        (try
-          (let [q (call-tool! srv2 35 "recall" {"entity" "stripe-gateway" "on" "2026-06-15"})]
-            (assert-eq! "ECR2 persisted bitemporal fact across restart!" (get q "count") 1)
-            (assert-eq! "persisted value=245" (get-in q ["facts" 0 "value"]) 245))
-          (finally
-            (mcp/close-server! srv2))))
+        ;; 10. Verify ECR2 durable store & dev.review approval survived full server restart!
+        (let [srv2 (mcp/new-server repo-dir {:workbench? true :dir mem-dir})]
+          (try
+            (let [q (call-tool! srv2 35 "recall" {"entity" "stripe-gateway" "on" "2026-06-15"})
+                  app2 (call-tool! srv2 36 "change" {"approve" (get pending-r "tx_id")})]
+              (assert-eq! "ECR2 persisted bitemporal fact across restart!" (get q "count") 1)
+              (assert-eq! "persisted value=245" (get-in q ["facts" 0 "value"]) 245)
+              (assert-eq! "dev.review approval succeeded after full server restart!" (get app2 "ok") true)
+              (assert-eq! "dev.review token matched across restart" (get app2 "review_token") (get pending-r "review_token"))
+              (assert (str/includes? (ec.io.files/read py-file) "amount * 9") "post-restart approved edit on disk")
+              (call-tool! srv2 37 "change" {"undo" (get pending-r "tx_id")})
+              (assert-eq! "billing.py restored after post-restart undo" (ec.io.files/read py-file) orig-py3))
+            (finally
+              (mcp/close-server! srv2)))))
       (finally
         (mcp/close-server! srv)
         (ec.io.files/rm-rf tmp-dir)))))
