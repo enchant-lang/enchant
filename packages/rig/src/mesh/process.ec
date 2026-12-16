@@ -12,6 +12,7 @@
      - Crash-safe outbox obligations (`:pending -> :claimed -> :done/:failed/:uncertain`)
        decoupling external side effects from state transitions."
   (:require [datom :as d]
+            [datom.codec.safe-edn :as safe-edn]
             [datom.lease :as lease]))
 
 (def schema
@@ -55,11 +56,11 @@
     (if (int? n) n (ec.core.time/unix-now :millisecond))))
 
 (defn- encode-edn [v]
-  (pr-str v))
+  (safe-edn/encode v {:max-depth 64}))
 
 (defn- decode-edn [s]
   (when (string? s)
-    (read-string s)))
+    (safe-edn/decode s {:max-bytes 4194304 :max-depth 64})))
 
 (defn payload-digest
   "Canonical SHA-256 hex digest of an arbitrary EDN command payload."
@@ -397,3 +398,72 @@
                      (settle-obligation! conn (:id claimed) st
                                          {:error (ex-message e) :data d} opts))))))
            pending))))
+
+(defn migrate-process!
+  "Zero-downtime workflow version migration: atomically upgrades `proc-id` from
+   `from-version` to `to-version` using pure `(transform-fn old-state)` while
+   preserving `:proc/status`, `:proc/wait-key`, `:db/expires-at`, and all
+   pending outbox obligations. Fails closed with `:version-mismatch` if the
+   process is not at `from-version`, and supports optional `:lease` fencing."
+  ([conn proc-id from-version to-version transform-fn]
+   (migrate-process! conn proc-id from-version to-version transform-fn {}))
+  ([conn proc-id from-version to-version transform-fn opts]
+   (validate-id! :proc-id proc-id)
+   (let [now (now-ms opts)
+         db0 (d/db conn)
+         cur (read-process db0 proc-id)]
+     (when (nil? cur)
+       (throw (ex-info (str "Unknown process for migration: " proc-id)
+                       {:kind :process-not-found :proc-id proc-id})))
+     (when (= to-version (:version cur))
+       ;; Idempotent replay when already migrated
+       {:migrated? false :already-at-version? true :process cur})
+     (when (and (not= to-version (:version cur))
+                (not= from-version (:version cur)))
+       (throw (ex-info (str "Process version mismatch: expected " from-version ", found " (:version cur))
+                       {:kind :version-mismatch :proc-id proc-id
+                        :expected from-version :actual (:version cur)})))
+     (if (= to-version (:version cur))
+       {:migrated? false :already-at-version? true :process cur}
+       (let [next-state (transform-fn (:state cur))
+             fence (fence-op opts now)
+             tx (cond-> [{:db/id (:eid cur)
+                          :proc/version to-version
+                          :proc/state (encode-edn next-state)
+                          :proc/updated-at now}]
+                  fence (into [fence]))
+             res (d/transact! conn tx)]
+         {:migrated? true
+          :already-at-version? false
+          :from-version from-version
+          :to-version to-version
+          :process (read-process (:db-after res) proc-id)})))))
+
+(defn reconcile-uncertain!
+  "Inspect all `:uncertain` outbox obligations matching `opts` using provider
+   `lookup-fn` `(fn [ob] {:outcome :confirmed|:not-found|:still-uncertain ...})`:
+     - `:confirmed`        -> settles `:done` (never double-sends!)
+     - `:not-found`        -> resets to `:pending` (safe idempotent retry!)
+     - `:still-uncertain`  -> keeps `:uncertain` and returns in `:operator-queue`"
+  ([conn lookup-fn] (reconcile-uncertain! conn lookup-fn {}))
+  ([conn lookup-fn opts]
+   (let [uncertain (list-obligations (d/db conn) (assoc opts :status :uncertain))]
+     (reduce
+       (fn [acc ob]
+         (let [res (lookup-fn ob)]
+           (case (:outcome res)
+             :confirmed
+             (do (settle-obligation! conn (:id ob) :done
+                                     {:reconciled :confirmed :provider-ref (:provider-ref res)} opts)
+                 (update acc :confirmed conj (:id ob)))
+
+             :not-found
+             (do (settle-obligation! conn (:id ob) :pending
+                                     {:reconciled :not-found :safe-retry true} opts)
+                 (update acc :requeued conj (:id ob)))
+
+             (update acc :operator-queue conj
+                     {:id (:id ob) :proc-id (:proc-id ob) :kind (:kind ob)
+                      :reason (or (:reason res) :unresolvable)}))))
+       {:confirmed [] :requeued [] :operator-queue []}
+       uncertain))))

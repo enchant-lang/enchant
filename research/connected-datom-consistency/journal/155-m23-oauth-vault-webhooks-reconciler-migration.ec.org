@@ -1,0 +1,33 @@
+#+title: 155. Encrypted OAuth token vault, provider rate-limiting, webhook dedup, reconciler, and workflow migration
+#+date: 2026-12-16
+#+subtitle: Milestone 23 execution record
+
+* Summary
+
+Milestone 23 closes Production Gaps 3.1, 3.2, and 5.2:
+
+- =integrations.sync.production=:
+  - AES-256-GCM encrypted OAuth token vault (=open-vault=, =put-token!=,
+    =get-token=, =revoke-token!=, =refresh-if-needed!=) with zero plaintext
+    secrets on disk, AAD binding =[tenant provider account]=, expiry-skew
+    refresh, and fail-closed revocation.
+  - Per-tenant provider token-bucket rate limiter & circuit breaker
+    (=make-limiter=, =check-and-take=, =record-429=, =record-failure=,
+    =record-success=) honoring upstream =Retry-After= without cross-tenant
+    starvation.
+  - Constant-time HMAC-SHA256 webhook verification (=sign-webhook=,
+    =verify-webhook=) with replay timestamp window and durable Datom
+    deduplication receipts (=admit-webhook!=).
+- =rig.mesh.process= extensions:
+  - Hardened =decode-edn= via =datom.codec.safe-edn/decode=.
+  - Zero-downtime workflow version migration (=migrate-process!=) upgrading
+    parked =:waiting= processes from =v1 → v2= while preserving deadlines,
+    wait-keys, sequence numbers, and pending outbox obligations.
+  - =reconcile-uncertain!= resolving =:uncertain= obligations via provider
+    lookup into =:confirmed → :done=, =:not-found → :pending= (safe retry), or
+    explicit =:operator-queue= review.
+
+* Verification
+
+- =tests/ec/api/m23_provider_production_test.ec=: PASS
+- =tests/ec/rig/durable_process_test.ec=: PASS
