@@ -8,7 +8,16 @@ fn git(args: &[&str]) -> Option<String> {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=../runtime/bootstrap/compat/host.ec");
+    for p in [
+        "../runtime/bootstrap/core.ec",
+        "../runtime/bootstrap/compat/host/core_ext.ec",
+        "../runtime/bootstrap/compat/host/proc.ec",
+        "../runtime/bootstrap/compat/host/beam_core.ec",
+        "../runtime/bootstrap/compat/host/clojure_compat.ec",
+        "../runtime/bootstrap/compat/host/beam_lazy.ec",
+    ] {
+        println!("cargo:rerun-if-changed={p}");
+    }
     let mut version = env!("CARGO_PKG_VERSION").to_owned();
     // An exported release tree has no Git metadata. Watch linked worktree
     // HEAD and its shared branch ref so an incremental local build stays current.

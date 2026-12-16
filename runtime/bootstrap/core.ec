@@ -2365,3 +2365,20 @@
                      (let [a (first row)]
                        [(symbol a) (symbol (BeamLisp.Env/alias_target n a))]))
                    rows)))))
+
+;; Upgrade hot collection/metadata functions to first-class kernel primitives
+;; (`Value::Prim`) when linked in the host kernel, preserving the portable pure
+;; Enchant definitions above on other targets.
+(when-let [p (try (ec.kernel/prim :mapv) (catch _ nil))] (def mapv p))
+(when-let [p (try (ec.kernel/prim :filterv) (catch _ nil))] (def filterv p))
+(when-let [p (try (ec.kernel/prim :keep) (catch _ nil))] (def keep p))
+(when-let [p (try (ec.kernel/prim :some) (catch _ nil))] (def some p))
+(when-let [p (try (ec.kernel/prim :every?) (catch _ nil))] (def every? p))
+(when-let [p (try (ec.kernel/prim :group-by) (catch _ nil))] (def group-by p))
+(when-let [p (try (ec.kernel/prim :reduce) (catch _ nil))] (def reduce p))
+(when-let [p (try (ec.kernel/prim :reverse) (catch _ nil))] (def reverse p))
+(when-let [p (try (ec.kernel/prim :into) (catch _ nil))] (def into p))
+(when-let [p (try (ec.kernel/prim :vec) (catch _ nil))] (def vec p))
+(when-let [p (try (ec.kernel/prim :second) (catch _ nil))] (def second p))
+(when-let [p (try (ec.kernel/prim :meta) (catch _ nil))] (def meta p))
+(when-let [p (try (ec.kernel/prim :with-meta) (catch _ nil))] (def with-meta p))

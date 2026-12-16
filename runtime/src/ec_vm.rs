@@ -859,9 +859,30 @@ impl<'a> BcCompiler<'a> {
             } else {
                 false
             };
+            // Check if this symbol resolves directly to a first-class kernel primitive (`Value::Prim`).
+            let resolved_prim = if !EvalRuntime::is_special_form(sym)
+                && self.lookup_local(sym).is_none()
+                && self.lookup_captured(sym).is_none()
+            {
+                self.resolve_var_in_def_ns(sym).and_then(|v| v.as_prim().map(|(aid, _)| aid))
+            } else {
+                None
+            };
+            let prim_name_owned = resolved_prim.map(atom_name);
+            let eff_short_name = if let Some(ref pn) = prim_name_owned {
+                pn.strip_prefix("clojure.core/")
+                    .or_else(|| pn.strip_prefix("core/"))
+                    .or_else(|| pn.strip_prefix("ec.core/"))
+                    .unwrap_or(pn.as_str())
+            } else if namespaced {
+                ""
+            } else {
+                short_name
+            };
             // Explicit namespace bindings still use normal direct-call
-            // linking in the default arm, bypassing intrinsic selection.
-            match if namespaced { "" } else { short_name } {
+            // linking in the default arm, bypassing intrinsic selection unless
+            // bound directly to a first-class `Value::Prim`.
+            match eff_short_name {
                 "quote" => {
                     let v = args.first().cloned().unwrap_or_else(Value::nil);
                     let ci = self.add_const(v);
@@ -1597,9 +1618,25 @@ impl<'a> BcCompiler<'a> {
                     return Err(());
                 }
                 _ => {
-                    // Direct call to a known UserFn?
+                    // Direct call to a known UserFn or first-class Value::Prim?
                     if self.lookup_local(sym).is_none() {
                         if let Some(val) = self.resolve_var_in_def_ns(sym) {
+                            if let Some((prim_atom, _)) = val.as_prim() {
+                                if args.len() > 255 {
+                                    return Err(());
+                                }
+                                let saved = self.next_reg;
+                                let base = self.next_reg;
+                                for _ in 0..args.len() {
+                                    self.alloc_reg();
+                                }
+                                for (i, a) in args.iter().enumerate() {
+                                    self.emit_expr(a, base + i as u16)?;
+                                }
+                                self.code.push(Op::CallBuiltin(prim_atom.0, dst, base, args.len() as u8));
+                                self.next_reg = saved;
+                                return Ok(());
+                            }
                             if let Some(h) = val.as_heap() {
                                 if let HeapPayload::Closure { func_id, .. } = &h.payload {
                                     if args.len() > 255 {

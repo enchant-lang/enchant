@@ -18,6 +18,13 @@ Require only ec and explicit host primitives during bootstrap. Prove that
 compiler loads with dev, editors, Nix and user projects absent. List each
 primitive and its semantics, including error behavior, in the compiler tests.
 
+Progress: first-class unboxed =Value::Prim= handles (=ec.kernel/prim=,
+=ec.kernel/prims=) replace hardcoded package redirects in =macro_eval.rs= and
+=NATIVE_CORE_COLLS=; =compat/host.ec= is split under =runtime/bootstrap/compat/host/=
+with legacy OTP/Web and =datom.wal=/=ec.data.store*= loaded lazily on demand;
+the =.ecimg= reachability tree-shaker (=compiler.image.shake=) and world-graph
+reflection (=ec.compiler.world/graph=) run in pure Enchant.
+
 * TODO C03 Implement the reader and syntax in Enchant
 Compare values, spans and errors against C01. Exercise Unicode, comments,
 reader conditionals and malformed input. Share syntax with Smell and LSP

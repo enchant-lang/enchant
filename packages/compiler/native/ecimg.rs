@@ -59,6 +59,7 @@ const TAG_RATIO: u8 = 26;
 const TAG_WITH_META: u8 = 27;
 const TAG_SORTED_MAP: u8 = 28;
 const TAG_SORTED_SET: u8 = 29;
+const TAG_PRIM: u8 = 30;
 
 #[derive(Clone, Debug)]
 pub struct ImageOptions {
@@ -120,7 +121,6 @@ struct ShakenKeep {
     kept_ns_aliases: HashMap<String, HashSet<String>>,
     kept_ns_refers: HashMap<String, HashSet<AtomId>>,
     kept_protocols: HashSet<AtomId>,
-    kept_multimethods: HashSet<AtomId>,
 }
 
 #[derive(Default)]
@@ -233,6 +233,7 @@ impl EdgeBag {
 struct GraphExtractor {
     eduction_atom: AtomId,
     ephemeral_kw: Value,
+    proto_kw: Value,
     cells: Vec<Value>,
     cell_ids: HashMap<u64, usize>,
     ephemeral_cells: HashSet<u64>,
@@ -247,6 +248,7 @@ impl GraphExtractor {
         Self {
             eduction_atom: intern_atom("eduction"),
             ephemeral_kw: Value::keyword("ec.image/ephemeral"),
+            proto_kw: Value::keyword("__ec_proto"),
             cells: Vec::new(),
             cell_ids: HashMap::new(),
             ephemeral_cells: HashSet::new(),
@@ -296,9 +298,17 @@ impl GraphExtractor {
             if let HeapPayload::WithMeta(inner, meta) = &h.payload {
                 if inner.is_atom_ref() && meta.map_get(&self.ephemeral_kw).is_truthy() {
                     self.ephemeral_cells.insert(inner.unwrap_meta().raw_bits());
-                } else {
-                    self.scan_val(inner, trace_syms, bag);
+                    self.scan_val(meta, false, bag);
+                    return;
                 }
+                if !trace_syms && meta.map_get(&self.proto_kw).is_truthy() {
+                    if let Some(sym) = inner.as_symbol() {
+                        bag.const_syms.push(sym);
+                    }
+                    self.scan_val(meta, false, bag);
+                    return;
+                }
+                self.scan_val(inner, trace_syms, bag);
                 self.scan_val(meta, false, bag);
                 return;
             }
@@ -310,8 +320,6 @@ impl GraphExtractor {
         if let Some(sym) = v.as_symbol() {
             if trace_syms {
                 bag.syms.push(sym);
-            } else {
-                bag.const_syms.push(sym);
             }
             return;
         }
@@ -518,17 +526,6 @@ impl GraphExtractor {
             pm_map = pm_map.map_assoc(Value::string(pname), sv);
         }
 
-        let mut multi_map = Value::empty_map();
-        for (&sym, (disp, methods)) in &world.multimethods {
-            let mut bag = EdgeBag::default();
-            self.scan_val(disp, false, &mut bag);
-            for (dv, mf) in methods {
-                self.scan_val(dv, false, &mut bag);
-                self.scan_val(mf, false, &mut bag);
-            }
-            multi_map = multi_map.map_assoc(Value::string(&atom_name(sym)), bag.into_value());
-        }
-
         // Fixpoint over discovered cells, env frames, and boxed closures
         let mut cell_vals: Vec<Value> = Vec::new();
         let mut env_vals: Vec<Value> = Vec::new();
@@ -581,7 +578,6 @@ impl GraphExtractor {
             .map_assoc(Value::keyword("ns-refers"), refers_map)
             .map_assoc(Value::keyword("protocols"), protos_map)
             .map_assoc(Value::keyword("protocol-methods"), pm_map)
-            .map_assoc(Value::keyword("multimethods"), multi_map)
             .map_assoc(Value::keyword("cells"), Value::vec(cell_vals))
             .map_assoc(Value::keyword("envs"), Value::vec(env_vals))
             .map_assoc(Value::keyword("boxed"), Value::vec(boxed_vals))
@@ -602,11 +598,15 @@ fn value_atom_set(v: &Value) -> HashSet<AtomId> {
         .collect()
 }
 
+pub(crate) fn extract_world_graph(world: &SharedWorld) -> Value {
+    GraphExtractor::new().extract(world)
+}
+
 fn shake_world_in_enchant(rt: &mut EvalRuntime, roots: &[String]) -> Result<ShakenKeep, String> {
     const SHAKE_EC: &str = include_str!("../src/image/shake.ec");
     let graph = {
         let w = rt.world.read().unwrap();
-        GraphExtractor::new().extract(&w)
+        extract_world_graph(&w)
     };
 
     if rt.resolve_symbol(intern_atom("compiler.image.shake/shake")).is_none() {
@@ -680,7 +680,6 @@ fn shake_world_in_enchant(rt: &mut EvalRuntime, roots: &[String]) -> Result<Shak
         kept_ns_aliases,
         kept_ns_refers,
         kept_protocols: value_atom_set(&out.map_get(&Value::keyword("protocols"))),
-        kept_multimethods: value_atom_set(&out.map_get(&Value::keyword("multimethods"))),
     })
 }
 
@@ -885,6 +884,10 @@ impl Writer {
         }
         if let Some(sym) = v.as_symbol() {
             self.remap_atom(sym);
+            return;
+        }
+        if let Some((prim_atom, _)) = v.as_prim() {
+            self.remap_atom(prim_atom);
             return;
         }
         if v.is_atom_ref() {
@@ -1102,6 +1105,12 @@ impl Writer {
             let ns = self.remap_atom(sym);
             self.u8(TAG_SYMBOL);
             self.varu32(ns);
+            return Ok(());
+        }
+        if let Some((prim_atom, _)) = v.as_prim() {
+            let np = self.remap_atom(prim_atom);
+            self.u8(TAG_PRIM);
+            self.varu32(np);
             return Ok(());
         }
         if let Some(s) = v.as_str_owned() {
@@ -1711,7 +1720,6 @@ pub fn save_ecimg_with_options(
         kept_ns_aliases,
         kept_ns_refers,
         kept_protocols,
-        kept_multimethods,
         keep_macros,
     ) = if let Some(sh) = shaken_opt {
         (
@@ -1721,7 +1729,6 @@ pub fn save_ecimg_with_options(
             sh.kept_ns_aliases,
             sh.kept_ns_refers,
             sh.kept_protocols,
-            sh.kept_multimethods,
             opts.keep_macros,
         )
     } else {
@@ -1743,8 +1750,7 @@ pub fn save_ecimg_with_options(
             .map(|(ns, m)| (ns.clone(), m.keys().copied().collect()))
             .collect();
         let protos: HashSet<AtomId> = w_guard.protocols.keys().copied().collect();
-        let multis: HashSet<AtomId> = w_guard.multimethods.keys().copied().collect();
-        (fids, globals, ns_vars, ns_aliases, ns_refers, protos, multis, true)
+        (fids, globals, ns_vars, ns_aliases, ns_refers, protos, true)
     };
 
     // Build dense func_id remap
@@ -1811,16 +1817,6 @@ pub fn save_ecimg_with_options(
         for ms in w_guard.ns_macros.values() {
             for &aid in ms.keys() {
                 out.remap_atom(aid);
-            }
-        }
-    }
-    for &aid in &kept_multimethods {
-        if let Some((disp, methods)) = w_guard.multimethods.get(&aid) {
-            out.remap_atom(aid);
-            out.collect_val(disp);
-            for (dv, mf) in methods {
-                out.collect_val(dv);
-                out.collect_val(mf);
             }
         }
     }
@@ -2061,18 +2057,8 @@ pub fn save_ecimg_with_options(
         out.varu32(0);
     }
 
-    out.varu32(kept_multimethods.len() as u32);
-    for &aid in &kept_multimethods {
-        let (disp, methods) = w_guard.multimethods.get(&aid).unwrap();
-        let na = out.remap_atom(aid);
-        out.varu32(na);
-        out.write_val(disp)?;
-        out.varu32(methods.len() as u32);
-        for (dv, mf) in methods {
-            out.write_val(dv)?;
-            out.write_val(mf)?;
-        }
-    }
+    // Multimethods are pure-Enchant closures+atoms in `ns_vars`; keep zero-length slot for ECIMG003 wire compat.
+    out.varu32(0);
 
     out.varu32(kept_protocols.len() as u32);
     for &aid in &kept_protocols {
@@ -2364,6 +2350,10 @@ impl<'a> ImgReader<'a> {
                 let cmp_v = self.read_val()?;
                 let cmp = if cmp_v.is_nil() { None } else { Some(cmp_v) };
                 Value::sorted_set(elems, cmp)
+            }
+            TAG_PRIM => {
+                let aid = self.atom_id()?;
+                Value::prim(aid, crate::macro_eval::fast_op_id(aid))
             }
             _ => return Err(format!("ecimg: unknown value tag {}", tag)),
         })
@@ -2769,18 +2759,14 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
     }
 
     let n_multi = r.varu32()? as usize;
-    let mut multimethods = HashMap::with_capacity(n_multi);
     for _ in 0..n_multi {
-        let aid = r.atom_id()?;
-        let disp = r.read_val()?;
+        let _aid = r.atom_id()?;
+        let _disp = r.read_val()?;
         let m = r.varu32()? as usize;
-        let mut vec = Vec::with_capacity(m);
         for _ in 0..m {
-            let dv = r.read_val()?;
-            let mf = r.read_val()?;
-            vec.push((dv, mf));
+            let _dv = r.read_val()?;
+            let _mf = r.read_val()?;
         }
-        multimethods.insert(aid, (disp, vec));
     }
 
     let n_protos = r.varu32()? as usize;
@@ -2826,11 +2812,10 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         bc_fns,
         macros,
         ns_macros,
-        multimethods,
         protocols,
         protocol_methods,
-        protocol_meta_ext: HashMap::new(),
         loaded_ns,
+        lazy_load_lock: Arc::new(std::sync::Mutex::new(())),
         load_paths: vec![PathBuf::from(".")],
         ns_paths: HashMap::new(),
         loaded_sources: HashMap::new(),
@@ -3132,6 +3117,52 @@ mod shake_make_closure_tests {
                     .eval_source(b"(identical? @(ecimg.res-demo/lock-cell-a) @(ecimg.res-demo/lock-cell-b))")
                     .expect("check shared relock identity");
                 assert_eq!(shared.as_bool(), Some(true));
+            })
+            .expect("spawn")
+            .join()
+            .expect("join");
+    }
+
+    #[test]
+    fn shaken_image_preserves_extend_via_metadata_and_prunes_quoted_symbol_collisions() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let mut rt = EvalRuntime::new(false);
+                rt.boot_standard_env(std::path::Path::new("")).expect("boot");
+                rt.eval_source(br#"
+                  (ns ecimg.meta-proto-demo)
+                  (defprotocol PMeta :extend-via-metadata true
+                    (render-meta [this]))
+                  (defprotocol PUnused
+                    (collide-sym [this]))
+                  (extend-type :map PUnused
+                    (collide-sym [_] :should-be-pruned))
+                  (defn run [v]
+                    (let [obj (with-meta {:v v} {'ecimg.meta-proto-demo/render-meta (fn [m] (+ (:v m) 1))})]
+                      [(render-meta obj) (fn? render-meta) 'collide-sym]))
+                "#)
+                .expect("eval");
+                let opts = ImageOptions {
+                    shake: true,
+                    roots: vec!["ecimg.meta-proto-demo/run".to_string()],
+                    compile_bytecode: true,
+                    strip_bytecode_ast: true,
+                    keep_macros: false,
+                    optimize_ast: true,
+                    prune_pt_prefixes: Vec::new(),
+                };
+                let (bytes, _) = save_ecimg_with_options(&mut rt, &opts).expect("save shaken ecimg");
+                let mut rt2 = load_ecimg(&bytes).expect("load shaken ecimg");
+                let res = rt2
+                    .eval_source(b"(ecimg.meta-proto-demo/run 41)")
+                    .expect("run extend-via-metadata after ecimg load");
+                assert_eq!(res.to_string(), "[42 true collide-sym]");
+                // Quoted symbol `'collide-sym` must NOT retain unused protocol `PUnused/collide-sym`.
+                assert!(
+                    !rt2.world.read().unwrap().protocols.contains_key(&intern_atom("collide-sym")),
+                    "quoted data symbol should not pull in unused protocol"
+                );
             })
             .expect("spawn")
             .join()
