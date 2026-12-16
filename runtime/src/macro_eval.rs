@@ -9797,6 +9797,10 @@ impl EvalRuntime {
                 if let Some(val) = crate::fd_ec::dispatch(self, name, args)? {
                     return Ok(val);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(val) = crate::treesitter_ec::dispatch(name, args)? {
+                    return Ok(val);
+                }
                 if let Some(val) = crate::web_ec::dispatch_ec_web(self, name, args)? {
                     return Ok(val);
                 }

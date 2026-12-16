@@ -25,6 +25,8 @@ mod boot_rt;
 mod cli;
 #[path = "../../packages/dev/native/daemon.rs"]
 mod daemon;
+#[path = "../../packages/dev/native/treesitter_ec.rs"]
+mod treesitter_ec;
 #[path = "../../runtime/src/dispatch.rs"]
 mod dispatch;
 #[path = "../../packages/dev/native/ecidx.rs"]

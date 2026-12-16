@@ -31,6 +31,8 @@ pub mod ed25519_ec;
 pub mod facts;
 #[path = "../../packages/dev/native/frontiers.rs"]
 pub mod frontiers;
+#[path = "../../packages/dev/native/treesitter_ec.rs"]
+pub mod treesitter_ec;
 #[path = "../../runtime/src/host_ec.rs"]
 pub mod host_ec;
 #[path = "../../packages/compute/native/npu_xdna.rs"]

@@ -11,8 +11,9 @@
 ;; as pure data.
 
 (ns ^:native dev.mcp.workbench.env
-  "Repo stack detection, source file discovery, and PATH/local/Nix tool resolution."
-  (:require [clojure.string :as str]
+  "Repo stack detection, source file discovery, and persistent PATH/local/Nix tool resolution."
+  (:require [clojure.edn :as edn]
+            [clojure.string :as str]
             [dev.source.polyglot :as poly]))
 
 (defn- join-path [a b]
@@ -41,7 +42,30 @@
   []
   (some? (which "nix")))
 
-(def ^:private nix-tool-cache (atom {}))
+(def ^:private nix-tool-cache (atom nil))
+
+(defn- tool-manifest-path []
+  (let [home (or (try (ec.sys/env "HOME") (catch _ nil)) "/tmp")]
+    (str home "/.cache/enchant/workbench/tool-manifest.edn")))
+
+(defn- load-tool-cache []
+  (or @nix-tool-cache
+      (let [p (tool-manifest-path)
+            m (if (ec.io.files/exists? p)
+                (try (edn/read-string (ec.io.files/read p)) (catch _ {}))
+                {})
+            clean (if (map? m) m {})]
+        (reset! nix-tool-cache clean)
+        clean)))
+
+(defn- save-tool-cache! [m]
+  (reset! nix-tool-cache m)
+  (try
+    (let [p (tool-manifest-path)]
+      (ec.io.files/mkdir-p (ec.io.path/dirname p))
+      (ec.io.files/write p (pr-str m)))
+    (catch _ nil))
+  m)
 
 (defn resolve-tool
   "Resolve `bin` for `root`: checks project-local bins, then system PATH, then
@@ -89,7 +113,10 @@
                                   :else (recur (inc i))))]
                       (if (and idx (<= idx (count av))) (subvec av idx) []))
           ck [bin pkgs]
-          cached (get @nix-tool-cache ck)]
+          cache (load-tool-cache)
+          cached (let [hit (get cache ck)]
+                   (when (and hit (string? (:bin hit)) (ec.io.files/exists? (:bin hit)))
+                     hit))]
       (if cached
         {:argv (vec (cons (:bin cached) tail-args))
          :env {"PATH" (:path cached)}
@@ -105,7 +132,7 @@
               resolved-path (str/trim (or (second lines) ""))]
           (if (and (= 0 code) (seq resolved-bin) (ec.io.files/exists? resolved-bin))
             (do
-              (swap! nix-tool-cache assoc ck {:bin resolved-bin :path resolved-path})
+              (save-tool-cache! (assoc cache ck {:bin resolved-bin :path resolved-path}))
               {:argv (vec (cons resolved-bin tail-args))
                :env {"PATH" resolved-path}
                :source :nix-cached})
@@ -167,7 +194,7 @@
     "coverage" ".mypy_cache" ".pytest_cache" ".ruff_cache"})
 
 (def ^:private indexable-langs
-  #{:ts :js :rust :go :python :json :enchant :org})
+  #{:ts :tsx :js :rust :go :python :json :c :cpp :java :ruby :bash :yaml :toml :sql :nix :zig :elixir :lua :enchant :org})
 
 (defn discover-files
   "Walk `root` (skipping build/vendor directories) and return up to `max-files`

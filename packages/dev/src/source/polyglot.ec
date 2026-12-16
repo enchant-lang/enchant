@@ -10,11 +10,12 @@
 ;; linearly to multi-thousand-line open-source files in milliseconds.
 
 (ns ^:native dev.source.polyglot
-  "Lossless O(N) polyglot structural CST reader and reversible splice builder."
+  "Tree-sitter-first lossless polyglot CST reader, code-graph extractor, and reversible splice builder."
   (:require [clojure.string :as str]
             [dev.source.change :as ch]
             [dev.source.org :as org]
-            [dev.source.syntax :as sx]))
+            [dev.source.syntax :as sx]
+            [dev.source.treesitter :as ts]))
 
 (defn basis
   "SHA-256 content basis for `src`."
@@ -22,7 +23,7 @@
   (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (str (or src "")))))
 
 (defn detect-lang
-  "Infer language keyword from a file path or explicit keyword."
+  "Infer language keyword from a file path or explicit keyword (supports Enchant, Org, and 25+ Tree-sitter languages)."
   [path-or-lang]
   (if (keyword? path-or-lang)
     path-or-lang
@@ -30,17 +31,7 @@
       (cond
         (or (str/ends-with? p ".ec.org") (str/ends-with? p ".bl.org") (str/ends-with? p ".org")) :org
         (or (str/ends-with? p ".ec") (str/ends-with? p ".bl") (str/ends-with? p ".clj")) :enchant
-        (or (str/ends-with? p ".ts") (str/ends-with? p ".tsx") (str/ends-with? p ".mts")) :ts
-        (or (str/ends-with? p ".js") (str/ends-with? p ".jsx") (str/ends-with? p ".mjs")) :js
-        (str/ends-with? p ".rs") :rust
-        (str/ends-with? p ".go") :go
-        (str/ends-with? p ".py") :python
-        (str/ends-with? p ".json") :json
-        (or (str/ends-with? p ".yml") (str/ends-with? p ".yaml")) :yaml
-        (str/ends-with? p ".toml") :toml
-        (str/ends-with? p ".css") :css
-        (str/ends-with? p ".sql") :sql
-        :else :text))))
+        :else (or (ts/detect-ext-lang p) :text)))))
 
 (defn line-starts
   "O(N) vector of 0-based codepoint offsets where each line of `src` starts."
@@ -437,20 +428,58 @@
                 :start (:start nd) :end (:end nd)}))
            (sort-by :start (vals (:nodes tree)))))))
 
+(defn- ts-outline->tree [src lang tso]
+  (let [n (count src)
+        decls (vec (or (:decls tso) []))
+        root {:id 0 :kind :root :start 0 :end n :parent nil
+              :children (mapv :id decls) :line 1}
+        nodes (reduce (fn [m d] (assoc m (:id d) (assoc d :parent 0 :children [])))
+                      {0 root}
+                      decls)]
+    {:src src
+     :len n
+     :count (inc (count decls))
+     :nodes nodes
+     :lines (line-starts src)
+     :errors (vec (or (:errors tso) []))
+     :imports (vec (or (:imports tso) []))
+     :calls (vec (or (:calls tso) []))
+     :lang lang
+     :engine :tree-sitter
+     :basis (basis src)}))
+
 (defn read-tree
-  "Read `src` for `lang-or-path` into Enchant Edit's lossless span-tree shape in O(N)."
-  [src lang-or-path]
-  (let [s (str (or src ""))
-        lang (detect-lang lang-or-path)]
-    (case lang
-      :enchant (assoc (sx/read-tree s) :lang :enchant :basis (basis s))
-      :org     (assoc (org/read-tree s) :lang :org :basis (basis s))
-      (let [lines (line-starts s)
-            base (scan-brace-tree s lang lines)]
-        (attach-decls base)))))
+  "Read `src` for `lang-or-path` into Enchant Edit's lossless span-tree shape.
+   Uses native Tree-sitter via `dev.source.treesitter` whenever a grammar is
+   available (giving exact AST declarations, imports, call edges, and syntax
+   errors), with seamless O(N) fallback."
+  ([src lang-or-path] (read-tree src lang-or-path {}))
+  ([src lang-or-path opts]
+   (let [s (str (or src ""))
+         lang (detect-lang lang-or-path)]
+     (case lang
+       :enchant (assoc (sx/read-tree s) :lang :enchant :engine :enchant :imports [] :calls [] :basis (basis s))
+       :org     (assoc (org/read-tree s) :lang :org :engine :org :imports [] :calls [] :basis (basis s))
+       (if-let [tso (ts/outline lang s opts)]
+         (ts-outline->tree s lang tso)
+         (let [lines (line-starts s)
+               base (scan-brace-tree s lang lines)]
+           (assoc (attach-decls base) :engine :fallback :imports [] :calls [])))))))
+
+(defn ts-query
+  "Execute a Tree-sitter S-expression query on `src` (or a `tree` map) for `lang`."
+  ([tree scm-query] (ts-query tree scm-query {}))
+  ([tree scm-query opts]
+   (ts/query (:lang tree) (:src tree) scm-query opts)))
+
+(defn parse-ast
+  "Return the full named Tree-sitter AST for `tree`."
+  ([tree] (parse-ast tree {}))
+  ([tree opts]
+   (ts/parse (:lang tree) (:src tree) opts)))
 
 (defn balanced?
-  "True when `tree` has zero structural delimiter errors."
+  "True when `tree` has zero syntax/delimiter errors."
   [tree]
   (empty? (:errors tree)))
 
@@ -463,9 +492,13 @@
     (vec
      (keep (fn [nd]
              (when (:name nd)
-               {:id (:id nd) :kind (:kind nd) :name (:name nd)
-                :qname (or (:qname nd) (:name nd))
-                :line (:line nd) :start (:start nd) :end (:end nd)}))
+               (cond-> {:id (:id nd) :kind (:kind nd) :name (:name nd)
+                        :qname (or (:qname nd) (:name nd))
+                        :line (:line nd) :start (:start nd) :end (:end nd)}
+                 (:end-line nd)   (assoc :end-line (:end-line nd))
+                 (:body-start nd) (assoc :body-start (:body-start nd))
+                 (:body-end nd)   (assoc :body-end (:body-end nd))
+                 (:ts-type nd)    (assoc :ts-type (:ts-type nd)))))
            (sort-by :start (vals (:nodes tree)))))))
 
 (defn find-matches
@@ -527,7 +560,7 @@
                :before  [[(:start nd) (:start nd) (str txt "\n\n")]]
                :after   [[(:end nd) (:end nd) (str "\n\n" txt)]]
                :append-inside
-               (let [end-pos (:end nd)]
+               (let [end-pos (or (:body-end nd) (:end nd))]
                  (if (= :python (:lang tree))
                    [[end-pos end-pos (str "\n\n" txt)]]
                    (let [close-pos (loop [i (dec end-pos)]

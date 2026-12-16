@@ -148,7 +148,17 @@
           (assert (str/includes? (get rec "text") "self.total = 1") "Python qualified Class.__init__ resolved!")
           (assert-eq! "Rust impl:Buffer resolved to impl block" (get-in ib ["node" "kind"]) "impl")
           (assert-eq! "Rust Buffer.fmt_num resolved via qname" (get-in bf ["node" "qname"]) "Buffer.fmt_num")
-          (assert (>= (get sr "count") 1) "inspect search finds matches with enclosing symbol")))
+          (assert (>= (get sr "count") 1) "inspect search finds matches with enclosing symbol"))
+        ;; 5a2. Tree-sitter call graph, incremental sync, and live S-expression TSQuery!
+        (let [idx2 (call-tool! srv 187 "inspect" {"scope" "repo"})
+              tsq  (call-tool! srv 188 "inspect" {"query" "ts_query" "file" "payments.ts"
+                                                  "ts_query" "(function_declaration name: (identifier) @fn)"})
+              imps (call-tool! srv 189 "inspect" {"query" "imports"})]
+          (assert-eq! "incremental repo re-index skips all unchanged files"
+                      (get idx2 "skipped_unchanged") (get repo-idx "files_indexed"))
+          (assert-eq! "imports query ok" (get imps "ok") true)
+          (when (= "tree-sitter" (get ts-node "engine"))
+            (assert (>= (get tsq "count") 1) "live Tree-sitter S-expression TSQuery matched TS function!"))))
 
       ;; 5b. Warm LSP (`ec lsp`) -> symbols + hover + references
       (let [ec-bin (cond
@@ -223,7 +233,37 @@
           (let [u2 (call-tool! srv 293 "change" {"undo" (get ins-r "tx_id")})]
             (assert-eq! "undo append_inside + create ok" (get u2 "ok") true)
             (assert-eq! "lib.rs restored" (ec.io.files/read (str repo-dir "/lib.rs")) orig-rs)
-            (assert-eq! "created helper.py deleted on undo" (ec.io.files/exists? (str repo-dir "/helper.py")) false))))
+            (assert-eq! "created helper.py deleted on undo" (ec.io.files/exists? (str repo-dir "/helper.py")) false)))
+        ;; 6c. Pillar 2 (Speculative competing candidates + promote='best') & Pillar 5 (Human Approval Gate)!
+        (let [py-b2 (get (call-tool! srv 294 "inspect" {"file" "billing.py"}) "basis")
+              spec-r (call-tool! srv 295 "change"
+                                 {"label" "speculate-tax-rate"
+                                  "verify" "auto"
+                                  "promote" "best"
+                                  "candidates"
+                                  [{"label" "bad-syntax"
+                                    "edits" [{"file" "billing.py" "basis" py-b2 "node" "compute_tax"
+                                              "text" "def compute_tax(:\n    return ==="}]}
+                                   {"label" "good-tax"
+                                    "edits" [{"file" "billing.py" "basis" py-b2 "node" "compute_tax"
+                                              "text" "def compute_tax(amount):\n    return amount * 3"}]}]})]
+          (assert-eq! "speculation winner promoted" (get spec-r "winner") "good-tax")
+          (assert (str/includes? (ec.io.files/read py-file) "amount * 3") "promoted candidate applied")
+          (call-tool! srv 296 "change" {"undo" (get-in spec-r ["promoted" "tx_id"])})
+          (assert-eq! "billing.py restored after speculation undo" (ec.io.files/read py-file) orig-py)
+          (let [apr-r (call-tool! srv 297 "change"
+                                  {"label" "gated-tax-edit"
+                                   "require_approval" true
+                                   "verify" "auto"
+                                   "edits" [{"file" "billing.py" "basis" py-b2 "node" "compute_tax"
+                                             "text" "def compute_tax(amount):\n    return amount * 4"}]})]
+            (assert-eq! "gated change awaits approval" (get apr-r "status") "pending-approval")
+            (assert-eq! "disk untouched while awaiting approval" (ec.io.files/read py-file) orig-py)
+            (let [app-r (call-tool! srv 298 "change" {"approve" (get apr-r "tx_id")})]
+              (assert-eq! "approved change applied" (get app-r "ok") true)
+              (assert (str/includes? (ec.io.files/read py-file) "amount * 4") "approved edit on disk")
+              (call-tool! srv 299 "change" {"undo" (get apr-r "tx_id")})
+              (assert-eq! "billing.py restored after approved undo" (ec.io.files/read py-file) orig-py)))))
 
       ;; 7. `verify`: exact optimal partition (makespan=6, beating LPT's 7), certified proof, uKanren!
       (let [opt-p (call-tool! srv 30 "verify" {"mode" "optimize" "bins" 2 "weights" [3 3 2 2 2]})
@@ -246,7 +286,13 @@
         (assert-eq! "board started" (get vw "ok") true)
         (assert-eq! "overview HTTP 200" (:status r-home) 200)
         (assert (str/includes? (:body r-home) "acme-shop Workbench") "renders plain-English repo title")
-        (assert (str/includes? (:body r-home) "1 bad edit(s) auto-blocked") "surfaces auto-blocked safety count")
+        (assert (str/includes? (:body r-home) "1 blocked") "surfaces auto-blocked safety count")
+        ;; Pillar 4 & 5: Human pin from browser UI immediately whispers on agent `inspect`!
+        (live/dispatch! sess [:wb/pin-draft "Never change compute_tax signature"])
+        (live/dispatch! sess [:wb/pin-submit "compute_tax"])
+        (let [sl-wh (call-tool! srv 331 "inspect" {"file" "billing.py" "node" "compute_tax"})]
+          (assert-eq! "UI human pin whispered first on inspect"
+                      (get-in sl-wh ["whispers" 0 "value"]) "Never change compute_tax signature"))
         (live/dispatch! sess [:wb/tab :txs])
         (let [r-tx (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
           (assert (str/includes? (:body r-tx) "Blocked · Auto-Rolled Back") "Changes tab shows blocked shield")

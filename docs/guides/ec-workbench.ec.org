@@ -16,8 +16,8 @@ ec mcp --workbench --self-test
 
 | Tool | Purpose |
 | --- | --- |
-| =inspect= | Auto-detect repo stack (=scope: "repo"=), grep across files with enclosing symbols (=search=), read file outlines + SHA-256 =basis=, slice one body (=node= supports =Class.method=, =impl:Type=, =name:line=), or query warm LSP (=lsp: "auto"= + session-cached =allow_nix: true=) |
-| =change= | Propose (=dry_run=), replace or insert structurally (=position: "replace"|"before"|"after"|"append_inside"=), or create files (=create: true=) atomically with =verify: "auto"= (or argv / =verify_lsp=), automatic bit-for-bit rollback on failure, zero repo WAL pollution, and =undo= by change ID |
+| =inspect= | Zero-link dynamic Tree-sitter engine (100+ languages via =dlopen=): incremental repo symbol + call/import graph (=scope: "repo"=), =query: "callers"|"callees"|"imports"|"ts_query"|"ast"=, symbol-enriched =search=, exact slices with automatic institutional =whispers= (human pins & lessons), plus warm LSP |
+| =change= | Tree-sitter pre-write syntax gate, structural =position: "replace"|"before"|"after"|"append_inside"=, transactional =create: true=, speculative =candidates= (+ =promote: "best"=), human =require_approval= gate (=approve=/=reject=), persistent Nix-cached =verify: "auto"=, auto-rollback + lesson distillation, and =undo= |
 | =remember= | Persist facts, decisions, owners, or pricing rules into durable ECR2 (=:paged-ranges=) bitemporal memory with human ISO effective dates (=valid_from= / =valid_to=) |
 | =recall= | Filter or Datalog-join across =facts=, =symbols=, =diagnostics=, =changes=, and =transcript= with human date slicing (=on=) and step time-travel (=as_of=) |
 | =verify= | Certified =logic.proof= theorems (=prove=), exact integer/Ratio partitioning (=optimize=), uKanren search (=search=), and kernel-sealed =TenantCaps= what-if runs (=sandbox=) |

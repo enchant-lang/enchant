@@ -94,12 +94,14 @@
       (let [val {:facts (vec (sort-by #(or (:wb.fact/at %) 0) (pull-all db :wb.fact/id)))
                  :syms (vec (sort-by (fn [s] [(:code.sym/file s) (or (:code.sym/line s) 0)])
                                      (pull-all db :code.sym/key)))
+                 :edges (pull-all db :code.edge/key)
                  :diags (vec (sort-by (fn [d] [(:code.diag/file d) (or (:code.diag/line d) 0)])
                                       (pull-all db :code.diag/key)))
                  :txs (vec (reverse (sort-by #(or (:wb.tx/at %) 0) (pull-all db :wb.tx/id))))
                  :valid-points (valid-time-points base-db)}
             val2 (assoc val
                         :sym-count (count (:syms val))
+                        :edge-count (count (:edges val))
                         :file-count (count (distinct (map :code.sym/file (:syms val))))
                         :fact-count (count (:facts val))
                         :tx-count (count (:txs val)))
@@ -144,14 +146,17 @@
      :repo-name (repo-display-name (:root wb))
      :lsp-count (count (filter (fn [entry] @(:alive? (second entry))) (seq @(:lsp-pool wb))))
      :sym-count (:sym-count sliced)
+     :edge-count (:edge-count sliced)
      :file-count (:file-count sliced)
      :fact-count (:fact-count sliced)
      :tx-count (:tx-count sliced)
      :facts (:facts sliced)
      :syms (:syms sliced)
+     :edges (:edges sliced)
      :diags (:diags sliced)
      :txs (:txs sliced)
      :live-tx-ids (set (keys @(:tx-log wb)))
+     :pending-ids (set (keys (or (when-let [pa (:pending-approvals wb)] @pa) {})))
      :cells (:cells tr)
      :results-by-id (:results-by-id tr)
      :transcript-path (:transcript-path wb)
@@ -201,19 +206,25 @@
 
 (defn- status-badge [status]
   (case (str status)
-    "committed"   (badge "Verified & Applied" "#14532d" "#bbf7d0")
-    "blocked"     (badge "Blocked · Auto-Rolled Back" "#7c2d12" "#fed7aa")
-    "undone"      (badge "Undone" "#374151" "#d1d5db")
-    "rolled-back" (badge "Undone" "#374151" "#d1d5db")
+    "committed"        (badge "Verified & Applied" "#14532d" "#bbf7d0")
+    "blocked"          (badge "Blocked · Auto-Rolled Back" "#7c2d12" "#fed7aa")
+    "pending-approval" (badge "Awaiting Approval" "#78350f" "#fde68a")
+    "rejected"         (badge "Rejected" "#450a0a" "#fca5a5")
+    "speculated"       (badge "Speculated (What-If)" "#4c1d95" "#ddd6fe")
+    "undone"           (badge "Undone" "#374151" "#d1d5db")
+    "rolled-back"      (badge "Undone" "#374151" "#d1d5db")
     (badge (str status) "#374151" "#e5e7eb")))
 
 (defn- render-overview [snap]
   (let [blocked-n (count (filter #(= "blocked" (:wb.tx/status %)) (:txs snap)))
+        pending-n (count (filter #(= "pending-approval" (:wb.tx/status %)) (:txs snap)))
         applied-n (count (filter #(= "committed" (:wb.tx/status %)) (:txs snap)))]
     [:div {:style "display:flex;flex-direction:column;gap:18px"}
      [:div {:style "display:flex;flex-wrap:wrap;gap:12px"}
-      (metric-card "Codebase" (:sym-count snap) (str (:file-count snap) " files mapped") :code "#38bdf8")
-      (metric-card "Safe Changes" applied-n (str blocked-n " bad edit(s) auto-blocked") :txs "#22c55e")
+      (metric-card "Codebase" (:sym-count snap)
+                   (str (:file-count snap) " files · " (:edge-count snap) " graph edges") :code "#38bdf8")
+      (metric-card "Safe Changes" applied-n
+                   (str blocked-n " blocked" (when (pos? pending-n) (str " · " pending-n " pending"))) :txs "#22c55e")
       (metric-card "Knowledge" (:fact-count snap) (str "Saved · Step " (:view-t snap)) :memory "#a78bfa")
       (metric-card "Audit Log" (count (:cells snap)) "Verified calculations" :transcript "#f59e0b")]
      [:div {:style "padding:16px 18px;border-radius:12px;background:#161b22;border:1px solid #30363d"}
@@ -237,7 +248,35 @@
                          (if (string? (:wb.fact/value f)) (:wb.fact/value f) (pr-str (:wb.fact/value f)))]])
                      (take 6 (reverse (:facts snap)))))))]]))
 
-(defn- render-code [wb snap q selected-key expanded-files]
+(defn- symbol-graph-context [snap sym]
+  (let [sname (str (:code.sym/name sym))
+        sfile (str (:code.sym/file sym))
+        short-n (if (str/includes? sname ".") (last (str/split sname #"\.")) sname)
+        edges (:edges snap)
+        callers (->> edges
+                     (filter (fn [e]
+                               (and (= "calls" (:code.edge/kind e))
+                                    (let [to (str (:code.edge/to e))]
+                                      (or (= to sname) (= to short-n)
+                                          (str/ends-with? to (str "." short-n))
+                                          (str/ends-with? to (str "::" short-n)))))))
+                     (take 8)
+                     vec)
+        callees (->> edges
+                     (filter (fn [e]
+                               (and (= "calls" (:code.edge/kind e))
+                                    (= sfile (:code.edge/file e))
+                                    (= sname (:code.edge/from e)))))
+                     (take 10)
+                     vec)
+        pins (->> (:facts snap)
+                  (filter (fn [f]
+                            (let [ent (str (or (:wb.fact/entity f) ""))]
+                              (or (= ent sname) (= ent sfile) (str/includes? ent short-n)))))
+                  vec)]
+    {:callers callers :callees callees :pins pins}))
+
+(defn- render-code [wb snap q selected-key expanded-files pin-draft]
   (let [searching? (not (str/blank? (or q "")))
         syms (filterv #(matches-filter? q (:code.sym/file %) (:code.sym/name %) (:code.sym/kind %) (:code.sym/lang %))
                       (:syms snap))
@@ -266,18 +305,53 @@
                        [:span {:style "margin-left:8px;color:#fca5a5"} (:code.diag/message d)]])
                     diags))])
      (when selected
-       [:div {:style "padding:14px 16px;border-radius:12px;background:#161b22;border:1px solid #8b5cf6"}
-        [:div {:style "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"}
-         [:div {:style "font-size:13px"}
-          (lang-pill (:code.sym/lang selected))
-          (badge (or (:code.sym/kind selected) "symbol") "#312e81" "#e0e7ff")
-          [:span {:style "font-weight:700;color:#f0f6fc;font-family:ui-monospace,monospace"}
-           (str (:code.sym/file selected) " · " (:code.sym/name selected) " (line " (:code.sym/line selected) ")")]]
-         [:button {:on-click [:wb/select-sym nil]
-                   :style "padding:3px 10px;border-radius:6px;border:1px solid #30363d;background:#0d1117;color:#c9d1d9;cursor:pointer;font-size:12px"}
-          "Close"]]
-        [:pre {:style "margin:0;padding:12px;border-radius:8px;background:#0d1117;color:#e6edf3;overflow-x:auto;font-family:ui-monospace,monospace;font-size:12.5px;line-height:1.45"}
-         (read-symbol-snippet (:root wb) selected)]])
+       (let [ctx (symbol-graph-context snap selected)
+             sname (:code.sym/name selected)]
+         [:div {:style "padding:14px 16px;border-radius:12px;background:#161b22;border:1px solid #8b5cf6"}
+          [:div {:style "display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;flex-wrap:wrap;gap:8px"}
+           [:div {:style "font-size:13px"}
+            (lang-pill (:code.sym/lang selected))
+            (badge (or (:code.sym/kind selected) "symbol") "#312e81" "#e0e7ff")
+            (when (= "tree-sitter" (:code.sym/source selected))
+              (badge "Tree-sitter" "#064e3b" "#6ee7b7"))
+            [:span {:style "font-weight:700;color:#f0f6fc;font-family:ui-monospace,monospace"}
+             (str (:code.sym/file selected) " · " sname " (line " (:code.sym/line selected) ")")]]
+           [:button {:on-click [:wb/select-sym nil]
+                     :style "padding:3px 10px;border-radius:6px;border:1px solid #30363d;background:#0d1117;color:#c9d1d9;cursor:pointer;font-size:12px"}
+            "Close"]]
+          (when (or (seq (:callers ctx)) (seq (:callees ctx)))
+            [:div {:style "display:flex;flex-wrap:wrap;gap:12px;margin-bottom:8px;font-size:12px;color:#8b949e"}
+             (when (seq (:callers ctx))
+               [:div {}
+                [:span {:style "font-weight:600;color:#38bdf8;margin-right:6px"} "← Callers:"]
+                [:span {:style "font-family:ui-monospace,monospace;color:#c9d1d9"}
+                 (str/join ", " (map #(str (:code.edge/from %) " (" (:code.edge/file %) ":" (:code.edge/line %) ")")
+                                     (:callers ctx)))]])
+             (when (seq (:callees ctx))
+               [:div {}
+                [:span {:style "font-weight:600;color:#a78bfa;margin-right:6px"} "→ Calls:"]
+                [:span {:style "font-family:ui-monospace,monospace;color:#c9d1d9"}
+                 (str/join ", " (map :code.edge/to (:callees ctx)))]])])
+          (when (seq (:pins ctx))
+            (into [:div {:style "display:flex;flex-direction:column;gap:4px;margin-bottom:8px;padding:8px 10px;border-radius:8px;background:#1b1528;border-left:3px solid #a78bfa;font-size:12px"}]
+                  (mapv (fn [p]
+                          [:div {}
+                           (badge (if (some #(= "human-pin" %) (or (:wb.fact/tags p) [])) "Human Pin" "Lesson")
+                                  "#4c1d95" "#ede9fe")
+                           [:span {:style "color:#f0f6fc"} (str (:wb.fact/value p))]])
+                        (:pins ctx))))
+          [:pre {:style "margin:0;padding:12px;border-radius:8px;background:#0d1117;color:#e6edf3;overflow-x:auto;font-family:ui-monospace,monospace;font-size:12.5px;line-height:1.45"}
+           (read-symbol-snippet (:root wb) selected)]
+          [:div {:style "display:flex;gap:8px;margin-top:10px;align-items:center"}
+           [:input {:type "text"
+                    :value (or pin-draft "")
+                    :placeholder (str "Pin a human guardrail on " sname " (whispered to agent on inspect)...")
+                    :on-input [:wb/pin-draft]
+                    :on-keydown.enter [:wb/pin-submit sname]
+                    :style "flex:1;padding:6px 10px;border-radius:7px;border:1px solid #30363d;background:#0d1117;color:#e6edf3;font-size:12.5px"}]
+           [:button {:on-click [:wb/pin-submit sname]
+                     :style "padding:6px 12px;border-radius:7px;border:1px solid #8b5cf6;background:#4c1d95;color:#fff;font-size:12px;font-weight:600;cursor:pointer"}
+            "Pin Guardrail"]]]))
      (if (empty? files)
        [:div {:style "padding:16px;color:#8b949e;font-size:13px"} "No mapped symbols match filter."]
        (into [:div {:style "display:flex;flex-direction:column;gap:8px"}]
@@ -350,7 +424,13 @@
                            st (:wb.tx/status t)
                            undoable? (and (= "committed" st)
                                           (contains? (:live-tx-ids snap) tid))
-                           border (if (= "blocked" st) "#9a3412" "#30363d")]
+                           approvable? (and (= "pending-approval" st)
+                                            (contains? (:pending-ids snap) tid))
+                           border (case st
+                                    "blocked" "#9a3412"
+                                    "pending-approval" "#d97706"
+                                    "speculated" "#6d28d9"
+                                    "#30363d")]
                        [:div {:style (str "padding:14px 16px;border-radius:12px;background:#161b22;border:1px solid " border)}
                         [:div {:style "display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"}
                          [:div {}
@@ -361,18 +441,33 @@
                            (str (str/join ", " (or (:wb.tx/files t) []))
                                 (when-let [vc (:wb.tx/verify-cmd t)]
                                   (str " · gate: " vc)))]]
-                         (if undoable?
+                         (cond
+                           approvable?
+                           [:div {:style "display:flex;gap:8px"}
+                            [:button {:on-click [:wb/approve-tx tid]
+                                      :style "padding:6px 13px;border-radius:7px;border:1px solid #22c55e;background:#14532d;color:#fff;font-size:12px;font-weight:600;cursor:pointer"}
+                             "Approve & Apply"]
+                            [:button {:on-click [:wb/reject-tx tid]
+                                      :style "padding:6px 13px;border-radius:7px;border:1px solid #ef4444;background:#7f1d1d;color:#fff;font-size:12px;font-weight:600;cursor:pointer"}
+                             "Reject"]]
+                           undoable?
                            [:button {:on-click [:wb/undo-tx tid]
                                      :style "padding:6px 13px;border-radius:7px;border:1px solid #ef4444;background:#7f1d1d;color:#fff;font-size:12px;font-weight:600;cursor:pointer"}
                             "Undo Change"]
+                           :else
                            [:span {:style "font-size:12px;color:#8b949e"}
                             (case st
                               "blocked" "Working tree untouched"
+                              "rejected" "Rejected · tree untouched"
+                              "speculated" "Evaluated & rolled back"
                               "undone" "Reverted bit-for-bit"
                               "rolled-back" "Reverted bit-for-bit"
                               "Archived")])]
-                        (when (and (= "blocked" st) (seq (:wb.tx/verify-out t)))
-                          [:pre {:style "margin:10px 0 0 0;padding:9px 12px;border-radius:8px;background:#1c1215;border-left:3px solid #f97316;color:#fed7aa;white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px"}
+                        (when (and (contains? #{"blocked" "speculated"} st) (seq (:wb.tx/verify-out t)))
+                          [:pre {:style (str "margin:10px 0 0 0;padding:9px 12px;border-radius:8px;background:#1c1215;border-left:3px solid "
+                                             (if (= "speculated" st) "#8b5cf6" "#f97316")
+                                             ";color:" (if (= "speculated" st) "#ddd6fe" "#fed7aa")
+                                             ";white-space:pre-wrap;font-family:ui-monospace,monospace;font-size:12px")}
                            (:wb.tx/verify-out t)])
                         (when (seq (:wb.tx/diff t))
                           (into [:div {}] (mapv render-diff-block (:wb.tx/diff t))))]))
@@ -508,22 +603,28 @@
                 :on-input [:wb/filter]
                 :style "padding:7px 12px;min-width:250px;border-radius:8px;border:1px solid #30363d;background:#161b22;color:#e6edf3;font-size:13px"}]]
       (case tab
-        :code       (render-code wb snap q (:selected-sym ui-state) (:expanded-files ui-state))
+        :code       (render-code wb snap q (:selected-sym ui-state) (:expanded-files ui-state) (:pin-draft ui-state))
         :txs        (render-txs snap q)
         :memory     (render-memory snap q)
         :transcript (render-transcript snap q (or (:expanded-cells ui-state) #{}))
         (render-overview snap))]]))
 
 (defn start!
-  "Launch (or return existing) live `ui.render.portable` Web server for `wb`."
-  [wb undo-fn opts]
+  "Launch (or return existing) live `ui.render.portable` Web server for `wb`.
+   `actions` may be a callback map `{:undo :approve :reject :pin}` or legacy `undo-fn`."
+  [wb actions opts]
   (if-let [existing @(:view-handle wb)]
     existing
-    (let [host (or (:host opts) "127.0.0.1")
+    (let [cbs (if (map? actions) actions {:undo actions})
+          undo-fn (:undo cbs)
+          approve-fn (:approve cbs)
+          reject-fn (:reject cbs)
+          pin-fn (:pin cbs)
+          host (or (:host opts) "127.0.0.1")
           port (if (int? (:port opts)) (:port opts) 0)
           state-atom (atom {:tab :overview :filter "" :as-of nil :valid-at nil
                             :selected-sym nil :expanded-cells #{} :expanded-files nil
-                            :show-engine false :notice nil :tick 0})
+                            :pin-draft "" :show-engine false :notice nil :tick 0})
           cache-atom (atom {})
           on-event
           (fn [st ev]
@@ -531,7 +632,18 @@
               (case tag
                 :wb/tab           (assoc st :tab (second ev) :notice nil)
                 :wb/filter        (assoc st :filter (str (or (second ev) "")))
-                :wb/select-sym    (assoc st :selected-sym (second ev))
+                :wb/select-sym    (assoc st :selected-sym (second ev) :pin-draft "")
+                :wb/pin-draft     (assoc st :pin-draft (str (or (second ev) "")))
+                :wb/pin-submit
+                (let [ent (second ev)
+                      note (str/trim (or (:pin-draft st) ""))]
+                  (if (and pin-fn (seq note))
+                    (let [r (pin-fn ent note)]
+                      (assoc st :pin-draft ""
+                             :notice (if (:ok r)
+                                       (str "Pinned guardrail on " ent " (whispered to agent on next inspect).")
+                                       (str "Pin failed: " (:error r)))))
+                    st))
                 :wb/toggle-file
                 (let [f (second ev)]
                   (update st :expanded-files
@@ -551,9 +663,21 @@
                       cur (or (:as-of st) latest)
                       nxt (max 1 (min latest (+ cur delta)))]
                   (assoc st :as-of (if (= nxt latest) nil nxt) :notice nil))
+                :wb/approve-tx
+                (let [tid (second ev)
+                      r (when approve-fn (approve-fn tid))]
+                  (assoc st :notice (if (:ok r)
+                                      (str "Approved & applied " tid ".")
+                                      (str "Approval failed for " tid ": " (or (:verify_out r) (:error r))))))
+                :wb/reject-tx
+                (let [tid (second ev)
+                      r (when reject-fn (reject-fn tid))]
+                  (assoc st :notice (if (:ok r)
+                                      (str "Rejected " tid " (working tree untouched).")
+                                      (str "Reject failed for " tid ": " (:error r)))))
                 :wb/undo-tx
                 (let [tid (second ev)
-                      r (undo-fn tid)]
+                      r (when undo-fn (undo-fn tid))]
                   (assoc st :notice (if (:ok r)
                                       (str "Reverted " tid " bit-for-bit.")
                                       (str "Undo refused for " tid ": " (:error r)))))
