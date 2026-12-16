@@ -61,7 +61,7 @@
 (defn- field-target [names family target]
   (let [[head args] (c/spine target)]
     (if (and (= :lambda (first head)) (= 1 (count args))
-             (some #{head} (:view family)) (independent? names (first args)))
+             (some #(= head %) (:view family)) (independent? names (first args)))
       (c/open (nth head 2) (first args))
       target)))
 
@@ -93,8 +93,9 @@
       (when (= (first form) :pi)
         (let [u (t/universe env ctx (second form))]
           (when (>= i n)
-            (c/ensure! (or (and (= :zero sort-level) (or small (some #{(first (nth bs i))} indices)))
-                           (level/leq? u sort-level)) :field-universe {:level u :target sort-level}))
+            (let [v (first (nth bs i))]
+              (c/ensure! (or (and (= :zero sort-level) (or small (some #(= v %) indices)))
+                             (level/leq? u sort-level)) :field-universe {:level u :target sort-level})))
           (recur (nth form 2) (cons (second form) ctx) (inc i)))))
     (t/universe env [] (:type ctor))
     (assoc ctor :owner key :view (:view family) :kind :ctor :fields (count fields) :args fields :recursive recursive

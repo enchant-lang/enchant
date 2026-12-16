@@ -245,19 +245,59 @@
                   (mapcat #(get d %) ["types" "ctors" "recs"]) [d])]
     (mapv #(lean/name-at g (get % "name")) entries)))
 
+(def ^:private sequential-names
+  (into (into division/helpers arithmetic-names)
+        [["Nat"] ["Nat" "zero"] ["Nat" "succ"] ["Nat" "pred"]
+         ["Bool"] ["Bool" "false"] ["Bool" "true"]
+         ["Char"] ["Char" "ofNat"] ["String"] ["String" "ofList"]
+         ["List"] ["List" "nil"] ["List" "cons"]
+         ["Quot"] ["Quot" "mk"] ["Quot" "lift"] ["Quot" "ind"]]))
+
 (defn- isolated? [name]
-  ;; Keep literal dependencies, primitive registration and quotient
-  ;; support on the ordered path, even for unusual export names.
-  (not (or (contains? division/helpers name)
-           (contains? #{"Nat" "String" "List" "Char" "Bool" "Quot"} (first name)))))
+  ;; Keep exact literal, arithmetic, division and quotient registration
+  ;; names on the ordered path, even for unusual export names.
+  (not (contains? sequential-names name)))
+
+(defn- prepare-speculative [state g tag d]
+  ;; Decode only the declaration signature (and definition body/dispatch)
+  ;; into work-state so subsequent declarations can be checked concurrently.
+  ;; Any malformed wire term or duplicate name returns nil and falls back to
+  ;; the ordered sequential path.
+  (try
+    (let [env (:env state)
+          kind (get kinds tag)
+          decl (if (= :thm kind) (theorem-header g d) (header g d))
+          name (:name decl)]
+      (when-not (contains? (:defs env) name)
+        (let [env1 (install-type env decl)]
+          (if (= :thm kind)
+            (assoc state :env (assoc-in env1 [:defs name] (assoc decl :kind :thm :body nil)))
+            (let [nodes (atom (get env1 :nodes {}))
+                  body (import-body g decl :def (get d "value") nodes)
+                  table (c/compile-cases env1 body)
+                  entry (cond-> (assoc decl :kind :def :body body)
+                          table (assoc :dispatch table))]
+              (assoc state :env (assoc-in (assoc env1 :nodes @nodes) [:defs name] entry)))))))
+    (catch Exception _ nil)))
+
+(defn- added-nodes [before after]
+  (when (and after (not (identical? before after)))
+    (if (empty? before)
+      after
+      (into {} (remove (fn [[k _]] (contains? before k)) after)))))
 
 (defn- bundle-worker [policy limit state [g row name]]
   ;; Workers have no access to the bundle index. Return the local
   ;; judgment to the caller, including failures, for ordered publication.
-  (let [fuel (atom limit)]
+  (let [[tag data] (first row)
+        kind (get kinds tag)
+        fuel (atom limit)
+        old-nodes (get-in state [:env :nodes] {})]
     [g row (try
-             (let [env (admit-row (assoc (:env state) :fuel fuel) g policy :thm (get row "thm"))]
-               {:entry (get-in env [:defs name]) :steps (- limit @fuel)})
+             (let [env (admit-row (assoc (:env state) :fuel fuel) g policy kind data)]
+               {:entry (get-in env [:defs name])
+                :nodes (when (= :def kind) (added-nodes old-nodes (:nodes env)))
+                :steps (- limit @fuel)})
              (catch Exception e {:error (select-keys (or (ex-data e) {}) [:reason :name :phase :index])}))]))
 
 ;; Each export starts in the empty environment. The only reusable entries
@@ -274,10 +314,14 @@
         out (cond
               job (do
                     (when-let [err (:error job)] (throw (ex-info "Rejected theorem" err)))
-                    (let [entry (:entry job)]
-                      (c/ensure! (and (not reuse) (= name (:name entry)) (= :thm kind (:kind entry)))
+                    (let [entry (:entry job)
+                          base (if-let [nodes (:nodes job)]
+                                 (assoc fresh :nodes (merge (get fresh :nodes {}) nodes))
+                                 fresh)]
+                      (c/ensure! (and (not reuse) (= name (:name entry)) (= kind (:kind entry))
+                                      (or (= :thm kind) (= :def kind)))
                                  :inventory {:name name})
-                      (assoc-in (install-type fresh entry) [:defs name] entry)))
+                      (assoc-in (install-type base entry) [:defs name] entry)))
               reuse
               ;; identify already matched the entire statement and proof
               ;; by structural identity. Wire indices can differ per file.
@@ -326,7 +370,9 @@
                [graph state] (if (= 1 workers)
                                (lean/fold-file path step initial)
                                (window/fold path workers initial step #(bundle-worker policy limit %1 %2)
-                                            publish eligible?))
+                                            publish eligible?
+                                            {:def-eligible? isolated?
+                                             :prepare prepare-speculative}))
                defs (get-in state [:env :defs])
                n (count (:declarations graph))]
            (c/ensure! (and (pos? n) (= n (count defs) (count (:prior state)))) :inventory {})
@@ -414,17 +460,24 @@
 
 (defn- check-member [policy limit state [graph row name]]
   (let [event (atom nil)
+        old-nodes (get-in state [:env :nodes] {})
         out (audit-step policy limit #(reset! event %) state graph row)
-        result @event]
-    (c/ensure! (and (= name (:name result)) (= :thm (:kind result))) :inventory {})
-    [result (get-in out [:env :defs name])]))
+        result @event
+        kind (:kind result)]
+    (c/ensure! (and (= name (:name result)) (or (= :thm kind) (= :def kind))) :inventory {})
+    [result (get-in out [:env :defs name])
+     (when (= :def kind) (added-nodes old-nodes (get-in out [:env :nodes])))]))
 
-(defn- publish-member [report! state [event decl]]
-  (let [{:keys [status name]} event]
+(defn- publish-member [report! state [event decl nodes]]
+  (let [{:keys [status name kind]} event]
     (report! event)
     (if (= status :checked)
-      (do (c/ensure! (and (= name (:name decl)) (= :thm (:kind decl))) :inventory {})
-          (update state :env #(assoc-in (install-type % decl) [:defs name] decl)))
+      (do (c/ensure! (and (= name (:name decl)) (= kind (:kind decl))
+                          (or (= :thm kind) (= :def kind))) :inventory {})
+          (update state :env
+                  (fn [e]
+                    (let [base (if nodes (assoc e :nodes (merge (get e :nodes {}) nodes)) e)]
+                      (assoc-in (install-type base decl) [:defs name] decl)))))
       (-> state (update :rejected conj name) (update status inc)))))
 
 (defn audit-file
@@ -442,7 +495,10 @@
          [g state] (if (= workers 1)
                      (lean/fold-file path step initial)
                      (window/fold path workers initial step #(check-member policy limit %1 %2)
-                                  #(publish-member report! %1 %2) isolated?))
+                                  #(publish-member report! %1 %2) isolated?
+                                  {:def-eligible? isolated?
+                                   :prepare prepare-speculative
+                                   :failed? #(not= :checked (:status (nth % 0)))}))
          defs (get-in state [:env :defs])
          n (count (:declarations g)) rejected (:rejected state)]
      (c/ensure! (and (pos? n) (= n (+ (count defs) (count rejected)))

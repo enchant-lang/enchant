@@ -213,11 +213,7 @@
   (when-not (and (int? j) (<= 0 j) (< j i))
     (demand false "Bad expression edge" {:reason :reference :index i :child j})))
 
-(defn term-reader
-  "Build a memoized bottom-up reader for one graph. Step receives the
-   index, raw node, ordered child results and number of completed nodes.
-   An optional memo belongs to one append-only graph and stable step."
-  [g step & [shared]]
+(defn- build-term-reader [g step shared]
   (let [memo-atom (or shared (atom {}))
         terms (:terms g)]
     (fn [root]
@@ -280,6 +276,13 @@
                                        (inc depth) memo cnt))
                   (let [v (step i node [] cnt)]
                     (recur todo depth (assoc memo i v) (inc cnt))))))))))))
+
+(defn term-reader
+  "Build a memoized bottom-up reader for one graph. Step receives the
+   index, raw node, ordered child results and number of completed nodes.
+   An optional memo belongs to one append-only graph and stable step."
+  [g step & [shared]]
+  (build-term-reader g step shared))
 
 (defn- check-storage [index cost]
   (when-not (<= cost 640000)

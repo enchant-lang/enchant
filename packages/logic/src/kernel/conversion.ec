@@ -23,7 +23,8 @@
           :shared (let [slots (conj c t) i (count slots)]
                     (if (= i (count b))
                       (recur [:shared (second a) slots (nth a 3)] d parent true)
-                      (recur (nth b i) d [:shared parent d a b slots] false))))
+                      (recur (nth b i) d [:shared parent d a b slots] false)))
+          t)
         t)
       (let [[op a b c] t]
         (case op
@@ -327,9 +328,10 @@
 
 (defn restrict [cache ctx args]
   (when (and (seq ctx) (vector? args) (every? #(= :var (first %)) args))
-    (doseq [[_ i :as arg] args]
-      (ensure! (and (vector? arg) (= 2 (count arg)) (int? i) (<= 0 i) (< i (count ctx)))
-               :scope {:index i}))
+    (doseq [arg args]
+      (let [i (second arg)]
+        (ensure! (and (vector? arg) (= 2 (count arg)) (int? i) (<= 0 i) (< i (count ctx)))
+                 :scope {:index i})))
     (let [used (loop [xs ctx i 0 needed (set (map second args))]
                  (if (seq xs)
                    (recur (rest xs) (inc i)
@@ -542,7 +544,8 @@
                  "sub" (max 0 (- x y))
                  "mul" (bounded-product x y)
                  "pow" (when (<= y 64)
-                         (reduce (fn [z _] (when z (bounded-product z x))) 1 (range y))))]
+                         (reduce (fn [z _] (when z (bounded-product z x))) 1 (range y)))
+                 nil)]
       [:nat (str result)])))
 
 ;; Only certified closed operations enter the decimal path. The word
@@ -669,7 +672,8 @@
           :shared (let [vs (conj c t) i (count vs)]
                     (if (= i (count b))
                       (recur [:shared (second a) vs (nth a 3)] d parent true)
-                      (recur (nth b i) d [:shared parent d a b vs] false))))
+                      (recur (nth b i) d [:shared parent d a b vs] false)))
+          t)
         t)
       (let [[op a b c] t]
         (case op
@@ -854,10 +858,10 @@
       parent)))
 
 (defn- local-value [env i]
-  (when-let [ctx (:ctx env)]
-    (when (< i (count ctx))
+  (let [ctx (:ctx env)]
+    (when (and ctx (< i (count ctx)))
       (let [entry (nth ctx i)]
-        (when (= :binding (first entry)) (nth entry 2))))))
+        (when (= :binding (nth entry 0)) (nth entry 2))))))
 
 ;; Compact values and source literals need the same constructors.
 (defn natural-literals? [env]
@@ -915,7 +919,8 @@
     (when-not (pos? left) (reduction-budget! env))
     (when-let [stop (:congruence-stop env)]
       (when (< left stop) (congruence-stop!))))
-  (let [[[op a b c :as head] args] (spine t)]
+  (let [[head args] (spine t)
+        [op a b c] head]
     (case op
       :var (when-let [value (local-value env a)] (apps (lift value (inc a)) args))
       :shared (apps (realize env a b c) args)
@@ -955,26 +960,29 @@
               (apps (nth args 3) (cons (nth fields 2) (drop (inc info) args)))))
     :project (let [[[k name] fields] (spine major)]
                (when (and (= k :const) (= name (:projection-ctor info)))
-                 (beta env (nth fields (+ (:parameters info) b)) args false)))))
+                 (beta env (nth fields (+ (:parameters info) b)) args false)))
+    nil))
 
 ;; Neutral applications already have a weak head form. In particular,
 ;; hashing a large dependent type just to rediscover the same inductive
 ;; head can cost more than comparing its arguments.
 (defn- normal-head? [env term]
-  (let [defs (:defs env)]
+  (let [defs (:defs env) ctx (:ctx env)]
     (loop [head term applied false]
-      (let [[op a] head]
+      (let [op (nth head 0)]
         (case op
-          :app (recur a true)
-          :var (nil? (local-value env a))
+          :app (recur (nth head 1) true)
+          :var (if ctx
+                 (let [a (nth head 1)]
+                   (if (< a (count ctx))
+                     (not= :binding (nth (nth ctx a) 0))
+                     true))
+                 true)
           :sort true
           :pi true
           :lambda (not applied)
-          :const (case (:kind (get defs a))
-                   :def false
-                   :rec false
-                   :quot false
-                   true)
+          :const (let [k (:kind (get defs (nth head 1)))]
+                   (and (not= :def k) (not= :rec k) (not= :quot k)))
           false)))))
 
 (defn- has-bindings? [ctx]
@@ -1117,7 +1125,8 @@
                       (if-let [next-t (resume-head env frame t)]
                         (recur next-t k :step (rest pending))
                         (recur (residual env frame parent) k :return (rest pending)))
-                      t)))))))
+                      t))
+          t)))))
 
 (declare equal? congruent-args?)
 
@@ -1445,5 +1454,6 @@
                "mul" (and (contains? (:arithmetic env) ["Nat" "add"])
                           (recurrence z (apps [:const ["Nat" "add"] []] [(f x y) x])))
                "pow" (and (contains? (:arithmetic env) ["Nat" "mul"])
-                          (recurrence (s z) (apps [:const ["Nat" "mul"] []] [(f x y) x])))))
+                          (recurrence (s z) (apps [:const ["Nat" "mul"] []] [(f x y) x])))
+               false))
       (update env :arithmetic conj name) env)))

@@ -44,8 +44,8 @@
              (contains? (:arithmetic env) ["Nat" "sub"])
              (= :rec (get-in env [:defs ["Bool" "rec"] :kind]))
              (= 3 (get-in env [:defs ["Bool" "rec"] :major]))
-             (= #{["Bool" "false"] ["Bool" "true"]}
-                (set (keys (get-in env [:defs ["Bool" "rec"] :rules]))))
+             (let [bs (set (keys (get-in env [:defs ["Bool" "rec"] :rules])))]
+               (and (= 2 (count bs)) (contains? bs ["Bool" "false"]) (contains? bs ["Bool" "true"])))
              (loop [t (:type d) i 0]
                (if (= i 5) (= nat t)
                  (and (= :pi (first t))

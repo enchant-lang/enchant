@@ -1,61 +1,96 @@
-//! Handle accounting and conservative trial deletion. Lock order is hub, then
-//! owners. Value::drop only queues work and never takes the hub lock.
+//! Lock-free handle accounting and conservative trial deletion.
+//!
+//! Each `AtomSlot` stores `(gen << 48) | rc` in its own cache-line-aligned
+//! `owner_state: AtomicU64`, so `Value::clone` and `Value::drop` never contend
+//! on a global mutex. Only when a slot's refcount reaches 0 is `(gen, idx)`
+//! pushed onto `PENDING_RELEASES` for deferred retirement.
+//!
+//! Lock order (strict DAG):
+//!   AtomHub -> COLLECT_STRIPES[0..64] -> slot.cell (one at a time)
+//!   PENDING_RELEASES is a leaf lock (never nests with other locks).
 use super::*;
 
+pub(super) const RC_MASK: u64 = (1u64 << 48) - 1;
 
-#[derive(Default)]
-struct Owners {
-    counts: Vec<(u16, usize)>,
-    pending: Vec<(u16, u32)>,
-}
-static OWNERS: OnceLock<Mutex<Owners>> = OnceLock::new();
-fn owners() -> &'static Mutex<Owners> {
-    OWNERS.get_or_init(Default::default)
+#[inline]
+pub(super) const fn pack_owner(gen: u16, rc: u64) -> u64 {
+    ((gen as u64) << 48) | (rc & RC_MASK)
 }
 
-pub(super) fn register(gen: u16, idx: u32) {
-    let mut table = owners().lock().unwrap();
-    if table.counts.len() == idx as usize {
-        table.counts.push((gen, 1));
-    } else {
-        table.counts[idx as usize] = (gen, 1);
-    }
-}
+static PENDING_RELEASES: Mutex<Vec<(u16, u32)>> = Mutex::new(Vec::new());
+static PENDING_NONEMPTY: AtomicBool = AtomicBool::new(false);
 
+#[inline]
 pub(super) fn change(bits: u64, retain: bool) {
     let Some((gen, idx)) = decode_atom_ref(bits) else {
         return;
     };
-    let mut table = owners().lock().unwrap();
-    let Some((current, n)) = table.counts.get_mut(idx as usize) else {
+    let Some(slot) = get_atom_slot(idx) else {
         return;
     };
-    if *current != gen {
-        return;
-    }
-    if retain {
-        *n += 1;
-    } else {
-        *n -= 1;
-        if *n == 0 {
-            table.pending.push((gen, idx));
+    let mut cur = slot.owner_state.load(Ordering::Relaxed);
+    loop {
+        let cur_gen = (cur >> 48) as u16;
+        if cur_gen != gen {
+            return;
+        }
+        let cur_rc = cur & RC_MASK;
+        if cur_rc == 0 {
+            return;
+        }
+        if retain {
+            let next = pack_owner(cur_gen, cur_rc + 1);
+            match slot.owner_state.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return,
+                Err(actual) => cur = actual,
+            }
+        } else {
+            let next_rc = cur_rc - 1;
+            let next = pack_owner(cur_gen, next_rc);
+            match slot.owner_state.compare_exchange_weak(
+                cur,
+                next,
+                Ordering::AcqRel,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    if next_rc == 0 {
+                        let mut pending = PENDING_RELEASES.lock().unwrap();
+                        pending.push((gen, idx));
+                        PENDING_NONEMPTY.store(true, Ordering::Release);
+                    }
+                    return;
+                }
+                Err(actual) => cur = actual,
+            }
         }
     }
 }
 
-// Never run payload destructors while holding either lock. Dropping a chain
+// Never run payload destructors while holding any lock. Dropping a chain
 // can enqueue more cells, so drain iteratively.
 pub(super) fn drain() {
     loop {
+        if !PENDING_NONEMPTY.load(Ordering::Acquire) {
+            return;
+        }
         let pending = {
-            let mut table = owners().lock().unwrap();
-            if table.pending.is_empty() {
+            let mut guard = PENDING_RELEASES.lock().unwrap();
+            if guard.is_empty() {
+                PENDING_NONEMPTY.store(false, Ordering::Release);
                 return;
             }
-            std::mem::take(&mut table.pending)
+            let out = std::mem::take(&mut *guard);
+            PENDING_NONEMPTY.store(false, Ordering::Release);
+            out
         };
         let mut hub = atom_hub().lock().unwrap();
-        let mut retired = Vec::new();
+        let mut retired = Vec::with_capacity(pending.len());
         for (gen, idx) in pending {
             if let Some(payload) = hub.retire(gen, idx) {
                 retired.push(payload);
@@ -77,14 +112,14 @@ struct Node {
     edges: Vec<usize>,
 }
 
-pub(crate) struct Trial<'a> {
-    hub: &'a AtomHub,
+pub(crate) struct Trial {
+    alive_gen: Vec<(bool, u16)>,
     nodes: Vec<Node>,
     ids: HashMap<usize, usize>,
     pub(crate) fuel: usize,
 }
 
-impl Trial<'_> {
+impl Trial {
     fn enter(&mut self, parent: usize, addr: usize, refs: usize) -> Option<usize> {
         let n = self.ids.entry(addr).or_insert_with(|| {
             self.nodes.push(Node::default());
@@ -126,10 +161,9 @@ impl Trial<'_> {
         if let Some((gen, idx)) = decode_atom_ref(v.0) {
             let n = idx as usize;
             if self
-                .hub
-                .slots
+                .alive_gen
                 .get(n)
-                .is_some_and(|s| s.alive && s.gen == gen)
+                .is_some_and(|&(alive, g)| alive && g == gen)
             {
                 self.nodes[p].edges.push(n);
                 self.nodes[n].incoming += 1;
@@ -223,28 +257,52 @@ impl Trial<'_> {
 pub(super) fn collect() -> usize {
     drain();
     let mut hub = atom_hub().lock().unwrap();
+    // Freeze all fast-path atom deref/reset/cas/watch operations across all
+    // stripes in ascending order so the trial graph is a consistent snapshot.
+    let mut stripe_guards = Vec::with_capacity(COLLECT_STRIPE_COUNT);
+    for s in COLLECT_STRIPES.iter() {
+        stripe_guards.push(s.0.write().unwrap());
+    }
+    let len = hub.len as usize;
+    let mut alive_gen = vec![(false, 0u16); len];
+    for i in 0..len {
+        if let Some(slot) = get_atom_slot(i as u32) {
+            let cell = slot.cell.lock().unwrap();
+            if cell.alive {
+                alive_gen[i] = (true, cell.gen);
+            }
+        }
+    }
     let mut trial = Trial {
-        hub: &hub,
-        nodes: (0..hub.slots.len()).map(|_| Node::default()).collect(),
+        alive_gen,
+        nodes: (0..len).map(|_| Node::default()).collect(),
         ids: HashMap::new(),
         fuel: 250_000,
     };
-    for (i, s) in hub.slots.iter().enumerate() {
-        if s.alive {
-            trial.value(i, &s.val, 96);
-            for (key, watch) in &s.watches {
-                trial.value(i, key, 96);
-                trial.value(i, watch, 96);
+    for i in 0..len {
+        if trial.alive_gen[i].0 {
+            if let Some(slot) = get_atom_slot(i as u32) {
+                let cell = slot.cell.lock().unwrap();
+                trial.value(i, &cell.val, 96);
+                for (key, watch) in &cell.watches {
+                    trial.value(i, key, 96);
+                    trial.value(i, watch, 96);
+                }
             }
         }
     }
     let mut reachable = vec![false; trial.nodes.len()];
     let mut stack = Vec::new();
-    {
-        let refs = owners().lock().unwrap();
-        for (i, s) in hub.slots.iter().enumerate() {
-            if s.alive && refs.counts[i] != (s.gen, trial.nodes[i].incoming) {
-                stack.push(i);
+    for i in 0..len {
+        let (alive, gen) = trial.alive_gen[i];
+        if alive {
+            if let Some(slot) = get_atom_slot(i as u32) {
+                let state = slot.owner_state.load(Ordering::Acquire);
+                let cur_gen = (state >> 48) as u16;
+                let cur_rc = (state & RC_MASK) as usize;
+                if (cur_gen, cur_rc) != (gen, trial.nodes[i].incoming) {
+                    stack.push(i);
+                }
             }
         }
     }
@@ -254,22 +312,31 @@ pub(super) fn collect() -> usize {
             stack.extend_from_slice(&trial.nodes[i].edges);
         }
     }
-    drop(trial);
     let mut retired = Vec::new();
-    for i in 0..hub.slots.len() {
-        let gen = hub.slots[i].gen;
-        if !reachable[i] {
+    let mut cycle_count = 0usize;
+    let mut direct_count = 0u64;
+    for i in 0..len {
+        let (alive, gen) = trial.alive_gen[i];
+        if alive && !reachable[i] {
+            let is_cycle = trial.nodes[i].incoming > 0;
             if let Some(payload) = hub.retire(gen, i as u32) {
                 retired.push(payload);
+                if is_cycle {
+                    cycle_count += 1;
+                } else {
+                    direct_count += 1;
+                }
             }
         }
     }
-    let n = retired.len();
-    hub.cycles += n as u64;
+    drop(trial);
+    hub.cycles += cycle_count as u64;
+    hub.reclaimed += direct_count;
     hub.collections += 1;
     hub.next_trial = hub.live.saturating_add(1024);
+    drop(stripe_guards);
     drop(hub);
     drop(retired);
     drain();
-    n
+    cycle_count
 }
