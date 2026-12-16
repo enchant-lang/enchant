@@ -923,3 +923,40 @@
            (conversion/realize env [:beta 0] [[:nat "10"]] []))
     (check "realize recovers second numeral under binder" (mk-arg 42)
            (conversion/realize env [:beta 0] [[:nat "42"]] []))))
+
+;; Long string literals (up to 65,536 chars, e.g. embedded widget sources)
+;; infer in O(1) when Char.ofNat, List.cons and String.ofList have their exact
+;; non-dependent Lean signatures, and fall back to the 1,024-char limit otherwise.
+(let [type0 [:sort [:succ :zero]]
+      u [:param ["u"]]
+      nat [:const ["Nat"] []]
+      ch [:const ["Char"] []]
+      lst [:const ["List"] [u]]
+      str-ty [:const ["String"] []]
+      std-defs {["Nat"] {:kind :ind :params [] :type type0 :sort [:succ :zero]
+                         :constructors [["Nat" "zero"] ["Nat" "succ"]]}
+                ["Nat" "zero"] {:kind :ctor :params [] :type nat}
+                ["Nat" "succ"] {:kind :ctor :params [] :type [:pi nat nat]}
+                ["Char"] {:kind :ind :params [] :type type0}
+                ["Char" "ofNat"] {:kind :def :params [] :type [:pi nat ch]}
+                ["List"] {:kind :ind :params [["u"]] :type [:pi [:sort [:succ u]] [:sort [:succ u]]]}
+                ["List" "nil"] {:kind :ctor :params [["u"]] :type [:pi [:sort [:succ u]] [:app lst [:var 0]]]}
+                ["List" "cons"] {:kind :ctor :params [["u"]]
+                                 :type [:pi [:sort [:succ u]]
+                                        [:pi [:var 0]
+                                         [:pi [:app lst [:var 1]] [:app lst [:var 2]]]]]}
+                ["String"] {:kind :ind :params [] :type type0}
+                ["String" "ofList"] {:kind :def :params []
+                                     :type [:pi [:app [:const ["List"] [:zero]] ch] str-ty]}}
+      env {:defs std-defs :fuel (atom 100)}
+      bad-env (assoc-in env [:defs ["Char" "ofNat"] :type] [:pi nat [:app [:const ["F"] []] [:var 0]]])
+      s256 (apply str (repeat 256 "a"))
+      s2048 (apply str (repeat 8 s256))
+      s1025 (str (apply str (repeat 4 s256)) "a")
+      s65537 (str (apply str (repeat 256 s256)) "a")
+      infer-reason (fn [e s]
+                     (try (typing/infer e [] [:string s])
+                          (catch Exception ex (:reason (ex-data ex)))))]
+  (check "standard 2048-char string infers String in O(1)" str-ty (infer-reason env s2048))
+  (check "non-standard Char.ofNat enforces 1024-char string limit" :string-limit (infer-reason bad-env s1025))
+  (check "strings above 65536 chars still hit string limit" :string-limit (infer-reason env s65537)))

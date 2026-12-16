@@ -98,6 +98,23 @@
                          (universe cur-env scope body) saved))]
         (reduce (fn [t domain] [:pi domain t]) (infer-local cur-env scope body) saved)))))
 
+(defn- standard-string-types? [env]
+  (let [defs (:defs env)
+        of-nat (get defs ["Char" "ofNat"])
+        of-list (get defs ["String" "ofList"])
+        cons-d (get defs ["List" "cons"])
+        params (:params cons-d)
+        u (when (= 1 (count params)) [:param (nth params 0)])]
+    (and u
+         (= [:pi [:const ["Nat"] []] [:const ["Char"] []]] (:type of-nat))
+         (= [:pi [:app [:const ["List"] [:zero]] [:const ["Char"] []]] [:const ["String"] []]]
+            (:type of-list))
+         (= [:pi [:sort [:succ u]]
+             [:pi [:var 0]
+              [:pi [:app [:const ["List"] [u]] [:var 1]]
+               [:app [:const ["List"] [u]] [:var 2]]]]]
+            (:type cons-d)))))
+
 (def ^:private term-arity
   {:var 2 :sort 2 :const 3 :pi 3 :lambda 3 :app 3
    :let 4 :project 4 :shared 4 :nat 2 :string 2})
@@ -115,12 +132,16 @@
                (let [entry (nth ctx a)]
                  (c/lift (if (= :binding (nth entry 0)) (nth entry 1) entry) (inc a))))
       :string (do
-                (when-not (and (string? a) (<= (count a) 1024))
+                (when-not (string? a)
                   (c/ensure! false :string-limit {}))
-                (let [ty (infer-local env ctx (c/string-term a))]
-                  (when-not (= ty [:const ["String"] []])
-                    (c/ensure! false :string-type {}))
-                  ty))
+                (let [n (count a)
+                      std? (and (pos? n) (<= n 65536) (standard-string-types? env))]
+                  (when-not (or std? (<= n 1024))
+                    (c/ensure! false :string-limit {}))
+                  (let [ty (infer-local env ctx (c/string-term (if std? "a" a)))]
+                    (when-not (= ty [:const ["String"] []])
+                      (c/ensure! false :string-type {}))
+                    ty)))
       :nat (let [nat [:const ["Nat"] []]]
              (when-not (and (string? a) (seq a) (or (= "0" a) (not= "0" (first a)))
                             (every? #(<= 48 % 57) (String/to_charlist a))
