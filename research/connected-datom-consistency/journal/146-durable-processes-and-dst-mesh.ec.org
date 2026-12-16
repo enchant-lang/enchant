@@ -1,0 +1,44 @@
+#+title: 146. Durable processes outliving PIDs, session floors, Unix sync, and real-disk DST
+#+date: 2026-12-16
+#+subtitle: Milestone 13 execution record
+
+* Summary
+
+Milestone 13 turns =rig.mesh= into a durable process & distributed Datom runtime:
+
+- =rig.mesh.process=: Datom-backed durable state machines with canonical SHA-256
+  command receipts (=:cmd/id= + =:cmd/digest=), atomic single-transaction
+  commits of ={state, receipt, outbox obligations, :db/expires-at deadline}=
+  optionally fenced by native =[:db/fence resource owner epoch]=, deterministic
+  at-most-once deadline recovery (=fire-deadlines!=) across PID death and disk
+  reopen, and crash-safe outbox dispatch preserving =:uncertain= outcomes
+  without blind double-execution.
+- =rig.mesh= extensions: explicit read consistency modes (=:local=, =:session=
+  with =:min-basis= lag refusal, =:authoritative= with live =datom.lease/active?=
+  check) and real Unix-socket anti-entropy peer exchange (=serve-register-unix!=
+  / =pull-register-unix!= over =datom.replica.exchange=).
+- =rig.mesh.sim=: Deterministic Simulation Testing (DST) over
+  =ec.system.concurrent.simulation/run-world= driving real durable
+  =ec.data.durable= stores under seeded network partitions, drops, duplicates,
+  jitter, lease handoffs, stale-owner attacks, and duplicate command retries.
+
+* Measurements
+
+Run:
+#+begin_src sh
+./bin/ec test tests/ec/rig/durable_process_test.ec tests/ec/rig/mesh_test.ec --json
+./bin/ec run examples/datom-live/durable-process.ec
+#+end_src
+
+| Check | Result | Measured Details |
+|-------+--------+------------------|
+| =tests/ec/rig/durable_process_test.ec= | PASS (13.23 s) | Idempotency, conflict refusal, fencing, session floors, =:uncertain= outbox, disk reopen + deadline recovery, Unix-socket sync, 6-seed durable DST |
+| =tests/ec/rig/mesh_test.ec= | PASS (2.49 s) | 2-node durable supervised topology, staged >16 MiB fenced import, causal sync, provenance |
+| =examples/datom-live/durable-process.ec= (10-seed durable DST) | PASS (16.39 s) | 855 virtual steps, 120 acknowledged edits, *0 lost edits*, 20/20 stale-token rejections, 20/20 exact outbox executions, *0 duplicate effects* |
+
+* Scope boundary
+
+The DST harness exercises real durable local =ec.data.durable= stores on one
+host under deterministic fault schedules. It establishes state-machine and
+protocol safety under the modeled fault classes, not independent physical power
+or wide-area network latency.

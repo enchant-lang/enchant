@@ -1,0 +1,120 @@
+#+title: 145. Incremental DBSP causal retraction, native fenced leases, >16 MiB disk staging, and rig.mesh
+#+date: 2026-12-16
+#+subtitle: Session A (Datom Next) on branch feat/datom-retraction-leases off origin/main (0.75.12)
+
+* 1. Incremental DBSP retraction with causal provenance
+
+=logic.discover= now records =:discover/sig= on =:observation= entities and
+=:discover/derived-from= (cardinality-many =:db.type/ref=, indexed) causal
+provenance links from every =:quotient= router entry back to its supporting
+=:observation= entities.
+
+=datom.change.dbsp.provenance= maintains a pure signed-multiplicity causal
+dependency graph (=supports=, =dependents=, =by-sig=, =view-deps=) plus thin
+live drivers (=apply-step!=, =retract-observation!=, =assert-counterexample!=,
+=attach!=).
+
+- When a counterexample retracts or contradicts a =:discover/tier :observation=
+  fact, =step= propagates in O(|affected-subgraph|) over the causal edges.
+- Dependent =:quotient= router entries are invalidated automatically: stale
+  =:discover/answer= is retracted, =:discover/mode= downgrades to =:fallback=,
+  =:discover/status= becomes =:invalidated=, =:discover/support= updates to the
+  surviving support count, and =:discover/counterexample= records the cause
+  (or, with =:retract-empty? true=, empty quotient entities are retracted).
+- Unrelated =:quotient= entries (other signatures/runs) and Tier-3 =:strategy=
+  facts remain untouched.
+- Downstream derived views — including multi-hop view DAGs and attached
+  =datom.query.live= views — are transitively marked =:invalidated= with exact
+  root-cause attribution and refreshed cleanly after remediation commits.
+- Historical =datom/as-of= views before the counterexample retain the prior
+  =:exact= router entry.
+
+* 2. First-class native fenced leases & expiry facts
+
+=datom.lease= replaces ad-hoc authority harnesses with first-class, queryable,
+time-travelable Datom entities and a native =[:db/fence resource owner epoch]=
+(optional explicit =now=) operation inside =datom.tx/expand-store-ops=.
+
+- Every lease carries =:lease/resource= (unique identity), =:lease/owner=,
+  strictly monotonic =:lease/epoch= (=1..Long/MAX_VALUE=, never resets across
+  release, expiry, revocation, handoff, or durable store reopen),
+  =:lease/acquired-at=, =:lease/expires-at=, and =:lease/state=
+  (=:active=, =:released=, =:expired=, =:revoked=).
+- =[:db/fence ...]= runs inside the serialized writer turn and checks active
+  state, owner identity, exact monotonic epoch, and strict non-expiry
+  (=expires-at > now=) atomically before any datom is realized, recording
+  =:lease/fenced-by= and =:lease/fenced-epoch= on =:db/current-tx=. It also
+  participates in speculative =datom/with= evaluation.
+- =datom.lease/authority-resolver= provides a drop-in pinned-digest authority
+  callback that returns =nil= immediately on handoff, release, revocation, or
+  expiry.
+- First-class expiry facts (=:db/expires-at=, =:db/expired?=) support pure
+  AVET-indexed queries (=expired?=, =live-entities=, =expired-entities=,
+  =expired-leases=) and atomic =sweep-expired!= (mark or =:retract? true=).
+
+* 3. Disk-backed staging (>16 MiB atomic imports)
+
+=datom.store.staging= removes the 16 MiB in-memory staging ceiling without
+sacrificing single-transaction atomicity or bounded RAM:
+
+- =open-stage= / =stage-batch!= / =seal!= stream CRC-32 framed chunks
+  (=ECST= header + =CHUK= frames, each bounded to <= 16 MiB, default 4 MiB)
+  directly to =stage.bin= on disk with an atomic CRC-checked =manifest.ec=
+  carrying per-chunk and overall SHA-256 digests.
+- =commit-stage!= verifies every chunk CRC-32 and SHA-256 on disk in bounded
+  RAM, checks an optional =:lease= fence, writes a synced =staging/pending=
+  marker, streams chunk index entries under uncommitted =import-tx = prior + 1=
+  (recording each chunk to =undo.bin= before writing to the store), and then
+  publishes =:db/txInstant=, attribute basis marks, completion receipt, and
+  =TX-COUNTER-KEY= in one atomic synced commit.
+- Because =TX-COUNTER-KEY= and =@(:basis conn)= stay at =prior= until the
+  final commit, readers see zero partial facts before completion — including
+  across a simulated crash mid-import and durable store reopen. =recover!=
+  deletes every orphan index entry for the interrupted =import-tx= via
+  =undo.bin= (with bounded EAVT scan fallback) and clears =staging/pending=.
+- =integrations.sync.keep/step!= now accepts optional =:staging-dir= to route
+  large remote tree syncs through =datom.store.staging= while preserving its
+  existing 16 MiB in-memory default when omitted.
+
+* 4. Developer-facing distributed API (=rig.mesh=)
+
+=rig.mesh= layers a concise, developer-facing distributed API directly on top
+of =rig= (=rig/open=, =rig/apply!=, =rig/await=, =rig/ask=, =rig/close!=) and
+=datom= (=datom.store.durable=, =datom.lease=, =datom.store.staging=,
+=datom.replica.concurrent=, =datom.change.dbsp.provenance=):
+
+- Compiles a declarative node topology into a standard =rig= blueprint of
+  supervised =:value= component fibers (each owning one Datom connection and
+  running =staging/recover!= on boot).
+- Exposes unified operations for fenced leases, expiry sweeps, disk-backed
+  staged imports, multi-writer causal anti-entropy replication
+  (=put-register!=, =read-register=, =sync-register!=, =sync-all!=), and live
+  causal provenance maintenance.
+- Application/fencing refusals return structured error envelopes from the node
+  fiber and re-throw in the caller without crashing the supervised node.
+
+* 5. Verification
+
+Measured on branch =feat/datom-retraction-leases= (Enchant 0.75.12):
+
+- =tests/ec/datom/provenance_retraction_test.ec=: PASS (counterexample
+  invalidation, transitive view DAGs, live-view sync, =as-of=, =:retract-empty?=,
+  live =attach!= listener, Tier-3 strategy preservation).
+- =tests/ec/datom/lease_test.ec=: PASS (monotonic epochs 1 -> 6 across acquire,
+  renew, handoff, expiry, release, revoke, and durable reopen; native =:db/fence=
+  in =transact!= and =with=; =authority-resolver=; expiry facts & =sweep-expired!=).
+- =tests/ec/datom/staging_import_test.ec=: PASS (18.4+ MiB atomic durable import
+  with peak RSS 124.4 MB, durable reopen, simulated mid-import crash with zero
+  partial visibility before/after reopen, =recover!= rollback & retry, CRC-32
+  tamper rejection, expired-lease refusal).
+- =tests/ec/rig/mesh_test.ec=: PASS (2-node durable supervised topology, fenced
+  leases & handoff, disk-staged fenced import, multi-writer conflict detection &
+  convergence, live DBSP provenance retraction, durable restart monotonicity).
+- =tests/ec/api/atomic_feed_test.ec=: PASS (including =:staging-dir= disk-staged
+  =keep/step!=).
+- Full gates on =ec 0.75.12-292e69894591=:
+  - =./bin/ec test all --json=: PASS (=241/241= passed, =0= failed, =131.10 s=,
+    peak =238.09 MB=; =datom= 85/85, =rig= 6/6, =api= 17/17, =logic= 1/1).
+  - =./bin/ec migrate --check=: PASS (=0 file(s) would change=).
+  - =./bin/ec smell --git origin/main --json=: PASS (=ok: true=, =0= errors,
+    =0= reviews; zero warnings on any added module).

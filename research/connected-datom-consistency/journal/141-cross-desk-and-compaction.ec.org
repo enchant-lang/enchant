@@ -1,0 +1,60 @@
+#+title: 141. Independent count filters and writes during compaction
+#+date: 2026-12-15
+
+* A move between two filters
+
+The REPL returned =[:indexed-delta #{[2]}]= for one person at desk seven
+and two at desk eight. At 628023c3a the same query can keep two counts.
+The proof obligation is independence of the entity variables and retention
+of both by Datalog deduplication. Equality of the constants is irrelevant.
+Reuse the scan only if attribute AND value match. The transducer filters
+unrelated attributes before folding signed facts into both counters. A
+move can affect both in one transaction. Multiplying after the fold
+includes the product of both changes. No transducer speedup was measured.
+
+The bounded model in =tests/ec/datom/count_product_test.ec= checks five
+queries over five reports. It compares advance, fresh scans, catch-up,
+output edits and ordinary Datalog. It includes two values of one attribute.
+The shard example starts with two people on each side in separate stores.
+The sum of local pair counts is zero. Multiplying the summed factors gives
+four, then three after a move. The missed report takes four exact probes
+and zero range pages to recover. A delayed old summary cannot undo it.
+
+#+begin_src sh
+ec run examples/datom-live/cross-desk.ec
+ec test tests/ec/datom/count_product_test.ec tests/ec/datom/shard_count_test.ec
+#+end_src
+
+Build passed both files and the Nix datom-qualification gate including
+147/147 test files and 1,260 replay/restart cases. The output was
+=dwsakl7xxswmyicfbqcws1jjrplm4m49-datom-qualification=. Its sparse file
+checks exercised large offsets without populating a terabyte. The gate
+ran the prior five-write maintenance example. The extended example below
+was checked separately against the same source libraries on Build.
+
+* Overlap and tails
+
+#+begin_src sh
+ec run examples/datom-live/online-maintenance.ec
+DATOM_MAINTENANCE=extended ec run examples/datom-live/online-maintenance.ec
+#+end_src
+
+One writer starts 16 sequential synced writes per copy, over 32 copies
+per mode. Spread visits all 512 keys in steps of 73 modulo 512. Timing
+covers transact through sync, excluding the following readback. Every
+write was read back. All 512 scores matched the expected map at the
+pinned cut, at the end, on reopen and after checkpoint with an empty WAL.
+Early counts writes finishing before the associated compact call returned.
+
+| Concurrent qualification | Pattern | Early / 512 | p50 us | p99 us | max us | max compact us |
+|--------------------------+---------+-------------+--------+--------+--------+----------------|
+| yes                      | hot     |         291 |  11961 |  70611 |  83037 |         361955 |
+| yes                      | spread  |         266 |  13006 | 100335 | 130824 |         412795 |
+| no                       | hot     |         287 |  11054 |  70252 |  74355 |         342484 |
+| no                       | spread  |         277 |  11634 |  97075 | 117214 |         379217 |
+
+The tail difference persisted after qualification ended. These are two
+short runs on a shared host. A larger working set under controlled cache
+pressure and a baseline without compaction would help isolate the cost.
+This exercise covers one store's foreground sync during maintenance.
+Cross-host replication and simultaneous failover require separate tests.

@@ -1,0 +1,51 @@
+#+title: 147. General Datalog-to-DBSP compiler, universal provenance, and time-driven retractions
+#+date: 2026-12-16
+#+subtitle: Milestone 14 execution record
+
+* Summary
+
+Milestone 14 ships =datom.change.dbsp.compiler=, graduating incremental query
+maintenance from narrow hand-recognized shapes to a general Datalog → DBSP
+compiler over weighted Z-sets:
+
+- *Exact k-way telescoping bilinear join expansion:*
+  =Δ(R_0 ⋈ ... ⋈ R_{k-1}) = Σ_i (R'_0 ⋈ ... ⋈ R'_{i-1} ⋈ ΔR_i ⋈ R_{i+1} ⋈ ... ⋈ R_{k-1})=.
+  Handles arbitrary k-way joins and simultaneous multi-side updates in one
+  transaction with zero double-counting and O(0) work for untouched relations.
+- *Predicate filters & negation:* Supports comparison predicates (=, =not==,
+  <, <=, >, >=) and =[:not [e a v]]= via exact zero-crossing support counts
+  indexed by shared negation variables.
+- *Grouping & aggregates:* Maintains =count=, =sum=, =min=, =max=, and
+  =count-distinct= with =:with= deduplication and per-group value multisets so
+  retracting the current minimum or maximum promotes the next candidate without
+  rescanning the table.
+- *Time-driven retractions (=advance-time=):* Tracks =:db/expires-at= on all
+  participating entities and retracts expired tuples across joins and aggregates
+  purely from logical clock advancement — zero Datom write required.
+- *Universal causal provenance (=explain=):* Every live output row reports its
+  multiplicity and exact supporting bindings + base datoms =[e a v]=; recently
+  retracted rows report exact cause (=:tx= with retracted datoms or =:expiry=
+  with expired entity IDs).
+- *Portable checkpoints & adaptive cost selection:* =checkpoint= / =restore=
+  serialize complete views as pure EDN; =advance= automatically switches to
+  bounded rebuild when delta fanout exceeds =:rebuild-threshold=.
+
+* Measurements
+
+Run:
+#+begin_src sh
+./bin/ec test tests/ec/datom/dbsp_compiler_test.ec --json
+./bin/ec run examples/datom-live/general-dbsp.ec
+#+end_src
+
+| Benchmark / Check | Result | Measured Details |
+|-------------------+--------+------------------|
+| =tests/ec/datom/dbsp_compiler_test.ec= | PASS (913.24 ms, 51.6 MB) | 3-way simultaneous join + filter + negation + 4 aggregates + min/max retraction + checkpoint/restore + time-driven expiry + 40-step randomized differential fuzzing (40/40 exact match with =datom/q=) |
+| 500-opp 3-way join + filter + negation + 4 aggregates (30 edits) | *78.27x speedup* | Incremental DBSP: *87.16 ms* (2.91 ms/edit) vs full =datom/q=: *6,821.90 ms* (227.40 ms/edit); *30/30* exact oracle agreement |
+
+* Scope boundary
+
+The compiler covers conjunctive queries with comparison predicates, single-atom
+negation, grouping/aggregates, =:with=, and =:db/expires-at= time retractions.
+General recursive Datalog rules with arbitrary negation cycles remain out of
+scope for this fragment and fall back to full =datom/q=.

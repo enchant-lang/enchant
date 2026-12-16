@@ -1,0 +1,85 @@
+#+title: 144. Check authority after a provider wait and reject obsolete pages
+#+date: 2026-12-15
+
+* Two independent questions
+
+May the caller still receive the response? Is the mirror still at the
+position where this work started? A current grant cannot prove the second
+claim. A cursor cannot prove the first.
+
+** Broker release at 7fd4d04db
+
+In the EC 0.74.0 Build REPL a synthetic request changed the connection
+scope during the HTTP call. The scoped EDN broker returned status 200
+and the old body. The same probe after the fix returns only
+={:error :connection-changed :outcome :uncertain}=. For a pinned
+request, re-read the current route, permitted operation, authority and
+connection before exposing a response. Keep the exact pagination path
+for the policy check. The original request may already have taken
+effect. Neither the post-check nor the durable command path resends it.
+
+The loopback test uses the broker over a Unix socket and fake Drive
+over HTTP. Two authorized names on page one land. The upstream builds
+the final page and reconnects the service before returning it. The
+last name stays absent and the prior cursor survives. A new connection
+gets a separate namespace. This is a private incremental mirror.
+Previously committed pages remain in the prior namespace. The check
+covers scoped buffered requests. It does not retract bytes already
+delivered or change the independent streaming HTTP protocol.
+
+At 88470cc63 the bounded model in =tests/ec/api/scope_release_test.ec=
+checked 18 histories. It uses the real scope digest and mocked policy,
+connection selection and transport. GET and POST both accept the stable
+case and renewal with unchanged connection identity and grants. Both
+withhold a response on revocation, grant reissue, rerouting, route
+removal, disconnect, replacement or narrower OAuth scope. The model
+checks exactly one provider call. It ran separately after Nix staging.
+
+** Cursor publication at 51a2a0d26
+
+In a second REPL probe, an outer fetch yielded to an inner refresh.
+The inner one committed cursor "new". The outer one then reported
+success and installed "stale". With the change it returns
+={:error :superseded}= and the mirror keeps "new".
+
+Capture the cursor assertion and step timestamp assertion, including
+their transaction identities. Check both inside the store's writer
+turn immediately before each feed write, including initial seeding,
+resync, errors and permission sweeps. No network operation runs inside
+the turn. A move away and back to the same token is distinguishable.
+Unrelated database changes do not invalidate a page. Retry from a
+fresh snapshot on a competing cursor commit. The check protects
+one store across cursor commits. Two walks can still interleave
+intermediate pages before either publishes a cursor. It does not
+provide atomic visibility of a whole paginated walk or cross-store
+agreement on a provider's ordering.
+
+#+begin_src sh
+ec run examples/datom-live/feed-overlap.ec
+ec test tests/ec/api/*.ec tests/bl/connector/*.bl
+#+end_src
+
+The example holds a real fake-Drive page in memory while a replacement
+walk saves "Approved". The late response cannot replace it with "In
+review". The following poll is idle at cursor 4. Regression tests also
+force a late error and a return to a previously used token.
+
+* Test coverage
+
+Five legacy files initially failed on unresolved =is=. At 4e26015a3
+they import the same test helpers and check a nonempty namespace report
+as the existing Drive suite. This uncovered a missing set import and a
+console expectation for an unprefixed keyword. The projection stores
+=(str :unsupported-type)= and the console checks that string. All 15
+then-current API and eight connector files passed in 42.47 seconds,
+peak 143.9 MB on Build. The ACL model sampled 100 histories of maximum
+length 12 at seed 77. No live account was used.
+
+The non-sparse Nix datom-live gate on Build completed successfully.
+Output =ncwyp8m8979qks2940qqz3fa08c0kxqq-datom-live=. Installed checks
+included 147/147 files in 72.01 s, 5/5 additional connector files in
+34.63 s, the overlap demo, 1260 restart cases and both TLS partition
+scenarios. Six sustained runs each processed 256 edits in 64 rounds.
+With adaptive limits, write plus retry p99 was 347 and 368 ms using
+receipts, 998 and 462 ms with queued retries. These were sequential
+shared-host runs. They do not establish production throughput.

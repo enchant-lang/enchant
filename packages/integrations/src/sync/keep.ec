@@ -34,7 +34,8 @@
 ; provider — a Graph feed is the same keep.
 
 (ns integrations.sync.keep
-  (:require [datom] [datom.conn :as writer] [integrations.domains.files] [auth.access.acl :as acl]))
+  (:require [datom] [datom.conn :as writer] [datom.store.staging :as disk-stage]
+            [integrations.domains.files] [auth.access.acl :as acl]))
 
 (def schema
   "The keep's own facts: one cursor + bookkeeping per feed, one seeded mark per
@@ -144,18 +145,31 @@
       (datom/transact! conn tx))))
 
 (defn- charge! [remaining rows]
-  (when (neg? (swap! remaining - (ec.data.bytes/size (ec.data.bytes/term-encode rows))))
+  (when (and remaining
+             (neg? (swap! remaining - (ec.data.bytes/size (ec.data.bytes/term-encode rows)))))
     (throw (ex-info "Feed exceeds publication budget" {:reason ::step-limit}))))
 
 (defn- with-ctx
-  "One starting snapshot, temporary ID space and publication budget per walk."
+  "One starting snapshot, temporary ID space and publication budget per walk.
+   When `:staging-dir` is supplied, transaction forms stream to CRC-32 framed
+   disk staging (`datom.store.staging`) rather than buffering in RAM, enabling
+   atomic >16 MiB imports."
   [k]
   (let [db (datom/db (:conn k))
-        remaining (atom (get k :max-step-bytes 16777216))
+        disk-dir (:staging-dir k)
+        budget (if (contains? k :max-step-bytes)
+                 (:max-step-bytes k)
+                 (when-not disk-dir 16777216))
+        remaining (when budget (atom budget))
+        stage-handle (when disk-dir
+                       (disk-stage/open-stage
+                         (str disk-dir "/keep-" (ec.io.crypto/hex-encode (ec.io.crypto/rand-bytes 8) :lower))
+                         (select-keys k [:max-chunk-bytes])))
         fetch (:get k)]
     (assoc k :snapshot db :prior (feed-version db (:feed k))
              :ref (tempids db) :mark (atom CURSOR-TEMPID)
-             :pending (atom []) :remaining remaining
+             :pending (atom []) :disk-stage stage-handle :staged-count (atom 0)
+             :remaining remaining
              ;; Also bound providers that assemble multiple pages internally.
              :get (when fetch
                     (fn [url]
@@ -167,23 +181,45 @@
 (defn- stage! [k tx]
   (when (seq tx)
     (charge! (:remaining k) tx)
-    (swap! (:pending k) into tx)))
+    (if-let [ds (:disk-stage k)]
+      (do
+        (disk-stage/stage-batch! ds (vec tx))
+        (swap! (:staged-count k) + (count tx)))
+      (swap! (:pending k) into tx))))
+
+(defn- commit-disk-stage! [{:keys [conn feed prior disk-stage]}]
+  (disk-stage/seal! disk-stage)
+  (writer/serialized! conn
+    (fn []
+      (when-not (= prior (feed-version (datom/db conn) feed))
+        (throw (ex-info "Feed advanced during refresh" {:reason ::superseded})))
+      (disk-stage/commit-stage! conn disk-stage {:shared-tempids? true :cleanup? true}))))
 
 (defn- run-step [k f]
-  (try
-    (let [ctx (with-ctx k) result (f ctx) tx @(:pending ctx)]
-      (when (and (not (contains? result :error)) (seq tx))
-        (when-let [check! (:check-scope! k)]
-          (when-not (true? (check!))
-            (throw (ex-info "Feed grant changed" {:reason :connection-changed}))))
-        (commit! ctx tx))
-      result)
-    (catch e
-      (case (:reason (ex-data e))
-        ::superseded {:error :superseded}
-        ::step-limit {:error :step-limit}
-        :connection-changed {:error :connection-changed}
-        (throw e)))))
+  (let [ctx (with-ctx k)]
+    (try
+      (let [result (f ctx)
+            has-disk? (and (:disk-stage ctx) (pos? @(:staged-count ctx)))
+            tx @(:pending ctx)]
+        (if (and (not (contains? result :error)) (or has-disk? (seq tx)))
+          (do
+            (when-let [check! (:check-scope! k)]
+              (when-not (true? (check!))
+                (throw (ex-info "Feed grant changed" {:reason :connection-changed}))))
+            (if has-disk?
+              (commit-disk-stage! ctx)
+              (commit! ctx tx)))
+          (when (:disk-stage ctx)
+            (disk-stage/abort-stage! (:disk-stage ctx))))
+        result)
+      (catch e
+        (when (:disk-stage ctx)
+          (try (disk-stage/abort-stage! (:disk-stage ctx)) (catch _ nil)))
+        (case (:reason (ex-data e))
+          ::superseded {:error :superseded}
+          ::step-limit {:error :step-limit}
+          :connection-changed {:error :connection-changed}
+          (throw e))))))
 
 (defn- acl-tx
   "ACL (+ first-seen group membership) facts for `item` as transaction items;

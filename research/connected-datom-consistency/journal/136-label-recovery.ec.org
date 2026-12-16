@@ -1,0 +1,54 @@
+#+title: 136. Recovering a team change after the recent history expires
+#+date: 2026-12-15
+
+[[https://github.com/enchant-lang/enchant/pull/87][PR 87]] merged at =f5243c719=. The [[https://github.com/enchant-lang/enchant/actions/runs/49464189501][version workflow]] advanced EC to
+0.74.0 at =ee88151a2=. The following experiment is on the Datom branch
+at =73e6183df=.
+
+* What is still known?
+For each owner we keep the number of visible jobs and their sum. Every
+job with a reference and an amount that passes the exclusion contributes,
+including jobs whose owner currently lacks a team. Count distinguishes
+a zero sum from an empty group.
+
+The recent change index can lose coverage after 32 edits. If only the
+label attribute lost coverage, the saved subtotals still describe the
+jobs at the previous basis. For every known changed job, subtract its
+old contribution and add its new one. Read each surviving owner's label
+at the destination basis. Group these subtotals and subtract the old
+answer to publish the additions and removals together. This is a partial
+recomputation within the incremental join. It depends on retained
+snapshots, the same source, a stable schema and stored attributes.
+
+A =keep= transducer feeds a set of job IDs. A change to both amount and
+owner contributes one ID, with no intermediate list. The reduction in
+reads comes from retaining subtotals. We did not isolate transducer cost.
+If any job attribute lacks coverage the paged rebuild remains necessary.
+When almost every job has a different owner, regrouping still reads
+almost as many owners as there are jobs.
+
+* Reproduction
+#+begin_src sh
+ec run examples/datom-live/rollup.ec
+ec test tests/ec/datom/rollup_test.ec tests/ec/datom/live_test.ec tests/ec/datom/count_product_test.ec
+#+end_src
+
+After closing one of 1,024 jobs and missing 33 team changes, both paths
+returned Team-32 with 5,115 hours. Each measurement below is one run.
+The REPL used the same pinned 0.71 runtime, one half CPU and 220 MiB
+cap on work. The builder used a separate installed 0.74.0 package.
+
+| Catch-up | Job reads | Owner reads | Job pages | ms |
+|----------+-----------+-------------+-----------+----|
+| REPL before | 1024 | 1 | 8 | 5507.144 |
+| REPL after | 0 | 1 | 0 | 79.136 |
+| Builder after | 0 | 1 | 0 | 5.829 |
+
+The test checks a simultaneous move, new amount, missing label and later
+reappearance against fresh Datalog and rebuilt state. It checks the
+reader changes from =:regroup= to =:reuse= and keeps the large job write
+fallback. Deep verification of the four changed files reported 18 heap
+bounds, zero concolic witnesses and zero IC3/PDR invariants. Query
+equivalence here has fixture evidence only. On the remote builder the
+migration checks, EC gate, EC deep verification, manual comparison and
+ECVM tests passed. All 208 test files passed in 55.50 seconds.

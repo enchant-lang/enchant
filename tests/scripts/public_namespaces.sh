@@ -36,10 +36,10 @@ assert not any(k.startswith('ui.internal') for k in ui)
 for root, children in {
     'integrations': 'domains operation preview provider providers sync',
     'auth': 'access audit biscuit boundary engine factor identity policy session',
-    'datom': 'blob change codec conn db index migrate offline query queue replica schema store time tx wal',
+    'datom': 'blob change codec conn db index lease migrate offline query queue replica schema store time tx wal',
     'ecvm': 'control device guest hypervisor network test',
     'editor': 'experiment notebook review view web workspace',
-    'rig': 'core ecinit explore sim store',
+    'rig': 'core ecinit explore mesh sim store',
 }.items():
     names = modules(root)
     assert set(names) == {root + '.' + part for part in children.split()}, names
