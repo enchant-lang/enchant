@@ -5580,6 +5580,19 @@
 (ns Math)
 (defn abs [x] (if (< x 0) (- x) x))
 (defn sqrt [x] (ec.math/sqrt (double x)))
+(defn floor [x] (ec.math/floor (double x)))
+(defn ceil [x] (ec.math/ceil (double x)))
+(defn rint [x] (ec.math/rint (double x)))
+(defn pow [a b] (ec.math/pow (double a) (double b)))
+(defn round
+  "Java `Math/round`: nearest long, ties toward positive infinity."
+  [x]
+  (let [d (double x)]
+    (cond
+      (== d ##Inf) 9223372036854775807
+      (== d ##-Inf) -9223372036854775808
+      (not (== d d)) 0
+      :else (long (ec.math/floor (+ d 0.5))))))
 
 ;; ---------------------------------------------------------------------------
 ;; Pure-Enchant Delays, Promises, Futures (meta-tagged atoms)
