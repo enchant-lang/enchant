@@ -265,7 +265,7 @@ pub fn dispatch(
             });
             Value::int(ord as i64)
         }
-        "ec.system.process/lock" => new_lock(),
+        "ec.system.process/lock" | "ec.system.process/raw-lock" => new_lock(),
         _ => return Ok(None),
     };
     Ok(Some(v))

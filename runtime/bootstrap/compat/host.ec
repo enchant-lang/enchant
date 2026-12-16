@@ -483,6 +483,29 @@
 (defn whereis [server query]
   (proc.server/call server [:whereis (or query {})] 5000))
 
+(ns ^:native ec.table)
+
+;; Named tables created at module-load time in the root realm are recorded in
+;; this SharedWorld atom so `.ecimg` loads and isolated Realms recreate them
+;; purely in Enchant via `ec.system/boot!` (no hardcoded Rust table list).
+(def ^:private *boot-tables* (atom #{}))
+
+(defn new [name]
+  (let [nm (ec.table/raw-new name)]
+    (when (zero? (ec.realm/current-id))
+      (swap! *boot-tables* conj nm))
+    nm))
+
+(defn drop [name]
+  (when (zero? (ec.realm/current-id))
+    (let [k (if (keyword? name) name (keyword (str name)))]
+      (swap! *boot-tables* disj k)))
+  (ec.table/raw-drop name))
+
+(defn restore-boot-tables! []
+  (reduce (fn [_ nm] (ec.table/raw-new nm) nil) nil @*boot-tables*)
+  :ok)
+
 (ns proc.server)
 (defmacro extend-clause! [_head _f] nil)
 (defn ok [state] [:ok state])

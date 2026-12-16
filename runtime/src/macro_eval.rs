@@ -6154,7 +6154,7 @@ impl EvalRuntime {
                 }
             }
             #[cfg(not(target_arch = "wasm32"))]
-            "ec.system.process/with-lock" => {
+            "ec.system.process/with-lock" | "ec.system.process/with-raw-lock" => {
                 if args.len() != 2 {
                     return Err("ec.system.process/with-lock expects a lock and a function".into());
                 }
@@ -7969,10 +7969,12 @@ impl EvalRuntime {
             "ec.realm/run-isolated" => {
                 let opts = args.first().cloned().unwrap_or_else(Value::empty_map);
                 let thunk = args.get(1).ok_or("ec.realm/run-isolated expects (opts thunk)")?.clone();
-                let rid = opts
+                let explicit_rid = opts
                     .map_get(&Value::keyword("realm-id"))
                     .as_int()
-                    .and_then(|n| if n > 0 { Some(n as u64) } else { None })
+                    .and_then(|n| if n > 0 { Some(n as u64) } else { None });
+                let is_fresh_realm = explicit_rid.is_none();
+                let rid = explicit_rid
                     .unwrap_or_else(|| crate::host_ec::procs().alloc_realm_id());
                 let mut env_overlay = HashMap::new();
                 let env_v = opts.map_get(&Value::keyword("env"));
@@ -8033,6 +8035,11 @@ impl EvalRuntime {
                     child_pid,
                     self.silent,
                 );
+                if is_fresh_realm {
+                    if let Some(boot_fn) = child_rt.resolve_symbol(intern_atom("ec.system/boot!")) {
+                        child_rt.apply_value(&boot_fn, &[])?;
+                    }
+                }
                 let fuel_opt = opts
                     .map_get(&Value::keyword("fuel-limit"))
                     .as_int()

@@ -54,3 +54,24 @@
       (and (map? x) (= :ec.http/server (:__type x)))))
 
 (defn id-chars [id] (ec.data.bytes/to-list (str id)))
+
+(defn lock
+  "Create a re-entrant process lock backed by an ephemeral atom cell.
+   The native OS mutex/condvar is materialized lazily on first use so top-level
+   locks serialize cleanly into `.ecimg` snapshots while preserving exact shared
+   lock identity across all functions and constant pools."
+  []
+  {:__ec_type :ec.system.process/lock
+   :cell (with-meta (atom nil) {:ec.image/ephemeral true})})
+
+(defn- ensure-raw-lock [l]
+  (if (and (map? l) (= :ec.system.process/lock (:__ec_type l)))
+    (let [c (:cell l)]
+      (or @c (swap! c (fn [cur] (or cur (ec.system.process/raw-lock))))))
+    l))
+
+(defn with-lock
+  "Acquire re-entrant `lock` for the duration of zero-arg thunk `f`, releasing
+   on normal return or exception."
+  [l f]
+  (ec.system.process/with-raw-lock (ensure-raw-lock l) f))

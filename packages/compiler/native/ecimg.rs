@@ -110,250 +110,291 @@ pub struct ImageReport {
 }
 
 // ============================================================================
-// Reachability Tree-Shaker (Transitive Closure over Live SharedWorld)
+// Reachability Tree-Shaker Bridge (Policy lives in `compiler.image.shake`)
 // ============================================================================
 
-struct Shaker<'a> {
-    world: &'a SharedWorld,
-    kept_fns: HashSet<usize>,
-    kept_ns_vars: HashMap<String, HashSet<AtomId>>,
+struct ShakenKeep {
+    kept_fns: Vec<usize>,
     kept_globals: HashSet<AtomId>,
-    kept_protocols: HashSet<AtomId>,
-    kept_multimethods: HashSet<AtomId>,
+    kept_ns_vars: HashMap<String, HashSet<AtomId>>,
     kept_ns_aliases: HashMap<String, HashSet<String>>,
     kept_ns_refers: HashMap<String, HashSet<AtomId>>,
-    visited_cells: HashSet<u64>,
-    visited_envs: HashSet<usize>,
-    visited_boxed: HashSet<usize>,
-    work_fns: Vec<usize>,
-    work_vals: Vec<(String, Value)>,
+    kept_protocols: HashSet<AtomId>,
+    kept_multimethods: HashSet<AtomId>,
 }
 
-impl<'a> Shaker<'a> {
-    fn new(world: &'a SharedWorld) -> Self {
+#[derive(Default)]
+struct EdgeBag {
+    fns: Vec<usize>,
+    cells: Vec<usize>,
+    envs: Vec<usize>,
+    boxed: Vec<usize>,
+    syms: Vec<AtomId>,
+    vars: Vec<(AtomId, AtomId)>,
+    const_syms: Vec<AtomId>,
+    eduction: bool,
+}
+
+impl EdgeBag {
+    fn is_empty(&self) -> bool {
+        !self.eduction
+            && self.fns.is_empty()
+            && self.cells.is_empty()
+            && self.envs.is_empty()
+            && self.boxed.is_empty()
+            && self.syms.is_empty()
+            && self.vars.is_empty()
+            && self.const_syms.is_empty()
+    }
+
+    fn into_value(mut self) -> Value {
+        if self.is_empty() {
+            return Value::nil();
+        }
+        let mut m = Value::empty_map();
+        if self.eduction {
+            m = m.map_assoc(Value::keyword("eduction?"), Value::bool(true));
+        }
+        if !self.fns.is_empty() {
+            self.fns.sort_unstable();
+            self.fns.dedup();
+            m = m.map_assoc(
+                Value::keyword("fns"),
+                Value::vec(self.fns.into_iter().map(|i| Value::int(i as i64)).collect()),
+            );
+        }
+        if !self.cells.is_empty() {
+            self.cells.sort_unstable();
+            self.cells.dedup();
+            m = m.map_assoc(
+                Value::keyword("cells"),
+                Value::vec(self.cells.into_iter().map(|i| Value::int(i as i64)).collect()),
+            );
+        }
+        if !self.envs.is_empty() {
+            self.envs.sort_unstable();
+            self.envs.dedup();
+            m = m.map_assoc(
+                Value::keyword("envs"),
+                Value::vec(self.envs.into_iter().map(|i| Value::int(i as i64)).collect()),
+            );
+        }
+        if !self.boxed.is_empty() {
+            self.boxed.sort_unstable();
+            self.boxed.dedup();
+            m = m.map_assoc(
+                Value::keyword("boxed"),
+                Value::vec(self.boxed.into_iter().map(|i| Value::int(i as i64)).collect()),
+            );
+        }
+        if !self.syms.is_empty() {
+            self.syms.sort_unstable_by_key(|a| a.0);
+            self.syms.dedup();
+            m = m.map_assoc(
+                Value::keyword("syms"),
+                Value::vec(self.syms.into_iter().map(|a| Value::string(&atom_name(a))).collect()),
+            );
+        }
+        if !self.vars.is_empty() {
+            self.vars.sort_unstable_by_key(|&(ns, sym)| (ns.0, sym.0));
+            self.vars.dedup();
+            m = m.map_assoc(
+                Value::keyword("vars"),
+                Value::vec(
+                    self.vars
+                        .into_iter()
+                        .map(|(ns, sym)| {
+                            Value::vec(vec![
+                                Value::string(&atom_name(ns)),
+                                Value::string(&atom_name(sym)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            );
+        }
+        if !self.const_syms.is_empty() {
+            self.const_syms.sort_unstable_by_key(|a| a.0);
+            self.const_syms.dedup();
+            m = m.map_assoc(
+                Value::keyword("const-syms"),
+                Value::vec(
+                    self.const_syms
+                        .into_iter()
+                        .map(|a| Value::string(&atom_name(a)))
+                        .collect(),
+                ),
+            );
+        }
+        m
+    }
+}
+
+struct GraphExtractor {
+    eduction_atom: AtomId,
+    ephemeral_kw: Value,
+    cells: Vec<Value>,
+    cell_ids: HashMap<u64, usize>,
+    ephemeral_cells: HashSet<u64>,
+    envs: Vec<Arc<EnvFrame>>,
+    env_ids: HashMap<usize, usize>,
+    boxed: Vec<Arc<UserFn>>,
+    boxed_ids: HashMap<usize, usize>,
+}
+
+impl GraphExtractor {
+    fn new() -> Self {
         Self {
-            world,
-            kept_fns: HashSet::new(),
-            kept_ns_vars: HashMap::new(),
-            kept_globals: HashSet::new(),
-            kept_protocols: HashSet::new(),
-            kept_multimethods: HashSet::new(),
-            kept_ns_aliases: HashMap::new(),
-            kept_ns_refers: HashMap::new(),
-            visited_cells: HashSet::new(),
-            visited_envs: HashSet::new(),
-            visited_boxed: HashSet::new(),
-            work_fns: Vec::new(),
-            work_vals: Vec::new(),
+            eduction_atom: intern_atom("eduction"),
+            ephemeral_kw: Value::keyword("ec.image/ephemeral"),
+            cells: Vec::new(),
+            cell_ids: HashMap::new(),
+            ephemeral_cells: HashSet::new(),
+            envs: Vec::new(),
+            env_ids: HashMap::new(),
+            boxed: Vec::new(),
+            boxed_ids: HashMap::new(),
         }
     }
 
-    fn mark_fn(&mut self, fid: usize) {
-        if fid < self.world.user_fns.len() && self.kept_fns.insert(fid) {
-            self.work_fns.push(fid);
+    fn intern_cell(&mut self, cell: &Value) -> usize {
+        let bare = cell.unwrap_meta();
+        let key = bare.raw_bits();
+        if let Some(&id) = self.cell_ids.get(&key) {
+            return id;
         }
+        let id = self.cells.len();
+        self.cell_ids.insert(key, id);
+        self.cells.push(bare.clone());
+        id
     }
 
-    fn mark_ns_var(&mut self, ns: &str, sym: AtomId) {
-        if let Some(val) = self.world.ns_vars.get(ns).and_then(|m| m.get(&sym)) {
-            if self
-                .kept_ns_vars
-                .entry(ns.to_string())
-                .or_default()
-                .insert(sym)
-            {
-                self.work_vals.push((ns.to_string(), val.clone()));
-            }
+    fn intern_env(&mut self, env: &Arc<EnvFrame>) -> usize {
+        let key = Arc::as_ptr(env) as usize;
+        if let Some(&id) = self.env_ids.get(&key) {
+            return id;
         }
+        let id = self.envs.len();
+        self.env_ids.insert(key, id);
+        self.envs.push(env.clone());
+        id
     }
 
-    fn mark_global(&mut self, sym: AtomId) {
-        if let Some(val) = self.world.globals.get(&sym) {
-            if self.kept_globals.insert(sym) {
-                self.work_vals.push(("core".to_string(), val.clone()));
-            }
+    fn intern_boxed(&mut self, uf: &Arc<UserFn>) -> usize {
+        let key = Arc::as_ptr(uf) as usize;
+        if let Some(&id) = self.boxed_ids.get(&key) {
+            return id;
         }
+        let id = self.boxed.len();
+        self.boxed_ids.insert(key, id);
+        self.boxed.push(uf.clone());
+        id
     }
 
-    fn mark_protocol(&mut self, sym: AtomId) {
-        if let Some(pmap) = self.world.protocols.get(&sym) {
-            if self.kept_protocols.insert(sym) {
-                for mf in pmap.values() {
-                    self.work_vals.push(("core".to_string(), mf.clone()));
+    fn scan_val(&mut self, v: &Value, trace_syms: bool, bag: &mut EdgeBag) {
+        if let Some(h) = v.as_heap() {
+            if let HeapPayload::WithMeta(inner, meta) = &h.payload {
+                if inner.is_atom_ref() && meta.map_get(&self.ephemeral_kw).is_truthy() {
+                    self.ephemeral_cells.insert(inner.unwrap_meta().raw_bits());
+                } else {
+                    self.scan_val(inner, trace_syms, bag);
                 }
-            }
-        }
-    }
-
-    fn mark_multimethod(&mut self, sym: AtomId) {
-        if let Some((disp, methods)) = self.world.multimethods.get(&sym) {
-            if self.kept_multimethods.insert(sym) {
-                self.work_vals.push(("core".to_string(), disp.clone()));
-                for (dv, mf) in methods {
-                    self.work_vals.push(("core".to_string(), dv.clone()));
-                    self.work_vals.push(("core".to_string(), mf.clone()));
-                }
-            }
-        }
-    }
-
-    /// Resolve a symbol referenced inside `def_ns` and mark its binding reachable.
-    fn trace_symbol(&mut self, def_ns: &str, sym: AtomId) {
-        let s = atom_name(sym);
-        if let Some((ns_part, var_part)) = s.split_once('/') {
-            let target_ns = if let Some(resolved) = self
-                .world
-                .ns_aliases
-                .get(def_ns)
-                .and_then(|m| m.get(ns_part))
-            {
-                self.kept_ns_aliases
-                    .entry(def_ns.to_string())
-                    .or_default()
-                    .insert(ns_part.to_string());
-                resolved.as_str()
-            } else {
-                ns_part
-            };
-            let vid = intern_atom(var_part);
-            self.mark_ns_var(target_ns, vid);
-            if target_ns == "core" || target_ns == "clojure.core" || target_ns == "ec.core" {
-                self.mark_global(vid);
-            }
-            let fq = intern_atom(&format!("{}/{}", target_ns, var_part));
-            self.mark_protocol(fq);
-            self.mark_multimethod(fq);
-            self.mark_protocol(vid);
-            self.mark_multimethod(vid);
-            return;
-        }
-
-        // Unqualified symbol: check def_ns -> ns_refers -> globals -> protocols -> multimethods
-        self.mark_ns_var(def_ns, sym);
-        if let Some(ref_ns) = self
-            .world
-            .ns_refers
-            .get(def_ns)
-            .and_then(|m| m.get(&sym))
-            .cloned()
-        {
-            self.kept_ns_refers
-                .entry(def_ns.to_string())
-                .or_default()
-                .insert(sym);
-            self.mark_ns_var(&ref_ns, sym);
-        }
-        self.mark_global(sym);
-        self.mark_protocol(sym);
-        self.mark_multimethod(sym);
-    }
-
-    fn trace_val(&mut self, def_ns: &str, v: &Value, trace_syms: bool) {
-        // The two native dispatches on :eduction resolve their callees by
-        // name at runtime. Neither call appears in the user's bytecode.
-        if v.as_atom().is_some_and(|id| id == intern_atom("eduction")) {
-            self.mark_ns_var("ec.core.lazy", intern_atom("eduction-seq"));
-            self.mark_ns_var("ec.core.lazy", intern_atom("eduction-reduce"));
-        }
-        if trace_syms {
-            if let Some(sym) = v.as_symbol() {
-                self.trace_symbol(def_ns, sym);
+                self.scan_val(meta, false, bag);
                 return;
             }
         }
-        if v.is_atom_ref() {
-            let key = v.raw_bits();
-            if self.visited_cells.insert(key) {
-                if let Ok(inner) = atom_deref(v) {
-                    self.trace_val(def_ns, &inner, false);
-                }
+        if v.as_atom() == Some(self.eduction_atom) {
+            bag.eduction = true;
+            return;
+        }
+        if let Some(sym) = v.as_symbol() {
+            if trace_syms {
+                bag.syms.push(sym);
+            } else {
+                bag.const_syms.push(sym);
             }
+            return;
+        }
+        if v.is_atom_ref() {
+            let cid = self.intern_cell(v);
+            bag.cells.push(cid);
             return;
         }
         if let Some(h) = v.as_heap() {
             match &h.payload {
                 HeapPayload::Vec(xs) => {
                     for x in xs {
-                        self.trace_val(def_ns, x, trace_syms);
+                        self.scan_val(x, trace_syms, bag);
                     }
                 }
                 HeapPayload::Tuple(xs) => {
                     for x in xs.iter() {
-                        self.trace_val(def_ns, x, trace_syms);
+                        self.scan_val(x, trace_syms, bag);
                     }
                 }
                 HeapPayload::Cons(hd, tl) => {
-                    self.trace_val(def_ns, hd, trace_syms);
+                    self.scan_val(hd, trace_syms, bag);
                     let mut cur = tl.clone();
                     while let Some(h2) = cur.as_heap() {
                         if let HeapPayload::Cons(h_item, t_next) = &h2.payload {
-                            self.trace_val(def_ns, h_item, trace_syms);
+                            self.scan_val(h_item, trace_syms, bag);
                             cur = t_next.clone();
                         } else {
-                            self.trace_val(def_ns, &cur, trace_syms);
+                            self.scan_val(&cur, trace_syms, bag);
                             break;
                         }
                     }
                 }
                 HeapPayload::Set(_) => {
                     for k in v.set_elems() {
-                        self.trace_val(def_ns, &k, trace_syms);
+                        self.scan_val(&k, trace_syms, bag);
                     }
                 }
                 HeapPayload::ChampMap(_) => {
                     for (k, val) in v.map_entries() {
-                        self.trace_val(def_ns, &k, trace_syms);
-                        self.trace_val(def_ns, &val, trace_syms);
+                        self.scan_val(&k, trace_syms, bag);
+                        self.scan_val(&val, trace_syms, bag);
                     }
                 }
                 HeapPayload::ShapeMap { values, .. } => {
                     for x in values.iter() {
-                        self.trace_val(def_ns, x, trace_syms);
+                        self.scan_val(x, trace_syms, bag);
                     }
                 }
-                HeapPayload::Closure {
-                    func_id, captures, ..
-                } => {
-                    self.mark_fn(*func_id as usize);
+                HeapPayload::Closure { func_id, captures, .. } => {
+                    bag.fns.push(*func_id as usize);
                     for c in captures.iter() {
-                        self.trace_val(def_ns, c, false);
+                        self.scan_val(c, false, bag);
                     }
                 }
                 HeapPayload::BoxedClosure(arc) => {
                     if let Ok(uf) = arc.clone().downcast::<UserFn>() {
-                        let key = Arc::as_ptr(&uf) as usize;
-                        if self.visited_boxed.insert(key) {
-                            self.trace_user_fn(&uf);
-                        }
+                        let bid = self.intern_boxed(&uf);
+                        bag.boxed.push(bid);
                     }
                 }
-
                 HeapPayload::LazySeq(cell) => {
                     let inner = match &*cell.lock().unwrap() {
                         LazyState::Thunk(tv) | LazyState::Realized(tv) => tv.clone(),
                         LazyState::Realizing => Value::nil(),
                     };
-                    self.trace_val(def_ns, &inner, false);
-                }
-                HeapPayload::WithMeta(inner, meta) => {
-                    self.trace_val(def_ns, inner, trace_syms);
-                    self.trace_val(def_ns, meta, false);
+                    self.scan_val(&inner, false, bag);
                 }
                 HeapPayload::SortedMap { entries, cmp } => {
-                    for (k, v) in entries {
-                        self.trace_val(def_ns, k, false);
-                        self.trace_val(def_ns, v, false);
+                    for (k, val) in entries {
+                        self.scan_val(k, false, bag);
+                        self.scan_val(val, false, bag);
                     }
                     if let Some(c) = cmp {
-                        self.trace_val(def_ns, c, false);
+                        self.scan_val(c, false, bag);
                     }
                 }
                 HeapPayload::SortedSet { elems, cmp } => {
                     for e in elems {
-                        self.trace_val(def_ns, e, false);
+                        self.scan_val(e, false, bag);
                     }
                     if let Some(c) = cmp {
-                        self.trace_val(def_ns, c, false);
+                        self.scan_val(c, false, bag);
                     }
                 }
                 _ => {}
@@ -361,177 +402,286 @@ impl<'a> Shaker<'a> {
         }
     }
 
-    fn trace_env(&mut self, def_ns: &str, env: &Arc<EnvFrame>) {
-        let key = Arc::as_ptr(env) as usize;
-        if self.visited_envs.insert(key) {
-            if let Some(ref p) = env.parent {
-                self.trace_env(def_ns, p);
-            }
-            for (_, v) in &env.slots {
-                self.trace_val(def_ns, v, false);
-            }
-        }
-    }
-
-    fn trace_user_fn(&mut self, uf: &UserFn) {
+    fn scan_user_fn(&mut self, uf: &UserFn, bag: &mut EdgeBag) {
         if let Some(ref e) = uf.env {
-            self.trace_env(&uf.def_ns, e);
+            let eid = self.intern_env(e);
+            bag.envs.push(eid);
         }
         for cl in &uf.clauses {
             for p in &cl.params {
-                self.trace_val(&uf.def_ns, p, true);
+                self.scan_val(p, true, bag);
             }
             if let Some(ref v) = cl.variadic {
-                self.trace_val(&uf.def_ns, v, true);
+                self.scan_val(v, true, bag);
             }
             if let Some(ref g) = cl.guard {
-                self.trace_val(&uf.def_ns, g, true);
+                self.scan_val(g, true, bag);
             }
             for b in &cl.body {
-                self.trace_val(&uf.def_ns, b, true);
+                self.scan_val(b, true, bag);
             }
         }
     }
 
-    fn trace_bytecode(&mut self, def_ns: &str, bc: &BytecodeFn) {
+    fn scan_bytecode(&mut self, bc: &BytecodeFn, bag: &mut EdgeBag) {
         for ch in &bc.arities {
             for c in &ch.consts {
-                self.trace_val(def_ns, c, false);
+                self.scan_val(c, false, bag);
             }
             for op in &ch.code {
                 match *op {
                     Op::CallUserFn(fid, _, _, _) | Op::MakeClosure(_, fid, _, _, _) => {
-                        self.mark_fn(fid as usize);
+                        bag.fns.push(fid as usize);
                     }
                     Op::LoadVar(_, ns_id, sym_id) => {
-                        let ns = atom_name(AtomId(ns_id));
-                        self.trace_symbol(&ns, AtomId(sym_id));
+                        bag.vars.push((AtomId(ns_id), AtomId(sym_id)));
                     }
                     Op::CallBuiltin(sym_id, _, _, _) => {
-                        self.trace_symbol(def_ns, AtomId(sym_id));
+                        bag.syms.push(AtomId(sym_id));
                     }
-                    Op::LoadConst(..)
-                    | Op::Move(..)
-                    | Op::MoveConsume(..)
-                    | Op::DerefConst(..)
-                    | Op::Deref(..)
-                    | Op::Jump(..)
-                    | Op::JumpIfFalse(..)
-                    | Op::JumpIfTrue(..)
-                    | Op::Not(..)
-                    | Op::IsNil(..)
-                    | Op::IsSome(..)
-                    | Op::IsKeyword(..)
-                    | Op::ResetAtom(..)
-                    | Op::IsEmpty(..)
-                    | Op::IsPos(..)
-                    | Op::ToBool(..)
-                    | Op::Seq(..)
-                    | Op::NotEmpty(..)
-                    | Op::Add(..)
-                    | Op::Sub(..)
-                    | Op::Mul(..)
-                    | Op::BitAnd(..)
-                    | Op::BitOr(..)
-                    | Op::BitXor(..)
-                    | Op::BitShl(..)
-                    | Op::BitShr(..)
-                    | Op::Quot(..)
-                    | Op::Rem(..)
-                    | Op::BufNew(..)
-                    | Op::BufPush(..)
-                    | Op::BufPushU8(..)
-                    | Op::BufFreeze(..)
-                    | Op::Lt(..)
-                    | Op::Le(..)
-                    | Op::Gt(..)
-                    | Op::Ge(..)
-                    | Op::Eq(..)
-                    | Op::Neq(..)
-                    | Op::Max(..)
-                    | Op::Min(..)
-                    | Op::MakeVec(..)
-                    | Op::MakeVecWithCap(..)
-                    | Op::MakeMap(..)
-                    | Op::MakeShapeMap(..)
-                    | Op::MapGet(..)
-                    | Op::MapGetDefault(..)
-                    | Op::GetKw(..)
-                    | Op::GetKwDefault(..)
-                    | Op::Assoc(..)
-                    | Op::AssocMove(..)
-                    | Op::ConjMove(..)
-                    | Op::Contains(..)
-                    | Op::Reduced(..)
-                    | Op::Conj(..)
-                    | Op::Nth(..)
-                    | Op::Count(..)
-                    | Op::First(..)
-                    | Op::Second(..)
-                    | Op::ToVec(..)
-                    | Op::Str(..)
-                    | Op::StrLen(..)
-                    | Op::StrDowncase(..)
-                    | Op::StrUpcase(..)
-                    | Op::StrStartsWith(..)
-                    | Op::StrSplit(..)
-                    | Op::StrSlice2(..)
-                    | Op::StrSlice3(..)
-                    | Op::Name(..)
-                    | Op::Keyword(..)
-                    | Op::IsString(..)
-                    | Op::IsSymbol(..)
-                    | Op::IsVec(..)
-                    | Op::IsMap(..)
-                    | Op::IsInt(..)
-                    | Op::Identical(..)
-                    | Op::Dissoc(..)
-                    | Op::DissocMove(..)
-                    | Op::Subvec(..)
-                    | Op::SubvecEnd(..)
-                    | Op::StrIndexOf(..)
-                    | Op::IsReduced(..)
-                    | Op::UnwrapReduced(..)
-                    | Op::Inc(..)
-                    | Op::Dec(..)
-                    | Op::CallDynamic(..)
-                    | Op::Return(..) => {}
+                    _ => {}
                 }
             }
         }
     }
 
-    fn run(mut self, roots: &[String]) -> Self {
-        for root in roots {
-            if let Some((ns, name)) = root.split_once('/') {
-                let sym = intern_atom(name);
-                self.mark_ns_var(ns, sym);
-                if ns == "core" || ns == "clojure.core" || ns == "ec.core" {
-                    self.mark_global(sym);
-                }
+    fn extract(mut self, world: &SharedWorld) -> Value {
+        let mut fns_vec = Vec::with_capacity(world.user_fns.len());
+        for (fid, uf) in world.user_fns.iter().enumerate() {
+            let mut bag = EdgeBag::default();
+            if let Some(Some(bc)) = world.bc_fns.get(fid) {
+                self.scan_bytecode(bc, &mut bag);
             } else {
-                let sym = intern_atom(root);
-                self.mark_global(sym);
+                self.scan_user_fn(uf, &mut bag);
+            }
+            let mut m = Value::empty_map()
+                .map_assoc(Value::keyword("def-ns"), Value::string(&uf.def_ns))
+                .map_assoc(Value::keyword("edges"), bag.into_value());
+            if let Some(nm) = uf.name {
+                m = m.map_assoc(Value::keyword("name"), Value::string(&atom_name(nm)));
+            }
+            fns_vec.push(m);
+        }
+
+        let mut ns_vars_map = Value::empty_map();
+        for (ns, vars) in &world.ns_vars {
+            let mut vm = Value::empty_map();
+            for (&sym, val) in vars {
+                let mut bag = EdgeBag::default();
+                self.scan_val(val, false, &mut bag);
+                let mut entry = Value::empty_map().map_assoc(Value::keyword("edges"), bag.into_value());
+                if let Some(HeapPayload::Closure { func_id, .. }) = val.payload_ref() {
+                    entry = entry.map_assoc(Value::keyword("fn-id"), Value::int(*func_id as i64));
+                }
+                vm = vm.map_assoc(Value::string(&atom_name(sym)), entry);
+            }
+            ns_vars_map = ns_vars_map.map_assoc(Value::string(ns), vm);
+        }
+
+        let mut globals_map = Value::empty_map();
+        for (&sym, val) in &world.globals {
+            let mut bag = EdgeBag::default();
+            self.scan_val(val, false, &mut bag);
+            globals_map = globals_map.map_assoc(Value::string(&atom_name(sym)), bag.into_value());
+        }
+
+        let mut aliases_map = Value::empty_map();
+        for (ns, amap) in &world.ns_aliases {
+            let mut inner = Value::empty_map();
+            for (al, target) in amap {
+                inner = inner.map_assoc(Value::string(al), Value::string(target));
+            }
+            aliases_map = aliases_map.map_assoc(Value::string(ns), inner);
+        }
+
+        let mut refers_map = Value::empty_map();
+        for (ns, rmap) in &world.ns_refers {
+            let mut inner = Value::empty_map();
+            for (&sym, target) in rmap {
+                inner = inner.map_assoc(Value::string(&atom_name(sym)), Value::string(target));
+            }
+            refers_map = refers_map.map_assoc(Value::string(ns), inner);
+        }
+
+        let mut protos_map = Value::empty_map();
+        for (&sym, pmap) in &world.protocols {
+            let mut bag = EdgeBag::default();
+            for mf in pmap.values() {
+                self.scan_val(mf, false, &mut bag);
+            }
+            protos_map = protos_map.map_assoc(Value::string(&atom_name(sym)), bag.into_value());
+        }
+
+        let mut pm_map = Value::empty_map();
+        for (pname, syms) in &world.protocol_methods {
+            let sv = Value::vec(syms.iter().map(|&a| Value::string(&atom_name(a))).collect());
+            pm_map = pm_map.map_assoc(Value::string(pname), sv);
+        }
+
+        let mut multi_map = Value::empty_map();
+        for (&sym, (disp, methods)) in &world.multimethods {
+            let mut bag = EdgeBag::default();
+            self.scan_val(disp, false, &mut bag);
+            for (dv, mf) in methods {
+                self.scan_val(dv, false, &mut bag);
+                self.scan_val(mf, false, &mut bag);
+            }
+            multi_map = multi_map.map_assoc(Value::string(&atom_name(sym)), bag.into_value());
+        }
+
+        // Fixpoint over discovered cells, env frames, and boxed closures
+        let mut cell_vals: Vec<Value> = Vec::new();
+        let mut env_vals: Vec<Value> = Vec::new();
+        let mut boxed_vals: Vec<Value> = Vec::new();
+        while cell_vals.len() < self.cells.len()
+            || env_vals.len() < self.envs.len()
+            || boxed_vals.len() < self.boxed.len()
+        {
+            while cell_vals.len() < self.cells.len() {
+                let idx = cell_vals.len();
+                let cell = self.cells[idx].clone();
+                let mut bag = EdgeBag::default();
+                if !self.ephemeral_cells.contains(&cell.raw_bits()) {
+                    if let Ok(inner) = atom_deref(&cell) {
+                        self.scan_val(&inner, false, &mut bag);
+                    }
+                }
+                cell_vals.push(bag.into_value());
+            }
+            while env_vals.len() < self.envs.len() {
+                let idx = env_vals.len();
+                let env = self.envs[idx].clone();
+                let mut bag = EdgeBag::default();
+                if let Some(ref p) = env.parent {
+                    let pid = self.intern_env(p);
+                    bag.envs.push(pid);
+                }
+                for (_, v) in &env.slots {
+                    self.scan_val(v, false, &mut bag);
+                }
+                env_vals.push(bag.into_value());
+            }
+            while boxed_vals.len() < self.boxed.len() {
+                let idx = boxed_vals.len();
+                let bf = self.boxed[idx].clone();
+                let mut bag = EdgeBag::default();
+                self.scan_user_fn(&bf, &mut bag);
+                let entry = Value::empty_map()
+                    .map_assoc(Value::keyword("def-ns"), Value::string(&bf.def_ns))
+                    .map_assoc(Value::keyword("edges"), bag.into_value());
+                boxed_vals.push(entry);
             }
         }
 
-        while !self.work_fns.is_empty() || !self.work_vals.is_empty() {
-            while let Some((ns, v)) = self.work_vals.pop() {
-                self.trace_val(&ns, &v, false);
+        Value::empty_map()
+            .map_assoc(Value::keyword("fns"), Value::vec(fns_vec))
+            .map_assoc(Value::keyword("ns-vars"), ns_vars_map)
+            .map_assoc(Value::keyword("globals"), globals_map)
+            .map_assoc(Value::keyword("ns-aliases"), aliases_map)
+            .map_assoc(Value::keyword("ns-refers"), refers_map)
+            .map_assoc(Value::keyword("protocols"), protos_map)
+            .map_assoc(Value::keyword("protocol-methods"), pm_map)
+            .map_assoc(Value::keyword("multimethods"), multi_map)
+            .map_assoc(Value::keyword("cells"), Value::vec(cell_vals))
+            .map_assoc(Value::keyword("envs"), Value::vec(env_vals))
+            .map_assoc(Value::keyword("boxed"), Value::vec(boxed_vals))
+    }
+}
+
+fn value_string_set(v: &Value) -> HashSet<String> {
+    v.set_elems()
+        .into_iter()
+        .filter_map(|x| x.as_str_owned())
+        .collect()
+}
+
+fn value_atom_set(v: &Value) -> HashSet<AtomId> {
+    v.set_elems()
+        .into_iter()
+        .filter_map(|x| x.as_str_owned().map(|s| intern_atom(&s)))
+        .collect()
+}
+
+fn shake_world_in_enchant(rt: &mut EvalRuntime, roots: &[String]) -> Result<ShakenKeep, String> {
+    const SHAKE_EC: &str = include_str!("../src/image/shake.ec");
+    let graph = {
+        let w = rt.world.read().unwrap();
+        GraphExtractor::new().extract(&w)
+    };
+
+    if rt.resolve_symbol(intern_atom("compiler.image.shake/shake")).is_none() {
+        let fns_before = rt.world.read().unwrap().user_fns.len();
+        let saved_ns = rt.current_ns.clone();
+        let saved_ns_id = rt.current_ns_id;
+        rt.eval_source(SHAKE_EC.as_bytes())?;
+        rt.current_ns = saved_ns;
+        rt.current_ns_id = saved_ns_id;
+
+        let shake_fns: Vec<(usize, Arc<UserFn>)> = {
+            let w = rt.world.read().unwrap();
+            (fns_before..w.user_fns.len())
+                .map(|i| (i, w.user_fns[i].clone()))
+                .collect()
+        };
+        let mut compiled: Vec<(usize, Option<Arc<BytecodeFn>>)> = Vec::with_capacity(shake_fns.len());
+        for (fid, uf) in shake_fns {
+            compiled.push((fid, compile_user_fn(rt, &uf).map(Arc::new)));
+        }
+        {
+            let mut w = rt.world.write().unwrap();
+            let n_fns = w.user_fns.len();
+            if w.bc_fns.len() < n_fns {
+                w.bc_fns.resize(n_fns, None);
             }
-            while let Some(fid) = self.work_fns.pop() {
-                let uf = &self.world.user_fns[fid];
-                // If compiled to bytecode, trace ONLY the bytecode (its exact compiled edges!),
-                // otherwise trace the AST clauses!
-                if let Some(Some(bc)) = self.world.bc_fns.get(fid) {
-                    self.trace_bytecode(&uf.def_ns, bc);
-                } else {
-                    self.trace_user_fn(uf);
-                }
+            for (fid, bc) in compiled {
+                w.bc_fns[fid] = bc;
             }
         }
-        self
+        rt.world_ver.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
+
+    let shake_fn = rt
+        .resolve_symbol(intern_atom("compiler.image.shake/shake"))
+        .ok_or_else(|| "ecimg: missing compiler.image.shake/shake".to_string())?;
+    let roots_val = Value::vec(roots.iter().map(|s| Value::string(s)).collect());
+    let out = rt.apply_value(&shake_fn, &[graph, roots_val])?;
+
+    let mut kept_fns: Vec<usize> = out
+        .map_get(&Value::keyword("fns"))
+        .set_elems()
+        .into_iter()
+        .filter_map(|v| v.as_int().and_then(|n| usize::try_from(n).ok()))
+        .collect();
+    kept_fns.sort_unstable();
+
+    let mut kept_ns_vars = HashMap::new();
+    for (k, v) in out.map_get(&Value::keyword("ns-vars")).map_entries() {
+        if let Some(ns) = k.as_str_owned() {
+            kept_ns_vars.insert(ns, value_atom_set(&v));
+        }
+    }
+    let mut kept_ns_aliases = HashMap::new();
+    for (k, v) in out.map_get(&Value::keyword("ns-aliases")).map_entries() {
+        if let Some(ns) = k.as_str_owned() {
+            kept_ns_aliases.insert(ns, value_string_set(&v));
+        }
+    }
+    let mut kept_ns_refers = HashMap::new();
+    for (k, v) in out.map_get(&Value::keyword("ns-refers")).map_entries() {
+        if let Some(ns) = k.as_str_owned() {
+            kept_ns_refers.insert(ns, value_atom_set(&v));
+        }
+    }
+
+    Ok(ShakenKeep {
+        kept_fns,
+        kept_globals: value_atom_set(&out.map_get(&Value::keyword("globals"))),
+        kept_ns_vars,
+        kept_ns_aliases,
+        kept_ns_refers,
+        kept_protocols: value_atom_set(&out.map_get(&Value::keyword("protocols"))),
+        kept_multimethods: value_atom_set(&out.map_get(&Value::keyword("multimethods"))),
+    })
 }
 
 // ============================================================================
@@ -548,6 +698,7 @@ struct Writer {
     // Deduplicated graph tables
     atom_cells: Vec<Value>,
     atom_cell_ids: HashMap<u64, u32>,
+    ephemeral_atom_cells: HashSet<u64>,
     env_frames: Vec<Arc<EnvFrame>>,
     env_frame_ids: HashMap<usize, u32>,
     boxed_fns: Vec<Arc<UserFn>>,
@@ -567,6 +718,7 @@ impl Writer {
             old_to_new_fn: HashMap::with_capacity(64),
             atom_cells: Vec::new(),
             atom_cell_ids: HashMap::new(),
+            ephemeral_atom_cells: HashSet::new(),
             env_frames: Vec::new(),
             env_frame_ids: HashMap::new(),
             boxed_fns: Vec::new(),
@@ -672,13 +824,14 @@ impl Writer {
     }
 
     fn intern_atom_cell(&mut self, cell: &Value) -> u32 {
-        let key = cell.raw_bits();
+        let bare = cell.unwrap_meta();
+        let key = bare.raw_bits();
         if let Some(&id) = self.atom_cell_ids.get(&key) {
             return id;
         }
         let id = self.atom_cells.len() as u32;
         self.atom_cell_ids.insert(key, id);
-        self.atom_cells.push(cell.clone());
+        self.atom_cells.push(bare.clone());
         id
     }
 
@@ -711,6 +864,21 @@ impl Writer {
     }
 
     fn collect_val(&mut self, v: &Value) {
+        if let Some(h) = v.as_heap() {
+            if let HeapPayload::WithMeta(inner, meta) = &h.payload {
+                if inner.is_atom_ref()
+                    && meta
+                        .map_get(&Value::keyword("ec.image/ephemeral"))
+                        .is_truthy()
+                {
+                    self.ephemeral_atom_cells
+                        .insert(inner.unwrap_meta().raw_bits());
+                }
+                self.collect_val(inner);
+                self.collect_val(meta);
+                return;
+            }
+        }
         if let Some(a) = v.as_atom() {
             self.remap_atom(a);
             return;
@@ -720,9 +888,10 @@ impl Writer {
             return;
         }
         if v.is_atom_ref() {
+            let key = v.unwrap_meta().raw_bits();
             let before = self.atom_cells.len();
             let _ = self.intern_atom_cell(v);
-            if self.atom_cells.len() > before {
+            if self.atom_cells.len() > before && !self.ephemeral_atom_cells.contains(&key) {
                 if let Ok(inner) = atom_deref(v) {
                     self.collect_val(&inner);
                 }
@@ -794,6 +963,13 @@ impl Writer {
                     self.collect_val(&tv);
                 }
                 HeapPayload::WithMeta(inner, meta) => {
+                    if inner.is_atom_ref()
+                        && meta
+                            .map_get(&Value::keyword("ec.image/ephemeral"))
+                            .is_truthy()
+                    {
+                        self.ephemeral_atom_cells.insert(inner.raw_bits());
+                    }
                     self.collect_val(inner);
                     self.collect_val(meta);
                 }
@@ -886,6 +1062,14 @@ impl Writer {
     }
 
     fn write_val(&mut self, v: &Value) -> Result<(), String> {
+        if let Some(h) = v.as_heap() {
+            if let HeapPayload::WithMeta(inner, meta) = &h.payload {
+                self.u8(TAG_WITH_META);
+                self.write_val(inner)?;
+                self.write_val(meta)?;
+                return Ok(());
+            }
+        }
         if v.is_nil() {
             self.u8(TAG_NIL);
             return Ok(());
@@ -1080,6 +1264,9 @@ impl Writer {
                         self.write_val(e)?;
                     }
                     self.write_val(cmp.as_ref().unwrap_or(&Value::nil()))?;
+                }
+                HeapPayload::Resource(_) => {
+                    return Err("ecimg: unsupported native resource (cannot serialize open OS handle; wrap rehydratable handles in ec.system/ephemeral-atom)".to_string());
                 }
                 _ => return Err(format!("ecimg: unsupported heap payload {}", v)),
             }
@@ -1505,12 +1692,18 @@ pub fn save_ecimg_with_options(
         compile_world_bytecode(rt);
     }
 
+    let total_fns_before = rt.world.read().unwrap().user_fns.len();
+    let shaken_opt = if opts.shake && !opts.roots.is_empty() {
+        Some(shake_world_in_enchant(rt, &opts.roots)?)
+    } else {
+        None
+    };
+
     let w_guard = rt.world.read().unwrap();
-    let total_fns_before = w_guard.user_fns.len();
     let all_old_atoms = snapshot_atoms();
     let total_atoms_before = all_old_atoms.len();
 
-    // Step 1: Determine kept items (full world vs shaken transitive closure)
+    // Step 1: Determine kept items (full world vs Enchant-shaken transitive closure)
     let (
         kept_fn_ids,
         kept_globals,
@@ -1520,12 +1713,9 @@ pub fn save_ecimg_with_options(
         kept_protocols,
         kept_multimethods,
         keep_macros,
-    ) = if opts.shake && !opts.roots.is_empty() {
-        let sh = Shaker::new(&w_guard).run(&opts.roots);
-        let mut fids: Vec<usize> = sh.kept_fns.into_iter().collect();
-        fids.sort_unstable();
+    ) = if let Some(sh) = shaken_opt {
         (
-            fids,
+            sh.kept_fns,
             sh.kept_globals,
             sh.kept_ns_vars,
             sh.kept_ns_aliases,
@@ -1662,6 +1852,9 @@ pub fn save_ecimg_with_options(
         while scanned_cells < out.atom_cells.len() {
             let c = out.atom_cells[scanned_cells].clone();
             scanned_cells += 1;
+            if out.ephemeral_atom_cells.contains(&c.raw_bits()) {
+                continue;
+            }
             if let Ok(inner) = atom_deref(&c) {
                 out.collect_val(&inner);
             }
@@ -1763,10 +1956,14 @@ pub fn save_ecimg_with_options(
         }
     }
 
-    // 2g. AtomCell values
+    // 2g. AtomCell values (ephemeral cells serialize as nil while preserving cell identity)
     let cell_list = out.atom_cells.clone();
     for cell in &cell_list {
-        let val = atom_deref(cell).unwrap_or_else(|_| Value::nil());
+        let val = if out.ephemeral_atom_cells.contains(&cell.raw_bits()) {
+            Value::nil()
+        } else {
+            atom_deref(cell).unwrap_or_else(|_| Value::nil())
+        };
         out.write_val(&val)?;
     }
 
@@ -2645,13 +2842,17 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
     };
 
     crate::host_ec::init_process_clock();
-    Ok(EvalRuntime::from_shared(
+    let mut rt = EvalRuntime::from_shared(
         Arc::new(RwLock::new(world)),
         Arc::new(AtomicU64::new(1)),
         "user".to_string(),
         1,
         false,
-    ))
+    );
+    if let Some(boot_fn) = rt.resolve_symbol(intern_atom("ec.system/boot!")) {
+        rt.apply_value(&boot_fn, &[])?;
+    }
+    Ok(rt)
 }
 
 /// Promote all pure read-only constant values (maps, vectors, long strings, tuples)
@@ -2866,6 +3067,71 @@ mod shake_make_closure_tests {
                 let r2 = rt2.eval_source(b"(opt.demo/greet nil)").expect("call2");
                 assert_eq!(format!("{}", r1), "hello, Enchant!");
                 assert_eq!(format!("{}", r2), "hello, world!");
+            })
+            .expect("spawn")
+            .join()
+            .expect("join");
+    }
+
+    #[test]
+    fn shaken_image_roundtrips_relocks_protocol_consts_and_runtime_tables() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let mut rt = EvalRuntime::new(false);
+                rt.boot_standard_env(std::path::Path::new("")).expect("boot");
+                rt.eval_source(br#"
+                  (ns ecimg.res-demo)
+                  (ec.table/new :ecimg_custom_tbl)
+                  (def top-lock (ec.system.process/lock))
+                  (defprotocol PStore (-bump [s n]))
+                  (extend-type :map PStore
+                    (-bump [s n] (+ (:base s) n)))
+                  (defn lock-cell-a [] (:cell top-lock))
+                  (defn lock-cell-b [] (:cell top-lock))
+                  (defn use-all [x]
+                    (ec.system.process/with-lock top-lock
+                      (fn []
+                        (ec.table/put :ecimg_custom_tbl :k x)
+                        (+ (-bump {:base 10} (ec.table/get :ecimg_custom_tbl :k 0))
+                           (if (= :__ec_agents__ (ec.table/whereis :__ec_agents__)) 1 0)))))
+                  ;; Exercise top-lock BEFORE image snapshot so its ephemeral atom already
+                  ;; holds a live native ReLock during save_ecimg.
+                  (use-all 1)
+                "#)
+                .expect("eval");
+                let opts = ImageOptions {
+                    shake: true,
+                    roots: vec![
+                        "ecimg.res-demo/use-all".to_string(),
+                        "ecimg.res-demo/lock-cell-a".to_string(),
+                        "ecimg.res-demo/lock-cell-b".to_string(),
+                    ],
+                    compile_bytecode: true,
+                    strip_bytecode_ast: true,
+                    keep_macros: false,
+                    optimize_ast: true,
+                    prune_pt_prefixes: Vec::new(),
+                };
+                let (bytes, _) = save_ecimg_with_options(&mut rt, &opts).expect("save shaken ecimg");
+
+                // Simulate a brand-new OS process where runtime tables don't exist yet.
+                let tbls = crate::host_ec::tables();
+                tbls.drop_table(0, intern_atom("__ec_agents__"));
+                tbls.drop_table(0, intern_atom("ecimg_custom_tbl"));
+
+                let mut rt2 = load_ecimg(&bytes).expect("load shaken ecimg");
+                let res = rt2
+                    .eval_source(b"(ecimg.res-demo/use-all 31)")
+                    .expect("run restored relock + protocol + tables");
+                assert_eq!(res.as_int(), Some(42));
+
+                // Two distinct compiled functions referencing `top-lock` must share the
+                // EXACT SAME underlying ReLock after `.ecimg` reload (true mutual exclusion).
+                let shared = rt2
+                    .eval_source(b"(identical? @(ecimg.res-demo/lock-cell-a) @(ecimg.res-demo/lock-cell-b))")
+                    .expect("check shared relock identity");
+                assert_eq!(shared.as_bool(), Some(true));
             })
             .expect("spawn")
             .join()

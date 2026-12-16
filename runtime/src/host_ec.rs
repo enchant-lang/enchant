@@ -1872,6 +1872,9 @@ impl TableStore {
     }
 
     pub fn create(&self, realm_id: u64, name: AtomId) -> AtomId {
+        if self.tables.read().unwrap().contains_key(&(realm_id, name)) {
+            return name;
+        }
         let mut w = self.tables.write().unwrap();
         w.entry((realm_id, name))
             .or_insert_with(|| Arc::new(RwLock::new(std::collections::BTreeMap::new())));
@@ -6201,7 +6204,7 @@ pub fn dispatch_ec_native(
         }
 
         // ── ec.table/* ───────────────────────────────────────────────
-        "ec.table/new" => {
+        "ec.table/new" | "ec.table/raw-new" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             tables().create(realm_id, name);
             Value::keyword(&atom_name(name))
@@ -6211,7 +6214,7 @@ pub fn dispatch_ec_native(
             let id = tables().create_anon(realm_id, &hint);
             Value::keyword(&atom_name(id))
         }
-        "ec.table/drop" => {
+        "ec.table/drop" | "ec.table/raw-drop" => {
             let name = args[0].as_atom().unwrap_or_else(|| intern_atom(&value_to_string_loose(&args[0])));
             Value::bool(tables().drop_table(realm_id, name))
         }
