@@ -1568,6 +1568,9 @@ impl Writer {
                     let ns = self.remap_atom(aid);
                     self.u8(90); self.varu32(ns); self.varu16(dst); self.varu16(base); self.u8(argc);
                 }
+                Op::Throw(src) => { self.u8(91); self.varu16(src); }
+                Op::TryPush(off, ex_reg) => { self.u8(92); self.vari32(off); self.varu16(ex_reg); }
+                Op::TryPop => { self.u8(93); }
             }
             }
         }
@@ -2729,6 +2732,9 @@ impl<'a> ImgReader<'a> {
                         Op::CallBuiltin(aid.0, dst, base, argc)
                     }
                 }
+                91 => Op::Throw(self.varu16()?),
+                92 => Op::TryPush(self.vari32()?, self.varu16()?),
+                93 => Op::TryPop,
                 _ => return Err(format!("ecimg: unknown bytecode op {}", tag)),
             };
             code.push(op);

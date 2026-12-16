@@ -6435,6 +6435,68 @@ impl EvalRuntime {
                 let w = self.world.read().unwrap();
                 Ok(crate::ecimg::extract_world_graph(&w))
             }
+            "ec.compiler.world/vm-audit" => {
+                self.materialize_all_paged_fns();
+                let prefix = args
+                    .first()
+                    .filter(|v| !v.is_nil())
+                    .map(crate::host_ec::value_to_string_loose)
+                    .unwrap_or_default();
+                let snapshot: Vec<(usize, Arc<UserFn>, bool)> = {
+                    let w = self.world.read().unwrap();
+                    w.user_fns
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, uf)| !uf.is_macro && (prefix.is_empty() || uf.def_ns.starts_with(&prefix)))
+                        .map(|(i, uf)| {
+                            let already_bc = w.bc_fns.get(i).and_then(|o| o.as_ref()).is_some();
+                            (i, Arc::clone(uf), already_bc)
+                        })
+                        .collect()
+                };
+                let mut total = 0i64;
+                let mut compiled = 0i64;
+                let mut already_promoted = 0i64;
+                let mut reasons: HashMap<String, i64> = HashMap::new();
+                let mut bailed_fns: Vec<Value> = Vec::new();
+                for (fid, uf, was_bc) in snapshot {
+                    total += 1;
+                    if was_bc {
+                        already_promoted += 1;
+                    }
+                    match crate::ec_vm::compile_user_fn_diagnosed(self, &uf) {
+                        Ok(_) => compiled += 1,
+                        Err(reason) => {
+                            *reasons.entry(reason.clone()).or_insert(0) += 1;
+                            if bailed_fns.len() < 128 {
+                                let nm = uf
+                                    .name
+                                    .map(atom_name)
+                                    .unwrap_or_else(|| format!("<anon#{}>", fid));
+                                bailed_fns.push(
+                                    Value::empty_map()
+                                        .map_assoc(Value::keyword("fid"), Value::int(fid as i64))
+                                        .map_assoc(Value::keyword("ns"), Value::string(&uf.def_ns))
+                                        .map_assoc(Value::keyword("name"), Value::string(&nm))
+                                        .map_assoc(Value::keyword("reason"), Value::string(&reason)),
+                                );
+                            }
+                        }
+                    }
+                }
+                let mut rmap = Value::empty_map();
+                for (k, v) in reasons {
+                    rmap = rmap.map_assoc(Value::string(&k), Value::int(v));
+                }
+                Ok(Value::empty_map()
+                    .map_assoc(Value::keyword("prefix"), Value::string(&prefix))
+                    .map_assoc(Value::keyword("total"), Value::int(total))
+                    .map_assoc(Value::keyword("compiled"), Value::int(compiled))
+                    .map_assoc(Value::keyword("already-promoted"), Value::int(already_promoted))
+                    .map_assoc(Value::keyword("bailed"), Value::int(total - compiled))
+                    .map_assoc(Value::keyword("reasons"), rmap)
+                    .map_assoc(Value::keyword("bailed-fns"), Value::vec(bailed_fns)))
+            }
             "ec.image/paged-stats" => {
                 let w = self.world.read().unwrap();
                 let total = w.user_fns.len();
@@ -9100,7 +9162,8 @@ impl EvalRuntime {
                     "ec.data.views/new", "ec.data.views/delta!", "ec.data.views/totals",
                     "compiler.jit/tier-stats", "ec.mem/stats", "ec.mem/collect!", "ec.trace/reset!",
                     "ec.kernel/prim", "ec.kernel/prim?", "ec.kernel/prim-name", "ec.kernel/prims",
-                    "ec.compiler.world/graph", "ec.system/lazy-modules", "ec.image/paged-stats",
+                    "ec.compiler.world/graph", "ec.compiler.world/vm-audit",
+                    "ec.system/lazy-modules", "ec.image/paged-stats",
                 ] {
                     names.insert(s.to_string());
                 }
