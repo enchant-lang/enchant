@@ -296,32 +296,55 @@
                      (= kind OP-DEL) (tree-put t (part payload ks kl) TOMB)
                      :else t))))))))
 
+(def ^:private MAX-PREAD 67108864)
+
+(defn- read-range
+  "Read `n` bytes at `off`, splitting reads at the native 64 MiB pread cap."
+  [fd off n]
+  (if (<= n MAX-PREAD)
+    (pread fd off n)
+    (loop [pos 0 chunks []]
+      (if (< pos n)
+        (let [k (min MAX-PREAD (- n pos))
+              b (pread fd (+ off pos) k)]
+          (if (pos? (size b))
+            (recur (+ pos (size b)) (conj chunks b))
+            (cat-bytes chunks)))
+        (cat-bytes chunks)))))
+
 (defn- replay
-  "Replay every intact WAL record. Returns [tree records valid-bytes]; the
-   first torn or corrupt record ends the log."
-  [raw]
-  (let [len (size raw)]
-    (loop [pos 0 n 0 t EMPTY-TREE]
-      (if (or (> (+ pos 9) len) (not= WAL-MAGIC (ec.data.bytes/to-string (part raw pos 4))))
-        [t n pos]
-        (let [op (u8 raw (+ pos 4))
-              plen (u32 raw (+ pos 5))
-              end (+ pos 9 plen 4)]
-          (if (or (> end len)
-                  (not= (u32 raw (- end 4)) (ec.data.bytes/crc32 (part raw pos (+ 9 plen)) 0)))
-            [t n pos]
-            (let [payload (part raw (+ pos 9) plen)
-                  t2 (cond
-                       (= op OP-PUT) (let [kl (u32 payload 0)]
-                                       (if (<= (+ 4 kl) plen)
-                                         (tree-put t (part payload 4 kl) (part payload (+ 4 kl) (- plen 4 kl)))
-                                         t))
-                       (= op OP-DEL) (tree-put t payload TOMB)
-                       (= op OP-BATCH) (apply-batch t payload)
-                       :else nil)]
-              (if (nil? t2)
-                [t n pos]
-                (recur end (inc n) t2)))))))))
+  "Replay every intact WAL record from `fd` up to `len`. Returns [tree records
+   valid-bytes]; the first torn or corrupt record ends the log. Reads each
+   frame separately so a large WAL never needs one oversized pread."
+  [fd len]
+  (loop [pos 0 n 0 t EMPTY-TREE]
+    (if (> (+ pos 9) len)
+      [t n pos]
+      (let [head (pread fd pos 9)]
+        (if (or (not= 9 (size head))
+                (not= WAL-MAGIC (ec.data.bytes/to-string (part head 0 4))))
+          [t n pos]
+          (let [op (u8 head 4)
+                plen (u32 head 5)
+                end (+ pos 9 plen 4)]
+            (if (> end len)
+              [t n pos]
+              (let [payload (read-range fd (+ pos 9) plen)
+                    stored (u32 (read-range fd (- end 4) 4) 0)]
+                (if (or (not= plen (size payload))
+                        (not= stored (ec.data.bytes/crc32 payload (ec.data.bytes/crc32 head 0))))
+                  [t n pos]
+                  (let [t2 (cond
+                             (= op OP-PUT) (let [kl (u32 payload 0)]
+                                             (if (<= (+ 4 kl) plen)
+                                               (tree-put t (part payload 4 kl) (part payload (+ 4 kl) (- plen 4 kl)))
+                                               t))
+                             (= op OP-DEL) (tree-put t payload TOMB)
+                             (= op OP-BATCH) (apply-batch t payload)
+                             :else nil)]
+                    (if (nil? t2)
+                      [t n pos]
+                      (recur end (inc n) t2))))))))))))
 
 ;; ── handles ─────────────────────────────────────────────────────────────────
 
@@ -375,7 +398,7 @@
         (throw (ex-info "Sealed WAL requires ec.data.durable" {:reason :sealed-wal})))
       (let [snap-path (path dir "ec.snap")
             snap (when (ec.io.files/file? snap-path) (snap-open snap-path (path dir "ec.idx")))
-            r (replay (pread wal 0 (ec.io.fd/size wal)))
+            r (replay wal (ec.io.fd/size wal))
             valid (nth r 2)]
         (when (> (ec.io.fd/size wal) valid)
           (ec.io.fd/truncate wal valid))
