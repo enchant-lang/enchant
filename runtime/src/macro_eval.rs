@@ -114,8 +114,32 @@ pub fn recover_thrown(msg: &str) -> Option<Value> {
 }
 
 pub const EMBEDDED_CORE_BL: &[u8] = include_bytes!("../../runtime/bootstrap/core.ec");
-pub const EMBEDDED_COMPAT_EC: &str = include_str!("../../runtime/bootstrap/compat/host.ec");
+pub const EMBEDDED_COMPAT_MODULES: &[(&str, &str)] = &[
+    ("compat/host/core_ext.ec", include_str!("../../runtime/bootstrap/compat/host/core_ext.ec")),
+    ("compat/host/proc.ec", include_str!("../../runtime/bootstrap/compat/host/proc.ec")),
+    ("compat/host/beam_core.ec", include_str!("../../runtime/bootstrap/compat/host/beam_core.ec")),
+    ("compat/host/clojure_compat.ec", include_str!("../../runtime/bootstrap/compat/host/clojure_compat.ec")),
+];
+pub const EMBEDDED_BEAM_LAZY_EC: &str =
+    include_str!("../../runtime/bootstrap/compat/host/beam_lazy.ec");
 pub const EMBEDDED_PURE_COMPAT_EC: &str = include_str!("../../runtime/bootstrap/compat/pure.ec");
+
+const LAZY_BEAM_COMPAT_NS: &[&str] = &[
+    "Atom", "Bandit", "BeamLisp.BuildPlan", "BeamLisp.Compiler", "BeamLisp.CompilerData",
+    "BeamLisp.ReloadWatcher", "BeamLisp.Server", "BeamLisp.SourceGraph", "BeamLisp.Supervisor",
+    "BeamLisp.Tiers", "Code", "Date", "DynamicSupervisor", "GenServer", "Plug.Conn", "Plug.Head",
+    "Port", "Req", "Supervisor", "Task", "ThousandIsland", "URI", "atomics", "base64", "bl.check",
+    "bl.dev-source", "bl.serve", "codebase", "counters", "data.projection", "fjall", "gen_tcp",
+    "global", "httpc", "inet", "json", "live.app", "logger", "lsp", "public_key", "rand",
+    "reload.state", "ssl", "unicode", "vm.manager", "vm.service", "web", "zlib",
+];
+
+const LAZY_STORE_MODULES: &[(&str, &[u8])] = &[
+    ("ec.data.store.format", include_bytes!("../../packages/ec/src/data/store/format.ec").as_slice()),
+    ("ec.data.store.read", include_bytes!("../../packages/ec/src/data/store/read.ec").as_slice()),
+    ("ec.data.store", include_bytes!("../../packages/ec/src/data/store.ec").as_slice()),
+    ("datom.wal", include_bytes!("../../packages/datom/src/wal.ec").as_slice()),
+];
 
 #[derive(Clone)]
 pub struct FnClause {
@@ -1062,7 +1086,10 @@ impl EvalRuntime {
         if let Some(cached) = self.macro_cache.get(&key) {
             return cached.clone();
         }
-        let val = self.resolve_macro(sym);
+        let mut val = self.resolve_macro(sym);
+        if val.is_none() && self.maybe_load_lazy_for_symbol(sym).unwrap_or(false) {
+            val = self.resolve_macro(sym);
+        }
         self.macro_cache.insert(key, val.clone());
         val
     }
@@ -1502,8 +1529,71 @@ impl EvalRuntime {
         None
     }
 
+    fn eval_embedded_chunk(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+        let saved_ns = self.current_ns.clone();
+        let mut ra = ReaderArena::new();
+        let forms = Reader::read_all(bytes, &mut ra).map_err(|e| format!("{name}: {}", e.msg))?;
+        let env = EnvFrame::default();
+        for fid in forms {
+            let v = Self::form_to_value(bytes, &ra, fid);
+            self.eval_val(&v, &env)?;
+        }
+        self.set_current_ns(saved_ns);
+        Ok(())
+    }
+
+    /// Load an embedded lazy compatibility or storage module on first reference.
+    pub(crate) fn maybe_load_lazy_embedded(&mut self, ns_name: &str) -> Result<bool, String> {
+        let bare = ns_name.strip_prefix("Elixir.").unwrap_or(ns_name);
+        if self.world.read().unwrap().loaded_ns.contains(bare) {
+            return Ok(false);
+        }
+        if LAZY_BEAM_COMPAT_NS.binary_search(&bare).is_ok() {
+            if self.world.read().unwrap().loaded_ns.contains("__ec_beam_lazy__") {
+                return Ok(false);
+            }
+            self.world
+                .write()
+                .unwrap()
+                .loaded_ns
+                .insert("__ec_beam_lazy__".to_string());
+            self.eval_embedded_chunk("compat/host/beam_lazy.ec", EMBEDDED_BEAM_LAZY_EC.as_bytes())?;
+            self.bump_world_ver();
+            return Ok(true);
+        }
+        if let Some(pos) = LAZY_STORE_MODULES.iter().position(|&(n, _)| n == bare) {
+            for &(dep_ns, bytes) in &LAZY_STORE_MODULES[..=pos] {
+                if !self.world.read().unwrap().loaded_ns.contains(dep_ns) {
+                    self.world.write().unwrap().loaded_ns.insert(dep_ns.to_string());
+                    self.eval_embedded_chunk(dep_ns, bytes)?;
+                }
+            }
+            self.bump_world_ver();
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    /// Trigger lazy embedded loading when a qualified symbol's namespace is lazy.
+    pub(crate) fn maybe_load_lazy_for_symbol(&mut self, sym: AtomId) -> Result<bool, String> {
+        let name = atom_name(sym);
+        let Some((raw_prefix, _)) = name.split_once('/') else {
+            return Ok(false);
+        };
+        let prefix = raw_prefix.strip_prefix("Elixir.").unwrap_or(raw_prefix);
+        let target_ns = {
+            let w = self.world.read().unwrap();
+            w.ns_aliases
+                .get(&self.current_ns)
+                .and_then(|al| al.get(prefix))
+                .cloned()
+                .unwrap_or_else(|| prefix.to_string())
+        };
+        self.maybe_load_lazy_embedded(&target_ns)
+    }
+
     /// Boot `runtime/bootstrap/core.ec` (falling back to the embedded copy when no repo
-    /// checkout is present) + embedded `runtime/bootstrap/compat/host.ec` into this runtime.
+    /// checkout is present) + modular `runtime/bootstrap/compat/host/*.ec` into this runtime.
     pub fn boot_standard_env(&mut self, core_bl_path: &std::path::Path) -> Result<(), String> {
         let saved_ns = self.current_ns.clone();
         self.set_current_ns("core".to_string());
@@ -1525,9 +1615,14 @@ impl EvalRuntime {
         let compat_owned = std::env::var("ENCHANT_COMPAT_EC")
             .ok()
             .and_then(|p| std::fs::read(&p).ok());
-        let compat_bytes = compat_owned.as_deref().unwrap_or(EMBEDDED_COMPAT_EC.as_bytes());
+        if let Some(bytes) = compat_owned.as_deref() {
+            self.eval_embedded_chunk("ENCHANT_COMPAT_EC", bytes)?;
+        } else {
+            for &(name, src) in EMBEDDED_COMPAT_MODULES {
+                self.eval_embedded_chunk(name, src.as_bytes())?;
+            }
+        }
         for (name, bytes) in [
-            ("compat.ec", compat_bytes),
             ("ec.core.time", include_bytes!("../../packages/ec/src/core/time.ec").as_slice()),
             ("ec.core.collections.map", include_bytes!("../../packages/ec/src/core/collections/map.ec").as_slice()),
             ("ec.core.numbers", include_bytes!("../../packages/ec/src/core/numbers.ec").as_slice()),
@@ -1538,18 +1633,8 @@ impl EvalRuntime {
             ("ec.system", include_bytes!("../../packages/ec/src/system.ec").as_slice()),
             ("ec.system.timer", include_bytes!("../../packages/ec/src/system/timer.ec").as_slice()),
             ("ec.data.sorted", include_bytes!("../../packages/ec/src/data/sorted.ec").as_slice()),
-            ("ec.data.store.format", include_bytes!("../../packages/ec/src/data/store/format.ec").as_slice()),
-            ("ec.data.store.read", include_bytes!("../../packages/ec/src/data/store/read.ec").as_slice()),
-            ("ec.data.store", include_bytes!("../../packages/ec/src/data/store.ec").as_slice()),
-            ("datom.wal", include_bytes!("../../packages/datom/src/wal.ec").as_slice()),
         ] {
-            let mut ra = ReaderArena::new();
-            let forms = Reader::read_all(bytes, &mut ra).map_err(|e| format!("{name}: {}", e.msg))?;
-            let env = EnvFrame::default();
-            for fid in forms {
-                let v = Self::form_to_value(bytes, &ra, fid);
-                self.eval_val(&v, &env)?;
-            }
+            self.eval_embedded_chunk(name, bytes)?;
         }
         self.bump_world_ver();
         self.set_current_ns(saved_ns);
@@ -1624,12 +1709,19 @@ impl EvalRuntime {
         let already = self.world.read().unwrap().loaded_ns.contains(ns_name);
         let saved_ns = self.current_ns.clone();
         if !already {
+            // Embedded compat adapters (e.g. `live.app`, `web`, `Plug.Conn`) resolve before disk.
+            if LAZY_BEAM_COMPAT_NS.binary_search(&ns_name.strip_prefix("Elixir.").unwrap_or(ns_name)).is_ok() {
+                let _ = self.maybe_load_lazy_embedded(ns_name)?;
+            }
             let path_opt = loop {
                 if self.world.read().unwrap().loaded_ns.contains(ns_name) {
                     break None;
                 }
                 if let Some(p) = self.find_ns_source_path(ns_name) {
                     break Some(p);
+                }
+                if self.maybe_load_lazy_embedded(ns_name)? {
+                    break None;
                 }
                 if self.condition_hook.is_some() && self.try_depth == 0 {
                     let msg = format!("require: namespace `{}` not found in load_paths", ns_name);
@@ -2658,6 +2750,11 @@ impl EvalRuntime {
             }
             if let Some(v) = self.resolve_symbol_cached(sym) {
                 return Ok(EvalFlow::Val(v));
+            }
+            if self.maybe_load_lazy_for_symbol(sym)? {
+                if let Some(v) = self.resolve_symbol_cached(sym) {
+                    return Ok(EvalFlow::Val(v));
+                }
             }
             return Ok(EvalFlow::Val(form.clone()));
         }
@@ -4816,6 +4913,11 @@ impl EvalRuntime {
                         }
                     }
                 }
+                if self.maybe_load_lazy_for_symbol(sym)? {
+                    if let Some(resolved) = self.resolve_symbol_cached(sym) {
+                        return self.apply_value_flow(&resolved, &cur_args);
+                    }
+                }
                 let sym_name = atom_name(sym);
                 match self.call_builtin_flow(&sym_name, &cur_args) {
                     Ok(flow) => return Ok(flow),
@@ -6116,7 +6218,7 @@ impl EvalRuntime {
                 args[0].as_heap().map(|h| &h.payload),
                 Some(HeapPayload::LazySeq(_))
             ))),
-            "reduced" | "BeamLisp.Ns.Rt/reduced" => Ok(Value::reduced(args[0].clone())),
+            "reduced" => Ok(Value::reduced(args[0].clone())),
             "reduced?" => Ok(Value::bool(matches!(
                 args[0].as_heap().map(|h| &h.payload),
                 Some(HeapPayload::Reduced(_))
@@ -6233,7 +6335,7 @@ impl EvalRuntime {
                 crate::value::atom_remove_watch(&args[0], &args[1]);
                 Ok(args[0].clone())
             }
-            "ex-info" | "BeamLisp.ExInfo/ex_info" => {
+            "ex-info" => {
                 let mut m = Value::empty_map();
                 m = m.map_assoc(Value::keyword("message"), args[0].clone());
                 let data = match args.get(1) {
@@ -6253,7 +6355,7 @@ impl EvalRuntime {
                 );
                 Ok(m)
             }
-            "ex-message" | "BeamLisp.ExInfo/ex_message" => Ok(args[0].map_get(&Value::keyword("message"))),
+            "ex-message" => Ok(args[0].map_get(&Value::keyword("message"))),
             "ex-cause" => Ok(args[0].map_get(&Value::keyword("cause"))),
             "Exception/message" | "Elixir.Exception/message" => {
                 if args[0].is_short_str()
@@ -6269,7 +6371,7 @@ impl EvalRuntime {
                     }
                 }
             }
-            "ex-data" | "BeamLisp.ExInfo/ex_data" => {
+            "ex-data" => {
                 if args[0].is_map_like() {
                     if args[0].map_get(&Value::keyword("__ec_plain_ex")).is_truthy() {
                         Ok(Value::nil())
@@ -6330,7 +6432,7 @@ impl EvalRuntime {
                 Ok(Value::list_from_slice(&out))
             }
             "reader-macro!" => Ok(Value::nil()),
-            "vec" | "BeamLisp.Vector/new" => {
+            "vec" => {
                 if args.is_empty() {
                     Ok(Value::vec(Vec::new()))
                 } else if matches!(args[0].as_heap().map(|h| &h.payload), Some(HeapPayload::Vec(_))) {
@@ -6371,7 +6473,7 @@ impl EvalRuntime {
                     Ok(forced)
                 }
             }
-            "seq" | "BeamLisp.Ns.Rt/seq" => {
+            "seq" => {
                 let forced = self.force_lazy(&args[0])?;
                 if forced.is_nil() || forced.is_empty_list() {
                     return Ok(Value::nil());
@@ -8351,11 +8453,24 @@ impl EvalRuntime {
             "ec.ns/fetch" => {
                 let ns = crate::host_ec::value_to_string_loose(&args[0]);
                 let vn = crate::host_ec::value_to_string_loose(&args[1]);
-                let w = self.world.read().unwrap();
-                if let Some(v) = w.ns_vars.get(&ns).and_then(|m| m.get(&intern_atom(&vn))) {
-                    Ok(v.clone())
-                } else if let Some(v) = w.globals.get(&intern_atom(&format!("{}/{}", ns, vn))) {
-                    Ok(v.clone())
+                let found = {
+                    let w = self.world.read().unwrap();
+                    w.ns_vars
+                        .get(&ns)
+                        .and_then(|m| m.get(&intern_atom(&vn)))
+                        .cloned()
+                        .or_else(|| w.globals.get(&intern_atom(&format!("{}/{}", ns, vn))).cloned())
+                };
+                if let Some(v) = found {
+                    Ok(v)
+                } else if self.maybe_load_lazy_embedded(&ns)? {
+                    let w = self.world.read().unwrap();
+                    Ok(w.ns_vars
+                        .get(&ns)
+                        .and_then(|m| m.get(&intern_atom(&vn)))
+                        .cloned()
+                        .or_else(|| w.globals.get(&intern_atom(&format!("{}/{}", ns, vn))).cloned())
+                        .unwrap_or_else(Value::nil))
                 } else {
                     Ok(Value::nil())
                 }

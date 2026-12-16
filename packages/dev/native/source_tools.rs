@@ -235,7 +235,7 @@ fn visibility(name: &str, file: &str) -> &'static str {
         file.starts_with(&format!("{root}/")) || file.contains(&format!("/{root}/"))
     });
     let library = installed || path.components().any(|c| c.as_os_str() == "runtime")
-        || path.ends_with("runtime/bootstrap/compat/host.ec")
+        || file.contains("runtime/bootstrap/compat/host/")
         || path.ends_with("runtime/bootstrap/compat/pure.ec")
         || path.ends_with("packages/ui/src/platform/android/host.ec")
         || path.ends_with("packages/ec/src/io/net/ssh.ec")
