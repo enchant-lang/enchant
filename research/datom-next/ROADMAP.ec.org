@@ -34,13 +34,19 @@ workstation checkout:
    =ec.data.durable= beyond full-snapshot checkpoint rewrites for datasets
    substantially larger than RAM under continuous foreground load.
 
-* Wave 4A Delivered (Frontiers 1–3)
+* Wave 4A & Production Hardening Delivered (Frontiers 1–3 + Milestones 19–24)
 
-| Frontier | Scope | Status | Evidence |
-|----------+-------+--------+----------|
-| F1 Time-as-Delta | =datom.time.stream= — unified zero-write clock ticks across DBSP/Epistemic views, observation freshness, active leases, and parked deadlines (=next-deadline= / =step-next=) | Done | [[file:../connected-datom-consistency/journal/150-frontiers-123-and-crm-pressure-test.ec.org][Journal 150]] |
-| F2 Epistemic DBSP | =datom.change.dbsp.epistemic= — 3-valued incremental Z-sets (=:present= / =:absent-complete= / =:unknown=) across joins, dual negation, coverage drops/recovery, and zero-write clock ticks | Done | [[file:../connected-datom-consistency/journal/150-frontiers-123-and-crm-pressure-test.ec.org][Journal 150]] |
-| F3 Certified Self-Correcting Agents | =datom.change.dbsp.certified= (SHA-256 certificates with =:support-datoms=, =:absent-guards=, =:valid-until=, =:lease-fence=) + =rig.mesh.agent= (TOCTOU-guarded durable plans & counterexample auto-replan) | Done | [[file:../connected-datom-consistency/journal/150-frontiers-123-and-crm-pressure-test.ec.org][Journal 150]] |
+| Track | Scope | Status | Evidence |
+|-------+-------+--------+----------|
+| F1 Time-as-Delta | =datom.time.stream= — unified zero-write clock ticks across DBSP/Epistemic views, observation freshness, active leases, and parked deadlines | Done | [[file:../connected-datom-consistency/journal/150-frontiers-123-and-crm-pressure-test.ec.org][Journal 150]] |
+| F2 Epistemic DBSP | =datom.change.dbsp.epistemic= — 3-valued incremental Z-sets (*120.91x* on 300-cust CRM) | Done | [[file:../connected-datom-consistency/journal/150-frontiers-123-and-crm-pressure-test.ec.org][Journal 150]] |
+| F3 Certified Agents | =datom.change.dbsp.certified= (=:absent-guards=, canonical SHA-256) + =rig.mesh.agent= (TOCTOU auto-replan) | Done | [[file:../connected-datom-consistency/journal/150-frontiers-123-and-crm-pressure-test.ec.org][Journal 150]] |
+| M19 Production DBSP | Per-entity/per-tenant epistemic coverage, SHA-256 WAL-tail disk checkpoints, cursor pagination, =get-else=, union views, hardened =datom.codec.safe-edn= | Done | [[file:../connected-datom-consistency/journal/151-m19-epistemic-granularity-and-checkpoints.ec.org][Journal 151]] |
+| M20 Networked Raft | =datom.replica.raft.net= HMAC-authenticated TCP/Unix transport, =:install-snapshot= RPC, Raft §6 dynamic membership | Done | [[file:../connected-datom-consistency/journal/152-m20-networked-raft-snapshots-membership.ec.org][Journal 152]] |
+| M21 Storage & PITR | =datom.store.segments= (leveled runs, overlapping compaction, retention pins, cold-block scrubbing & peer repair) + =datom.store.backup= (full/incremental PITR) | Done | [[file:../connected-datom-consistency/journal/153-m21-segments-scrubbing-pitr-backup.ec.org][Journal 153]] |
+| M22 Multi-Tenancy | =datom.store.tenant= (per-tenant isolated stores & budgets, AES-256-GCM GDPR crypto-shredding, hash-chained PII audit log) | Done | [[file:../connected-datom-consistency/journal/154-m22-multi-tenancy-crypto-shredding-audit.ec.org][Journal 154]] |
+| M23 Provider Ops | =integrations.sync.production= (AES-GCM OAuth vault, per-tenant rate limiter/circuit breaker, HMAC webhook dedup) + =rig.mesh.process= (=migrate-process!=, =reconcile-uncertain!=) | Done | [[file:../connected-datom-consistency/journal/155-m23-oauth-vault-webhooks-reconciler-migration.ec.org][Journal 155]] |
+| M24 UI & Telemetry | =rig.mesh.ops= (Epistemic LiveView push bridge, Prometheus exposition, outbox/health admin) + [[file:POST-MERGE-QUALIFICATION.ec.org][Post-Merge Heavy Qualification Playbook]] | Done | [[file:../connected-datom-consistency/journal/156-m24-epistemic-ui-bridge-metrics-ops.ec.org][Journal 156]] |
 
 * Unapproved Backlog (Frontiers 4–5)
 

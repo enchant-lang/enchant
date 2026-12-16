@@ -1,0 +1,31 @@
+#+title: 156. Epistemic LiveView push bridge, Prometheus telemetry, health admin surface, and post-merge qualification playbook
+#+date: 2026-12-16
+#+subtitle: Milestone 24 execution record
+
+* Summary
+
+Milestone 24 closes Production Gap 6 and consolidates the post-merge heavy
+qualification playbook:
+
+- =rig.mesh.ops=:
+  - Epistemic LiveView push bridge (=epistemic-snapshot-frame=,
+    =epistemic-patch-frame=, =reconnect-frame=, =reason->badge=) converting
+    =datom.change.dbsp.epistemic= transitions into UI-ready frames with honest
+    uncertainty badges (e.g. ="Source stale — refreshing"=) and session-floor
+    reconnect resnapshots.
+  - Structured telemetry & standard Prometheus exposition (=collect-metrics=,
+    =prometheus-text=) reporting =datom_basis_t=, =datom_wal_bytes=,
+    =datom_retention_*=, =datom_raft_*=, =datom_dbsp_rows=, and
+    =datom_outbox_depth=.
+  - Operational admin surface (=inspect-outbox=, =health-report=) returning
+    =:healthy= / =:degraded= / =:unhealthy= with actionable issue diagnostics.
+- [[file:../../datom-next/POST-MERGE-QUALIFICATION.ec.org][POST-MERGE-QUALIFICATION.ec.org]]:
+  Complete post-merge playbook for 3-VPS physical Raft chaos, multi-GiB
+  multi-day soak & =ENOSPC= chaos on =build=, live Google/Microsoft/Twilio/Stripe
+  sandbox qualification, and 1M-input adversarial wire/crypto/EDN fuzzing.
+
+* Verification
+
+- =tests/ec/rig/m24_ops_ui_telemetry_test.ec=: PASS
+- Full =datom= + =rig= + =api= suites, =./bin/ec migrate --check=, and
+  =./bin/ec smell --git HEAD --json= verified cleanly.
