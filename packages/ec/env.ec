@@ -11,6 +11,7 @@
                       "lib/clojure/core_test"
                       "lib/clojure/data"
                       "lib/clojure/data.ec"
+                      "lib/clojure/datafy.ec"
                       "lib/clojure/edn.ec"
                       "lib/clojure/inspector.ec"
                       "lib/clojure/instant.ec"
