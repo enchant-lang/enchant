@@ -21,7 +21,7 @@
   (let [chosen (or policy-name default-name)]
     [chosen (kernel/policy chosen)]))
 
-(defn- arithmetic [root namespace name assumptions machine? policy-name]
+(defn- arithmetic [conn root namespace name assumptions machine? policy-name]
   (let [[policy-label policy] (resolve-policy policy-name (if machine? "quot" "propext"))
         prefix (str (ec.data.bytes/gunzip (File/read! (str root "/normalize.ndjson.gz")))
                     (ec.data.bytes/gunzip (File/read! (str root "/transfer.tail.gz"))))
@@ -29,8 +29,8 @@
                (str prefix (ec.data.bytes/gunzip (File/read! (str root "/tree.tail.gz"))))
                prefix)
         result (if machine?
-                 (affine/check-machine namespace assumptions name base policy)
-                 (affine/check namespace assumptions name base policy))
+                 (affine/check-machine namespace assumptions name base policy conn)
+                 (affine/check namespace assumptions name base policy conn))
         model-keys (if machine?
                      [:status :checked :axioms :reason :message :source-connection]
                      [:status :checked :axioms :reason :message])]
@@ -39,20 +39,17 @@
            :semantics (if machine? :signed-64-bit-word-with-bigint-fallback :mathematical-integers)
            :model (select-keys (:model result) model-keys))))
 
-(defn- list-law [root namespace name policy-name]
+(defn- list-law [conn root namespace name policy-name]
   (let [[policy-label policy] (resolve-policy policy-name "none")
-        conn (law/open ".enchant-cache/laws")]
-    (try
-      (let [r (law/check! conn namespace name (File/read! (str root "/program.ndjson")) policy)
-            r (assoc r :policy policy-label)]
-        (if (and (= :refuted (:status r)) (not (contains? r :counterexample)))
-          (assoc r :counterexample [(:input r)] :expected (:input r)) r))
-      (finally (d/close! conn)))))
+        r (law/check! conn namespace name (File/read! (str root "/program.ndjson")) policy)
+        r (assoc r :policy policy-label)]
+    (if (and (= :refuted (:status r)) (not (contains? r :counterexample)))
+      (assoc r :counterexample [(:input r)] :expected (:input r)) r)))
 
 (defn- decided? [r]
   (contains? #{:conditional :holds :refuted} (:status r)))
 
-(defn- check-target [root target {:keys [assumptions cases machine policy]}]
+(defn- check-target [conn root target {:keys [assumptions cases machine policy]}]
   (let [[namespace name :as parts] (ec.str/split target "/")]
     (when-not (and (= 2 (count parts)) (seq namespace) (seq name) (not (and cases assumptions)))
       (throw "Expected ns/fn with either --cases or --assume"))
@@ -66,26 +63,26 @@
       (cond
         cases (finite f cases)
         assumptions (assoc (or (affine/counterexample namespace assumptions name)
-                               (arithmetic root namespace name assumptions machine policy))
+                               (arithmetic conn root namespace name assumptions machine policy))
                            :premises assumptions)
         :else
         (let [form (get-in (ec.fn/definition f []) [:clauses 0 :body 0])
               op (when (list? form) (first form))]
           (if (contains? #{'= '<= '>= '< '> 'let 'if 'and} op)
-            (let [poly (affine/check-polynomial namespace name)]
+            (let [poly (affine/check-polynomial namespace name {:conn conn})]
               (if (decided? poly)
                 poly
-                (let [sym (law/check-symmetry namespace name)]
+                (let [sym (law/check-symmetry namespace name conn)]
                   (if (decided? sym)
                     sym
                     (if (= '= op)
-                      (let [ll (list-law root namespace name policy)]
+                      (let [ll (list-law conn root namespace name policy)]
                         (if (decided? ll) ll poly))
                       poly)))))
-            (let [ll (list-law root namespace name policy)]
+            (let [ll (list-law conn root namespace name policy)]
               (if (decided? ll)
                 ll
-                (let [sym (law/check-symmetry namespace name)]
+                (let [sym (law/check-symmetry namespace name conn)]
                   (if (decided? sym) sym ll))))))))))
 
 (defn- run [root index args]
@@ -94,9 +91,14 @@
     (if (or error (not= 1 (count (:verb ok))))
       {:status :unknown :reason :usage :message (or error "Expected ec prove ns/fn")}
       (let [callers (try (mapv :qname (ec.idx/impact target index)) (catch Exception _ nil))
-            result (try (check-target root target (:args ok))
-                        (catch Exception e {:status :unknown :reason :resolution :message (str e)}))]
-        (assoc result :target target :affected-callers callers :compiler-proof-authority false)))))
+            conn (law/open ".enchant-cache/laws")]
+        (try
+          (let [result (try (check-target conn root target (:args ok))
+                            (catch Exception e {:status :unknown :reason :resolution :message (str e)}))
+                cached-deps (law/dependents conn target)]
+            (assoc result :target target :affected-callers callers
+                   :cached-dependents cached-deps :compiler-proof-authority false))
+          (finally (d/close! conn)))))))
 
 (defn- display [result]
   (println (or (:target result) "prove") (name (:status result)))
@@ -105,7 +107,9 @@
     (when (contains? result field) (println " " (name field) (pr-str (get result field)))))
   (when-let [status (get-in result [:model :status])]
     (println "  kernel" status (get-in result [:model :checked]) "declarations"))
-  (println "  possible affected callers" (or (:affected-callers result) "index unavailable")))
+  (println "  possible affected callers" (or (:affected-callers result) "index unavailable"))
+  (when (seq (:cached-dependents result))
+    (println "  cached dependents" (:cached-dependents result))))
 
 (let [[root index & args] (ec.sys/argv)
       result (run root index (remove #{"--json"} args))]

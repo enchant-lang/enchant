@@ -10,41 +10,100 @@
    {:db/ident :law/library :db/valueType :db.type/string}
    {:db/ident :law/profile :db/valueType :db.type/string}
    {:db/ident :law/dependencies :db/valueType :db.type/string}
+   {:db/ident :law/depends-on :db/valueType :db.type/string :db/cardinality :db.cardinality/many :db/index true}
    {:db/ident :law/proof :db/valueType :db.type/string}
    {:db/ident :law/theorem :db/valueType :db.type/string}])
 
 (defn open [path]
   (if path (d/connect-with (disk/open path) schema) (d/connect schema)))
 
-(defn- kernel-revision []
+(defn- module-digest [modules]
   (identity/hash
-    (mapv (fn [module] (identity/hash (File/read! (ec.sys/source-path module))))
-          ["logic.kernel" "logic.kernel.conversion" "logic.kernel.division"
-           "logic.kernel.bundle" "logic.kernel.window" "logic.kernel.level"
-           "logic.kernel.typing" "logic.kernel.quotient" "logic.kernel.inductive"
-           "logic.kernel.memo" "logic.kernel.decimal" "logic.kernel.product"
-           "logic.lean" "logic.lean.content" "logic.proof.identity"])))
+    (mapv (fn [module] (identity/hash (File/read! (ec.sys/source-path module)))) modules)))
 
-;; Only a successful replay in this binding generation can skip reduction.
-;; Datom is untrusted even when all of its fields have valid hashes.
-(def ^:private checked-replay
-  (let [state (atom {:generation nil :entries {}})]
-    (fn [proposal policy key proof hit?]
-      (let [generation (ec.env/binding-generation)
-            stamp [key proof policy (:records proposal)]
-            snap @state
-            prior (when (= generation (:generation snap))
-                    (get (:entries snap) stamp))]
-        (if (and hit? prior)
-          [prior :memory]
-          (let [result (kernel/replay proposal policy)]
-            (when (= :checked (:status result))
-              (swap! state
-                     (fn [cur]
-                       (let [entries (if (= generation (:generation cur)) (:entries cur) {})
-                             next-entries (if (>= (count entries) 64) {stamp result} (assoc entries stamp result))]
-                         {:generation generation :entries next-entries}))))
-            [result (if hit? :verified :miss)]))))))
+(def ^:private kernel-modules
+  ["logic.kernel" "logic.kernel.conversion" "logic.kernel.division"
+   "logic.kernel.bundle" "logic.kernel.window" "logic.kernel.level"
+   "logic.kernel.typing" "logic.kernel.quotient" "logic.kernel.inductive"
+   "logic.kernel.memo" "logic.kernel.decimal" "logic.kernel.product"
+   "logic.lean" "logic.lean.content" "logic.proof.identity"])
+
+(defn kernel-revision
+  "Hash all trusted kernel, Lean decoder, and content-identity modules."
+  []
+  (module-digest kernel-modules))
+
+(defn verifier-revision
+  "Hash the kernel modules plus the live verification adapters."
+  []
+  (module-digest
+    (into kernel-modules
+          ["logic.proof.reconstruction" "dev.verify.replay" "dev.verify.law" "dev.verify.affine"])))
+
+(defn dependents
+  "Return sorted cached proof targets in `conn` whose recorded dependencies
+   include `target` (excluding `target` itself)."
+  [conn target]
+  (if-not (and conn (string? target) (seq target))
+    []
+    (->> (d/q [:find '?src :where ['?e :law/depends-on target] ['?e :law/source '?src]]
+              (d/db conn))
+         (map first)
+         (remove #(= % target))
+         distinct
+         sort
+         vec)))
+
+;; Only a successful check in this exact binding generation can skip re-checking.
+;; Datom rows on disk are never trusted without replaying on a fresh process.
+(def ^:private verified-memory (atom {:generation nil :entries {}}))
+
+(defn- stored-deps [stored]
+  (let [v (:law/depends-on stored)]
+    (cond
+      (nil? v) #{}
+      (set? v) v
+      (sequential? v) (set v)
+      :else #{v})))
+
+(defn- repair-tx [stored scalar-row deps-set]
+  (let [eid (or (:db/id stored) -1)
+        old-deps (stored-deps stored)
+        retracts (mapv (fn [d] [:db/retract eid :law/depends-on d])
+                       (remove #(contains? deps-set %) old-deps))
+        adds (mapv (fn [d] [:db/add eid :law/depends-on d])
+                   (remove #(contains? old-deps %) deps-set))]
+    (into (conj retracts (assoc scalar-row :db/id eid)) adds)))
+
+(defn record-verified!
+  "Check `compute-fn` against a content-addressed K10 Datom ledger and a
+   generation-scoped in-process memory cache. `compute-fn` returns `[ok? result]`.
+   Tampered or missing rows always re-run `compute-fn` and repair only on `ok?`."
+  [conn {:keys [key source library theorem profile dependencies depends-on proof stamp]} compute-fn]
+  (let [deps-set (set (or depends-on #{source}))
+        scalar-row {:law/key key :law/source source :law/library library :law/theorem theorem
+                    :law/profile profile :law/dependencies dependencies :law/proof proof}
+        stored (when conn (d/entity (d/db conn) [:law/key key]))
+        cached? (and stored
+                     (= scalar-row (select-keys stored (keys scalar-row)))
+                     (= deps-set (stored-deps stored)))
+        generation (ec.env/binding-generation)
+        mem-key [key proof stamp]
+        snap @verified-memory
+        prior (when (and cached? (= generation (:generation snap)))
+                (get (:entries snap) mem-key))]
+    (if prior
+      [prior :memory cached?]
+      (let [[ok? result] (compute-fn)]
+        (when ok?
+          (swap! verified-memory
+                 (fn [cur]
+                   (let [entries (if (= generation (:generation cur)) (:entries cur) {})
+                         next-entries (if (>= (count entries) 64) {mem-key result} (assoc entries mem-key result))]
+                     {:generation generation :entries next-entries})))
+          (when (and conn (not cached?))
+            (d/transact! conn (repair-tx stored scalar-row deps-set))))
+        [result (if (and ok? cached?) :verified :miss) (and ok? cached?)]))))
 
 (defn- expand-expr [expr parameter namespace name stack budget definitions]
   (loop [x expr depth 0 definitions definitions]
@@ -254,7 +313,6 @@
            dependencies (identity/hash [deps library])
            key (identity/hash [(if predicate? :list-law-eq-v4 :list-law-v4)
                                namespace name form dependencies profile])
-           stored (d/entity (d/db conn) [:law/key key])
            input '(1 2)
            _ (when-not (unchanged? namespace name function source)
                (throw (ex-info "Definition changed" {:reason :definition-changed})))
@@ -286,31 +344,31 @@
                               (lean/propose graph ["Enchant" "preservesList"] [["u_1"]] goal
                                             (witness depth u candidate runtime?)))
                    proof (identity/hash (lean/encode proposal))
-                   row {:law/key key :law/source (str namespace "/" name)
-                        :law/library library :law/theorem (ec.data.json/encode candidate)
-                        :law/profile profile :law/dependencies dependencies :law/proof proof}
-                   cached (= row (select-keys stored (keys row)))
-                   [report cache] (checked-replay proposal policy key proof cached)]
+                   depends-on (set (map (fn [[n _ _]] (str namespace "/" n)) deps))
+                   [report cache cached?]
+                   (record-verified! conn
+                     {:key key :source (str namespace "/" name) :library library
+                      :theorem (ec.data.json/encode candidate) :profile profile
+                      :dependencies dependencies :depends-on depends-on :proof proof
+                      :stamp [policy (:records proposal)]}
+                     (fn []
+                       (let [r (kernel/replay proposal policy)]
+                         [(and (= :checked (:status r)) (unchanged? namespace name function source)) r])))]
                (cond
                  (not= :checked (:status report)) report
                  (not (unchanged? namespace name function source))
                  {:status :unknown :reason :definition-changed}
                  :else
-                 (do
-                   (when-not cached
-                     (d/transact! conn [(assoc row :db/id -1)]))
-                   (when-not (unchanged? namespace name function source)
-                     (throw (ex-info "Definition changed" {:reason :definition-changed})))
-                   {:status :conditional :model report :theorem candidate
-                    :search (if cached :replayed :discovered) :key key
-                    :cache cache :profile profile :dependencies dependencies :proof proof
-                    :reverse-calls depth
-                    :form form
-                    :semantics (cond program? :resolved-list-program runtime? :proper-list-buffer :else :list-reversal)
-                    :assumptions [(if runtime? :runtime-implements-buffer-model :native-reverse-is-list-reversal)
-                                  (if program? :resolved-forms-follow-call-semantics :source-agrees-with-execution)
-                                  :integer-list-equality-is-structural]
-                    :compiler-proof-authority false})))))))
+                 {:status :conditional :model report :theorem candidate
+                  :search (if cached? :replayed :discovered) :key key
+                  :cache cache :profile profile :dependencies dependencies :proof proof
+                  :reverse-calls depth
+                  :form form
+                  :semantics (cond program? :resolved-list-program runtime? :proper-list-buffer :else :list-reversal)
+                  :assumptions [(if runtime? :runtime-implements-buffer-model :native-reverse-is-list-reversal)
+                                (if program? :resolved-forms-follow-call-semantics :source-agrees-with-execution)
+                                :integer-list-equality-is-structural]
+                  :compiler-proof-authority false}))))))
      (catch Exception e {:status :unknown :reason (or (:reason (ex-data e)) :execution)
                          :message (str e)}))))
 
@@ -379,23 +437,24 @@
 
 (declare eval-grid-expr)
 
-(defn- expand-grid-helper [namespace name stack budget nonempty?]
+(defn- expand-grid-helper [namespace name stack budget nonempty? deps]
   (when (or (contains? stack name) (>= (count stack) 32))
     (throw (ex-info "Recursive symmetry definition" {:reason :recursion})))
   (let [{:keys [parameter body]} (read-symmetry-fn namespace name)]
-    (eval-grid-expr namespace {parameter [:grid [0 false]]} body (conj stack name) budget nonempty?)))
+    (swap! deps conj [(str namespace "/" name) (str parameter) (pr-str body)])
+    (eval-grid-expr namespace {parameter [:grid [0 false]]} body (conj stack name) budget nonempty? deps)))
 
-(defn- eval-grid-let [namespace locals bindings body stack budget nonempty?]
+(defn- eval-grid-let [namespace locals bindings body stack budget nonempty? deps]
   (when-not (and (vector? bindings) (even? (count bindings)))
     (throw (ex-info "Expected flat let bindings" {:reason :expression})))
   (let [env (reduce (fn [acc [pat init]]
                       (when-not (and (symbol? pat) (not (contains? (set symmetry-primitives) pat)))
                         (throw (ex-info "Expected symbol binding in symmetry let" {:reason :expression})))
-                      (assoc acc pat (eval-grid-expr namespace acc init stack budget nonempty?)))
+                      (assoc acc pat (eval-grid-expr namespace acc init stack budget nonempty? deps)))
                     locals (partition 2 bindings))]
-    (eval-grid-expr namespace env body stack budget nonempty?)))
+    (eval-grid-expr namespace env body stack budget nonempty? deps)))
 
-(defn- eval-grid-expr [namespace locals form stack budget nonempty?]
+(defn- eval-grid-expr [namespace locals form stack budget nonempty? deps]
   (when (neg? (swap! budget dec))
     (throw (ex-info "Symmetry expression too deep" {:reason :depth})))
   (cond
@@ -406,21 +465,21 @@
     (let [op (first form)]
       (cond
         (and (= op 'let) (= 3 (count form)))
-        (eval-grid-let namespace locals (second form) (nth form 2) stack budget nonempty?)
+        (eval-grid-let namespace locals (second form) (nth form 2) stack budget nonempty? deps)
 
         (and (= op 'vec) (= 2 (count form))
              (list? (second form)) (= 2 (count (second form))) (= 'reverse (first (second form))))
-        (let [[tag g] (eval-grid-expr namespace locals (second (second form)) stack budget nonempty?)]
+        (let [[tag g] (eval-grid-expr namespace locals (second (second form)) stack budget nonempty? deps)]
           (when-not (= :grid tag) (throw (ex-info "Expected grid expression" {:reason :expression})))
           [:grid (d4-compose [2 true] g)])
 
         (and (= op 'mapv) (= 3 (count form)) (flip-row-fn? (second form)))
-        (let [[tag g] (eval-grid-expr namespace locals (nth form 2) stack budget nonempty?)]
+        (let [[tag g] (eval-grid-expr namespace locals (nth form 2) stack budget nonempty? deps)]
           (when-not (= :grid tag) (throw (ex-info "Expected grid expression" {:reason :expression})))
           [:grid (d4-compose [0 true] g)])
 
         (and (= op 'apply) (= 4 (count form)) (= 'mapv (second form)) (= 'vector (nth form 2)))
-        (let [[tag g] (eval-grid-expr namespace locals (nth form 3) stack budget nonempty?)]
+        (let [[tag g] (eval-grid-expr namespace locals (nth form 3) stack budget nonempty? deps)]
           (when-not (= :grid tag) (throw (ex-info "Expected grid expression" {:reason :expression})))
           (reset! nonempty? true)
           [:grid (d4-compose [3 true] g)])
@@ -428,25 +487,25 @@
         (and (= op 'count) (= 2 (count form)))
         (let [inner (second form)]
           (if (and (list? inner) (= 2 (count inner)) (= 'first (first inner)))
-            (let [[tag [rot _]] (eval-grid-expr namespace locals (second inner) stack budget nonempty?)]
+            (let [[tag [rot _]] (eval-grid-expr namespace locals (second inner) stack budget nonempty? deps)]
               (when-not (= :grid tag) (throw (ex-info "Expected grid expression" {:reason :expression})))
               (reset! nonempty? true)
               [:dim (if (even? rot) :width :height)])
-            (let [[tag [rot _]] (eval-grid-expr namespace locals inner stack budget nonempty?)]
+            (let [[tag [rot _]] (eval-grid-expr namespace locals inner stack budget nonempty? deps)]
               (when-not (= :grid tag) (throw (ex-info "Expected grid expression" {:reason :expression})))
               [:dim (if (even? rot) :height :width)])))
 
         (and (= op '*) (= 3 (count form)))
-        (let [[t1 d1] (eval-grid-expr namespace locals (second form) stack budget nonempty?)
-              [t2 d2] (eval-grid-expr namespace locals (nth form 2) stack budget nonempty?)]
+        (let [[t1 d1] (eval-grid-expr namespace locals (second form) stack budget nonempty? deps)
+              [t2 d2] (eval-grid-expr namespace locals (nth form 2) stack budget nonempty? deps)]
           (when-not (and (= :dim t1) (= :dim t2))
             (throw (ex-info "Expected grid dimensions" {:reason :expression})))
           [:dim-prod (vec (sort [d1 d2]))])
 
         (and (= 2 (count form)) (symbol? op)
              (not (contains? locals op)) (nil? (ec.str/index-of (str op) "/")))
-        (let [[tag arg-g] (eval-grid-expr namespace locals (second form) stack budget nonempty?)
-              [htag h-g] (expand-grid-helper namespace (str op) stack budget nonempty?)]
+        (let [[tag arg-g] (eval-grid-expr namespace locals (second form) stack budget nonempty? deps)
+              [htag h-g] (expand-grid-helper namespace (str op) stack budget nonempty? deps)]
           (when-not (and (= :grid tag) (= :grid htag))
             (throw (ex-info "Expected unary grid transform" {:reason :expression})))
           [:grid (d4-compose h-g arg-g)])
@@ -461,7 +520,7 @@
     :dim (if (= :height v) (count symmetry-witness) (count (first symmetry-witness)))
     :dim-prod (reduce * 1 (map #(if (= :height %) (count symmetry-witness) (count (first symmetry-witness))) v))))
 
-(defn- check-symmetry-pred [namespace locals form stack budget nonempty?]
+(defn- check-symmetry-pred [namespace locals form stack budget nonempty? deps]
   (cond
     ;; Handle unexpanded (and p1 p2 ...) as well as macroexpanded (let [t a] (if t b t))
     (and (list? form) (<= 2 (count form)) (= 'and (first form)))
@@ -471,7 +530,7 @@
       (loop [ps (rest form) last-r {:status :conditional}]
         (if (empty? ps)
           last-r
-          (let [r (check-symmetry-pred namespace locals (first ps) stack budget nonempty?)]
+          (let [r (check-symmetry-pred namespace locals (first ps) stack budget nonempty? deps)]
             (if (= :refuted (:status r)) r (recur (rest ps) r))))))
 
     ;; Recognize macroexpanded (and a b) -> (let [t a] (if t b t))
@@ -481,9 +540,9 @@
            (and (symbol? tmp) (list? body) (= 4 (count body)) (= 'if (first body))
                 (= tmp (second body)) (= tmp (nth body 3)))))
     (let [[_ [_ init] [_ _ rhs _]] form
-          r1 (check-symmetry-pred namespace locals init stack budget nonempty?)]
+          r1 (check-symmetry-pred namespace locals init stack budget nonempty? deps)]
       (if (= :refuted (:status r1)) r1
-        (check-symmetry-pred namespace locals rhs stack budget nonempty?)))
+        (check-symmetry-pred namespace locals rhs stack budget nonempty? deps)))
 
     (and (list? form) (= 3 (count form)) (= 'let (first form)))
     (let [[_ bindings body] form]
@@ -492,13 +551,13 @@
       (let [env (reduce (fn [acc [pat init]]
                           (when-not (and (symbol? pat) (not (contains? (set symmetry-primitives) pat)))
                             (throw (ex-info "Expected symbol binding" {:reason :expression})))
-                          (assoc acc pat (eval-grid-expr namespace acc init stack budget nonempty?)))
+                          (assoc acc pat (eval-grid-expr namespace acc init stack budget nonempty? deps)))
                         locals (partition 2 bindings))]
-        (check-symmetry-pred namespace env body stack budget nonempty?)))
+        (check-symmetry-pred namespace env body stack budget nonempty? deps)))
 
     (and (list? form) (= 3 (count form)) (= '= (first form)))
-    (let [lhs (eval-grid-expr namespace locals (second form) stack budget nonempty?)
-          rhs (eval-grid-expr namespace locals (nth form 2) stack budget nonempty?)]
+    (let [lhs (eval-grid-expr namespace locals (second form) stack budget nonempty? deps)
+          rhs (eval-grid-expr namespace locals (nth form 2) stack budget nonempty? deps)]
       (when-not (= (first lhs) (first rhs))
         (throw (ex-info "Mismatched symmetry comparison" {:reason :expression})))
       (if (= lhs rhs)
@@ -507,7 +566,7 @@
          :left (eval-symmetry-witness lhs) :right (eval-symmetry-witness rhs)}))
 
     :else
-    (let [[tag g :as res] (eval-grid-expr namespace locals form stack budget nonempty?)]
+    (let [[tag g :as res] (eval-grid-expr namespace locals form stack budget nonempty? deps)]
       (when-not (= :grid tag)
         (throw (ex-info "Expected grid symmetry law" {:reason :expression})))
       (if (= [0 false] g)
@@ -517,22 +576,41 @@
 
 (defn check-symmetry
   "Verify a 2D grid dihedral (D4) symmetry or dimension-invariance law
-   natively by group normalization. Refutations report a 2x3 witness grid."
-  [namespace name]
-  (try
-    (let [generation (ec.env/binding-generation)
-          {:keys [function parameter body]} (read-symmetry-fn namespace name)
-          nonempty? (atom false)
-          budget (atom 512)
-          result (check-symmetry-pred namespace {parameter [:grid [0 false]]} body #{name} budget nonempty?)]
-      (when-not (and (= generation (ec.env/binding-generation))
-                     (identical? function (ec.ns/fetch namespace name)))
-        (throw (ex-info "Definition changed" {:reason :definition-changed})))
-      (merge {:scope :grid-symmetry :method :dihedral-normalization
-              :assumptions [(if @nonempty? :nonempty-rectangular-grid :rectangular-grid)
-                            :faithful-reflection]
-              :compiler-proof-authority false}
-             (dissoc result :left-element :right-element)))
-    (catch Exception e
-      {:status :unknown :reason (or (:reason (ex-data e)) :resolution)
-       :compiler-proof-authority false})))
+   natively by group normalization. Refutations report a 2x3 witness grid.
+   Pass an optional Datom `conn` to record and verify content-addressed K10 entries."
+  ([namespace name] (check-symmetry namespace name nil))
+  ([namespace name conn]
+   (try
+     (let [generation (ec.env/binding-generation)
+           {:keys [function parameter body]} (read-symmetry-fn namespace name)
+           source (str namespace "/" name)
+           nonempty? (atom false)
+           budget (atom 512)
+           deps (atom [[source (str parameter) (pr-str body)]])
+           result (check-symmetry-pred namespace {parameter [:grid [0 false]]} body #{name} budget nonempty? deps)]
+       (when-not (and (= generation (ec.env/binding-generation))
+                      (identical? function (ec.ns/fetch namespace name)))
+         (throw (ex-info "Definition changed" {:reason :definition-changed})))
+       (let [base (merge {:scope :grid-symmetry :method :dihedral-normalization
+                          :assumptions [(if @nonempty? :nonempty-rectangular-grid :rectangular-grid)
+                                        :faithful-reflection]
+                          :compiler-proof-authority false}
+                         (dissoc result :left-element :right-element))]
+         (if (and conn (= :conditional (:status base)))
+           (let [dep-list (vec (distinct @deps))
+                 dependencies (identity/hash dep-list)
+                 profile (replay/profile-id (verifier-revision) {} 0)
+                 key (identity/hash [:grid-symmetry-v1 source dependencies profile])
+                 proof (identity/hash [:dihedral-normalization (:assumptions base) dep-list])
+                 [verdict cache _]
+                 (record-verified! conn
+                   {:key key :source source :library "" :theorem "\"dihedral-normalization\""
+                    :profile profile :dependencies dependencies
+                    :depends-on (set (map first dep-list)) :proof proof
+                    :stamp [:grid-symmetry (:assumptions base)]}
+                   (fn [] [true base]))]
+             (assoc verdict :key key :profile profile :dependencies dependencies :proof proof :cache cache))
+           base)))
+     (catch Exception e
+       {:status :unknown :reason (or (:reason (ex-data e)) :resolution)
+        :compiler-proof-authority false}))))

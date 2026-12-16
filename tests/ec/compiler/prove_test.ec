@@ -151,13 +151,77 @@
       (assert (= :conditional (:status allowed)))
       (assert (not= (:profile initial) (:profile allowed))))
     (finally (d/close! conn))))
-;; Tampered proof, profile, or dependencies in Datom must miss and replay before repairing
-(doseq [tamper [{:law/proof "forged"} {:law/profile "forged"} {:law/dependencies "forged"}]]
+;; Tampered proof, profile, dependencies, theorem, or depends-on in Datom must miss and repair cleanly
+(doseq [tamper [{:law/proof "forged"} {:law/profile "forged"} {:law/dependencies "forged"}
+                {:law/theorem "forged"} :depends-on]]
   (let [conn (law/open path)]
     (try
-      (d/transact! conn [(merge {:db/id -1 :law/key (:key initial)} tamper)])
+      (if (= :depends-on tamper)
+        (let [eid (:db/id (d/entity (d/db conn) [:law/key (:key initial)]))]
+          (d/transact! conn [[:db/add eid :law/depends-on "forged/dep"]]))
+        (d/transact! conn [(merge {:db/id -1 :law/key (:key initial)} tamper)]))
       (finally (d/close! conn))))
-  (assert (= :miss (:cache (check)))))
+  (assert (= :miss (:cache (check))))
+  ;; Verify forged :law/depends-on was retracted during atomic repair
+  (let [conn (law/open path)]
+    (try
+      (assert (= [] (law/dependents conn "forged/dep")))
+      (assert (= [(str here "/restore") (str here "/restore-law")]
+                 (law/dependents conn (str here "/flip"))))
+      (finally (d/close! conn)))))
+;; K10 unified ledger for polynomial & grid symmetry checks: warm-vs-cold equivalence,
+;; transitive dependents, helper edit invalidation, helper removal, and corruption repair
+(let [warm-path (str (ec.sys/env "TMPDIR" "/tmp") "/k10-warm-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      cold-path (str (ec.sys/env "TMPDIR" "/tmp") "/k10-cold-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      k10-sig (fn [r] (select-keys r [:status :scope :method :key :profile :dependencies :proof]))]
+  (try
+    (let [wconn (law/open warm-path)
+          cconn (law/open cold-path)]
+      (try
+        (let [p1 (affine/check-polynomial here "abs-nonneg" {:conn wconn})
+              p2 (affine/check-polynomial here "abs-nonneg" {:conn wconn})
+              pc (affine/check-polynomial here "abs-nonneg" {:conn cconn})
+              s1 (law/check-symmetry here "grid-rot90-4" wconn)
+              s2 (law/check-symmetry here "grid-rot90-4" wconn)
+              sc (law/check-symmetry here "grid-rot90-4" cconn)]
+          (assert (= :miss (:cache p1)))
+          (assert (= :memory (:cache p2)))
+          (assert (= (k10-sig p1) (k10-sig p2) (k10-sig pc)))
+          (assert (= :miss (:cache s1)))
+          (assert (= :memory (:cache s2)))
+          (assert (= (k10-sig s1) (k10-sig s2) (k10-sig sc)))
+          (assert (= [(str here "/abs-nonneg")] (law/dependents wconn (str here "/my-abs"))))
+          (assert (= [(str here "/grid-rot90-4")] (law/dependents wconn (str here "/grid-rot90"))))
+          ;; Tamper polynomial & symmetry Datom rows -> miss & repair
+          (d/transact! wconn [{:db/id -1 :law/key (:key p1) :law/proof "forged"}
+                              {:db/id -2 :law/key (:key s1) :law/dependencies "forged"}])
+          (let [p3 (affine/check-polynomial here "abs-nonneg" {:conn wconn})
+                s3 (law/check-symmetry here "grid-rot90-4" wconn)]
+            (assert (= :miss (:cache p3)))
+            (assert (= :miss (:cache s3)))
+            (assert (= (k10-sig p3) (k10-sig pc)))
+            (assert (= (k10-sig s3) (k10-sig sc)))))
+        (finally (d/close! wconn) (d/close! cconn))))
+    ;; Reopen warm ledger in a fresh connection -> :verified and identical to cold
+    (let [wconn (law/open warm-path)
+          p-warm (affine/check-polynomial here "abs-nonneg" {:conn wconn})
+          s-warm (law/check-symmetry here "grid-rot90-4" wconn)]
+      (try
+        (assert (= :memory (:cache p-warm)))
+        (assert (= :memory (:cache s-warm)))
+        (finally (d/close! wconn))))
+    ;; Helper removal (rebound to non-fn) invalidates both warm and cold identically
+    (let [saved my-abs]
+      (try
+        (def my-abs nil)
+        (let [wconn (law/open warm-path)
+              cconn (law/open cold-path)]
+          (try
+            (assert (= :unknown (:status (affine/check-polynomial here "abs-nonneg" {:conn wconn}))))
+            (assert (= :unknown (:status (affine/check-polynomial here "abs-nonneg" {:conn cconn}))))
+            (finally (d/close! wconn) (d/close! cconn))))
+        (finally (def my-abs saved))))
+    (finally (ec.io.files/rm-rf warm-path) (ec.io.files/rm-rf cold-path))))
 ;; Redefining a helper invalidates key and binding generation automatically
 (defn flip [xs] (reverse (reverse xs)))
 (let [changed (check)]

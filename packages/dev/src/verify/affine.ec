@@ -1,6 +1,9 @@
 (ns dev.verify.affine
-  (:require [logic.lean :as lean] [logic.proof.term :as t] [logic.proof.query :as q]
-            [logic.proof :as proof] [logic.proof.reconstruction :as r]))
+  (:require [logic.lean :as lean] [logic.kernel :as kernel]
+            [logic.proof.term :as t] [logic.proof.query :as q]
+            [logic.proof :as proof] [logic.proof.identity :as identity]
+            [logic.proof.reconstruction :as r]
+            [dev.verify.law :as law] [dev.verify.replay :as replay]))
 
 (def ^:private primitives '[+ - * <=])
 
@@ -120,14 +123,48 @@
           (if final? true (recur (inc i) (nth node 2))))))
     (catch Exception _ false)))
 
-(defn- verify [namespace assumptions conclusion base policy machine?]
+(defn- replay-affine [conn namespace assumptions conclusion bindings query certificate base policy machine?]
+  (if-not conn
+    (let [model (if machine?
+                  (r/check-machine base ["machineBound"] query certificate policy)
+                  (r/check-affine base ["liveBound"] query certificate policy))]
+      [model nil])
+    (let [proposal (try
+                     (if machine?
+                       (r/propose-machine base ["machineBound"] query certificate)
+                       (r/propose-affine base ["liveBound"] query certificate))
+                     (catch Exception e
+                       {:status :unverified :reason :reconstruction :detail (str e)
+                        :source-connection :not-established :compiler-proof-authority false}))]
+      (if-not (:graph proposal)
+        [proposal nil]
+        (let [deps (mapv (fn [b] [(str namespace "/" (:name b)) (:params b) (pr-str (:form b))]) bindings)
+              library (identity/hash base)
+              profile (replay/profile-id (law/kernel-revision) policy 30000)
+              dependencies (identity/hash [deps library])
+              proof-hash (identity/hash (lean/encode (:graph proposal)))
+              key (identity/hash [(if machine? :affine-machine-v1 :affine-v1)
+                                  namespace assumptions conclusion dependencies profile])
+              [model cache _]
+              (law/record-verified! conn
+                {:key key :source (str namespace "/" conclusion) :library library
+                 :theorem (if machine? "[\"machineBound\"]" "[\"liveBound\"]")
+                 :profile profile :dependencies dependencies
+                 :depends-on (set (map first deps)) :proof proof-hash
+                 :stamp [policy (:records (:graph proposal))]}
+                (fn []
+                  (let [res (kernel/replay (:graph proposal) policy)
+                        merged (merge proposal (select-keys res [:status :checked :axioms :declaration
+                                                                 :reason :message :reduction-limit :peak-reduction]))]
+                    [(= :checked (:status merged)) merged])))]
+          [model {:key key :profile profile :dependencies dependencies :proof proof-hash :cache cache}])))))
+
+(defn- verify [namespace assumptions conclusion base policy machine? conn]
   (try
     (let [{:keys [generation bindings query]} (resolve-query namespace assumptions conclusion)
           certificate (:certificate (proof/produce query))
           _ (require! (some? certificate) :no-certificate)
-          model (if machine?
-                  (r/check-machine base ["machineBound"] query certificate policy)
-                  (r/check-affine base ["liveBound"] query certificate policy))
+          [model k10] (replay-affine conn namespace assumptions conclusion bindings query certificate base policy machine?)
           current (resolve-query namespace assumptions conclusion)]
       (require! (and (= generation (:generation current)) (= query (:query current))
                      (every? true? (map #(identical? (:function %1) (:function %2))
@@ -135,15 +172,16 @@
       (when (and machine? (= :checked (:status model)))
         (require! (matches-machine? (:bindings current) (:graph model) (:columns model)) :machine-statement))
       (require! (= generation (ec.env/binding-generation)) :definition-changed)
-      {:status (if (= :checked (:status model)) :conditional :unknown)
-       :generation generation :namespace namespace :scope :resolved-affine-implication
-       :definitions (mapv #(dissoc % :function) bindings)
-       :assumes (if machine?
-                  [:integer-arguments :faithful-reflection :word-dispatch :exact-bigint-fallback]
-                  [:integer-arguments :exact-integer-primitives :faithful-reflection])
-       :model (if (and machine? (= :checked (:status model)))
-                (assoc model :source-connection :matched-live-syntax) model)
-       :compiler-proof-authority false})
+      (merge {:status (if (= :checked (:status model)) :conditional :unknown)
+              :generation generation :namespace namespace :scope :resolved-affine-implication
+              :definitions (mapv #(dissoc % :function) bindings)
+              :assumes (if machine?
+                         [:integer-arguments :faithful-reflection :word-dispatch :exact-bigint-fallback]
+                         [:integer-arguments :exact-integer-primitives :faithful-reflection])
+              :model (if (and machine? (= :checked (:status model)))
+                       (assoc model :source-connection :matched-live-syntax) model)
+              :compiler-proof-authority false}
+             (when (and k10 (= :checked (:status model))) k10)))
     (catch Exception e
       {:status :unknown :reason (or (:reason (ex-data e)) :resolution)
        :compiler-proof-authority false})))
@@ -151,15 +189,21 @@
 (defn check
   "Reconstruct an implication over live arithmetic forms. Conditional
    on integer inputs and exact primitive semantics. Never invoke the
-   inspected code or reuse an earlier definition's result."
-  [namespace assumptions conclusion base policy]
-  (verify namespace assumptions conclusion base policy false))
+   inspected code or reuse an earlier definition's result.
+   An optional sixth argument supplies a K10 Datom ledger connection."
+  ([namespace assumptions conclusion base policy]
+   (verify namespace assumptions conclusion base policy false nil))
+  ([namespace assumptions conclusion base policy conn]
+   (verify namespace assumptions conclusion base policy false conn)))
 
 (defn check-machine
   "Check the resolved predicates against signed word operations with
-   arbitrary-precision fallback. The runtime implementation is assumed."
-  [namespace assumptions conclusion base policy]
-  (verify namespace assumptions conclusion base policy true))
+   arbitrary-precision fallback. The runtime implementation is assumed.
+   An optional sixth argument supplies a K10 Datom ledger connection."
+  ([namespace assumptions conclusion base policy]
+   (verify namespace assumptions conclusion base policy true nil))
+  ([namespace assumptions conclusion base policy conn]
+   (verify namespace assumptions conclusion base policy true conn)))
 
 ;; Sparse integer polynomials. Sorted argument positions identify a monomial.
 ;; Cap expansion before multiplying, including expressions that cancel later.
@@ -231,44 +275,44 @@
 
 (declare eval-branches)
 
-(defn- eval-arg-list [namespace locals forms depth fuel guards]
+(defn- eval-arg-list [namespace locals forms depth fuel guards deps]
   (reduce (fn [states expr]
             (cap-branches
               (vec (mapcat (fn [[gs vals]]
                              (map (fn [[gs2 v]] [gs2 (conj vals v)])
-                                  (eval-branches namespace locals expr depth fuel gs)))
+                                  (eval-branches namespace locals expr depth fuel gs deps)))
                            states))))
           [[guards []]] forms))
 
-(defn- eval-let [namespace locals bindings body depth fuel guards]
+(defn- eval-let [namespace locals bindings body depth fuel guards deps]
   (require! (and (vector? bindings) (even? (count bindings))) :expression)
   (let [states (reduce (fn [st [pat init]]
                          (cap-branches
                            (vec (mapcat (fn [[gs env]]
                                           (map (fn [[gs2 v]] [gs2 (bind-pattern env pat v)])
-                                               (eval-branches namespace env init (inc depth) fuel gs)))
+                                               (eval-branches namespace env init (inc depth) fuel gs deps)))
                                         st))))
                        [[guards locals]] (partition 2 bindings))]
     (cap-branches
       (vec (mapcat (fn [[gs env]]
-                     (eval-branches namespace env body (inc depth) fuel gs))
+                     (eval-branches namespace env body (inc depth) fuel gs deps))
                    states)))))
 
-(defn- eval-if [namespace locals test then else depth fuel guards]
+(defn- eval-if [namespace locals test then else depth fuel guards deps]
   (cond
     (or (false? test) (nil? test))
-    (eval-branches namespace locals else (inc depth) fuel guards)
+    (eval-branches namespace locals else (inc depth) fuel guards deps)
 
     (or (true? test) (int? test))
-    (eval-branches namespace locals then (inc depth) fuel guards)
+    (eval-branches namespace locals then (inc depth) fuel guards deps)
 
     (and (list? test) (= 3 (count test)) (contains? #{'= '<= '>= '< '>} (first test)))
     (let [op (first test)
-          arg-states (eval-arg-list namespace locals [(second test) (nth test 2)] (inc depth) fuel guards)]
+          arg-states (eval-arg-list namespace locals [(second test) (nth test 2)] (inc depth) fuel guards deps)]
       (cap-branches
         (vec (mapcat (fn [[gs [a b]]]
                        (mapcat (fn [[gs2 truth?]]
-                                 (eval-branches namespace locals (if truth? then else) (inc depth) fuel gs2))
+                                 (eval-branches namespace locals (if truth? then else) (inc depth) fuel gs2 deps))
                                (guard-branches gs op a b)))
                      arg-states))))
 
@@ -290,41 +334,41 @@
       (contains? core-helpers op) "core"
       :else namespace)))
 
-(defn- eval-branches [namespace locals form depth fuel guards]
+(defn- eval-branches [namespace locals form depth fuel guards deps]
   (require! (and (< depth 32) (pos? (swap! fuel dec))) :depth)
   (cond
     (int? form) [[guards (accumulate {} [] form)]]
     (symbol? form) [[guards (or (get locals form) (require! false :free-name))]]
     (vector? form)
     (mapv (fn [[gs vals]] [gs [:vec vals]])
-          (eval-arg-list namespace locals form (inc depth) fuel guards))
+          (eval-arg-list namespace locals form (inc depth) fuel guards deps))
 
     (and (list? form) (symbol? (first form)))
     (let [op (first form) raw-args (rest form)]
       (cond
         (and (= op 'let) (= 2 (count raw-args)))
-        (eval-let namespace locals (first raw-args) (second raw-args) depth fuel guards)
+        (eval-let namespace locals (first raw-args) (second raw-args) depth fuel guards deps)
 
         (and (= op 'if) (or (= 2 (count raw-args)) (= 3 (count raw-args))))
         (eval-if namespace locals (first raw-args) (second raw-args)
-                 (if (= 3 (count raw-args)) (nth raw-args 2) nil) depth fuel guards)
+                 (if (= 3 (count raw-args)) (nth raw-args 2) nil) depth fuel guards deps)
 
         (contains? #{'+ '- '*} op)
         (do (require! (pos? (count raw-args)) :arity)
             (mapv (fn [[gs vals]] [gs (apply-arith op vals)])
-                  (eval-arg-list namespace locals raw-args (inc depth) fuel guards)))
+                  (eval-arg-list namespace locals raw-args (inc depth) fuel guards deps)))
 
         (and (= op 'first) (= 1 (count raw-args)))
         (mapv (fn [[gs [v]]]
                 (require! (and (vec-poly? v) (pos? (count (second v)))) :expression)
                 [gs (first (second v))])
-              (eval-arg-list namespace locals raw-args (inc depth) fuel guards))
+              (eval-arg-list namespace locals raw-args (inc depth) fuel guards deps))
 
         (and (= op 'next) (= 1 (count raw-args)))
         (mapv (fn [[gs [v]]]
                 (require! (and (vec-poly? v) (> (count (second v)) 1)) :expression)
                 [gs [:vec (subvec (second v) 1)]])
-              (eval-arg-list namespace locals raw-args (inc depth) fuel guards))
+              (eval-arg-list namespace locals raw-args (inc depth) fuel guards deps))
 
         (and (= op 'nth) (= 2 (count raw-args)) (int? (second raw-args)))
         (let [idx (second raw-args)]
@@ -332,7 +376,7 @@
           (mapv (fn [[gs [v]]]
                   (require! (and (vec-poly? v) (< idx (count (second v)))) :expression)
                   [gs (nth (second v) idx)])
-                (eval-arg-list namespace locals [(first raw-args)] (inc depth) fuel guards)))
+                (eval-arg-list namespace locals [(first raw-args)] (inc depth) fuel guards deps)))
 
         :else
         (do
@@ -340,11 +384,12 @@
                     :operation)
           (let [target-ns (resolve-helper-ns namespace op)
                 {:keys [params form]} (read-binding target-ns (str op) polynomial-ops)
-                arg-states (eval-arg-list namespace locals raw-args (inc depth) fuel guards)]
+                _ (when deps (swap! deps conj [(str target-ns "/" op) params (pr-str form)]))
+                arg-states (eval-arg-list namespace locals raw-args (inc depth) fuel guards deps)]
             (require! (= (count params) (count raw-args)) :arity)
             (cap-branches
               (vec (mapcat (fn [[gs vals]]
-                             (eval-branches target-ns (zipmap params vals) form (inc depth) fuel gs))
+                             (eval-branches target-ns (zipmap params vals) form (inc depth) fuel gs deps))
                            arg-states)))))))
 
     :else (require! false :expression)))
@@ -406,8 +451,8 @@
 (defn- sides [namespace {:keys [params form]}]
   (let [locals (zipmap params (mapv (fn [i] {[i] 1}) (range (count params))))
         fuel (atom 1024)
-        l (eval-branches namespace locals (second form) 0 fuel [])
-        r (eval-branches namespace locals (nth form 2) 0 fuel [])]
+        l (eval-branches namespace locals (second form) 0 fuel [] nil)
+        r (eval-branches namespace locals (nth form 2) 0 fuel [] nil)]
     (require! (and (= 1 (count l)) (= 1 (count r))) :expression)
     [(second (first l)) (second (first r))]))
 
@@ -483,7 +528,7 @@
     (check-scalar-branch guards op left right n)
     :else (require! false :expression)))
 
-(defn- check-pred-form [namespace locals form n depth fuel guards]
+(defn- check-pred-form [namespace locals form n depth fuel guards deps]
   (require! (and (< depth 32) (pos? (swap! fuel dec))) :depth)
   (cond
     ;; Handle unexpanded (and p1 p2 ...) as well as macroexpanded (let [t a] (if t b t))
@@ -493,7 +538,7 @@
       (loop [ps (rest form) used-cert? false]
         (if (empty? ps)
           {:status :conditional :used-cert? used-cert?}
-          (let [r (check-pred-form namespace locals (first ps) n (inc depth) fuel guards)]
+          (let [r (check-pred-form namespace locals (first ps) n (inc depth) fuel guards deps)]
             (if (= :conditional (:status r))
               (recur (rest ps) (or used-cert? (:used-cert? r)))
               r)))))
@@ -505,10 +550,10 @@
            (and (symbol? tmp) (list? body) (= 4 (count body)) (= 'if (first body))
                 (= tmp (second body)) (= tmp (nth body 3)))))
     (let [[_ [_ init] [_ _ rhs _]] form
-          r1 (check-pred-form namespace locals init n (inc depth) fuel guards)]
+          r1 (check-pred-form namespace locals init n (inc depth) fuel guards deps)]
       (if (not= :conditional (:status r1))
         r1
-        (let [r2 (check-pred-form namespace locals rhs n (inc depth) fuel guards)]
+        (let [r2 (check-pred-form namespace locals rhs n (inc depth) fuel guards deps)]
           (if (= :conditional (:status r2))
             (assoc r2 :used-cert? (or (:used-cert? r1) (:used-cert? r2)))
             r2))))
@@ -520,14 +565,14 @@
                              (cap-branches
                                (vec (mapcat (fn [[gs env]]
                                               (map (fn [[gs2 v]] [gs2 (bind-pattern env pat v)])
-                                                   (eval-branches namespace env init (inc depth) fuel gs)))
+                                                   (eval-branches namespace env init (inc depth) fuel gs deps)))
                                             st))))
                            [[guards locals]] (partition 2 bindings))]
         (loop [rem states used-cert? false]
           (if (empty? rem)
             {:status :conditional :used-cert? used-cert?}
             (let [[gs env] (first rem)
-                  r (check-pred-form namespace env body n (inc depth) fuel gs)]
+                  r (check-pred-form namespace env body n (inc depth) fuel gs deps)]
               (if (= :conditional (:status r))
                 (recur (rest rem) (or used-cert? (:used-cert? r)))
                 r))))))
@@ -536,14 +581,14 @@
     (let [[_ test then else] form]
       (cond
         (or (false? test) (nil? test))
-        (check-pred-form namespace locals else n (inc depth) fuel guards)
+        (check-pred-form namespace locals else n (inc depth) fuel guards deps)
 
         (or (true? test) (int? test))
-        (check-pred-form namespace locals then n (inc depth) fuel guards)
+        (check-pred-form namespace locals then n (inc depth) fuel guards deps)
 
         (and (list? test) (= 3 (count test)) (contains? #{'= '<= '>= '< '>} (first test)))
         (let [op (first test)
-              arg-states (eval-arg-list namespace locals [(second test) (nth test 2)] (inc depth) fuel guards)
+              arg-states (eval-arg-list namespace locals [(second test) (nth test 2)] (inc depth) fuel guards deps)
               branches (cap-branches
                          (vec (mapcat (fn [[gs [a b]]]
                                         (guard-branches gs op a b))
@@ -552,7 +597,7 @@
             (if (empty? rem)
               {:status :conditional :used-cert? used-cert?}
               (let [[gs truth?] (first rem)
-                    r (check-pred-form namespace locals (if truth? then else) n (inc depth) fuel gs)]
+                    r (check-pred-form namespace locals (if truth? then else) n (inc depth) fuel gs deps)]
                 (if (= :conditional (:status r))
                   (recur (rest rem) (or used-cert? (:used-cert? r)))
                   r)))))
@@ -561,7 +606,7 @@
 
     (and (list? form) (= 3 (count form)) (contains? #{'= '<= '>= '< '>} (first form)))
     (let [op (first form)
-          pairs (eval-arg-list namespace locals [(second form) (nth form 2)] (inc depth) fuel guards)]
+          pairs (eval-arg-list namespace locals [(second form) (nth form 2)] (inc depth) fuel guards deps)]
       (loop [rem pairs used-cert? false]
         (if (empty? rem)
           {:status :conditional :used-cert? used-cert?}
@@ -576,24 +621,44 @@
 (defn check-polynomial
   "Normalize integer equalities, coordinate vectors, piecewise branches and
    sufficient nonnegativity conditions. Concrete failures refute a claim.
-   Sampling never establishes it."
-  [namespace name]
-  (try
-    (let [generation (ec.env/binding-generation)
-          {:keys [params form]} (read-binding namespace name polynomial-ops)
-          n (count params)
-          locals (zipmap params (mapv (fn [i] {[i] 1}) (range n)))
-          res (check-pred-form namespace locals form n 0 (atom 2048) [])]
-      (require! (= generation (ec.env/binding-generation)) :definition-changed)
-      (merge {:scope :integer-polynomial :compiler-proof-authority false
-              :assumptions [:integer-arguments :exact-integer-primitives :faithful-reflection]}
-             (case (:status res)
-               :conditional {:status :conditional
-                             :method (if (:used-cert? res)
-                                       :polynomial-branch-certificate
-                                       :polynomial-normalization)}
-               :refuted (dissoc res :used-cert?)
-               (dissoc res :used-cert?))))
-    (catch Exception e
-      {:status :unknown :reason (or (:reason (ex-data e)) :resolution)
-       :compiler-proof-authority false})))
+   Sampling never establishes it. Pass optional `{:conn conn}` to record
+   and verify content-addressed K10 entries."
+  ([namespace name] (check-polynomial namespace name nil))
+  ([namespace name opts]
+   (try
+     (let [generation (ec.env/binding-generation)
+           {:keys [params form]} (read-binding namespace name polynomial-ops)
+           source (str namespace "/" name)
+           n (count params)
+           locals (zipmap params (mapv (fn [i] {[i] 1}) (range n)))
+           deps (atom [[source params (pr-str form)]])
+           res (check-pred-form namespace locals form n 0 (atom 2048) [] deps)]
+       (require! (= generation (ec.env/binding-generation)) :definition-changed)
+       (let [base (merge {:scope :integer-polynomial :compiler-proof-authority false
+                          :assumptions [:integer-arguments :exact-integer-primitives :faithful-reflection]}
+                         (case (:status res)
+                           :conditional {:status :conditional
+                                         :method (if (:used-cert? res)
+                                                   :polynomial-branch-certificate
+                                                   :polynomial-normalization)}
+                           :refuted (dissoc res :used-cert?)
+                           (dissoc res :used-cert?)))
+             conn (:conn opts)]
+         (if (and conn (= :conditional (:status base)))
+           (let [dep-list (vec (distinct @deps))
+                 dependencies (identity/hash dep-list)
+                 profile (replay/profile-id (law/verifier-revision) {} 0)
+                 key (identity/hash [:integer-polynomial-v1 source dependencies profile])
+                 proof-hash (identity/hash [(:method base) dep-list])
+                 [verdict cache _]
+                 (law/record-verified! conn
+                   {:key key :source source :library "" :theorem (ec.data.json/encode (name (:method base)))
+                    :profile profile :dependencies dependencies
+                    :depends-on (set (map first dep-list)) :proof proof-hash
+                    :stamp [:integer-polynomial (:method base)]}
+                   (fn [] [true base]))]
+             (assoc verdict :key key :profile profile :dependencies dependencies :proof proof-hash :cache cache))
+           base)))
+     (catch Exception e
+       {:status :unknown :reason (or (:reason (ex-data e)) :resolution)
+        :compiler-proof-authority false}))))
