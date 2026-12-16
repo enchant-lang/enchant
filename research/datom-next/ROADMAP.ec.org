@@ -2,82 +2,59 @@
 #+date: 2026-12-16
 #+subtitle: Live execution tracker, measurements, and qualification status
 
-* Completed Foundation (Milestones 1–12 + 12.5)
+* Completed Matrix (Milestones 1–18)
 
-| Wave | Scope | Status | Primary Evidence |
-|------+-------+--------+------------------|
+| Wave / Milestone | Scope | Status | Primary Evidence & Measurements |
+|------------------+-------+--------+---------------------------------|
 | M1–M6 (RC1) | Replicated attrs, repair, routing, movable integer DBSP, mock connectors, qualification | Done | [[file:../connected-datom-consistency/journal/135-datom-verification.ec.org][Journal 135]] |
 | M7–M12 (Post-RC1) | Native durable beats Fjall 1.29x–6.07x (KVM), 3-guest VM peers, rolling 0.71→0.74, GPU fallback, atomic feeds | Done (bounded) | [[file:../connected-datom-consistency/journal/139-operational-goal.ec.org][139]], [[file:../connected-datom-consistency/journal/140-remote-qualification.ec.org][140]]–[[file:../connected-datom-consistency/journal/144-provider-overlap.ec.org][144]] |
-| M12.5 (Datom Next Bootstrap) | Causal provenance retraction, native =:db/fence= leases & expiry, >16 MiB disk staging, =rig.mesh= v1 | Done (241/241) | [[file:../connected-datom-consistency/journal/145-retraction-leases-staging-mesh.ec.org][Journal 145]] |
+| M12.5 Bootstrap | Causal provenance retraction, native =:db/fence= leases & expiry, >16 MiB disk staging, =rig.mesh= v1 | Done | [[file:../connected-datom-consistency/journal/145-retraction-leases-staging-mesh.ec.org][Journal 145]] (18.4+ MiB @ 124 MB RSS; 241/241) |
+| M13 Durable Mesh | =rig.mesh.process= (idempotent cmds, atomic outbox, disk-reopen deadlines), session floors, Unix sync, real-disk DST (=rig.mesh.sim=) | Done | [[file:../connected-datom-consistency/journal/146-durable-processes-and-dst-mesh.ec.org][Journal 146]] (10-seed real-disk DST: 120 edits, 0 lost, 20/20 stale rejected, 0 dup effects) |
+| M14 DBSP Compiler | =datom.change.dbsp.compiler= (k-way telescoping joins, filters, =:not= zero-crossing, =count/sum/min/max/count-distinct=, =advance-time= expiry, =explain=, =checkpoint/restore=) | Done | [[file:../connected-datom-consistency/journal/147-general-dbsp-compiler-and-provenance.ec.org][Journal 147]] (*78.27x speedup* on 500-opp 3-way join+neg+4-agg: 87.16 ms vs 6,821.90 ms; 40/40 fuzz oracle match) |
+| M15 Raft & Escrow | =datom.replica.raft= (pure core + durable Datom apply & compaction) + =datom.replica.escrow= (bounded-counter conservation) | Done | [[file:../connected-datom-consistency/journal/148-raft-ordered-log-and-escrow-quotas.ec.org][Journal 148]] (30/30 3-node + 10/10 5-node Raft chaos DST, 0 stale commits; exact escrow conservation across disk reopen) |
+| M16 Retention | =datom.store.retention= (reader pins, slow-subscriber expiry → =:resnapshot-required=, byte-budget admission) + multi-distribution benchmarks | Done | [[file:../connected-datom-consistency/journal/149-retention-coverage-and-evidence.ec.org][Journal 149]] (uniform p50 8.9 ms vs Zipfian hot-key p50 5.9 ms) |
+| M17 Coverage | =integrations.sync.coverage= (3-valued =:present= / =:absent-complete= / =:unknown=, Kleene combinators, fail-closed =authorize-action=) | Done | [[file:../connected-datom-consistency/journal/149-retention-coverage-and-evidence.ec.org][Journal 149]] (stale/partial calendar defers instead of false reminder) |
+| M18 Evidence | =datom.replica.evidence= (6-law trace-vs-spec validator + self-invalidating Datom evidence ledger) | Done | [[file:../connected-datom-consistency/journal/149-retention-coverage-and-evidence.ec.org][Journal 149]] (6/6 seeded law traps caught; O(|affected|) invalidation) |
 
-* Active Roadmap (Milestones 13–18)
+* Remaining Physical / External Qualification Boundaries (Honest Scope)
 
-** Milestone 13 — Durable Processes, Pluggable Transport (Local / DST / Live) & Session Floors
-- Status: =PENDING=
-- Goals:
-  - Durable Datom-backed process engine (=rig.mesh= + durable actor state machines):
-    idempotent =command-id= deduplication, atomic ={state, receipt, outbox obligations, :db/expires-at deadline}=
-    commits guarded by native =[:db/fence]=, crash-safe outbox claiming/completion,
-    and automatic deadline timer recovery on restart.
-  - Pluggable =rig.mesh= transport: =:local=, =:sim= (seeded DST fault injection:
-    partitions, packet drop, duplicate, reorder, node crash/restart), and =:tls=
-    (real socket peer exchange).
-  - Explicit read consistency modes (=:local=, =:session= read-your-writes floor,
-    =:authoritative= fenced check).
-- Deliverables: code, tests, =examples/datom-live/durable-process.ec=, Journal 146.
+All protocol, algebra, persistence, and deterministic chaos invariants for
+Milestones 1–18 are implemented and verified in the repository test suite.
+The following remain external environment qualification tasks outside a single
+workstation checkout:
 
-** Milestone 14 — General Datalog → DBSP Compiler, Time-Driven Retractions & Universal Provenance
-- Status: =PENDING=
-- Goals:
-  - General Datalog → weighted Z-set DBSP compiler (=datom.change.dbsp.compiler=):
-    multi-way joins with exact simultaneous cross-terms (=ΔL⋈R_old + L_new⋈ΔR=),
-    predicate filters, negation via zero-crossing support counts, grouping &
-    aggregates (=count=, =sum=, =min=, =max=), projections, and stratified
-    transitive reachability.
-  - Universal causal provenance & =(explain view row)= + automatic time-driven
-    =:db/expires-at= retractions without requiring a write.
-  - Adaptive cost selector (incremental delta vs bounded fresh rebuild) with
-    100% differential oracle verification against full =datom/q=.
-- Deliverables: code, differential law tests, benchmarks, =examples/datom-live/general-dbsp.ec=, Journal 147.
+1. *Three independent physical failure domains:* Running =datom.replica.raft= +
+   =rig.mesh= across three physically separate hosts/VPS instances with real
+   WAN partitions, power cuts, and mixed-binary rolling upgrades.
+2. *Live authorized external provider sandboxes:* Running =integrations.sync.*=
+   + =integrations.sync.coverage= against real Google Calendar/Drive and
+   Microsoft Graph sandbox accounts with live OAuth refresh, quotas, and
+   revocation races.
+3. *Sustained multi-GiB LSM / segmented checkpoint compaction:* Moving
+   =ec.data.durable= beyond full-snapshot checkpoint rewrites for datasets
+   substantially larger than RAM under continuous foreground load.
 
-** Milestone 15 — Pluggable Quorum Consensus (Raft Ordered Log) & Escrow Quotas
-- Status: =PENDING=
-- Goals:
-  - Pure-core + durable Raft replicated ordered log (=datom.replica.raft=) wired
-    into =datom.lease= and =datom.replica.apply= for ordered/exclusive domains
-    with zero split-brain fenced writes across leader election, partition, and
-    crash/reopen.
-  - Partitioned escrow quotas (=datom.replica.escrow=) enforcing
-    =unspent + in-transit + consumed = issued= across disconnected edge nodes
-    with crash-safe durable transfer receipts.
-  - Multi-seed 3-node & 5-node DST chaos qualification measuring failover time,
-    linearizability, stale-leader rejection, and zero lost commits.
-- Deliverables: code, DST chaos tests, =examples/datom-live/raft-mesh.ec=, Journal 148.
+* Unforeseen Frontiers Opened (Wave 4 Candidates)
 
-** Milestone 16 — Bounded Retention, Backpressure & Compaction Benchmarks
-- Status: =PENDING=
-- Goals:
-  - Bounded subscriber retention & explicit slow-consumer expiry/resnapshot
-    protocol plus byte-budgeted staging/view admission.
-  - Multi-distribution foreground + compaction measurements (uniform, Zipfian
-    hot-key, large-batch staging) under bounded memory.
-- Deliverables: code, tests, benchmark measurements, Journal 149.
-
-** Milestone 17 — Three-Valued Coverage & Transactional External Effect Outbox
-- Status: =PENDING=
-- Goals:
-  - First-class three-valued coverage (=:present=, =:absent-complete=, =:unknown=)
-    propagating through observations, DBSP views, and disclosure boundaries.
-  - Transactional outbox + idempotent external dispatch + reconciliation for
-    ambiguous timeouts and grant revocation.
-- Deliverables: code, tests, example, Journal 150.
-
-** Milestone 18 — Distributed Trace Validator & Self-Invalidating Evidence Ledger
-- Status: =PENDING=
-- Goals:
-  - Trace-vs-spec validator checking recorded distributed traces against safety
-    invariants (monotonic fences, DBSP =Q(S+d) = Q(S) + ΔQ=, escrow conservation,
-    no stale-leader commit, no unauthorized disclosure).
-  - Self-invalidating evidence ledger stored in Datom with causal provenance so
-    code/schema/policy changes invalidate only affected proofs and tests.
-- Deliverables: code, tests, final consolidated qualification matrix, Journal 151.
+1. *Proof-Carrying Reactive Computation:* Fusing =datom.change.dbsp.compiler=
+   (=explain=), =datom.change.dbsp.provenance=, and =datom.replica.evidence= so
+   every derived dashboard cell, router decision, or agent answer carries a live,
+   machine-checkable causal proof certificate that auto-retracts on counterexample
+   or clock expiry.
+2. *Time-as-a-First-Class-Delta (=advance-time=):* Because =:db/expires-at= now
+   drives synthetic =-1= DBSP retractions with zero Datom writes, TTLs, leases,
+   cache freshness, and parked process deadlines all unify into one temporal
+   delta stream.
+3. *Epistemic DBSP (3-Valued Incremental Views):* Lifting =integrations.sync.coverage=
+   directly into =datom.change.dbsp.compiler='s Z-set weights so incremental joins
+   and negations propagate =:present= / =:absent-complete= / =:unknown= live as
+   upstream APIs go stale or reconnect.
+4. *Hybrid CALM + Raft + Escrow Applications in One Topology:* Running
+   coordination-free CRDT registers, zero-lock offline Escrow quotas, and
+   Raft-ordered fenced leases side-by-side inside a single =rig.mesh= blueprint
+   and verifying all six invariants together via =datom.replica.evidence/validate-trace=.
+5. *Autonomous Self-Healing Agents over Durable Processes + Provenance:*
+   AI/logic agents whose multi-step plans live in =rig.mesh.process= (fenced,
+   idempotent, surviving crashes) and whose world beliefs live in
+   =datom.change.dbsp.compiler= + =provenance= (auto-invalidated the instant a
+   counterexample arrives or an observation expires).

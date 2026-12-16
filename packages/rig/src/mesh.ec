@@ -21,16 +21,18 @@
             [datom.change.dbsp.provenance :as prov]
             [datom.lease :as lease]
             [datom.replica.concurrent :as concurrent]
+            [datom.replica.exchange :as exchange]
             [datom.store :as store]
             [datom.store.durable :as disk]
             [datom.store.staging :as staging]
-            [rig]))
+            [rig]
+            [rig.mesh.process :as proc]))
 
 (defn- safe-name [k]
   (str/replace (if (keyword? k) (name k) (str k)) #"[^A-Za-z0-9_.-]" "_"))
 
 (defn- merged-schema [user-schema provenance?]
-  (let [base (into (into (vec lease/schema) concurrent/schema)
+  (let [base (into (into (into (vec lease/schema) concurrent/schema) proc/schema)
                    (if provenance? prov/schema []))
         seen (atom (set (map :db/ident base)))]
     (reduce (fn [acc attr]
@@ -132,6 +134,44 @@
       :read-register (concurrent/snapshot! conn (nth msg 1))
       :fetcher (concurrent/fetcher! conn (nth msg 1))
       :pull-register (concurrent/pull! conn (nth msg 1) (nth msg 2))
+      :serve-register-unix (exchange/serve-once! conn (nth msg 1) (nth msg 2))
+      :pull-register-unix (exchange/pull! conn (nth msg 1) (nth msg 2))
+      :step-process (proc/step! conn (nth msg 1) (nth msg 2) (nth msg 3) (nth msg 4) (or (nth msg 5) {}))
+      :read-process (proc/read-process (d/db conn) (nth msg 1))
+      :read-receipt (proc/read-receipt (d/db conn) (nth msg 1))
+      :fire-deadlines (proc/fire-deadlines! conn (nth msg 1) (or (nth msg 2) {}))
+      :list-obligations (proc/list-obligations (d/db conn) (or (nth msg 1) {}))
+      :dispatch-obligations (proc/dispatch-pending! conn (nth msg 1) (nth msg 2) (or (nth msg 3) {}))
+      :read-db
+      (let [opts (or (nth msg 1) {})
+            mode (or (:consistency opts) :local)
+            db0 (d/db conn)
+            bt (d/basis-t db0)]
+        (case mode
+          :local db0
+          :session
+          (let [floor (or (:min-basis opts) 0)]
+            (when (< bt floor)
+              (throw (ex-info (str "Session floor not satisfied: need " floor ", observed " bt)
+                              {:kind :session-lag :node (:node-key inst) :required floor :observed bt})))
+            db0)
+          :authoritative
+          (let [tok (:lease opts)
+                now (if (int? (:now opts)) (:now opts) (ec.core.time/unix-now :millisecond))
+                floor (or (:min-basis opts) 0)]
+            (when-not (lease/valid-token? tok)
+              (throw (ex-info "Authoritative read requires a valid :lease token"
+                              {:kind :invalid-lease-token :node (:node-key inst)})))
+            (when-not (lease/active? db0 tok now)
+              (throw (ex-info (str "Authoritative read refused: lease fenced or expired for " (:resource tok))
+                              {:kind :authority-refused :resource (:resource tok)
+                               :token tok :current (lease/read-lease db0 (:resource tok)) :now now})))
+            (when (< bt floor)
+              (throw (ex-info (str "Authoritative read below session floor: need " floor ", observed " bt)
+                              {:kind :session-lag :node (:node-key inst) :required floor :observed bt})))
+            db0)
+          (throw (ex-info (str "Unknown consistency mode: " mode)
+                          {:kind :invalid-consistency :mode mode}))))
       :provenance-sync (when-let [p (:provenance inst)] ((:sync! p)) :synced)
       :node-status (let [db (d/db conn)]
                      {:node (:node-key inst)
@@ -316,3 +356,57 @@
    to process all committed transactions."
   [m node-key]
   (ask-node m node-key [:provenance-sync]))
+
+(defn read-db
+  "Read an immutable database snapshot from `node-key` with explicit consistency:
+     :consistency :local         — immediate local snapshot (default)
+     :consistency :session       — fails closed (`:session-lag`) if `basis-t < :min-basis`
+     :consistency :authoritative — verifies active non-expired `:lease` (and optional
+                                   `:min-basis`) before releasing the snapshot"
+  ([m node-key] (read-db m node-key {:consistency :local}))
+  ([m node-key opts]
+   (ask-node m node-key [:read-db opts])))
+
+(defn step-process!
+  "Run one durable, idempotent process transition on `node-key` (see `rig.mesh.process/step!`)."
+  ([m node-key proc-id command-id payload decide-fn]
+   (step-process! m node-key proc-id command-id payload decide-fn {}))
+  ([m node-key proc-id command-id payload decide-fn opts]
+   (ask-node m node-key [:step-process proc-id command-id payload decide-fn opts])))
+
+(defn read-process
+  "Read durable process `proc-id` from `node-key`."
+  [m node-key proc-id]
+  (ask-node m node-key [:read-process proc-id]))
+
+(defn fire-deadlines!
+  "Recover and fire overdue `:waiting` process deadlines (<= `:now`) on `node-key`."
+  ([m node-key on-timeout-fn]
+   (fire-deadlines! m node-key on-timeout-fn {}))
+  ([m node-key on-timeout-fn opts]
+   (ask-node m node-key [:fire-deadlines on-timeout-fn opts])))
+
+(defn list-obligations
+  "List durable outbox obligations on `node-key` (optional `:proc-id`, `:status`)."
+  ([m node-key] (list-obligations m node-key {}))
+  ([m node-key opts]
+   (ask-node m node-key [:list-obligations opts])))
+
+(defn dispatch-obligations!
+  "Claim and dispatch `:pending` outbox obligations on `node-key`."
+  ([m node-key worker-id exec-fn]
+   (dispatch-obligations! m node-key worker-id exec-fn {}))
+  ([m node-key worker-id exec-fn opts]
+   (ask-node m node-key [:dispatch-obligations worker-id exec-fn opts])))
+
+(defn serve-register-unix!
+  "Serve one causal register anti-entropy request for `key` over Unix `listener`
+   using `datom.replica.exchange/serve-once!`."
+  [m node-key key listener]
+  (ask-node m node-key [:serve-register-unix key listener]))
+
+(defn pull-register-unix!
+  "Pull causal register `key` into `node-key` from an authenticated Unix peer
+   socket `path` using `datom.replica.exchange/pull!`."
+  [m node-key key path]
+  (ask-node m node-key [:pull-register-unix key path]))
