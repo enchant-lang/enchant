@@ -46,12 +46,15 @@
           "live shake keeps ec.system/boot! lifecycle hook"))
 
 ;; 3. Lazy embedded module observability & transparent on-demand loading
-(let [lazy-before (ec.system/lazy-modules)]
+(let [lazy-before (ec.system/lazy-modules)
+      gen-before (ec.env/binding-generation)]
   (assert (map? lazy-before))
   (assert (contains? lazy-before "datom.wal"))
   (assert (contains? lazy-before "Plug.Conn"))
   (assert (fn? Plug.Conn/put_resp_header))
-  (assert (true? (get (ec.system/lazy-modules) "Plug.Conn"))))
+  (assert (true? (get (ec.system/lazy-modules) "Plug.Conn")))
+  (assert (= gen-before (ec.env/binding-generation))
+          "lazy materialization of immutable embedded compat preserves binding-generation"))
 
 ;; 4. Protocol methods carry first-class metadata & satisfy `fn?`
 (defprotocol PWorldProbe :extend-via-metadata true

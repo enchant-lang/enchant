@@ -935,42 +935,6 @@
   (let [pid (ec.system.process/spawn (fn [] (receive :stop :ok)))]
     (tuple :ok pid)))
 
-(ns Task)
-(defn async [f]
-  (let [owner (ec.system.process/self)
-        ref (ec.system.process/make-ref)
-        pid (ec.system.process/spawn
-              (fn []
-                (try
-                  (let [v (f)]
-                    (ec.system.process/send owner (tuple :__task_res__ ref v)))
-                  (catch e
-                    (ec.system.process/send owner (tuple :__task_err__ ref e))))))]
-    {:owner owner :pid pid :ref ref}))
-(defn yield
-  ([task] (yield task 5000))
-  ([task timeout-ms]
-   (let [ref (:ref task)
-         ms (if (= timeout-ms :infinity) 86400000 (or timeout-ms 5000))]
-     (receive
-       [:__task_res__ r v] :when (= r ref) (tuple :ok v)
-       [:__task_err__ r e] :when (= r ref) (tuple :exit e)
-       (after ms nil)))))
-(defn await
-  ([task] (await task 5000))
-  ([task timeout-ms]
-   (let [res (yield task timeout-ms)]
-     (cond
-       (nil? res) (throw (ex-info "Task/await timeout" {:timeout timeout-ms}))
-       (= :ok (elem res 0)) (elem res 1)
-       :else (throw (elem res 1))))))
-(defn shutdown
-  ([task] (shutdown task 5000))
-  ([task _timeout]
-   (when-let [p (:pid task)]
-     (try (ec.system.process/exit p :kill) (catch _ nil)))
-   nil))
-
 (ns Bandit)
 (defn start_link [opts]
   (let [m (if (map? opts)

@@ -2815,6 +2815,7 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         protocols,
         protocol_methods,
         loaded_ns,
+        lazy_load_lock: Arc::new(std::sync::Mutex::new(())),
         load_paths: vec![PathBuf::from(".")],
         ns_paths: HashMap::new(),
         loaded_sources: HashMap::new(),

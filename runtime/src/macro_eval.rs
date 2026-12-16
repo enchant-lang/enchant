@@ -128,7 +128,7 @@ const LAZY_BEAM_COMPAT_NS: &[&str] = &[
     "Atom", "Bandit", "BeamLisp.BuildPlan", "BeamLisp.Compiler", "BeamLisp.CompilerData",
     "BeamLisp.ReloadWatcher", "BeamLisp.Server", "BeamLisp.SourceGraph", "BeamLisp.Supervisor",
     "BeamLisp.Tiers", "Code", "Date", "DynamicSupervisor", "GenServer", "Plug.Conn", "Plug.Head",
-    "Port", "Req", "Supervisor", "Task", "ThousandIsland", "URI", "atomics", "base64", "bl.check",
+    "Port", "Req", "Supervisor", "ThousandIsland", "URI", "atomics", "base64", "bl.check",
     "bl.dev-source", "bl.serve", "codebase", "counters", "data.projection", "fjall", "gen_tcp",
     "global", "httpc", "inet", "json", "live.app", "logger", "lsp", "public_key", "rand",
     "reload.state", "ssl", "unicode", "vm.manager", "vm.service", "web", "zlib",
@@ -550,6 +550,7 @@ pub struct SharedWorld {
     pub protocols: HashMap<AtomId, HashMap<String, Value>>,
     pub protocol_methods: HashMap<String, Vec<AtomId>>,
     pub loaded_ns: HashSet<String>,
+    pub lazy_load_lock: Arc<std::sync::Mutex<()>>,
     pub load_paths: Vec<PathBuf>,
     pub ns_paths: HashMap<String, PathBuf>,
     pub loaded_sources: HashMap<PathBuf, Arc<str>>,
@@ -599,6 +600,7 @@ pub struct EvalRuntime {
     pub debug_frames: Vec<DebugFrame>,
     pub next_frame_id: u32,
     pub try_depth: usize,
+    loading_embedded_lazy: bool,
 }
 
 impl EvalRuntime {
@@ -623,6 +625,7 @@ impl EvalRuntime {
                 "clojure.core".to_string(),
                 "cljs.core".to_string(),
             ]),
+            lazy_load_lock: Arc::new(std::sync::Mutex::new(())),
             load_paths: builtin_paths(Path::new("runtime"), false)
                 .chain([PathBuf::from("src"), PathBuf::from(".")]).collect(),
             ns_paths: HashMap::new(),
@@ -664,6 +667,7 @@ impl EvalRuntime {
             debug_frames: Vec::new(),
             next_frame_id: 1,
             try_depth: 0,
+            loading_embedded_lazy: false,
         }
     }
 
@@ -707,6 +711,7 @@ impl EvalRuntime {
             debug_frames: Vec::new(),
             next_frame_id: 1,
             try_depth: 0,
+            loading_embedded_lazy: false,
         }
     }
 
@@ -726,6 +731,19 @@ impl EvalRuntime {
     fn bump_world_ver(&self) {
         self.world_ver.fetch_add(1, Ordering::Release);
         REDEF_EPOCH.fetch_add(1, Ordering::Release);
+    }
+
+    /// Bump `world_ver` for cross-thread cache invalidation, and bump
+    /// `REDEF_EPOCH` unless we are lazily materializing a brand-new binding
+    /// from an immutable embedded bootstrap module (making lazy boot
+    /// observationally equivalent to eager boot for proof-kernel
+    /// `ec.env/binding-generation` checks and JIT leaf-inlining guards).
+    #[inline]
+    fn bump_world_ver_lazy_aware(&self, was_redef: bool) {
+        self.world_ver.fetch_add(1, Ordering::Release);
+        if !self.loading_embedded_lazy || was_redef {
+            REDEF_EPOCH.fetch_add(1, Ordering::Release);
+        }
     }
 
     #[inline]
@@ -1282,7 +1300,7 @@ impl EvalRuntime {
             w.globals.insert(sym, val);
         }
         drop(w);
-        self.bump_world_ver();
+        self.bump_world_ver_lazy_aware(was_redef);
     }
 
     pub fn push_user_fn(&self, uf: UserFn) -> usize {
@@ -1301,10 +1319,12 @@ impl EvalRuntime {
     pub fn define_macro(&self, sym: AtomId, fid: usize) {
         let mut w = self.world.write().unwrap();
         let nm = atom_name(sym);
-        w.ns_macros
+        let was_redef = w
+            .ns_macros
             .entry(self.current_ns.clone())
             .or_default()
-            .insert(sym, fid);
+            .insert(sym, fid)
+            .is_some();
         if !nm.contains('/') {
             let q = intern_atom(&format!("{}/{}", self.current_ns, nm));
             w.macros.insert(q, fid);
@@ -1315,7 +1335,7 @@ impl EvalRuntime {
             w.macros.insert(sym, fid);
         }
         drop(w);
-        self.bump_world_ver();
+        self.bump_world_ver_lazy_aware(was_redef);
     }
 
     pub fn resolve_symbol(&self, sym: AtomId) -> Option<Value> {
@@ -1526,35 +1546,82 @@ impl EvalRuntime {
     }
 
     /// Load an embedded lazy compatibility or storage module on first reference.
+    /// Serialized per-world via `lazy_load_lock` so sibling threads wait until
+    /// all symbols are published, and preserves `REDEF_EPOCH` for fresh defs so
+    /// lazy boot is observationally equivalent to eager boot.
     pub(crate) fn maybe_load_lazy_embedded(&mut self, ns_name: &str) -> Result<bool, String> {
-        let bare = ns_name.strip_prefix("Elixir.").unwrap_or(ns_name);
-        if self.world.read().unwrap().loaded_ns.contains(bare) {
+        if self.loading_embedded_lazy {
             return Ok(false);
         }
-        if LAZY_BEAM_COMPAT_NS.binary_search(&bare).is_ok() {
-            if self.world.read().unwrap().loaded_ns.contains("__ec_beam_lazy__") {
+        let bare = ns_name.strip_prefix("Elixir.").unwrap_or(ns_name);
+        let is_beam_lazy = LAZY_BEAM_COMPAT_NS.binary_search(&bare).is_ok();
+        let store_pos = if is_beam_lazy {
+            None
+        } else {
+            LAZY_STORE_MODULES.iter().position(|&(n, _)| n == bare)
+        };
+        if !is_beam_lazy && store_pos.is_none() {
+            return Ok(false);
+        }
+        let lock = {
+            let w = self.world.read().unwrap();
+            if w.loaded_ns.contains(bare)
+                || (is_beam_lazy && w.loaded_ns.contains("__ec_beam_lazy__"))
+            {
                 return Ok(false);
             }
-            self.world
-                .write()
-                .unwrap()
-                .loaded_ns
-                .insert("__ec_beam_lazy__".to_string());
-            self.eval_embedded_chunk("compat/host/beam_lazy.ec", EMBEDDED_BEAM_LAZY_EC.as_bytes())?;
-            self.bump_world_ver();
-            return Ok(true);
+            Arc::clone(&w.lazy_load_lock)
+        };
+        let _guard = lock.lock().unwrap();
+        {
+            let w = self.world.read().unwrap();
+            if w.loaded_ns.contains(bare)
+                || (is_beam_lazy && w.loaded_ns.contains("__ec_beam_lazy__"))
+            {
+                drop(w);
+                self.sync_cache();
+                return Ok(false);
+            }
         }
-        if let Some(pos) = LAZY_STORE_MODULES.iter().position(|&(n, _)| n == bare) {
+        self.loading_embedded_lazy = true;
+        let res = if is_beam_lazy {
+            let r = self.eval_embedded_chunk(
+                "compat/host/beam_lazy.ec",
+                EMBEDDED_BEAM_LAZY_EC.as_bytes(),
+            );
+            if r.is_ok() {
+                self.world
+                    .write()
+                    .unwrap()
+                    .loaded_ns
+                    .insert("__ec_beam_lazy__".to_string());
+                self.bump_world_ver_lazy_aware(false);
+            }
+            r
+        } else {
+            let pos = store_pos.unwrap();
+            let mut r = Ok(());
             for &(dep_ns, bytes) in &LAZY_STORE_MODULES[..=pos] {
                 if !self.world.read().unwrap().loaded_ns.contains(dep_ns) {
-                    self.world.write().unwrap().loaded_ns.insert(dep_ns.to_string());
-                    self.eval_embedded_chunk(dep_ns, bytes)?;
+                    if let Err(e) = self.eval_embedded_chunk(dep_ns, bytes) {
+                        r = Err(e);
+                        break;
+                    }
+                    self.world
+                        .write()
+                        .unwrap()
+                        .loaded_ns
+                        .insert(dep_ns.to_string());
                 }
             }
-            self.bump_world_ver();
-            return Ok(true);
-        }
-        Ok(false)
+            if r.is_ok() {
+                self.bump_world_ver_lazy_aware(false);
+            }
+            r
+        };
+        self.loading_embedded_lazy = false;
+        res?;
+        Ok(true)
     }
 
     /// Trigger lazy embedded loading when a qualified symbol's namespace is lazy.
@@ -1806,7 +1873,7 @@ impl EvalRuntime {
             }
         }
         drop(w);
-        self.bump_world_ver();
+        self.bump_world_ver_lazy_aware(false);
         Ok(())
     }
 
@@ -8169,6 +8236,7 @@ impl EvalRuntime {
                         protocols: parent.protocols.clone(),
                         protocol_methods: parent.protocol_methods.clone(),
                         loaded_ns: parent.loaded_ns.clone(),
+                        lazy_load_lock: Arc::new(std::sync::Mutex::new(())),
                         load_paths: parent.load_paths.clone(),
                         ns_paths: parent.ns_paths.clone(),
                         loaded_sources: parent.loaded_sources.clone(),
@@ -8569,7 +8637,10 @@ impl EvalRuntime {
                         }
                         let dynamic = self.lookup_dynamic(ns, sym).is_some();
                         let w = self.world.read().unwrap();
-                        if dynamic || w.globals.contains_key(&sym) || w.macros.contains_key(&sym)
+                        let shadowed_global = w.globals.get(&sym).is_some_and(|v| {
+                            v.as_prim().map_or(true, |(aid, _)| aid != sym)
+                        });
+                        if dynamic || shadowed_global || w.macros.contains_key(&sym)
                             || w.ns_vars.get(ns).is_some_and(|m| m.contains_key(&sym))
                             || w.ns_refers.get(ns).is_some_and(|m| m.contains_key(&sym))
                             || w.ns_macros.get(ns).is_some_and(|m| m.contains_key(&sym))
