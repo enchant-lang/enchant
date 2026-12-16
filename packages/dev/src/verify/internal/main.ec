@@ -7,6 +7,7 @@
   {"--assume" {:key :assumptions :type :multi}
    "--cases" {:key :cases :type :string}
    "--machine" {:key :machine :type :bool}
+   "--pass" {:key :pass :type :string}
    "--policy" {:key :policy :type :string}})
 
 (defn- finite [f text]
@@ -55,15 +56,28 @@
              :model (select-keys (:model r) [:status :checked :branches :axioms :reason :message]))
       r)))
 
+(defn- pass-validation [conn root namespace name pass-name policy-name]
+  (when-not (= "optimize" pass-name)
+    (throw (str "Unsupported --pass " pass-name " (expected optimize)")))
+  (let [[policy-label policy] (resolve-policy policy-name "propext")
+        linear-loader (fn [] (ec.data.bytes/gunzip (File/read! (str root "/linear.ndjson.gz"))))
+        r (affine/validate-pass namespace name {:conn conn :linear-base linear-loader :policy policy})]
+    (if (:model r)
+      (assoc r :policy policy-label
+             :model (select-keys (:model r) [:status :checked :branches :axioms :reason :message]))
+      r)))
+
 (defn- decided? [r]
   (contains? #{:conditional :holds :refuted} (:status r)))
 
-(defn- check-target [conn root target {:keys [assumptions cases machine policy]}]
+(defn- check-target [conn root target {:keys [assumptions cases machine pass policy]}]
   (let [[namespace name :as parts] (ec.str/split target "/")]
     (when-not (and (= 2 (count parts)) (seq namespace) (seq name) (not (and cases assumptions)))
       (throw "Expected ns/fn with either --cases or --assume"))
     (when (and machine (not assumptions))
       (throw "--machine requires at least one --assume predicate"))
+    (when (and pass (or cases assumptions machine))
+      (throw "--pass cannot be combined with --cases, --assume or --machine"))
     (when policy (kernel/policy policy))
     (when-not (ec.sys/loaded-ns? namespace)
       (ec.sys/load-file (or (ec.sys/source-path namespace) (throw (str "No namespace " namespace)))))
@@ -71,6 +85,7 @@
       (when-not (fn? f) (throw (str "No function " target)))
       (cond
         cases (finite f cases)
+        pass (pass-validation conn root namespace name pass policy)
         assumptions (assoc (or (affine/counterexample namespace assumptions name)
                                (arithmetic conn root namespace name assumptions machine policy))
                            :premises assumptions)
@@ -111,8 +126,9 @@
 
 (defn- display [result]
   (println (or (:target result) "prove") (name (:status result)))
-  (doseq [field [:scope :premises :policy :semantics :method :assumptions :assumes :checked :cache :counterexample
-                 :expected :observed :left :right :reason :message]]
+  (doseq [field [:scope :pass :changed? :premises :policy :semantics :method :assumptions :assumes
+                 :checked :cache :counterexample :expected :observed :left :right
+                 :raw-value :optimized-value :reason :message]]
     (when (contains? result field) (println " " (name field) (pr-str (get result field)))))
   (when-let [status (get-in result [:model :status])]
     (println "  kernel" status (get-in result [:model :checked]) "declarations"))

@@ -1,5 +1,6 @@
 (ns dev.verify.affine
-  (:require [logic.lean :as lean] [logic.kernel :as kernel]
+  (:require [compiler.optimize :as optimize]
+            [logic.lean :as lean] [logic.kernel :as kernel]
             [logic.proof.term :as t] [logic.proof.query :as q]
             [logic.proof :as proof] [logic.proof.identity :as identity]
             [logic.proof.reconstruction :as r]
@@ -327,13 +328,6 @@
           (= 1 (count ps)) (combine {} (first ps) -1)
           :else (reduce #(combine %1 %2 -1) (first ps) (rest ps))))))
 
-(defn- resolve-helper-ns [namespace op]
-  (let [s (str op)]
-    (cond
-      (ec.ns/has-var? namespace s) namespace
-      (contains? core-helpers op) "core"
-      :else namespace)))
-
 (defn- eval-branches [namespace locals form depth fuel guards deps]
   (require! (and (< depth 32) (pos? (swap! fuel dec))) :depth)
   (cond
@@ -346,6 +340,10 @@
     (and (list? form) (symbol? (first form)))
     (let [op (first form) raw-args (rest form)]
       (cond
+        (and (= op 'do) (pos? (count raw-args)))
+        (let [states (eval-arg-list namespace locals (vec raw-args) (inc depth) fuel guards deps)]
+          (mapv (fn [[gs vals]] [gs (peek vals)]) states))
+
         (and (= op 'let) (= 2 (count raw-args)))
         (eval-let namespace locals (first raw-args) (second raw-args) depth fuel guards deps)
 
@@ -380,11 +378,10 @@
 
         :else
         (do
-          (require! (and (not (contains? locals op)) (nil? (ec.str/index-of (str op) "/")))
-                    :operation)
-          (let [target-ns (resolve-helper-ns namespace op)
-                {:keys [params form]} (read-binding target-ns (str op) polynomial-ops)
-                _ (when deps (swap! deps conj [(str target-ns "/" op) params (pr-str form)]))
+          (require! (not (contains? locals op)) :operation)
+          (let [[target-ns helper] (law/resolve-callable namespace op core-helpers)
+                {:keys [params form]} (read-binding target-ns helper polynomial-ops)
+                _ (when deps (swap! deps conj [(str target-ns "/" helper) params (pr-str form)]))
                 arg-states (eval-arg-list namespace locals raw-args (inc depth) fuel guards deps)]
             (require! (= (count params) (count raw-args)) :arity)
             (cap-branches
@@ -707,4 +704,70 @@
            (merge common (dissoc res :used-cert?)))))
      (catch Exception e
        {:status :unknown :reason (or (:reason (ex-data e)) :resolution)
+        :compiler-proof-authority false}))))
+
+(defn validate-pass
+  "Translation-validate a compiler pass (default `compiler.optimize/optimize-form-in`)
+   against a live pure-integer function in the V01 fragment. Proves `(= raw opt)`
+   for all integer inputs (with optional K08 kernel branch replay and K10 caching)
+   and refutes faulty passes with a concrete counterexample."
+  ([namespace name] (validate-pass namespace name nil))
+  ([namespace name opts]
+   (try
+     (let [generation (ec.env/binding-generation)
+           {:keys [params form]} (read-binding namespace name polynomial-ops)
+           pass-fn (or (:pass-fn opts) optimize/optimize-form-in)
+           pass-name (or (:pass-name opts) "compiler.optimize/optimize-form-in")
+           opt-form (pass-fn form {} params)
+           source (str namespace "/" name)
+           n (count params)
+           locals (zipmap params (mapv (fn [i] {[i] 1}) (range n)))
+           deps (atom [[source params (pr-str form) (pr-str opt-form) pass-name]])
+           obligations (atom [])
+           eq-form (list '= form opt-form)
+           res (check-pred-form namespace locals eq-form n 0 (atom 2048) [] deps obligations)]
+       (require! (= generation (ec.env/binding-generation)) :definition-changed)
+       (let [common {:scope :translation-validation :pass pass-name
+                     :raw-form (pr-str form) :optimized-form (pr-str opt-form)
+                     :changed? (not= form opt-form)
+                     :assumptions [:v01-pure-integer-fragment :exact-integer-primitives :faithful-reflection]
+                     :compiler-proof-authority false}
+             conn (:conn opts)
+             dep-list (vec (distinct @deps))]
+         (cond
+           (and (= :conditional (:status res)) (:used-cert? res) (seq @obligations) (:linear-base opts))
+           (let [policy (if (contains? opts :policy) (:policy opts) kernel/propext)
+                 verdict (replay-branch-obligations conn source dep-list @obligations (:linear-base opts) policy)]
+             (require! (= generation (ec.env/binding-generation)) :definition-changed)
+             (merge common verdict))
+
+           (= :conditional (:status res))
+           (let [base (assoc common :status :conditional
+                             :method (if (:used-cert? res)
+                                       :polynomial-branch-certificate
+                                       :polynomial-normalization))]
+             (if conn
+               (let [dependencies (identity/hash dep-list)
+                     profile (replay/profile-id (law/verifier-revision) {} 0)
+                     key (identity/hash [:translation-validation-v1 source pass-name dependencies profile])
+                     proof-hash (identity/hash [(:method base) dep-list])
+                     [verdict cache _]
+                     (law/record-verified! conn
+                       {:key key :source source :library "" :theorem (ec.data.json/encode pass-name)
+                        :profile profile :dependencies dependencies
+                        :depends-on (set (map first dep-list)) :proof proof-hash
+                        :stamp [:translation-validation pass-name (:method base)]}
+                       (fn [] [true base]))]
+                 (assoc verdict :key key :profile profile :dependencies dependencies :proof proof-hash :cache cache))
+               base))
+
+           (= :refuted (:status res))
+           (assoc common :status :refuted :counterexample (:counterexample res)
+                  :raw-value (:left res) :optimized-value (:right res))
+
+           :else
+           (merge common (dissoc res :used-cert?)))))
+     (catch Exception e
+       {:status :unknown :scope :translation-validation
+        :reason (or (:reason (ex-data e)) :resolution)
         :compiler-proof-authority false}))))

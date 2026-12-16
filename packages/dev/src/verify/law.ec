@@ -34,11 +34,32 @@
   (module-digest kernel-modules))
 
 (defn verifier-revision
-  "Hash the kernel modules plus the live verification adapters."
+  "Hash the kernel modules plus the live verification adapters and optimizer."
   []
   (module-digest
     (into kernel-modules
-          ["logic.proof.reconstruction" "dev.verify.replay" "dev.verify.law" "dev.verify.affine"])))
+          ["logic.proof.reconstruction" "compiler.optimize"
+           "dev.verify.replay" "dev.verify.law" "dev.verify.affine"])))
+
+(defn resolve-callable
+  "Resolve an unqualified, aliased (`ec.ns/alias-target`), or qualified symbol `op`
+   from `namespace` into `[target-ns var-name]`. Rejects unresolved targets."
+  ([namespace op] (resolve-callable namespace op #{}))
+  ([namespace op core-helpers]
+   (let [s (str op)
+         slash (ec.str/index-of s "/")]
+     (if (some? slash)
+       (let [prefix (subs s 0 slash)
+             vname (subs s (inc slash))
+             target-ns (or (ec.ns/alias-target namespace prefix) prefix)]
+         (when-not (and (seq target-ns) (seq vname) (nil? (ec.str/index-of vname "/"))
+                        (ec.ns/has-var? target-ns vname))
+           (throw (ex-info "Unresolved qualified helper" {:reason :operation})))
+         [target-ns vname])
+       (cond
+         (ec.ns/has-var? namespace s) [namespace s]
+         (contains? core-helpers op) ["core" s]
+         :else (throw (ex-info "Unresolved helper" {:reason :operation})))))))
 
 (defn dependents
   "Return sorted cached proof targets in `conn` whose recorded dependencies
@@ -105,6 +126,8 @@
             (d/transact! conn (repair-tx stored scalar-row deps-set))))
         [result (if (and ok? cached?) :verified :miss) (and ok? cached?)]))))
 
+(declare expand)
+
 (defn- expand-expr [expr parameter namespace name stack budget definitions]
   (loop [x expr depth 0 definitions definitions]
     (when (or (> depth 128) (neg? (swap! budget dec)))
@@ -113,34 +136,35 @@
       (= x parameter) [depth definitions]
       (and (list? x) (= 2 (count x)) (= 'reverse (first x)))
       (recur (second x) (inc depth) definitions)
-      (and (list? x) (= 2 (count x)) (symbol? (first x))
-           (not= parameter (first x)) (nil? (ec.str/index-of (str (first x)) "/")))
-      (let [helper (str (first x))
-            [calls deps] (expand (ec.ns/fetch namespace helper) namespace helper (conj stack name) budget)]
+      (and (list? x) (= 2 (count x)) (symbol? (first x)) (not= parameter (first x)))
+      (let [[target-ns helper] (resolve-callable namespace (first x))
+            [calls deps] (expand (ec.ns/fetch target-ns helper) target-ns helper
+                                 (conj stack (str namespace "/" name)) budget)]
         (recur (second x) (+ depth calls) (into definitions deps)))
       :else (throw (ex-info "Unsupported list expression" {:reason :expression})))))
 
 (defn- expand [function namespace name stack budget]
-  (when (or (contains? stack name) (>= (count stack) 32))
-    (throw (ex-info "Recursive list expression" {:reason :recursion})))
-  ;; Read actual evaluator forms. A printed defn omits the defining
-  ;; namespace, lexical environment and clause guards.
-  (let [definition (ec.fn/definition function '[reverse])
-        clauses (:clauses definition)
-        {:keys [params body guarded? variadic?]} (first clauses)
-        parameter (first params)]
-    (when (:captured? definition)
-      (throw (ex-info "Lexical environment present" {:reason :captured-definition})))
-    (when-not (and (= namespace (:ns definition)) (= name (:name definition))
-                   (not (:macro? definition)) (= 1 (count clauses))
-                   (not guarded?) (not variadic?) (= 1 (count params))
-                   (symbol? parameter) (not= 'reverse parameter)
-                   (= 1 (count body)))
-      (throw (ex-info "Expected a closed unary definition" {:reason :source-shape})))
-    (when (or (seq (:bound definition)) (= name "reverse"))
-      (throw (ex-info "Shadowed reverse" {:reason :shadowed-primitive})))
-    (expand-expr (first body) parameter namespace name stack budget
-                 [[name (str parameter) (pr-str (first body))]])))
+  (let [qname (str namespace "/" name)]
+    (when (or (contains? stack qname) (>= (count stack) 32))
+      (throw (ex-info "Recursive list expression" {:reason :recursion})))
+    ;; Read actual evaluator forms. A printed defn omits the defining
+    ;; namespace, lexical environment and clause guards.
+    (let [definition (ec.fn/definition function '[reverse])
+          clauses (:clauses definition)
+          {:keys [params body guarded? variadic?]} (first clauses)
+          parameter (first params)]
+      (when (:captured? definition)
+        (throw (ex-info "Lexical environment present" {:reason :captured-definition})))
+      (when-not (and (= namespace (:ns definition)) (= name (:name definition))
+                     (not (:macro? definition)) (= 1 (count clauses))
+                     (not guarded?) (not variadic?) (= 1 (count params))
+                     (symbol? parameter) (not= 'reverse parameter)
+                     (= 1 (count body)))
+        (throw (ex-info "Expected a closed unary definition" {:reason :source-shape})))
+      (when (or (seq (:bound definition)) (= name "reverse"))
+        (throw (ex-info "Shadowed reverse" {:reason :shadowed-primitive})))
+      (expand-expr (first body) parameter namespace name stack budget
+                   [[qname (str parameter) (pr-str (first body))]]))))
 
 (defn- normalized [function namespace name]
   (let [[depth deps] (expand function namespace name #{} (atom 256))]
@@ -165,7 +189,7 @@
           (throw (ex-info "Shadowed primitive" {:reason :shadowed-primitive})))
         (let [target (if (= parameter (second expr)) (nth expr 2) (second expr))
               [depth deps] (expand-expr target parameter namespace name #{} (atom 256)
-                                        [[name (str parameter) (pr-str expr)]])]
+                                        [[(str namespace "/" name) (str parameter) (pr-str expr)]])]
           [depth (reduce (fn [form _] [:reverse form]) [:argument] (range depth)) deps true]))
       (normalized function namespace name))))
 
@@ -344,7 +368,7 @@
                               (lean/propose graph ["Enchant" "preservesList"] [["u_1"]] goal
                                             (witness depth u candidate runtime?)))
                    proof (identity/hash (lean/encode proposal))
-                   depends-on (set (map (fn [[n _ _]] (str namespace "/" n)) deps))
+                   depends-on (set (map first deps))
                    [report cache cached?]
                    (record-verified! conn
                      {:key key :source (str namespace "/" name) :library library
@@ -438,11 +462,12 @@
 (declare eval-grid-expr)
 
 (defn- expand-grid-helper [namespace name stack budget nonempty? deps]
-  (when (or (contains? stack name) (>= (count stack) 32))
-    (throw (ex-info "Recursive symmetry definition" {:reason :recursion})))
-  (let [{:keys [parameter body]} (read-symmetry-fn namespace name)]
-    (swap! deps conj [(str namespace "/" name) (str parameter) (pr-str body)])
-    (eval-grid-expr namespace {parameter [:grid [0 false]]} body (conj stack name) budget nonempty? deps)))
+  (let [qname (str namespace "/" name)]
+    (when (or (contains? stack qname) (>= (count stack) 32))
+      (throw (ex-info "Recursive symmetry definition" {:reason :recursion})))
+    (let [{:keys [parameter body]} (read-symmetry-fn namespace name)]
+      (swap! deps conj [qname (str parameter) (pr-str body)])
+      (eval-grid-expr namespace {parameter [:grid [0 false]]} body (conj stack qname) budget nonempty? deps))))
 
 (defn- eval-grid-let [namespace locals bindings body stack budget nonempty? deps]
   (when-not (and (vector? bindings) (even? (count bindings)))
@@ -502,10 +527,10 @@
             (throw (ex-info "Expected grid dimensions" {:reason :expression})))
           [:dim-prod (vec (sort [d1 d2]))])
 
-        (and (= 2 (count form)) (symbol? op)
-             (not (contains? locals op)) (nil? (ec.str/index-of (str op) "/")))
-        (let [[tag arg-g] (eval-grid-expr namespace locals (second form) stack budget nonempty? deps)
-              [htag h-g] (expand-grid-helper namespace (str op) stack budget nonempty? deps)]
+        (and (= 2 (count form)) (symbol? op) (not (contains? locals op)))
+        (let [[target-ns helper] (resolve-callable namespace op)
+              [tag arg-g] (eval-grid-expr namespace locals (second form) stack budget nonempty? deps)
+              [htag h-g] (expand-grid-helper target-ns helper stack budget nonempty? deps)]
           (when-not (and (= :grid tag) (= :grid htag))
             (throw (ex-info "Expected unary grid transform" {:reason :expression})))
           [:grid (d4-compose h-g arg-g)])
@@ -587,7 +612,7 @@
            nonempty? (atom false)
            budget (atom 512)
            deps (atom [[source (str parameter) (pr-str body)]])
-           result (check-symmetry-pred namespace {parameter [:grid [0 false]]} body #{name} budget nonempty? deps)]
+           result (check-symmetry-pred namespace {parameter [:grid [0 false]]} body #{source} budget nonempty? deps)]
        (when-not (and (= generation (ec.env/binding-generation))
                       (identical? function (ec.ns/fetch namespace name)))
          (throw (ex-info "Definition changed" {:reason :definition-changed})))

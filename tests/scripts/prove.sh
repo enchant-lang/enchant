@@ -14,6 +14,7 @@ cat >>src/laws.ec <<'LAWS'
 (defn swapped [x y] (<= y x))
 (defn caller [xs] (restore xs))
 (defn bad-rot90 [grid] (= (rot90 (rot90 grid)) grid))
+(defn fold-pass [x] (do (+ 1 2) (if true (+ (* 2 3) x) (- x))))
 LAWS
 
 check() {
@@ -38,6 +39,9 @@ check 0 laws/abs-nonneg | grep -F '"method":"polynomial-branch-kernel"' | grep -
 check 1 laws/abs-nonneg --policy none | grep -F '"reason":"axiom"'
 check 0 laws/involution | grep -F '"status":"conditional"'
 check 0 laws/rect-rot90-4 | grep -F '"method":"polynomial-normalization"'
+check 0 laws/fold-pass --pass optimize | grep -F '"scope":"translation-validation"' | grep -F '"changed?":true' | grep -F '"cache":"miss"'
+check 0 laws/fold-pass --pass optimize | grep -F '"cache":"verified"'
+check 1 laws/fold-pass --pass bogus | grep -F '"status":"unknown"'
 check 0 laws/grid-law | grep -F '"method":"dihedral-normalization"' | grep -F '"cache":"miss"'
 check 0 laws/grid-law | grep -F '"method":"dihedral-normalization"' | grep -F '"cache":"verified"'
 check 0 laws/rot90-order-4 | grep -F '"scope":"grid-symmetry"'

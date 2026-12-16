@@ -309,11 +309,12 @@
     :supports-json true
     :options [{:short nil :long "--assume" :arg "NAME" :description "Assume a same-namespace integer inequality (repeatable)"}
               {:short nil :long "--machine" :arg nil :description "Check --assume against the signed 64-bit word and BigInt overflow model"}
+              {:short nil :long "--pass" :arg "NAME" :description "Translation-validate a compiler pass on the target function (optimize)"}
               {:short nil :long "--policy" :arg "NAME" :description "Explicit kernel axiom policy: none, propext, quot, or classical"}
               {:short nil :long "--cases" :arg "JSON" :description "Execute a predicate on a nonempty JSON array of argument arrays"}
               {:short nil :long "--json" :arg nil :description "Emit the result, evidence and affected callers as JSON"}]
     :subcommands []
-    :examples ["{cli} prove my.app/restore" "{cli} prove my.app/grid-law" "{cli} prove my.app/bound --assume limit" "{cli} prove my.app/bound --assume limit --machine --policy quot"]
+    :examples ["{cli} prove my.app/restore" "{cli} prove my.app/grid-law" "{cli} prove my.app/fold-me --pass optimize" "{cli} prove my.app/bound --assume limit --machine --policy quot"]
     :aliases []}
 
    {:name "verify"

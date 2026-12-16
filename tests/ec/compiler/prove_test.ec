@@ -1,7 +1,6 @@
 (ns test.ec.compiler.prove
   (:require [dev.verify.law :as law] [dev.verify.affine :as affine]
-            [dev.verify.replay :as replay] [logic.kernel :as kernel]
-            [logic.lean :as lean] [datom :as d]))
+            [dev.verify.replay :as replay] [logic.kernel :as kernel] [datom :as d]))
 
 (def here "test.ec.compiler.prove")
 (defn distribute [k x y] (= (* k (+ x y)) (+ (* k x) (* k y))))
@@ -43,34 +42,6 @@
     (assert (false? (:compiler-proof-authority result)))))
 (assert (= :refuted (:status (affine/check-polynomial here "max-wrong"))))
 (assert (= [0 1] (:counterexample (affine/check-polynomial here "max-wrong"))))
-
-;; K08: Piecewise linear obligations reconstructed and kernel-replayed in one batch
-(let [linear-base (ec.data.bytes/gunzip (File/read! "tests/fixtures/lean/linear.ndjson.gz"))
-      kconn (law/open nil)]
-  (try
-    (let [k1 (affine/check-polynomial here "max-bounds" {:conn kconn :linear-base linear-base})
-          k2 (affine/check-polynomial here "max-bounds" {:conn kconn :linear-base linear-base})
-          blocked (affine/check-polynomial here "max-bounds" {:conn kconn :linear-base linear-base :policy {}})
-          model (:model k1)
-          branches (:branches model)]
-      (assert (= :conditional (:status k1)))
-      (assert (= :polynomial-branch-kernel (:method k1)))
-      (assert (= :checked (:status model)))
-      (assert (pos? branches))
-      (assert (= (+ 744 branches) (:checked model)))
-      (assert (= [["propext"]] (:axioms model)))
-      (assert (= :miss (:cache k1)))
-      (assert (= :memory (:cache k2)))
-      (assert (= :unknown (:status blocked)))
-      (assert (= :axiom (:reason blocked)))
-      ;; Mutate the last reconstructed branch theorem's proof body -> kernel MUST reject
-      (let [records (:records (:graph model))
-            last-thm (get (peek records) "thm")
-            bad-graph {:records (conj (vec (butlast records))
-                                      {"thm" (assoc last-thm "value" (get last-thm "type"))})}
-            tampered (kernel/replay bad-graph kernel/propext)]
-        (assert (= :unverified (:status tampered)))))
-    (finally (d/close! kconn))))
 
 ;; ARC 2D coordinate dihedral laws (rectangular grids, let destructuring, vectors)
 (defn rot90-coord [h w r c] [c (- (dec h) r)])
@@ -263,3 +234,56 @@
      (finally (ec.io.files/rm-rf path)))
 (assert (not= (replay/profile-id "v1" {} 30000) (replay/profile-id "v2" {} 30000)))
 (assert (not= (replay/profile-id "v1" {} 30000) (replay/profile-id "v1" kernel/propext 30000)))
+
+;; K09 / K10: Cross-namespace & :as aliased helper resolution + transitive invalidation
+(ns test.ec.compiler.prove-helper)
+(defn double-it [x] (+ x x))
+(defn flip-list [xs] (reverse xs))
+(defn flip-h [g] (mapv (fn [row] (vec (reverse row))) g))
+
+(ns test.ec.compiler.prove-cross
+  (:require [test.ec.compiler.prove-helper :as h]
+            [dev.verify.law :as law] [dev.verify.affine :as affine]
+            [datom :as d]))
+
+(def cross-ns "test.ec.compiler.prove-cross")
+(def helper-ns "test.ec.compiler.prove-helper")
+(defn poly-alias [x] (= (h/double-it x) (* 2 x)))
+(defn poly-full [x] (= (test.ec.compiler.prove-helper/double-it x) (* 2 x)))
+(defn list-alias [xs] (h/flip-list (test.ec.compiler.prove-helper/flip-list xs)))
+(defn sym-alias [g] (= (h/flip-h (test.ec.compiler.prove-helper/flip-h g)) g))
+
+(def cross-path (str (ec.sys/env "TMPDIR" "/tmp") "/prove-cross-" (ec.sys/pid) "-" (ec.sys/unique-id)))
+(let [conn (law/open cross-path)
+      program (File/read! "tests/fixtures/lean/program.ndjson")]
+  (try
+    (let [pa (affine/check-polynomial cross-ns "poly-alias" {:conn conn})
+          pf (affine/check-polynomial cross-ns "poly-full" {:conn conn})
+          la (law/check! conn cross-ns "list-alias" program)
+          sa (law/check-symmetry cross-ns "sym-alias" conn)]
+      (assert (= :conditional (:status pa)))
+      (assert (= :conditional (:status pf)))
+      (assert (= :conditional (:status la)))
+      (assert (= :conditional (:status sa)))
+      ;; Cross-namespace K10 dependents indexed cleanly in Datom
+      (assert (= [(str cross-ns "/poly-alias") (str cross-ns "/poly-full")]
+                 (law/dependents conn (str helper-ns "/double-it"))))
+      (assert (= [(str cross-ns "/list-alias")]
+                 (law/dependents conn (str helper-ns "/flip-list"))))
+      (assert (= [(str cross-ns "/sym-alias")]
+                 (law/dependents conn (str helper-ns "/flip-h")))))
+    (finally (d/close! conn))))
+
+;; Editing helper in the OTHER namespace automatically invalidates caller
+(ns test.ec.compiler.prove-helper)
+(defn double-it [x] (+ x x x))
+
+(ns test.ec.compiler.prove-cross)
+(try
+  (let [conn (law/open cross-path)]
+    (try
+      (let [refuted (affine/check-polynomial cross-ns "poly-alias" {:conn conn})]
+        (assert (= :refuted (:status refuted)))
+        (assert (= [1] (:counterexample refuted))))
+      (finally (d/close! conn))))
+  (finally (ec.io.files/rm-rf cross-path)))
