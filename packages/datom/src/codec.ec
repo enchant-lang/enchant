@@ -268,6 +268,17 @@
     bin
     (binary/replace bin NUL-BIN NUL-ESCAPED (to-list [:global]))))
 
+;; Upgrade hot byte-level index codecs to first-class kernel primitives when
+;; linked in the host kernel, preserving the portable Enchant fallbacks above.
+(when-let [p (try (ec.kernel/prim :datom.codec.native/encode-int) (catch _ nil))]
+  (def encode-int p))
+(when-let [p (try (ec.kernel/prim :datom.codec.native/decode-int) (catch _ nil))]
+  (def decode-int p))
+(when-let [p (try (ec.kernel/prim :datom.codec.native/encode-float) (catch _ nil))]
+  (def encode-float p))
+(when-let [p (try (ec.kernel/prim :datom.codec.native/escape-nul) (catch _ nil))]
+  (def escape-nul p))
+
 (defn- big-magnitude-bytes
   "The base-256 digits of a non-negative integer, most significant first."
   [n]

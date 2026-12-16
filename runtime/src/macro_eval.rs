@@ -235,9 +235,10 @@ impl EnvFrame {
 }
 
 
-#[derive(Clone, Copy)]
-enum FastOp {
-    NilP, SomeP, Not, Eq, NotEq,
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u16)]
+pub(crate) enum FastOp {
+    NilP = 1, SomeP, Not, Eq, NotEq,
     Add, Sub, Mul, Quot, Rem, Lt, Gt, Le, Ge, Inc, Dec,
     BitAnd, BitOr, BitXor, BitShiftLeft, BitShiftRight, Compare,
     Get, Assoc, Conj, Count, First, Second, Rest, Nth,
@@ -245,6 +246,79 @@ enum FastOp {
     StrLen, StrStartsWith, StrEndsWith,
     TimeFromUnix, TimeToUnix,
     HtmlRender, HtmlEscape, HtmlRealize,
+}
+
+impl FastOp {
+    #[inline]
+    pub(crate) fn from_u16(id: u16) -> Option<Self> {
+        match id {
+            1 => Some(Self::NilP), 2 => Some(Self::SomeP), 3 => Some(Self::Not),
+            4 => Some(Self::Eq), 5 => Some(Self::NotEq),
+            6 => Some(Self::Add), 7 => Some(Self::Sub), 8 => Some(Self::Mul),
+            9 => Some(Self::Quot), 10 => Some(Self::Rem),
+            11 => Some(Self::Lt), 12 => Some(Self::Gt), 13 => Some(Self::Le), 14 => Some(Self::Ge),
+            15 => Some(Self::Inc), 16 => Some(Self::Dec),
+            17 => Some(Self::BitAnd), 18 => Some(Self::BitOr), 19 => Some(Self::BitXor),
+            20 => Some(Self::BitShiftLeft), 21 => Some(Self::BitShiftRight), 22 => Some(Self::Compare),
+            23 => Some(Self::Get), 24 => Some(Self::Assoc), 25 => Some(Self::Conj),
+            26 => Some(Self::Count), 27 => Some(Self::First), 28 => Some(Self::Second),
+            29 => Some(Self::Rest), 30 => Some(Self::Nth),
+            31 => Some(Self::Str), 32 => Some(Self::StringP), 33 => Some(Self::VectorP),
+            34 => Some(Self::MapP), 35 => Some(Self::KeywordP), 36 => Some(Self::EmptyP),
+            37 => Some(Self::StrLen), 38 => Some(Self::StrStartsWith), 39 => Some(Self::StrEndsWith),
+            40 => Some(Self::TimeFromUnix), 41 => Some(Self::TimeToUnix),
+            42 => Some(Self::HtmlRender), 43 => Some(Self::HtmlEscape), 44 => Some(Self::HtmlRealize),
+            _ => None,
+        }
+    }
+}
+
+#[inline]
+pub fn fast_op_id(id: AtomId) -> u16 {
+    fast_op_table().get(&id).map_or(0, |&op| op as u16)
+}
+
+/// Resolve a canonical kernel primitive name to a first-class unboxed `Value::Prim`.
+/// Returns `None` when the primitive is not linked on the current target.
+pub fn lookup_prim(name: &str) -> Option<Value> {
+    let aid = intern_atom(name);
+    let fid = fast_op_id(aid);
+    if fid != 0 {
+        return Some(Value::prim(aid, fid));
+    }
+    let known = matches!(
+        name,
+        "+" | "-" | "*" | "/" | "quot" | "rem" | "mod" | "inc" | "dec" | "abs" | "min" | "max"
+            | "=" | "not=" | "==" | "<" | "<=" | ">" | ">=" | "compare" | "identical?"
+            | "not" | "nil?" | "some?" | "true?" | "false?" | "boolean"
+            | "int?" | "integer?" | "float?" | "number?" | "string?" | "keyword?" | "symbol?"
+            | "vector?" | "map?" | "set?" | "list?" | "seq?" | "fn?" | "atom?" | "even?" | "odd?"
+            | "str" | "pr-str" | "prn-str" | "println" | "print" | "pr" | "prn" | "name" | "namespace"
+            | "keyword" | "symbol" | "gensym" | "hash"
+            | "list" | "list*" | "vec" | "vector" | "cons" | "conj" | "first" | "second" | "rest" | "next"
+            | "nth" | "count" | "empty?" | "seq" | "into" | "concat" | "reverse" | "sort" | "sort-by"
+            | "map" | "mapv" | "filter" | "filterv" | "keep" | "some" | "every?" | "group-by"
+            | "reduce" | "apply" | "take" | "drop" | "iterate" | "repeat" | "range"
+            | "get" | "assoc" | "dissoc" | "contains?" | "keys" | "vals" | "merge" | "select-keys"
+            | "set" | "hash-map" | "sorted-map" | "sorted-set" | "subvec"
+            | "meta" | "with-meta" | "reduced" | "reduced?" | "unreduced"
+            | "atom" | "reset!" | "swap!" | "reset-vals!" | "swap-vals!" | "add-watch" | "remove-watch"
+            | "ex-info" | "ex-message" | "ex-data" | "ex-cause"
+            | "bit-and" | "bit-or" | "bit-xor" | "bit-not" | "bit-shift-left" | "bit-shift-right"
+            | "reader-macro!" | "tuple" | "tuple?" | "elem"
+            | "datom.codec.native/encode-int" | "datom.codec.native/decode-int"
+            | "datom.codec.native/encode-float" | "datom.codec.native/escape-nul"
+            | "ec.html/render" | "ec.html/escape" | "ec.html/normalize" | "ec.html/realize"
+    ) || name.starts_with("ec.");
+    if known {
+        #[cfg(target_arch = "wasm32")]
+        if name.starts_with("ec.io.fd/") || name.starts_with("ec.io.net/") {
+            return None;
+        }
+        Some(Value::prim(aid, 0))
+    } else {
+        None
+    }
 }
 
 fn fast_op_table() -> &'static HashMap<AtomId, FastOp> {
@@ -1242,16 +1316,6 @@ impl EvalRuntime {
         }
         let w = self.world.read().unwrap();
         let name = atom_name(sym);
-        match name.as_str() {
-            "datom.codec/encode-int" => return Some(Value::symbol("datom.codec.native/encode-int")),
-            "datom.codec/decode-int" => return Some(Value::symbol("datom.codec.native/decode-int")),
-            "datom.codec/encode-float" => return Some(Value::symbol("datom.codec.native/encode-float")),
-            "datom.codec/escape-nul" => return Some(Value::symbol("datom.codec.native/escape-nul")),
-            "live.hiccup/escape" => return Some(Value::symbol("ec.html/escape")),
-            "live.diff/normalize" => return Some(Value::symbol("ec.html/normalize")),
-            "ui.style.tokens/realize" => return Some(Value::symbol("ec.html/realize")),
-            _ => {}
-        }
         if let Some((raw_prefix, short)) = name.split_once('/') {
             let prefix = raw_prefix.strip_prefix("Elixir.").unwrap_or(raw_prefix);
             if matches!(prefix, "core" | "bl.core" | "clojure.core" | "cljs.core") {
@@ -1264,24 +1328,6 @@ impl EvalRuntime {
                 .map(|s| s.as_str())
                 .unwrap_or(prefix);
             let short_id = intern_atom(short);
-            if target_ns == "datom.codec" {
-                match short {
-                    "encode-int" => return Some(Value::symbol("datom.codec.native/encode-int")),
-                    "decode-int" => return Some(Value::symbol("datom.codec.native/decode-int")),
-                    "encode-float" => return Some(Value::symbol("datom.codec.native/encode-float")),
-                    "escape-nul" => return Some(Value::symbol("datom.codec.native/escape-nul")),
-                    _ => {}
-                }
-            }
-            if target_ns == "live.hiccup" && short == "escape" {
-                return Some(Value::symbol("ec.html/escape"));
-            }
-            if target_ns == "live.diff" && short == "normalize" {
-                return Some(Value::symbol("ec.html/normalize"));
-            }
-            if target_ns == "ui.style.tokens" && short == "realize" {
-                return Some(Value::symbol("ec.html/realize"));
-            }
             if let Some(v) = w.ns_vars.get(target_ns).and_then(|m| m.get(&short_id)) {
                 return Some(v.clone());
             }
@@ -1307,18 +1353,6 @@ impl EvalRuntime {
                 return Some(Value::symbol(&format!("{target_ns}/{short}")));
             }
             return w.globals.get(&sym).cloned();
-        }
-        if self.current_ns == "ui.style.tokens" && name == "realize" {
-            return Some(Value::symbol("ec.html/realize"));
-        }
-        if self.current_ns == "datom.codec" {
-            match name.as_str() {
-                "encode-int" => return Some(Value::symbol("datom.codec.native/encode-int")),
-                "decode-int" => return Some(Value::symbol("datom.codec.native/decode-int")),
-                "encode-float" => return Some(Value::symbol("datom.codec.native/encode-float")),
-                "escape-nul" => return Some(Value::symbol("datom.codec.native/escape-nul")),
-                _ => {}
-            }
         }
         if let Some(v) = w.ns_vars.get(&self.current_ns).and_then(|m| m.get(&sym)) {
             return Some(v.clone());
@@ -1515,29 +1549,6 @@ impl EvalRuntime {
             for fid in forms {
                 let v = Self::form_to_value(bytes, &ra, fid);
                 self.eval_val(&v, &env)?;
-            }
-        }
-        // Unshadow core collection functions that have faster native Rust
-        // implementations in EvalRuntime::call_builtin (and Op::CallBuiltin /
-        // FastOp), preventing BEAM-era cons-list wrappers in core.bl from
-        // shadowing them at runtime.
-        {
-            const NATIVE_CORE_COLLS: &[&str] = &[
-                "mapv", "filterv", "keep", "some", "every?", "group-by",
-                "reduce", "reverse", "into", "vec", "second", "meta", "with-meta",
-            ];
-            let mut w = self.world.write().unwrap();
-            for &nm in NATIVE_CORE_COLLS {
-                let id = intern_atom(nm);
-                w.globals.remove(&id);
-                w.globals.remove(&intern_atom(&format!("core/{}", nm)));
-                w.globals.remove(&intern_atom(&format!("ec.core/{}", nm)));
-                if let Some(m) = w.ns_vars.get_mut("core") {
-                    m.remove(&id);
-                }
-                if let Some(m) = w.ns_vars.get_mut("ec.core") {
-                    m.remove(&id);
-                }
             }
         }
         self.bump_world_ver();
@@ -4571,6 +4582,16 @@ impl EvalRuntime {
     }
 
     fn apply_value_flow(&mut self, callee: &Value, args: &[Value]) -> Result<EvalFlow, String> {
+        if let Some((prim_atom, fast_id)) = callee.as_prim() {
+            if fast_id != 0 {
+                if let Some(fop) = FastOp::from_u16(fast_id) {
+                    if let Some(v) = self.try_fast_op(fop, args)? {
+                        return Ok(EvalFlow::Val(v));
+                    }
+                }
+            }
+            return self.call_builtin_flow(&atom_name(prim_atom), args);
+        }
         if let Some(p) = callee.payload_ref() {
             match p {
                 HeapPayload::Closure { func_id, .. } => {
@@ -6063,10 +6084,34 @@ impl EvalRuntime {
                     Err("denominator requires a Ratio".into())
                 }
             }
-            "fn?" | "ec.core.types/fn?" => Ok(Value::bool(matches!(
-                args[0].payload_ref(),
-                Some(HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_))
-            ))),
+            "fn?" | "ec.core.types/fn?" => Ok(Value::bool(
+                args[0].is_prim()
+                    || matches!(
+                        args[0].payload_ref(),
+                        Some(HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_))
+                    ),
+            )),
+            "ec.kernel/prim" => {
+                let raw = args
+                    .first()
+                    .ok_or("ec.kernel/prim expects a primitive name (keyword, symbol, or string)")?;
+                let s = if let Some(a) = raw.as_atom() {
+                    atom_name(a)
+                } else if let Some(sym) = raw.as_symbol() {
+                    atom_name(sym)
+                } else if let Some(st) = raw.as_str_owned() {
+                    st
+                } else {
+                    return Err("ec.kernel/prim expects a keyword, symbol, or string".into());
+                };
+                Ok(lookup_prim(&s).unwrap_or_else(Value::nil))
+            }
+            "ec.kernel/prim?" => Ok(Value::bool(args.first().is_some_and(Value::is_prim))),
+            "ec.kernel/prim-name" => Ok(args
+                .first()
+                .and_then(Value::as_prim)
+                .map(|(aid, _)| Value::string(&atom_name(aid)))
+                .unwrap_or_else(Value::nil)),
             "BeamLisp.LazySeq/lazy?" => Ok(Value::bool(matches!(
                 args[0].as_heap().map(|h| &h.payload),
                 Some(HeapPayload::LazySeq(_))

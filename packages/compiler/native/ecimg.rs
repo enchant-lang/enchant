@@ -59,6 +59,7 @@ const TAG_RATIO: u8 = 26;
 const TAG_WITH_META: u8 = 27;
 const TAG_SORTED_MAP: u8 = 28;
 const TAG_SORTED_SET: u8 = 29;
+const TAG_PRIM: u8 = 30;
 
 #[derive(Clone, Debug)]
 pub struct ImageOptions {
@@ -887,6 +888,10 @@ impl Writer {
             self.remap_atom(sym);
             return;
         }
+        if let Some((prim_atom, _)) = v.as_prim() {
+            self.remap_atom(prim_atom);
+            return;
+        }
         if v.is_atom_ref() {
             let key = v.unwrap_meta().raw_bits();
             let before = self.atom_cells.len();
@@ -1102,6 +1107,12 @@ impl Writer {
             let ns = self.remap_atom(sym);
             self.u8(TAG_SYMBOL);
             self.varu32(ns);
+            return Ok(());
+        }
+        if let Some((prim_atom, _)) = v.as_prim() {
+            let np = self.remap_atom(prim_atom);
+            self.u8(TAG_PRIM);
+            self.varu32(np);
             return Ok(());
         }
         if let Some(s) = v.as_str_owned() {
@@ -2364,6 +2375,10 @@ impl<'a> ImgReader<'a> {
                 let cmp_v = self.read_val()?;
                 let cmp = if cmp_v.is_nil() { None } else { Some(cmp_v) };
                 Value::sorted_set(elems, cmp)
+            }
+            TAG_PRIM => {
+                let aid = self.atom_id()?;
+                Value::prim(aid, crate::macro_eval::fast_op_id(aid))
             }
             _ => return Err(format!("ecimg: unknown value tag {}", tag)),
         })

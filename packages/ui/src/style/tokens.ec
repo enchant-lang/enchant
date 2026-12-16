@@ -364,6 +364,9 @@
                                     (if (empty? cs) nil (apply list cs)))
     :else node))
 
+(when-let [p (try (ec.kernel/prim :ec.html/realize) (catch _ nil))]
+  (def realize p))
+
 (defn with-sheet
   "Run a 0-arg render fn with a fresh sheet; return {:tree … :style [:style …]}.
    The tree is fully REALIZED before the stylesheet is captured, so a view built
