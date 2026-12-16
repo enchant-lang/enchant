@@ -45,15 +45,10 @@
                        "ec.ns/reload" "ec.realm/fork"}
               :prefixes ["ec.realm/fork" "ec.env/eval"]}})
 
-(defn- split-qualified [s]
-  (let [idx (ec.str/index-of s "/")]
-    (when (and (some? idx) (> idx 0) (< (+ idx 1) (ec.str/length s)))
-      [(ec.str/slice s 0 idx) (ec.str/slice s (+ idx 1))])))
-
 (defn- resolve-edge-sym
   "Resolve a raw edge symbol in the context of `def-ns` using graph aliases & refers."
   [graph def-ns sym]
-  (let [pair (split-qualified sym)]
+  (let [pair (shake/split-qualified sym)]
     (if (some? pair)
       (let [ns-part (nth pair 0)
             var-part (nth pair 1)
@@ -99,7 +94,7 @@
 
 (defn- resolve-sym-target-fids [graph def-ns sym]
   (let [ns-vars (:ns-vars graph)
-        pair (split-qualified sym)]
+        pair (shake/split-qualified sym)]
     (if (some? pair)
       (let [ns-part (nth pair 0)
             var-part (nth pair 1)
@@ -122,7 +117,7 @@
         ns-vars (:ns-vars graph)
         root-fids (reduce
                     (fn [acc r]
-                      (if-let [[ns v] (split-qualified r)]
+                      (if-let [[ns v] (shake/split-qualified r)]
                         (if-let [fid (:fn-id (get (get ns-vars ns) v))]
                           (conj acc fid)
                           acc)

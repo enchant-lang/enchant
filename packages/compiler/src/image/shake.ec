@@ -21,7 +21,9 @@
         (assoc st :reasons (assoc rs key reason))))
     st))
 
-(defn- split-qualified [s]
+(defn split-qualified
+  "Split a qualified `ns/name` string into `[ns name]`, or nil if unqualified."
+  [s]
   (let [idx (ec.str/index-of s "/")]
     (when (and (some? idx) (> idx 0) (< (+ idx 1) (ec.str/length s)))
       [(ec.str/slice s 0 idx) (ec.str/slice s (+ idx 1))])))
