@@ -42,15 +42,29 @@
     {:state :complete :reason nil}))
 
 (defn- row-eids
-  "Extract all entity IDs supporting `row` in `base-view` (for per-entity coverage)."
+  "Extract all entity IDs supporting `row` in `base-view` (for per-entity coverage),
+   working across core joins, `or`/`or-join` unions, `not-join`, recursive rules,
+   and hybrid search views."
   [base-view row]
   (let [provs (get-in base-view [:row-prov row])]
     (if (seq provs)
       (reduce (fn [s entry]
-                (reduce (fn [s2 [e _ _]] (conj s2 e)) s (:datoms entry)))
+                (reduce (fn [s2 d]
+                          (if (and (vector? d) (= 3 (count d)) (keyword? (second d)))
+                            (conj s2 (first d))
+                            s2))
+                        s (:datoms entry)))
               #{}
               provs)
-      #{})))
+      (let [ex (dbsp/explain base-view row)]
+        (reduce (fn [s sup]
+                  (reduce (fn [s2 d]
+                            (if (and (vector? d) (= 3 (count d)) (keyword? (second d)))
+                              (conj s2 (first d))
+                              s2))
+                          s (:datoms sup)))
+                #{}
+                (:supports ex))))))
 
 (defn- row-scope-val [scope-pos row]
   (when (and (int? scope-pos) (< scope-pos (count row)))
@@ -87,8 +101,8 @@
    into explicit three-valued epistemic sets with an O(Δ) healthy fast-path."
   [prev-ev base-view coverages entity-coverages scope-coverages scope-pos now]
   (let [plan (:plan base-view)
-        pos-attrs (set (map :attr (:pos plan)))
-        neg-attrs (set (map :attr (:neg plan)))
+        pos-attrs (or (:pos-attrs plan) (set (map :attr (:pos plan))))
+        neg-attrs (or (:neg-attrs plan) (set (map :attr (:neg plan))))
         all-attrs (into pos-attrs neg-attrs)
         attr-states (reduce (fn [m a] (assoc m a (eval-source-coverage (get coverages a) now)))
                             {} all-attrs)
