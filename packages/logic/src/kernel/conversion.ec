@@ -67,33 +67,36 @@
       :shared (if (empty? (nth t 2)) t (lift-rec t n 0 64))
       (lift-rec t n 0 64))))
 
-;; Fast recursive size/closed scan for depth <= 64. Returns bit-packed
-;; ((remaining << 1) | open-bit), or -1 on depth overflow.
+(declare charge-iter)
+;; Fast recursive size/closed scan for depth <= 64, delegating only
+;; deeper subtrees to stack-safe charge-iter. Returns bit-packed
+;; ((remaining << 1) | open-bit).
 (defn- charge-arg-rec [t depth budget open rem]
   (cond
-    (zero? rem) -1
+    (zero? rem)
+    (let [[used closed?] (charge-iter budget t depth nil)]
+      (bit-or (bit-shift-left (- budget used) 1) (if (or (= open 1) (not closed?)) 1 0)))
     (not (pos? budget)) (ensure! false :expansion-budget {:phase :substitution})
     :else
     (let [n (dec budget) [op a b c] t]
       (case op
         :var (bit-or (bit-shift-left n 1) (if (or (= open 1) (>= a depth)) 1 0))
         :app (let [r1 (charge-arg-rec a depth n open (dec rem))]
-               (if (neg? r1) -1 (charge-arg-rec b depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem))))
+               (charge-arg-rec b depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem)))
         :pi (let [r1 (charge-arg-rec a depth n open (dec rem))]
-              (if (neg? r1) -1 (charge-arg-rec b (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem))))
+              (charge-arg-rec b (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem)))
         :lambda (let [r1 (charge-arg-rec a depth n open (dec rem))]
-                  (if (neg? r1) -1 (charge-arg-rec b (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem))))
-        :let (let [r1 (charge-arg-rec a depth n open (dec rem))]
-               (if (neg? r1) -1
-                 (let [r2 (charge-arg-rec b depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem))]
-                   (if (neg? r2) -1 (charge-arg-rec c (inc depth) (bit-shift-right r2 1) (bit-and r2 1) (dec rem))))))
+                  (charge-arg-rec b (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem)))
+        :let (let [r1 (charge-arg-rec a depth n open (dec rem))
+                   r2 (charge-arg-rec b depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem))]
+               (charge-arg-rec c (inc depth) (bit-shift-right r2 1) (bit-and r2 1) (dec rem)))
         :project (charge-arg-rec c depth n open (dec rem))
         :shared (do (when-not (<= (count b) n)
                       (ensure! false :expansion-budget {:phase :substitution}))
                     (loop [i 0 cur (bit-or (bit-shift-left n 1) open)]
                       (if (= i (count b)) cur
-                        (let [r (charge-arg-rec (nth b i) depth (bit-shift-right cur 1) (bit-and cur 1) (dec rem))]
-                          (if (neg? r) -1 (recur (inc i) r))))))
+                        (recur (inc i)
+                               (charge-arg-rec (nth b i) depth (bit-shift-right cur 1) (bit-and cur 1) (dec rem))))))
         (bit-or (bit-shift-left n 1) open)))))
 
 ;; Count occurrences in the result before lifting. A value comes from
@@ -129,8 +132,7 @@
                       :string (recur n tail false weights)
                       (let [cached (get weights j)
                             k (or cached (let [r (charge-arg-rec arg 0 budget 0 64)]
-                                           (if (neg? r) (charge-iter budget arg 0 nil)
-                                             [(- budget (bit-shift-right r 1)) (zero? (bit-and r 1))])))
+                                           [(- budget (bit-shift-right r 1)) (zero? (bit-and r 1))]))
                             size (nth k 0)]
                         (when-not (<= size budget)
                           (ensure! false :expansion-budget {:phase :substitution}))
@@ -152,9 +154,7 @@
   (if bindings
     (charge-iter remaining root initial bindings)
     (let [r (charge-arg-rec root initial remaining 0 64)]
-      (if (neg? r)
-        (charge-iter remaining root initial nil)
-        [(- remaining (bit-shift-right r 1)) (zero? (bit-and r 1))]))))
+      [(- remaining (bit-shift-right r 1)) (zero? (bit-and r 1))])))
 
 (defn- sub-var [i depth args start end n forward? weights lifts]
   (let [j (- i depth)]
@@ -569,15 +569,42 @@
   ;; operand first recursively forces every preceding addition of an
   ;; open multiplication. Preserve it until a consumer needs the tail.
   (when-let [y (closed env rhs)]
-    ;; An overloaded numeral on the left can hide a closed sum.
-    ;; The head is only a scheduling hint. Reduce the actual instance
-    ;; before trusting a value, including for a user-defined OfNat.
+    ;; A closed left operand with a large right operand can hide a closed sum
+    ;; (e.g. BitVec/Int32/Char arithmetic). Preserve open terms so an open
+    ;; multiplication is not forced eagerly.
     (or (when (or (= :nat (first lhs)) (= lhs [:const ["Nat" "zero"] []]) (string? y)
-                  (and (> y 32) (= :app (first lhs))
-                       (= [:const ["OfNat" "ofNat"] [:zero]] (first (spine lhs)))))
+                  (and (> y 32) (closed-terms? [lhs] 256)))
           (when-let [x (closed env lhs)] (closed-result "add" x y)))
         (if (or (= y 0) (= y "0")) lhs
           [:app [:const ["Nat" "succ"] []] (plus lhs (subtract-offset y 1))]))))
+
+(defn- zero-offset? [x] (or (= x 0) (= x "0")))
+
+(defn- open-compare [env op base x other y]
+  ;; Cancel common successor suffixes using certified ble/beq equations:
+  ;; ble (succ a) (succ b) = ble a b, ble 0 b = true, ble (succ a) 0 = false;
+  ;; beq (succ a) (succ b) = beq a b, beq 0 (succ b) = false, beq (succ a) 0 = false.
+  (when (contains? (:arithmetic env) ["Nat" "add"])
+    (let [x-less? (offset-less? x y)
+          m (if x-less? x y)
+          rx (if x-less? 0 (subtract-offset x y))
+          ry (if x-less? (subtract-offset y x) 0)]
+      (when (and rx ry)
+        (cond
+          (and (nil? base) (zero-offset? rx))
+          (if (= op "ble")
+            [:const ["Bool" "true"] []]
+            (when-not (zero-offset? ry) [:const ["Bool" "false"] []]))
+
+          (and (nil? other) (zero-offset? ry) (not (zero-offset? rx)))
+          [:const ["Bool" "false"] []]
+
+          (not (zero-offset? m))
+          (apps [:const ["Nat" op] []]
+                [(if base (plus base rx) [:nat (str rx)])
+                 (if other (plus other ry) [:nat (str ry)])])
+
+          :else nil)))))
 
 (defn- calculate [env name args]
   (when (and (contains? (:arithmetic env) name) (= 2 (count name) (count args)))
@@ -585,10 +612,11 @@
       (if (= op "add")
         (addition env lhs rhs)
         (when-let [[base x] (offset env lhs)]
-          (when (or (nil? base) (= "sub" op))
+          (when (or (nil? base) (= "sub" op) (= "ble" op) (= "beq" op))
             (when-let [[other y] (offset env rhs)]
               (cond
                 (and (nil? other) (nil? base)) (closed-result op x y)
+                (or (= op "ble") (= op "beq")) (open-compare env op base x other y)
                 (not (and (= op "sub") (contains? (:arithmetic env) ["Nat" "add"]))) nil
                 ;; pred (succ t) cancels one step. Only a concrete
                 ;; right operand licenses iterating this equation.
@@ -615,6 +643,89 @@
   ([env body args start end]
    (delayed-substitution env body args start end false)))
 
+;; Abstract both free variables and concrete :nat literals into slots
+;; for judgment-local :beta templates so repeated iterations over
+;; different numerals reuse one template without exhausting :beta-storage.
+(defn- capture-slot [key val depth slots args]
+  (let [sm @slots
+        slot (or (get sm key)
+                 (let [av @args n (count av)]
+                   (reset! slots (assoc sm key n))
+                   (reset! args (conj av val))
+                   n))]
+    [:var (+ depth slot)]))
+
+(defn- capture-beta-iter [root initial slots args]
+  (loop [t root depth initial stack nil returning false]
+    (if returning
+      (if-let [[op parent d a b c] stack]
+        (case op
+          :right (recur b d [:pair parent d a t] false)
+          :pair (recur [a b t] d parent true)
+          :value (recur a d [:body parent d t b] false)
+          :body (recur b (inc d) [:let parent d a t] false)
+          :let (recur [:let a b t] d parent true)
+          :project (recur [:project a b t] d parent true)
+          :shared (let [vs (conj c t) i (count vs)]
+                    (if (= i (count b))
+                      (recur [:shared (second a) vs (nth a 3)] d parent true)
+                      (recur (nth b i) d [:shared parent d a b vs] false))))
+        t)
+      (let [[op a b c] t]
+        (case op
+          :var (recur (if (< a depth) t (capture-slot (- a depth) [:var (- a depth)] depth slots args)) depth stack true)
+          :nat (recur (capture-slot t t depth slots args) depth stack true)
+          :pi (recur a depth [:right stack (inc depth) op b] false)
+          :lambda (recur a depth [:right stack (inc depth) op b] false)
+          :app (recur a depth [:right stack depth op b] false)
+          :let (recur a depth [:value stack depth b c] false)
+          :project (recur c depth [:project stack depth a b] false)
+          :shared (if (seq b)
+                    (recur (first b) depth [:shared stack depth t b []] false)
+                    (recur t depth stack true))
+          (recur t depth stack true))))))
+
+(defn- capture-beta-rec [t depth rem slots args]
+  (if (zero? rem)
+    (capture-beta-iter t depth slots args)
+    (let [[op a b c] t]
+      (case op
+        :var (if (< a depth) t (capture-slot (- a depth) [:var (- a depth)] depth slots args))
+        :nat (capture-slot t t depth slots args)
+        :app [:app (capture-beta-rec a depth (dec rem) slots args)
+                   (capture-beta-rec b depth (dec rem) slots args)]
+        :pi [:pi (capture-beta-rec a depth (dec rem) slots args)
+                 (capture-beta-rec b (inc depth) (dec rem) slots args)]
+        :lambda [:lambda (capture-beta-rec a depth (dec rem) slots args)
+                         (capture-beta-rec b (inc depth) (dec rem) slots args)]
+        :let [:let (capture-beta-rec a depth (dec rem) slots args)
+                   (capture-beta-rec b depth (dec rem) slots args)
+                   (capture-beta-rec c (inc depth) (dec rem) slots args)]
+        :project [:project a b (capture-beta-rec c depth (dec rem) slots args)]
+        :shared (if (empty? b) t
+                  [:shared a (mapv #(capture-beta-rec % depth (dec rem) slots args) b) c])
+        t))))
+
+(defn- capture-beta [body]
+  (let [slots (atom {}) args (atom [])
+        compact (capture-beta-rec body 0 64 slots args)]
+    [compact @args]))
+
+(defn- store-beta [table arg]
+  (charge 50000 arg 0 nil)
+  (let [[body slots] (capture-beta arg)
+        entry [(count slots) body {:params [] :us []}]
+        ;; Compare templates only. The new handle keeps its own slots.
+        ;; At most 64 entries are searched, even on a miss.
+        tmap @table
+        known (some (fn [[id stored]] (when (= entry stored) id)) tmap)
+        id (or known [:beta (count tmap)])]
+    (when-not known
+      (when-not (< (second id) 64)
+        (ensure! false :expansion-budget {:phase :beta-storage}))
+      (reset! table (assoc tmap id entry)))
+    [:shared id slots []]))
+
 ;; A recursor step can duplicate its motive and branches before reducing
 ;; the recursive call. Keep those arguments in this judgment only. Their
 ;; levels are already instantiated and only free local variables travel
@@ -626,20 +737,12 @@
     :nat arg
     :sort arg
     :string arg
-    (do
-      (charge 50000 arg 0 nil)
-      (let [[body slots] (capture arg)
-            entry [(count slots) body {:params [] :us []}]
-            ;; Compare templates only. The new handle keeps its own slots.
-            ;; At most 64 entries are searched, even on a miss.
-            tmap @table
-            known (some (fn [[id stored]] (when (= entry stored) id)) tmap)
-            id (or known [:beta (count tmap)])]
-        (when-not known
-          (when-not (< (second id) 64)
-            (ensure! false :expansion-budget {:phase :beta-storage}))
-          (reset! table (assoc tmap id entry)))
-        [:shared id slots []]))))
+    :shared (let [slots (nth arg 2)]
+              (if (and (<= (count slots) 1)
+                       (every? #(let [op (nth % 0)] (or (= :var op) (= :nat op))) slots))
+                arg
+                (store-beta table arg)))
+    (store-beta table arg)))
 
 ;; Opening a shared node can duplicate an argument just like opening
 ;; a lambda. Preserve the slot order on both attempts. A retry can
@@ -881,19 +984,29 @@
       false)))
 
 (defn in-scope [env ctx]
-  (let [hb (has-bindings? ctx)]
-    (if-let [cache (:inferred env)]
-      (assoc env :ctx ctx :scoped-ctx ctx :has-bindings hb :scope-id (memo/scope! cache ctx))
-      (assoc env :ctx ctx :scoped-ctx ctx :has-bindings hb))))
+  (let [cache (:inferred env)]
+    (if (and (identical? ctx (:scoped-ctx env))
+             (identical? cache (:scoped-cache env))
+             (or (nil? cache) (:scope-id env)))
+      (if (identical? ctx (:ctx env)) env (assoc env :ctx ctx))
+      (let [hb (has-bindings? ctx)]
+        (if cache
+          (assoc env :ctx ctx :scoped-ctx ctx :scoped-cache cache :has-bindings hb :scope-id (memo/scope! cache ctx))
+          (assoc env :ctx ctx :scoped-ctx ctx :scoped-cache nil :has-bindings hb))))))
 
-(defn- under [env domain]
+(defn under [env domain]
   (let [ctx (cons domain (:ctx env))
-        hb (if (identical? (:ctx env) (:scoped-ctx env))
-             (or (:has-bindings env) (= :binding (first domain)))
-             (has-bindings? ctx))]
-    (if-let [cache (:inferred env)]
-      (assoc env :ctx ctx :scoped-ctx ctx :has-bindings hb :scope-id (memo/scope! cache ctx))
-      (assoc env :ctx ctx :scoped-ctx ctx :has-bindings hb))))
+        same? (identical? (:ctx env) (:scoped-ctx env))
+        hb (if same?
+             (or (:has-bindings env) (= :binding (nth domain 0)))
+             (has-bindings? ctx))
+        cache (:inferred env)]
+    (if cache
+      (let [sid (if (and same? (:scope-id env) (identical? cache (:scoped-cache env)))
+                  (memo/scope-step! cache (:scope-id env) domain)
+                  (memo/scope! cache ctx))]
+        (assoc env :ctx ctx :scoped-ctx ctx :scoped-cache cache :has-bindings hb :scope-id sid))
+      (assoc env :ctx ctx :scoped-ctx ctx :scoped-cache nil :has-bindings hb))))
 
 ;; A term is independent of the caller when every local reference
 ;; is bound inside it. Only binder bodies gain an index. Template
@@ -1006,7 +1119,51 @@
                         (recur (residual env frame parent) k :return (rest pending)))
                       t)))))))
 
-(declare equal?)
+(declare equal? congruent-args?)
+
+(defn- offset-form? [t]
+  (let [op (nth t 0)]
+    (or (= :nat op)
+        (and (= :app op)
+             (let [f (nth t 1)]
+               (or (= [:const ["Nat" "succ"] []] f)
+                   (and (= :app (nth f 0))
+                        (= [:const ["Nat" "add"] []] (nth f 1))
+                        (= :nat (nth (nth t 2) 0)))))))))
+
+;; Cancel common certified Nat.add / Nat.succ suffixes when comparing two
+;; Nat.succ applications. Congruence of Nat.succ validates :true; non-Prop
+;; inductive metadata on Nat validates early :false on zero vs succ.
+(defn- succ-equal? [env u v]
+  (when (and (contains? (:arithmetic env) ["Nat" "add"])
+             (or (offset-form? u) (offset-form? v)))
+    (when-let [[bu m] (offset env u)]
+      (when-let [[bv n] (offset env v)]
+        (let [m-less? (offset-less? m n)
+              k (if m-less? m n)
+              rm (if m-less? 0 (subtract-offset m n))
+              rn (if m-less? (subtract-offset n m) 0)]
+          (when (and rm rn)
+            (let [nat-def (get (:defs env) ["Nat"])
+                  nat-type? (and (:constructors nat-def)
+                                 (some? (:sort nat-def))
+                                 (not (level/equivalent? :zero (:sort nat-def))))]
+              (cond
+                (and (nil? bu) (nil? bv))
+                (if (and (zero-offset? rm) (zero-offset? rn)) :true (when nat-type? :false))
+
+                (and (nil? bu) (zero-offset? rm) (not (zero-offset? rn)) nat-type?) :false
+                (and (nil? bv) (zero-offset? rn) (not (zero-offset? rm)) nat-type?) :false
+
+                (not (zero-offset? k))
+                (if (equal? env
+                            (if bu (plus bu rm) [:nat (str rm)])
+                            (if bv (plus bv rn) [:nat (str rn)]))
+                  :true
+                  (when nat-type? :false))
+
+                :else nil))))))))
+
 (defn- congruent? [env lhs rhs]
   (let [[op a b c] lhs [op2 x y z] rhs]
     (and (= op op2)
@@ -1017,7 +1174,25 @@
            :pi (and (equal? env a x) (equal? (under env a) b y))
            :lambda (and (equal? env a x) (equal? (under env a) b y))
            :project (and (= a x) (= b y) (equal? env c z))
-           :app (and (equal? env a x) (equal? env b y))
+           :app (if (and (= [:const ["Nat" "succ"] []] a) (= [:const ["Nat" "succ"] []] x))
+                  (let [r (succ-equal? env b y)]
+                    (if r (= r :true) (equal? env b y)))
+                  (let [[f xs] (spine lhs) [g ys] (spine rhs)]
+                    (if (and (= (count xs) (count ys))
+                             (or (= f g)
+                                 (and (= :const (nth f 0)) (= :const (nth g 0))
+                                      (= (nth f 1) (nth g 1)) (= (count (nth f 2)) (count (nth g 2)))
+                                      (every? true? (map level/equivalent? (nth f 2) (nth g 2))))))
+                      (congruent-args? env xs ys)
+                      (if (and (= :const (nth f 0)) (= :const (nth g 0))
+                               (not= (nth f 1) (nth g 1))
+                               (let [defs (:defs env)
+                                     df (get defs (nth f 1))
+                                     dg (get defs (nth g 1))]
+                                 (and (or (= :ctor (:kind df)) (:constructors df))
+                                      (or (= :ctor (:kind dg)) (:constructors dg)))))
+                        false
+                        (and (equal? env a x) (equal? env b y))))))
            false))))
 
 ;; A structure with no fields has a unique inhabitant even when
@@ -1151,7 +1326,8 @@
 
 (defn- scope-key [env]
   (let [ctx (:ctx env)]
-    (if (and (:scope-id env) (identical? ctx (:scoped-ctx env)))
+    (if (and (:scope-id env) (identical? ctx (:scoped-ctx env))
+             (identical? (:inferred env) (:scoped-cache env)))
       (:scope-id env)
       ctx)))
 
@@ -1214,6 +1390,8 @@
         before (when calls (request! calls (:comparison-limit env)))]
     (cond
       (= a b) true
+      (and (= :nat (nth a 0)) (= :nat (nth b 0))) false
+      (and (= :sort (nth a 0)) (= :sort (nth b 0))) (level/equivalent? (nth a 1) (nth b 1))
       (not (and calls (:verdicts env))) (compare-terms env a b)
       :else
       (let [cache (:verdicts env)

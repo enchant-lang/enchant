@@ -31,6 +31,13 @@
     (or (lookup cache key)
         (remember! cache key [(get @cache :generation 0) (count @cache)]))))
 
+(defn scope-step! [cache parent domain]
+  ;; Extend a previously interned scope by one binder without re-hashing
+  ;; the tail context. Parent IDs are never reused across eviction.
+  (let [key [:scope-step parent domain]]
+    (or (lookup cache key)
+        (remember! cache key [(get @cache :generation 0) (count @cache)]))))
+
 (defn entries [cache]
   (if cache
     (let [current @cache]

@@ -851,3 +851,75 @@
   (check "closed bodies still pay the size limit" :expansion-budget
          (try (conversion/open huge p) :accepted
               (catch Exception e (:reason (ex-data e))))))
+
+;; Open offset cancellation on certified Nat.ble / Nat.beq and closed non-literal
+;; left operands on Nat.add avoid iterating large BitVec / Char offsets.
+(let [add ["Nat" "add"] sub ["Nat" "sub"] ble ["Nat" "ble"] beq ["Nat" "beq"]
+      x [:var 0] y [:var 1]
+      call (fn [op a b] (conversion/apps [:const op []] [a b]))
+      plus (fn [a n] (call add a [:nat (str n)]))
+      ;; Stand-ins return their first argument when the fast path is disabled.
+      stub {:kind :def :params [] :body [:lambda prop [:lambda prop [:var 1]]]}
+      defs {add stub sub stub ble stub beq stub}
+      certified #{add sub ble beq}
+      run (fn [arith t] (conversion/whnf {:defs defs :arithmetic arith :fuel (atom 40)} t))]
+  (check "ble cancels common open offset" [:var 0]
+         (run certified (call ble (plus x 32768) (plus y 32768))))
+  (check "ble closed left <= open right" [:const ["Bool" "true"] []]
+         (run certified (call ble [:nat "32768"] (plus x 32768))))
+  (check "ble open left > closed right" [:const ["Bool" "false"] []]
+         (run certified (call ble (plus x 32769) [:nat "32768"])))
+  (check "ble closed left > open right cancels to residual"
+         [:app [:const ["Nat" "succ"] []] [:nat "32767"]]
+         (run certified (call ble [:nat "65536"] (plus x 32768))))
+  (check "beq closed left < open right" [:const ["Bool" "false"] []]
+         (run certified (call beq [:nat "32767"] (plus x 32768))))
+  (check "beq open left > closed right" [:const ["Bool" "false"] []]
+         (run certified (call beq (plus x 32768) [:nat "32767"])))
+  (check "beq cancels common open offset" [:var 0]
+         (run certified (call beq (plus x 4096) (plus y 4096))))
+  ;; Without certified Nat.add, open-compare declines and whnf unfolds the stubs (ble -> add -> x) instead of Bool.false.
+  (check "uncertified addition blocks open ble shortcut" x
+         (run #{ble} (call ble (plus x 32769) [:nat "32768"])))
+  (check "closed non-literal lhs folds large sum"
+         [:app [:const ["Nat" "succ"] []] [:nat "6442450942"]]
+         (run certified (call add (call sub [:nat "4294967296"] [:nat "1"]) [:nat "2147483648"])))
+  (check "open lhs stays lazy on large sum"
+         [:app [:const ["Nat" "succ"] []] (call add (call sub x [:nat "1"]) [:nat "2147483647"])]
+         (run certified (call add (call sub x [:nat "1"]) [:nat "2147483648"])))
+  ;; Open Nat.succ / Nat.add suffix cancellation in equal? avoids peeling large offsets one by one.
+  (let [nat-defs (assoc defs
+                        ["Nat"] {:sort [:succ :zero] :constructors [["Nat" "zero"] ["Nat" "succ"]]}
+                        ["Nat" "zero"] {:kind :ctor :type [:const ["Nat"] []]}
+                        ["Nat" "succ"] {:kind :ctor :type [:pi [:const ["Nat"] []] [:const ["Nat"] []]]})
+        snd-defs (assoc nat-defs add {:kind :def :params [] :body [:lambda prop [:lambda prop [:var 0]]]})
+        succ (fn [t] [:app [:const ["Nat" "succ"] []] t])
+        eq-run (fn [d arith a b] (conversion/equal? {:defs d :arithmetic arith :fuel (atom 40)} a b))]
+    (check "equal? cancels large equal open Nat.add suffix" true
+           (eq-run nat-defs certified (plus x 55296) (plus x 55296)))
+    (check "equal? cancels nested open Nat.add suffix" true
+           (eq-run nat-defs certified (plus (plus x 1) 55295) (plus x 55296)))
+    (check "equal? rejects distinct bases after cancelling large suffix" false
+           (eq-run nat-defs certified (plus x 55296) (plus y 55296)))
+    (check "equal? rejects open offset strictly greater than closed literal" false
+           (eq-run nat-defs certified (plus x 55296) [:nat "55295"]))
+    (check "equal? refuses suffix cancellation when Nat.add is uncertified" false
+           (eq-run snd-defs #{} (succ (plus x 2)) (succ (plus (plus x 1) 1)))))
+  ;; Suspended :beta templates abstract concrete :nat literals so loops over
+  ;; distinct numerals share one template entry while preserving exact values.
+  (let [tree (fn [n v] (nth (iterate (fn [t] [:app t t]) v) n))
+        body [:lambda prop [:app [:var 2] (tree 7 [:var 0])]]
+        table (atom {})
+        env {:fuel (atom 100) :redexes table}
+        mk-arg (fn [n] (tree 8 [:lambda prop [:app [:var 0] [:nat (str n)]]]))
+        r1 (conversion/whnf env [:app body (mk-arg 10)])
+        r2 (conversion/whnf env [:app body (mk-arg 42)])
+        h1 [:shared [:beta 0] [[:nat "10"]] []]
+        h2 [:shared [:beta 0] [[:nat "42"]] []]]
+    (check "first literal suspended under :beta 0" [:app [:var 1] (tree 7 h1)] r1)
+    (check "second literal reuses :beta 0 template" [:app [:var 1] (tree 7 h2)] r2)
+    (check "distinct numerals share one :beta entry" 1 (count @table))
+    (check "realize recovers first numeral under binder" (mk-arg 10)
+           (conversion/realize env [:beta 0] [[:nat "10"]] []))
+    (check "realize recovers second numeral under binder" (mk-arg 42)
+           (conversion/realize env [:beta 0] [[:nat "42"]] []))))
