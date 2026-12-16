@@ -2,12 +2,14 @@
   "Pure-Enchant symbolic discovery, signature quotients, active questioning,
    and witness-checked sublimation with automatic counterexample retraction.
 
-   Unifies five recurring mechanisms into one composable vocabulary:
+   Unifies six recurring mechanisms into one composable vocabulary:
    1. Signature quotients (`signature`, `quotient-groups`, `quotient-size`)
    2. Conflict witnesses (`conflicts`, `exact?`)
    3. Failure-driven feature refinement (`refine-vocabulary`, `separating-conjunction`)
    4. Optimal information gathering (`min-clues`, `minimax-question`, `narrow`)
-   5. Witness-checked sublimation and retraction (`compile-router`, `decide`, `observe-and-update`)")
+   5. Witness-checked sublimation and retraction (`compile-router`, `decide`, `observe-and-update`)
+   6. Proof obligations & Datom persistence seam (`separation-obligation`, `router-obligation`,
+      `question-obligation`, `datom-schema`, `state->tx`)")
 
 ;; ── 1. Signature quotients & conflict witnesses ──────────────────────
 
@@ -247,3 +249,124 @@
            :router router2
            :retracted? retracted?
            :refined refined)))
+
+;; ── 5. Shared logic.question obligations & Datom persistence seam ────
+
+(defn separation-obligation
+  "Return a `logic.question`-compatible `:forall` obligation checking that
+   `vocab` separates every conflicting answer in `observations`.
+   Executable directly with `logic/prove` or `logic.question/execute`."
+  [vocab observations]
+  (let [vnames (mapv first vocab)
+        obs (vec observations)
+        n (count obs)]
+    {:kind :forall
+     :goal (list 'forall ['i 'j] (list 'exact-separation vnames))
+     :vocab vnames
+     :run (fn []
+            (let [sigs (mapv (fn [[x _]] (signature vocab x)) obs)]
+              (vec (for [i (range n)
+                         j (range (inc i) n)
+                         :let [[xi yi] (nth obs i)
+                               [xj yj] (nth obs j)
+                               same-sig? (= (nth sigs i) (nth sigs j))]]
+                     [[{:sig (nth sigs i) :left [xi yi] :right [xj yj]}]
+                      (or (not same-sig?) (= yi yj))]))))}))
+
+(defn router-obligation
+  "Return a `logic.question`-compatible `:forall` obligation checking that
+   every `:exact` compiled entry in `router` matches all observed `[x y]` rows."
+  [router vocab observations]
+  (let [vnames (mapv first vocab)
+        obs (vec observations)]
+    {:kind :forall
+     :goal (list 'forall ['row] (list 'router-agrees vnames))
+     :vocab vnames
+     :run (fn []
+            (mapv (fn [[x y]]
+                    (let [sig (signature vocab x)
+                          entry (get router sig)
+                          ok? (or (nil? entry)
+                                  (not= :exact (:mode entry))
+                                  (= (:answer entry) y))]
+                      [[{:sig sig :input x :expected y :compiled (:answer entry)}] ok?]))
+                  obs))}))
+
+(defn question-obligation
+  "Emit a standard obligation map for an adaptive minimax question over
+   `hypotheses` and `probes`, carrying a deferred `:run` verifier that checks
+   the chosen probe strictly reduces the worst-case hypothesis bucket."
+  [hypotheses probes]
+  (let [pick (minimax-question hypotheses probes)
+        total (count hypotheses)]
+    {:kind :forall
+     :goal (list 'minimax-reduces (:question pick) total)
+     :question (:question pick)
+     :worst (:worst pick)
+     :buckets (:buckets pick)
+     :run (fn []
+            (if (nil? pick)
+              [[[:no-probe] false]]
+              [[[(:question pick) (:worst pick) total]
+                (or (<= total 1) (< (:worst pick) total))]]))}))
+
+(def datom-schema
+  "Plain Datom schema for tiered discovery memory:
+   `:observation` (Tier 1), `:quotient` (Tier 2), and `:strategy` (Tier 3),
+   enabling selective Wipe Tests that retract Tier 1-2 facts while retaining Tier 3."
+  [{:db/ident :discover/run            :db/valueType :db.type/string  :db/index true}
+   {:db/ident :discover/tier           :db/valueType :db.type/keyword :db/index true}
+   {:db/ident :discover/kind           :db/valueType :db.type/keyword :db/index true}
+   {:db/ident :discover/vocab          :db/valueType :db.type/string}
+   {:db/ident :discover/sig            :db/valueType :db.type/string}
+   {:db/ident :discover/input          :db/valueType :db.type/string}
+   {:db/ident :discover/answer         :db/valueType :db.type/string}
+   {:db/ident :discover/mode           :db/valueType :db.type/keyword}
+   {:db/ident :discover/support        :db/valueType :db.type/long}
+   {:db/ident :discover/status         :db/valueType :db.type/keyword}
+   {:db/ident :discover/goal           :db/valueType :db.type/string}
+   {:db/ident :discover/counterexample :db/valueType :db.type/string}])
+
+(defn state->tx
+  "Project a discovery state `{:vocab :observations :router :strategies}` into
+   plain Datom assertion maps tagged by `:discover/tier` (`:observation`,
+   `:quotient`, `:strategy`) for queryable, time-travelable persistence."
+  [run-id state]
+  (let [vocab-str (pr-str (mapv first (:vocab state)))
+        router (or (:router state)
+                   (when (and (seq (:vocab state)) (seq (:observations state)))
+                     (compile-router (:vocab state) (:observations state)))
+                   {})
+        obs-tx (map-indexed (fn [idx [x y]]
+                              {:db/id (- -1 idx)
+                               :discover/run run-id
+                               :discover/tier :observation
+                               :discover/kind :observation
+                               :discover/vocab vocab-str
+                               :discover/input (pr-str x)
+                               :discover/answer (pr-str y)})
+                            (:observations state))
+        obs-n (count obs-tx)
+        quot-tx (map-indexed (fn [idx [sig entry]]
+                               (cond-> {:db/id (- -1 (+ obs-n idx))
+                                        :discover/run run-id
+                                        :discover/tier :quotient
+                                        :discover/kind :router-entry
+                                        :discover/vocab vocab-str
+                                        :discover/sig (pr-str sig)
+                                        :discover/mode (:mode entry)
+                                        :discover/support (:support entry)}
+                                 (contains? entry :answer)
+                                 (assoc :discover/answer (pr-str (:answer entry)))))
+                             router)
+        quot-n (count quot-tx)
+        strat-tx (map-indexed (fn [idx s]
+                                {:db/id (- -1 (+ obs-n quot-n idx))
+                                 :discover/run run-id
+                                 :discover/tier :strategy
+                                 :discover/kind (or (:kind s) :strategy)
+                                 :discover/vocab vocab-str
+                                 :discover/goal (pr-str (or (:goal s) s))
+                                 :discover/status (or (:status s) :active)})
+                              (:strategies state))]
+    (vec (concat obs-tx quot-tx strat-tx))))

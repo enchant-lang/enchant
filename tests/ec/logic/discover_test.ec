@@ -1,5 +1,7 @@
 (ns test.ec.logic.discover-test
-  (:require [logic.discover :as d]
+  (:require [logic :as logic]
+            [logic.discover :as d]
+            [datom :as datom]
             [dev.test]))
 
 ;; 1. Quotient + global-compression feature refinement (prefers :xor over :b1)
@@ -66,5 +68,34 @@
   (dev.test/assert-eq! "auto-refine invents :min-all" (:added (:refined st2)) :min-all)
   (dev.test/assert-eq! "re-sublimated back to compiled" (:source d2) :compiled)
   (dev.test/assert-eq! "re-sublimated answer is exact 0" (:answer d2) 0))
+
+;; 5. Shared logic.question obligations + Datom tiered persistence seam
+(let [obs [[[0 0] 0] [[0 1] 1] [[1 0] 1] [[1 1] 0]]
+      v0 [[:b0 (fn [[a _]] a)]]
+      v1 [[:xor (fn [[a b]] (if (= a b) 0 1))]]
+      r0 (d/compile-router v0 obs)
+      r1 (d/compile-router v1 obs)
+      p0 (logic/prove (d/separation-obligation v0 obs))
+      p1 (logic/prove (d/separation-obligation v1 obs))
+      pr1 (logic/prove (d/router-obligation r1 v1 obs))
+      bad-router (assoc r0 [0] {:mode :exact :answer 0 :support 1})
+      pr-bad (logic/prove (d/router-obligation bad-router v0 obs))
+      hyps [{:id :H1 :c0 1} {:id :H2 :c0 2}]
+      pq (logic/prove (d/question-obligation hyps [[:c0 :c0]]))
+      conn (datom/connect d/datom-schema)
+      _ (datom/transact! conn (d/state->tx "run-1"
+                                {:vocab v1 :observations obs :router r1
+                                 :strategies [{:kind :refiner :goal :min-quotient :status :verified}]}))
+      db (datom/db conn)
+      tiers (datom/q '[:find ?t :where [_ :discover/tier ?t]] db)
+      strat (datom/q '[:find ?g :where [?e :discover/tier :strategy] [?e :discover/goal ?g]] db)]
+  (dev.test/assert-eq! "v0 separation refuted by logic/prove" (:status p0) :refuted)
+  (dev.test/assert-eq! "v0 counterexample carries conflicting sig" (some? (:counterexample p0)) true)
+  (dev.test/assert-eq! "v1 separation holds under logic/prove" (:status p1) :holds)
+  (dev.test/assert-eq! "valid compiled router holds" (:status pr1) :holds)
+  (dev.test/assert-eq! "unsound compiled router refuted" (:status pr-bad) :refuted)
+  (dev.test/assert-eq! "minimax question obligation holds" (:status pq) :holds)
+  (dev.test/assert-eq! "Datom stores all three discovery tiers" tiers #{[:observation] [:quotient] [:strategy]})
+  (dev.test/assert-eq! "Tier-3 strategy queryable independently" strat #{[":min-quotient"]}))
 
 (println "[discover_test] PASS")
