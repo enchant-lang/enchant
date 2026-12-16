@@ -514,7 +514,22 @@ window.EnchantDOMPatch = function(root, op, idx, path, a, b) {
       return;
     }
     const el = e.target.closest("[data-ev-click],[data-ec-click]");
-    if (!el) return;
+    if (!el) {
+      const a = e.target.closest && e.target.closest("a[href]");
+      if (a && root.contains(a) && wasmReady && ws && ws.readyState === 1 &&
+          !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0 &&
+          !a.hasAttribute("download") &&
+          !a.closest("[data-live-await-region],[data-live-await-regions]") &&
+          (a.getAttribute("target") || "") === "") {
+        const href = a.getAttribute("href") || "";
+        if (href.indexOf("/") === 0 && href.indexOf("//") !== 0 && href.indexOf("#") < 0) {
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          fire("navigate", href, href);
+        }
+      }
+      return;
+    }
     const term = el.getAttribute("data-ev-click") || el.getAttribute("data-ec-click");
     if (term === "toggle-offline") {
       manualOffline = !manualOffline;
