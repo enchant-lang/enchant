@@ -42,6 +42,10 @@ check 1 laws/bad-rot90 | grep -F '"counterexample":[[[1,2,3],[4,5,6]]]'
 check 0 laws/grid-law --cases '[[[[1,2],[3,4]]],[[[0]]]]' | grep -F '"checked":2'
 check 1 laws/grid-law --cases '[]' | grep -F '"status":"unknown"'
 check 0 laws/scaled --assume bound | grep -F '"checked":801'
+check 1 laws/scaled --assume bound --policy none | grep -F '"reason":"axiom"'
+check 1 laws/scaled --assume bound --policy bogus | grep -F '"status":"unknown"'
+check 1 laws/scaled --machine | grep -F '"status":"unknown"'
+check 1 laws/scaled --assume bound --machine --policy none | grep -F '"semantics":"signed-64-bit-word-with-bigint-fallback"' | grep -F '"reason":"axiom"'
 check 1 laws/swapped --assume bound | grep -F '"counterexample":[0,1]'
 
 # Only the helper changes, and the normalized program still has two reversals.

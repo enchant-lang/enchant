@@ -5,7 +5,9 @@
 
 (def ^:private options
   {"--assume" {:key :assumptions :type :multi}
-   "--cases" {:key :cases :type :string}})
+   "--cases" {:key :cases :type :string}
+   "--machine" {:key :machine :type :bool}
+   "--policy" {:key :policy :type :string}})
 
 (defn- finite [f text]
   (let [cases (ec.data.json/decode text)]
@@ -15,17 +17,34 @@
       {:kind :forall
        :run (fn [] (mapv (fn [args] [args (question/decide (apply f args))]) cases))})))
 
-(defn- arithmetic [root namespace name assumptions]
-  (let [base (str (ec.data.bytes/gunzip (File/read! (str root "/normalize.ndjson.gz")))
-                  (ec.data.bytes/gunzip (File/read! (str root "/transfer.tail.gz"))))
-        result (affine/check namespace assumptions name base kernel/propext)]
-    (assoc (dissoc result :definitions) :model
-           (select-keys (:model result) [:status :checked :axioms :reason :message]))))
+(defn- resolve-policy [policy-name default-name]
+  (let [chosen (or policy-name default-name)]
+    [chosen (kernel/policy chosen)]))
 
-(defn- list-law [root namespace name]
-  (let [conn (law/open ".enchant-cache/laws")]
+(defn- arithmetic [root namespace name assumptions machine? policy-name]
+  (let [[policy-label policy] (resolve-policy policy-name (if machine? "quot" "propext"))
+        prefix (str (ec.data.bytes/gunzip (File/read! (str root "/normalize.ndjson.gz")))
+                    (ec.data.bytes/gunzip (File/read! (str root "/transfer.tail.gz"))))
+        base (if machine?
+               (str prefix (ec.data.bytes/gunzip (File/read! (str root "/tree.tail.gz"))))
+               prefix)
+        result (if machine?
+                 (affine/check-machine namespace assumptions name base policy)
+                 (affine/check namespace assumptions name base policy))
+        model-keys (if machine?
+                     [:status :checked :axioms :reason :message :source-connection]
+                     [:status :checked :axioms :reason :message])]
+    (assoc (dissoc result :definitions)
+           :policy policy-label
+           :semantics (if machine? :signed-64-bit-word-with-bigint-fallback :mathematical-integers)
+           :model (select-keys (:model result) model-keys))))
+
+(defn- list-law [root namespace name policy-name]
+  (let [[policy-label policy] (resolve-policy policy-name "none")
+        conn (law/open ".enchant-cache/laws")]
     (try
-      (let [r (law/check! conn namespace name (File/read! (str root "/program.ndjson")))]
+      (let [r (law/check! conn namespace name (File/read! (str root "/program.ndjson")) policy)
+            r (assoc r :policy policy-label)]
         (if (and (= :refuted (:status r)) (not (contains? r :counterexample)))
           (assoc r :counterexample [(:input r)] :expected (:input r)) r))
       (finally (d/close! conn)))))
@@ -33,10 +52,13 @@
 (defn- decided? [r]
   (contains? #{:conditional :holds :refuted} (:status r)))
 
-(defn- check-target [root target {:keys [assumptions cases]}]
+(defn- check-target [root target {:keys [assumptions cases machine policy]}]
   (let [[namespace name :as parts] (ec.str/split target "/")]
     (when-not (and (= 2 (count parts)) (seq namespace) (seq name) (not (and cases assumptions)))
       (throw "Expected ns/fn with either --cases or --assume"))
+    (when (and machine (not assumptions))
+      (throw "--machine requires at least one --assume predicate"))
+    (when policy (kernel/policy policy))
     (when-not (ec.sys/loaded-ns? namespace)
       (ec.sys/load-file (or (ec.sys/source-path namespace) (throw (str "No namespace " namespace)))))
     (let [f (ec.ns/fetch namespace name)]
@@ -44,7 +66,7 @@
       (cond
         cases (finite f cases)
         assumptions (assoc (or (affine/counterexample namespace assumptions name)
-                               (arithmetic root namespace name assumptions))
+                               (arithmetic root namespace name assumptions machine policy))
                            :premises assumptions)
         :else
         (let [form (get-in (ec.fn/definition f []) [:clauses 0 :body 0])
@@ -57,10 +79,10 @@
                   (if (decided? sym)
                     sym
                     (if (= '= op)
-                      (let [ll (list-law root namespace name)]
+                      (let [ll (list-law root namespace name policy)]
                         (if (decided? ll) ll poly))
                       poly)))))
-            (let [ll (list-law root namespace name)]
+            (let [ll (list-law root namespace name policy)]
               (if (decided? ll)
                 ll
                 (let [sym (law/check-symmetry namespace name)]
@@ -78,7 +100,7 @@
 
 (defn- display [result]
   (println (or (:target result) "prove") (name (:status result)))
-  (doseq [field [:scope :premises :semantics :method :assumptions :assumes :checked :cache :counterexample
+  (doseq [field [:scope :premises :policy :semantics :method :assumptions :assumes :checked :cache :counterexample
                  :expected :observed :left :right :reason :message]]
     (when (contains? result field) (println " " (name field) (pr-str (get result field)))))
   (when-let [status (get-in result [:model :status])]

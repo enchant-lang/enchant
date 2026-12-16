@@ -238,79 +238,81 @@
 
 (defn check!
   "Check whether the current unary definition preserves each integer list.
-   Use a local pinned declaration library and reopen the same ledger to replay."
-  [conn namespace name text]
-  (try
-    (let [function (ec.ns/fetch namespace name)
-          [depth form deps predicate? :as source] (normalized-target function namespace name)
-          library (identity/hash text)
-          program? (= library program-library)
-          runtime? (or program? (= library "52a122911cf2aa4006ef5cd31e28e0be444accc35215ebe06d1dce0388add89f"))
-          theorem (if program? program-theorem runtime-theorem)
-          policy (if runtime? {} kernel/propext)
-          profile (replay/profile-id (kernel-revision) policy 30000)
-          dependencies (identity/hash [deps library])
-          key (identity/hash [(if predicate? :list-law-eq-v4 :list-law-v4)
-                              namespace name form dependencies profile])
-          stored (d/entity (d/db conn) [:law/key key])
-          input '(1 2)
-          _ (when-not (unchanged? namespace name function source)
-              (throw (ex-info "Definition changed" {:reason :definition-changed})))
-          ;; Loading the library and opening Datom can populate other
-          ;; namespaces. Only require a stable world across execution.
-          generation (ec.env/binding-generation)
-          observed (function input)]
-      (cond
-        (or (not= generation (ec.env/binding-generation))
-            (not (unchanged? namespace name function source)))
-        {:status :unknown :reason :definition-changed}
-        (if predicate? (not= true observed) (not= input observed))
-        (if predicate?
-          {:status :refuted :input input :expected true :observed observed :counterexample [input]}
-          {:status :refuted :input input :observed observed})
-        (and (not runtime?)
-             (not= "9b965329450f4cc233e84c7aa8cd1c07f9e3722ae4895788f20cc33b3f238aba" library))
-        {:status :unknown :reason :unreviewed-library}
-        :else
-        (let [graph (lean/decode text) u [:param ["u_1"]] goal (when-not program? (question depth u runtime?))
-              matches (cond
-                        runtime? [theorem]
-                        :else (lean/candidates graph goal))
-              candidate (first matches)]
-          (if-not (and (= 1 (count matches)) (or (not runtime?) (= candidate theorem))
-                       (= :thm (get-in graph [:declarations candidate :kind])))
-            {:status :unknown :reason :no-unique-theorem}
-            (let [proposal (if program? (program-proposal graph form (quot depth 2))
-                             (lean/propose graph ["Enchant" "preservesList"] [["u_1"]] goal
-                                           (witness depth u candidate runtime?)))
-                  proof (identity/hash (lean/encode proposal))
-                  row {:law/key key :law/source (str namespace "/" name)
-                       :law/library library :law/theorem (ec.data.json/encode candidate)
-                       :law/profile profile :law/dependencies dependencies :law/proof proof}
-                  cached (= row (select-keys stored (keys row)))
-                  [report cache] (checked-replay proposal policy key proof cached)]
-              (cond
-                (not= :checked (:status report)) report
-                (not (unchanged? namespace name function source))
-                {:status :unknown :reason :definition-changed}
-                :else
-                (do
-                  (when-not cached
-                    (d/transact! conn [(assoc row :db/id -1)]))
-                  (when-not (unchanged? namespace name function source)
-                    (throw (ex-info "Definition changed" {:reason :definition-changed})))
-                  {:status :conditional :model report :theorem candidate
-                   :search (if cached :replayed :discovered) :key key
-                   :cache cache :profile profile :dependencies dependencies :proof proof
-                   :reverse-calls depth
-                   :form form
-                   :semantics (cond program? :resolved-list-program runtime? :proper-list-buffer :else :list-reversal)
-                   :assumptions [(if runtime? :runtime-implements-buffer-model :native-reverse-is-list-reversal)
-                                 (if program? :resolved-forms-follow-call-semantics :source-agrees-with-execution)
-                                 :integer-list-equality-is-structural]
-                   :compiler-proof-authority false})))))))
-    (catch Exception e {:status :unknown :reason (or (:reason (ex-data e)) :execution)
-                        :message (str e)})))
+   Use a local pinned declaration library and reopen the same ledger to replay.
+   An optional fifth argument fixes the kernel axiom policy explicitly."
+  ([conn namespace name text] (check! conn namespace name text nil))
+  ([conn namespace name text explicit-policy]
+   (try
+     (let [function (ec.ns/fetch namespace name)
+           [depth form deps predicate? :as source] (normalized-target function namespace name)
+           library (identity/hash text)
+           program? (= library program-library)
+           runtime? (or program? (= library "52a122911cf2aa4006ef5cd31e28e0be444accc35215ebe06d1dce0388add89f"))
+           theorem (if program? program-theorem runtime-theorem)
+           policy (if (some? explicit-policy) explicit-policy (if runtime? {} kernel/propext))
+           profile (replay/profile-id (kernel-revision) policy 30000)
+           dependencies (identity/hash [deps library])
+           key (identity/hash [(if predicate? :list-law-eq-v4 :list-law-v4)
+                               namespace name form dependencies profile])
+           stored (d/entity (d/db conn) [:law/key key])
+           input '(1 2)
+           _ (when-not (unchanged? namespace name function source)
+               (throw (ex-info "Definition changed" {:reason :definition-changed})))
+           ;; Loading the library and opening Datom can populate other
+           ;; namespaces. Only require a stable world across execution.
+           generation (ec.env/binding-generation)
+           observed (function input)]
+       (cond
+         (or (not= generation (ec.env/binding-generation))
+             (not (unchanged? namespace name function source)))
+         {:status :unknown :reason :definition-changed}
+         (if predicate? (not= true observed) (not= input observed))
+         (if predicate?
+           {:status :refuted :input input :expected true :observed observed :counterexample [input]}
+           {:status :refuted :input input :observed observed})
+         (and (not runtime?)
+              (not= "9b965329450f4cc233e84c7aa8cd1c07f9e3722ae4895788f20cc33b3f238aba" library))
+         {:status :unknown :reason :unreviewed-library}
+         :else
+         (let [graph (lean/decode text) u [:param ["u_1"]] goal (when-not program? (question depth u runtime?))
+               matches (cond
+                         runtime? [theorem]
+                         :else (lean/candidates graph goal))
+               candidate (first matches)]
+           (if-not (and (= 1 (count matches)) (or (not runtime?) (= candidate theorem))
+                        (= :thm (get-in graph [:declarations candidate :kind])))
+             {:status :unknown :reason :no-unique-theorem}
+             (let [proposal (if program? (program-proposal graph form (quot depth 2))
+                              (lean/propose graph ["Enchant" "preservesList"] [["u_1"]] goal
+                                            (witness depth u candidate runtime?)))
+                   proof (identity/hash (lean/encode proposal))
+                   row {:law/key key :law/source (str namespace "/" name)
+                        :law/library library :law/theorem (ec.data.json/encode candidate)
+                        :law/profile profile :law/dependencies dependencies :law/proof proof}
+                   cached (= row (select-keys stored (keys row)))
+                   [report cache] (checked-replay proposal policy key proof cached)]
+               (cond
+                 (not= :checked (:status report)) report
+                 (not (unchanged? namespace name function source))
+                 {:status :unknown :reason :definition-changed}
+                 :else
+                 (do
+                   (when-not cached
+                     (d/transact! conn [(assoc row :db/id -1)]))
+                   (when-not (unchanged? namespace name function source)
+                     (throw (ex-info "Definition changed" {:reason :definition-changed})))
+                   {:status :conditional :model report :theorem candidate
+                    :search (if cached :replayed :discovered) :key key
+                    :cache cache :profile profile :dependencies dependencies :proof proof
+                    :reverse-calls depth
+                    :form form
+                    :semantics (cond program? :resolved-list-program runtime? :proper-list-buffer :else :list-reversal)
+                    :assumptions [(if runtime? :runtime-implements-buffer-model :native-reverse-is-list-reversal)
+                                  (if program? :resolved-forms-follow-call-semantics :source-agrees-with-execution)
+                                  :integer-list-equality-is-structural]
+                    :compiler-proof-authority false})))))))
+     (catch Exception e {:status :unknown :reason (or (:reason (ex-data e)) :execution)
+                         :message (str e)}))))
 
 (defn prover
   "Create a namespace-scoped prover for the integer-list identity question.

@@ -140,6 +140,17 @@
       (assert (= :memory (:cache a2)))
       (assert (= :memory (:cache b2))))
     (finally (d/close! conn))))
+;; Explicit policy overrides partition the K10 profile and enforce axiom limits
+(let [rev-lib (File/read! "tests/fixtures/lean/reverse.ndjson")
+      conn (law/open path)]
+  (try
+    (let [blocked (law/check! conn here "restore" rev-lib {})
+          allowed (law/check! conn here "restore" rev-lib kernel/propext)]
+      (assert (= :unverified (:status blocked)))
+      (assert (= :axiom (:reason blocked)))
+      (assert (= :conditional (:status allowed)))
+      (assert (not= (:profile initial) (:profile allowed))))
+    (finally (d/close! conn))))
 ;; Tampered proof, profile, or dependencies in Datom must miss and replay before repairing
 (doseq [tamper [{:law/proof "forged"} {:law/profile "forged"} {:law/dependencies "forged"}]]
   (let [conn (law/open path)]
