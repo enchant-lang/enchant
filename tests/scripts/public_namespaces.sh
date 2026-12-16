@@ -39,7 +39,7 @@ for root, children in {
     'datom': 'blob change codec conn db index migrate offline query queue replica schema store time tx wal',
     'ecvm': 'control device guest hypervisor network test',
     'editor': 'experiment notebook review view web workspace',
-    'rig': 'cluster graph native proc signal sim state supervisor trace vm',
+    'rig': 'core ecinit explore sim store',
 }.items():
     names = modules(root)
     assert set(names) == {root + '.' + part for part in children.split()}, names

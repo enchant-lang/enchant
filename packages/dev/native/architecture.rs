@@ -784,6 +784,9 @@ fn inspect(tree: &Tree, all: bool) -> Result<Audit, String> {
         {
             continue;
         }
+        if smell::is_retired(&old.ns) {
+            continue;
+        }
         let dest = smell::destination(&old.ns).unwrap_or_else(|| old.ns.clone());
         // Explicit migration destinations can be checkout examples.
         let example;

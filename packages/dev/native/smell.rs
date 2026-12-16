@@ -182,10 +182,40 @@ pub(crate) fn destination(ns: &str) -> Option<String> {
     (target != ns).then_some(target)
 }
 
+pub(crate) fn is_retired(ns: &str) -> bool {
+    matches!(
+        ns,
+        "rig"
+            | "rig.cluster"
+            | "rig.graph"
+            | "rig.proc"
+            | "rig.signal"
+            | "rig.sim"
+            | "rig.state"
+            | "rig.supervisor"
+            | "rig.trace"
+            | "rig.vm"
+    )
+}
+
 fn legacy_destination(ns: &str) -> Option<String> {
     let previous = previous_destination(ns);
     let current = previous.as_deref().unwrap_or(ns);
     let target = match current {
+        "rig.native" => "rig",
+        "rig.native.core" => "rig.core",
+        "rig.native.store" => "rig.store",
+        "rig.native.ecinit" => "rig.ecinit",
+        "rig.native.sim" => "rig.sim",
+        "rig.native.explore" => "rig.explore",
+        "rig.graph" => "rig.core",
+        "rig.state" => "rig.store",
+        "rig.trace" => "rig.store",
+        "rig.proc" => "rig",
+        "rig.signal" => "rig",
+        "rig.supervisor" => "rig",
+        "rig.vm" => "rig",
+        "rig.cluster" => "rig",
         "ec.api" => "gateway.client",
         "ec.api.access" => "integrations.preview",
         "ec.api.broker" => "gateway",
@@ -657,6 +687,15 @@ pub(crate) fn member<'a>(ns: &str, name: &'a str) -> &'a str {
         ("ec.live-dom", "mount-app!") => "mount!",
         ("ec.live-dom", "stop-app!") => "stop!",
         ("ec.live-dom", "render-editable-span") => "render-editable",
+        ("rig", "start!") => "apply!",
+        ("rig", "sync!") => "apply!",
+        ("rig", "stop!") => "close!",
+        ("rig", "check") => "plan",
+        ("rig", "history") => "status",
+        ("rig.sim", "simulate") => "fuzz",
+        ("rig.state", "open!") => "open",
+        ("rig.state", "history") => "timeline",
+        ("rig.graph", "check") => "problems",
         _ => name,
     }
 }
@@ -1237,6 +1276,18 @@ mod tests {
         assert_eq!(upgrade(src), after);
         assert_eq!(upgrade(after), after);
         assert_eq!(upgrade("(require 'split) (split/defapp hello {})"), "(require '[ui]) (ui/defapp hello {})");
+    }
+
+    #[test]
+    fn rig_native_and_superseded_rig_migrate() {
+        assert_eq!(
+            upgrade("(ns x (:require [rig.native :as r] [rig.native.core :as c] [rig.native.store :as st])) (r/open) (c/step w e) (st/timeline db :a)"),
+            "(ns x (:require [rig :as r] [rig.core :as c] [rig.store :as st])) (r/open) (c/step w e) (st/timeline db :a)"
+        );
+        assert_eq!(
+            upgrade("(ns x (:require [rig :as r] [rig.sim :as sim])) (r/start! h bp) (r/stop! h) (sim/simulate bp)"),
+            "(ns x (:require [rig :as r] [rig.sim :as sim])) (r/apply! h bp) (r/close! h) (sim/fuzz bp)"
+        );
     }
 
     #[test]

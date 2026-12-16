@@ -1,4 +1,4 @@
-(ns ec.rig.native-explore-test (:require [rig.native.core :as c] [rig.native.explore :as x]))
+(ns ec.rig.explore-test (:require [rig.core :as c] [rig.explore :as x]))
 (defn- ms [] (ec.core.time/monotonic-time :millisecond))
 (def chain {:a {:kind :proc} :b {:kind :proc :needs [:a]} :c {:kind :proc :needs [:b]}})
 (def diamond {:a {:kind :proc} :b {:kind :proc :needs [:a]} :c {:kind :proc :needs [:a]} :d {:kind :proc :needs [:b :c]}})

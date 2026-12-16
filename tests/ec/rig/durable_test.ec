@@ -1,8 +1,8 @@
-(ns ec.rig.native-durable-test
+(ns ec.rig.durable-test
   (:require [clojure.test :refer [deftest is run-ns-report]]
-            [rig.native.ecinit :as ecinit]
-            [rig.native :as rig]
-            [rig.native.store :as store]))
+            [rig.ecinit :as ecinit]
+            [rig :as rig]
+            [rig.store :as store]))
 
 (defn- ms [] (ec.core.time/monotonic-time :millisecond))
 
@@ -47,7 +47,7 @@
               (rig/close! h2)
               (is (< (- (ms) t1) 1500)))))))))
 
-(let [r (run-ns-report "ec.rig.native-durable-test")]
+(let [r (run-ns-report "ec.rig.durable-test")]
   (println (str "__EC_TEST_DETAIL__\t" (count (:passed r)) " deftests, " (:assertions r) " asserts"))
   (when (seq (:failed r)) (println (pr-str (dissoc r :passed))))
   (assert (= 0 (count (:failed r))))

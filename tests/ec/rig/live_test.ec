@@ -1,8 +1,8 @@
-(ns ec.rig.native-live-test
+(ns ec.rig.live-test
   (:require [clojure.test :refer [deftest is run-ns-report]]
             [clojure.string :as str]
-            [rig.native :as rig]
-            [rig.native.store :as store]))
+            [rig :as rig]
+            [rig.store :as store]))
 
 (def events (atom []))
 (defn- note! [x] (swap! events conj x))
@@ -19,12 +19,12 @@
     (note! [:api-start seen])
     {:cache (get needs :cache)}))
 (defn api-handle [inst msg] [:api (rig/ask (:cache inst) msg)])
-(defn start-never [cfg needs] (receive [:rig.native/never] nil))
+(defn start-never [cfg needs] (receive [:rig/never] nil))
 
 (def bp {:db    {:kind :proc :argv ["/bin/sh" "-c" "sleep 6173 & sleep 6173 & wait"] :ports [5432] :memory 536870912}
-         :cache {:kind :value :start 'ec.rig.native-live-test/start-cache :stop 'ec.rig.native-live-test/stop-cache
-                 :handle 'ec.rig.native-live-test/cache-handle :needs [:db] :size 64 :memory 67108864}
-         :api   {:kind :value :start 'ec.rig.native-live-test/start-api :handle 'ec.rig.native-live-test/api-handle
+         :cache {:kind :value :start 'ec.rig.live-test/start-cache :stop 'ec.rig.live-test/stop-cache
+                 :handle 'ec.rig.live-test/cache-handle :needs [:db] :size 64 :memory 67108864}
+         :api   {:kind :value :start 'ec.rig.live-test/start-api :handle 'ec.rig.live-test/api-handle
                  :needs [:cache] :ports [8080] :memory 104857600}
          :clock {:kind :proc :argv ["/bin/sh" "-c" "exec sleep 6174"]}})
 
@@ -74,7 +74,7 @@
           (ec.system.process/sleep 50)
           (is (rig/await h 5000))
           (is (= UP (rig/status h)))
-          (is (not= (:rig.native/gen old) (:rig.native/gen (rig/address h :cache))))
+          (is (not= (:rig/gen old) (:rig/gen (rig/address h :cache))))
           (is (= db-pid (:pid (rig/info h :db))))
           (is (= [[:cache-start 64 true] [:api-start [:cache 64 :hello]]] @events)))
 
@@ -93,7 +93,7 @@
             (is (< 4 (count (store/timeline (rig/db h) :db))))
 
             ;; a start that never answers is stopped at its deadline, not trusted
-            (rig/apply! h (assoc bp2 :slow {:kind :value :start 'ec.rig.native-live-test/start-never :start-ms 200}))
+            (rig/apply! h (assoc bp2 :slow {:kind :value :start 'ec.rig.live-test/start-never :start-ms 200}))
             (is (not (rig/await h 600)))
             (is (= [:slow] (mapv :key (rig/why h :slow))))
             (is (= :up (:api (rig/status h))))
@@ -105,7 +105,7 @@
     (is (= 0 (sleeping 6173)))
     (is (= 0 (sleeping 6174)))))
 
-(let [r (run-ns-report "ec.rig.native-live-test")]
+(let [r (run-ns-report "ec.rig.live-test")]
   (println (str "__EC_TEST_DETAIL__\t" (count (:passed r)) " deftests, " (:assertions r) " asserts"))
   (when (seq (:failed r)) (println (pr-str (dissoc r :passed))))
   (assert (= 0 (count (:failed r))))

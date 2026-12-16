@@ -1,4 +1,4 @@
-;; rig.native.core — The whole lifecycle rule as one pure function.
+;; rig.core — The whole lifecycle rule as one pure function.
 ;;
 ;; A world is {:want {k spec} :is {k state} :now ms}.
 ;;   :want  what should exist            (written by people)
@@ -8,7 +8,7 @@
 ;; a file or a database, so the same function runs live, under a seeded
 ;; simulator and (as a model) under a prover.
 
-(ns ^:native rig.native.core
+(ns ^:native rig.core
   "Pure reconciler: (step world event) -> {:world w :do [action ...]}."
   (:require [clojure.string :as str]))
 

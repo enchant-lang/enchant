@@ -1,516 +1,381 @@
-;; rig — Pure-Enchant Dependency Injection & Lifetime Management
+;; rig — The only impure part: one owner fiber performs the orders `step`
+;; gives and turns what happens into events.
 ;;
-;; Data-driven system blueprints with Integrant 1.0 expansion & composite keys,
-;; Donut extensible signals & local-ref groups, Aero env/profile expressions,
-;; Realm-isolated lifetimes, DAG-aware OTP fiber supervision, capability-scoped
-;; injection, Datom/DBSP live introspection, component freezing & snapshots,
-;; HLC causal tracing, CL restarts, DST simulation, and dynamic TCP clusters.
+;; The owner is the single writer of the database and the only holder of
+;; process handles. Everything else talks to it by message. Kinds:
+;;   :proc   an OS process tree (clone-exec + pidfd), killed as a whole through
+;;           its own cgroup when one can be made, else through its process group
+;;   :value  a fiber that owns an instance built by a function named in the
+;;           spec; other components get its address, never the instance
 
 (ns ^:native rig
-  "Data-driven dependency injection, supervision, freezing, tracing, and clusters."
-  (:require [auth.biscuit.crypto :as bc]
-            [rig.graph :as graph]
-            [rig.signal :as sig]
-            [rig.supervisor :as sup]
-            [rig.state :as state]
-            [rig.trace :as rtrace]
-            [rig.sim :as sim]
-            [rig.cluster :as cluster]))
+  "Live driver: owner fiber, Datom-backed world, process trees, component fibers."
+  (:require [clojure.string :as str]
+            [datom]
+            [rig.core :as c]
+            [rig.store :as store]))
 
-;; ── Blueprint Constructors & Slicing ─────────────────────────────────────────
+(def ^:private SIGKILL 9)
+(def ^:private SIGTERM 15)
+(def KILL-MS 2000)
 
-(defn ref
-  "Reference component `k`, optionally extracting a nested `path`."
-  [k & path]
-  (apply graph/ref k path))
+(defn- now-ms [] (ec.core.time/system-time :millisecond))
+(defn- self [] (ec.system.process/self))
+(defn- tell [pid msg] (ec.system.process/send pid msg))
 
-(defn local-ref
-  "Reference sibling component `k` inside the enclosing `group`."
-  [k & path]
-  (apply graph/local-ref k path))
+(defn- int-of [text]
+  (let [p (try (Integer/parse (str/trim (str text)) 10) (catch _ nil))]
+    (cond (int? p) p
+          (and (tuple? p) (int? (elem p 0))) (elem p 0)
+          :else nil)))
 
-(defn refset
-  "Collect all component instances whose keys derive from `k` (`derive`/`isa?`)."
-  [k]
-  (graph/refset k))
+;; ── Process trees ────────────────────────────────────────────────────────────
 
-(defn cap
-  "Capability-attenuated reference to component `k` under `cap-spec`."
-  [k cap-spec & path]
-  (apply graph/cap k cap-spec path))
-
-(defn group
-  "Encapsulate a reusable sub-graph wired internally via `local-ref`."
-  [members]
-  (graph/group members))
-
-(defn env
-  "Read environment variable `var-name` at expand time with optional `default` and coercion."
-  ([var-name] (graph/env var-name))
-  ([var-name default] (graph/env var-name default))
-  ([var-name default coerce] (graph/env var-name default coerce)))
-
-(defn profile
-  "Select a config value by active `:profile` (falls back to `:default`)."
-  [profiles-map]
-  (graph/profile profiles-map))
-
-(defn disabled
-  "Mark a component disabled so it is omitted during expansion or override."
+(defn own-cgroup
+  "The cgroup this OS process runs in, when it can hold children of its own."
   []
-  (graph/disabled))
+  (try
+    (let [line (str/trim (ec.io.files/read "/proc/self/cgroup"))
+          dir (str "/sys/fs/cgroup" (second (str/split line #"::")))]
+      (when (ec.io.files/exists? (str dir "/cgroup.procs")) dir))
+    (catch _ nil)))
 
-(defn override
-  "Deep-merge `overrides` onto `config`."
-  [config overrides]
-  (graph/override config overrides))
+(defn- make-cgroup [root token k gen spec]
+  (when root
+    (try
+      (let [dir (str root "/rig-" token "-" (str/replace (pr-str k) #"[^A-Za-z0-9_.-]" "_") "-" gen)]
+        (ec.io.files/mkdir-p dir)
+        (when (ec.io.files/exists? (str dir "/cgroup.kill"))
+          (let [limit (:memory spec)
+                file (str dir "/memory.max")
+                limited? (and limit (ec.io.files/exists? file)
+                              (try (ec.io.files/write file (str limit)) true (catch _ false)))]
+            {:dir dir :memory (cond (nil? limit) :none limited? :enforced :else :not-available)})))
+      (catch _ nil))))
 
-(defn only
-  "Slice `config` down to `target-keys` and their transitive dependencies."
-  ([config target-keys] (graph/only config target-keys))
-  ([config target-keys opts] (graph/only config target-keys opts)))
+(defn- signal-tree! [l sig]
+  (try
+    (cond
+      (and (:cg l) (= sig SIGKILL)) (ec.io.files/write (str (:dir (:cg l)) "/cgroup.kill") "1")
+      (:cg l) (doseq [p (str/split (str/trim (ec.io.files/read (str (:dir (:cg l)) "/cgroup.procs"))) #"\s+")]
+                (when-let [n (int-of p)] (try (ec.os/kill n sig) (catch _ nil))))
+      :else (ec.os/kill (- (:pid l)) sig))
+    (catch _ nil)))
 
-(defn except
-  "Remove `drop-keys` and any downstream dependents from `config`."
-  ([config drop-keys] (graph/except config drop-keys))
-  ([config drop-keys opts] (graph/except config drop-keys opts)))
+(defn- bury! [l]
+  ;; the leader is gone: nothing of its tree may outlive it
+  (signal-tree! l SIGKILL)
+  (try (ec.os/waitid (:pid l)) (catch _ nil))
+  (try (ec.os/close-fd (:pidfd l)) (catch _ nil))
+  (when (:cg l)
+    (loop [n 0]
+      (let [gone? (try (= 0 (second (ec.sys/cmd "rmdir" [(:dir (:cg l))] {}))) (catch _ true))]
+        (when (and (not gone?) (< n 20))
+          (ec.system.process/sleep 10)
+          (recur (inc n)))))))
 
-;; ── Declarative Registration ─────────────────────────────────────────────────
+;; ── Component fibers ─────────────────────────────────────────────────────────
 
-(defn defcomponent
-  "Register a reusable component specification under key `k`."
-  [k spec]
-  (sig/defcomponent k spec))
+(defn- component-fiber
+  "Body of the fiber that owns one :value component."
+  [owner k gen spec inputs]
+  (fn []
+    (let [cfg (dissoc spec :hash :kind :needs :start :stop :handle :start-ms :stop-ms)
+          built (try {:instance ((eval (:start spec)) cfg inputs)}
+                     (catch e {:error (str e)}))]
+      (if (:error built)
+        (tell owner [:rig/event {:ev :start-failed :key k :gen gen :error (:error built)}])
+        (let [inst (:instance built)]
+          (tell owner [:rig/event {:ev :started :key k :gen gen}])
+          (loop []
+            (receive
+              [:rig/ask from r msg]
+              (do (tell from [:rig/answer r (if (:handle spec) ((eval (:handle spec)) inst msg) inst)])
+                  (recur))
+              [:rig/stop]
+              (do (when (:stop spec) ((eval (:stop spec)) inst))
+                  (tell owner [:rig/event {:ev :stopped :key k :gen gen}])))))))))
 
-(defn defmodule
-  "Register a macro-like config expansion module under key `k`."
-  [k expand-fn]
-  (graph/defmodule k expand-fn))
+(defn ask
+  "Send `msg` to the component behind `address` and return its answer.
+   Throws when the component is gone or does not answer in `timeout-ms`."
+  ([address msg] (ask address msg 2000))
+  ([address msg timeout-ms]
+   (let [pid (:rig/fiber address)
+         r (ec.system.process/make-ref)
+         m (ec.system.process/monitor pid)]
+     (tell pid [:rig/ask (self) r msg])
+     (let [out (receive
+                 [:rig/answer got v] :when (= got r) {:ok v}
+                 [:DOWN got _ _ reason] :when (= got m) {:gone reason}
+                 (after timeout-ms {:gone :timeout}))]
+       (ec.system.process/demonitor m)
+       (if (contains? out :ok)
+         (:ok out)
+         (throw (ex-info "component did not answer" {:key (:rig/key address) :reason (:gone out)})))))))
 
-(defn defsignal
-  "Register a custom lifecycle signal `sig-kw` with traversal `:order`."
-  ([sig-kw] (sig/defsignal sig-kw))
-  ([sig-kw spec] (sig/defsignal sig-kw spec)))
+;; ── The owner ────────────────────────────────────────────────────────────────
 
-;; ── Pre-Flight Validation & Speculative Planning ─────────────────────────────
+(defn- push! [st ev] (swap! st update :queue conj (assoc ev :now (now-ms))))
 
-(defn expand
-  "Expand modules, groups, `local-ref`, `env`, and `profile` expressions in `config`."
-  ([config] (graph/expand config))
-  ([config opts] (graph/expand config opts)))
+(defn- address-of [st k]
+  (let [l (get (:live @st) k)]
+    (cond
+      (:fiber l) {:rig/key k :rig/gen (:gen l) :rig/fiber (:fiber l)}
+      (:pid l) {:rig/key k :rig/gen (:gen l) :pid (:pid l)}
+      :else nil)))
 
-(defn check
-  "Statically validate `config` for missing refs, cycles, and component schemas."
-  ([config] (check config {}))
-  ([config opts]
-   (let [schemas (merge (sig/registered-schemas) (or (:schemas opts) {}))]
-     (graph/check config (assoc opts :schemas schemas)))))
+(defn- start! [st a]
+  (let [k (:key a) gen (:gen a) spec (:spec a)]
+    (if (<= gen (get (:dead @st) k 0))
+      ;; told to stop this generation before its start arrived: never start it
+      (push! st {:ev :stopped :key k :gen gen})
+      (try
+        (if (= :proc (:kind spec))
+          (let [cg (make-cgroup (:cgroup-root @st) (:token @st) k gen spec)
+                r (ec.os/clone-exec (cond-> {:argv (:argv spec)
+                                             :env (merge {"PATH" (or (ec.sys/env "PATH") "/usr/bin:/bin")} (:env spec))
+                                             :stdio :null}
+                                      cg (assoc :cgroup (:dir cg))
+                                      (not cg) (assoc :setsid true)))]
+            (swap! st assoc-in [:live k] {:pid (:pid r) :pidfd (:pidfd r) :gen gen :cg cg})
+            (push! st {:ev :started :key k :gen gen
+                       :info {:pid (:pid r) :tree (if cg :cgroup :process-group) :memory (or (:memory cg) :none)}}))
+          (let [inputs (reduce (fn [m n] (assoc m n (address-of st n))) {} (:needs a))
+                fiber (spawn (component-fiber (self) k gen spec inputs))
+                m (ec.system.process/monitor fiber)]
+            (swap! st assoc-in [:live k] {:fiber fiber :mref m :gen gen})))
+        (catch e
+          (push! st {:ev :start-failed :key k :gen gen :error (str e)}))))))
+
+(defn- stop! [st a]
+  (let [k (:key a) gen (:gen a)
+        held (get (:live @st) k)
+        l (when (= gen (:gen held)) held)]
+    (swap! st update-in [:dead k] (fn [g] (max gen (or g 0))))
+    (cond
+      ;; an order applies only to the generation it names
+      (nil? l) (push! st {:ev :stopped :key k :gen gen})
+      (:pidfd l) (if (:force a)
+                   (signal-tree! l SIGKILL)
+                   (do (signal-tree! l SIGTERM)
+                       (swap! st assoc-in [:live k :kill-at] (+ (now-ms) KILL-MS))))
+      (:force a) (do (ec.system.process/demonitor (:mref l))
+                     (ec.system.process/exit (:fiber l) :kill)
+                     (swap! st update :live dissoc k)
+                     (push! st {:ev :stopped :key k :gen gen}))
+      :else (tell (:fiber l) [:rig/stop]))))
+
+(defn- drain!
+  "Feed queued events through `step` until nothing is left to do right now."
+  [st]
+  (loop [n 0]
+    (let [q (:queue @st)]
+      (when (and (seq q) (< n 10000))
+        (swap! st assoc :queue (subvec q 1))
+        (let [w (:world @st)
+              r (c/step w (first q))]
+          (store/record! (:conn @st) (:is w) (:is (:world r)))
+          (swap! st assoc :world (:world r))
+          (doseq [a (:do r)]
+            (case (:do a)
+              :start (start! st a)
+              :stop (stop! st a)
+              :wake (swap! st assoc :wake (:at a))
+              nil)))
+        (recur (inc n))))))
+
+(defn- watch-processes! [st]
+  (let [procs (filterv (fn [e] (:pidfd (val e))) (:live @st))
+        ready (set (ec.os/poll (mapv (fn [e] (:pidfd (val e))) procs) 0))
+        now (now-ms)]
+    (doseq [e procs]
+      (let [k (key e) l (val e)]
+        (cond
+          (contains? ready (:pidfd l))
+          (do (bury! l)
+              (swap! st update :live dissoc k)
+              (push! st {:ev :exited :key k :gen (:gen l) :error :exited}))
+          (and (:kill-at l) (>= now (:kill-at l)))
+          (do (signal-tree! l SIGKILL)
+              (swap! st update-in [:live k] dissoc :kill-at)))))))
+
+(defn- fiber-down! [st mref reason]
+  (when-let [k (first (filter (fn [k] (= mref (:mref (get (:live @st) k)))) (keys (:live @st))))]
+    (let [l (get (:live @st) k)]
+      (swap! st update :live dissoc k)
+      (push! st {:ev :exited :key k :gen (:gen l) :error (str reason)}))))
+
+(defn- fiber-event! [st ev]
+  ;; a component fiber that reports it has stopped no longer holds anything
+  (when (and (= :stopped (:ev ev)) (= (:gen ev) (:gen (get (:live @st) (:key ev)))))
+    (ec.system.process/demonitor (:mref (get (:live @st) (:key ev))))
+    (swap! st update :live dissoc (:key ev)))
+  (push! st ev))
+
+(defn- answer-waiters! [st]
+  (let [w (:world @st) now (now-ms)]
+    (swap! st update :waiters
+           (fn [ws]
+             (filterv (fn [x]
+                        (let [done? ((:done? x) w (:live @st))]
+                          (if (or done? (>= now (:until x)))
+                            (do (tell (:from x) [:rig/reply (:ref x) (boolean done?)]) false)
+                            true)))
+                      ws)))))
+
+(defn- serve! [st from r op args]
+  (let [reply (fn [v] (tell from [:rig/reply r v]))
+        conn (:conn @st)]
+    (try
+      (case op
+        :apply (let [want (c/normalize (first args))
+                     tx (store/commit-want! conn want (:limits @st))]
+                 (push! st {:ev :want :want want})
+                 (reply tx))
+        :plan (let [want (c/normalize (first args))
+                    p (store/preview conn want (:limits @st))]
+                (reply (if (seq (:problems p))
+                         {:refused (:problems p)}
+                         {:actions (c/plan (assoc (:world @st) :now (now-ms)) want)})))
+        :status (let [w (if (first args)
+                          (store/world (datom/as-of (datom/db conn) (first args)))
+                          (:world @st))]
+                  (reply (reduce (fn [m k] (assoc m k (get-in w [:is k :status]))) {} (keys (:is w)))))
+        :why (reply (c/why (:world @st) (first args)))
+        :info (reply (get-in (:world @st) [:is (first args) :info]))
+        :address (reply (address-of st (first args)))
+        :db (reply (datom/db conn))
+        :census (do (push! st {:ev :census
+                               :running (reduce (fn [m k] (assoc m k (:gen (get (:live @st) k)))) {} (keys (:live @st)))})
+                    (reply :ok))
+        :resume (do
+                  ;; this OS process holds nothing of what the database believes is running
+                  (doseq [k (keys (:is (:world @st)))]
+                    (let [is (get-in (:world @st) [:is k])]
+                      (when (and (contains? #{:up :starting :stopping} (:status is))
+                                 (not (contains? (:live @st) k)))
+                        (push! st {:ev :exited :key k :gen (:gen is) :error :supervisor-restarted}))))
+                  (push! st {:ev :tick})
+                  (reply :ok))
+        :await (swap! st update :waiters conj
+                      {:from from :ref r :until (+ (now-ms) (first args))
+                       :done? (fn [w live] (and (empty? (:queue @st)) (c/settled? w)))})
+        :abandon (do
+                   ;; die as a crashed supervisor would: children gone, desired state untouched
+                   (doseq [k (keys (:live @st))]
+                     (let [l (get (:live @st) k)]
+                       (if (:pidfd l) (bury! l) (ec.system.process/exit (:fiber l) :kill))))
+                   (datom/close! conn)
+                   (swap! st assoc :halted true)
+                   (reply :ok))
+        :close (do (store/commit-want! conn {} (:limits @st))
+                   (push! st {:ev :want :want {}})
+                   (swap! st assoc :closing {:from from :ref r :until (+ (now-ms) 15000)}))
+        (reply {:rig/error (str "unknown request " op)}))
+      (catch e
+        (reply {:rig/error (ex-message e) :rig/data (ex-data e)})))))
+
+(defn- owner-loop [st]
+  (loop []
+    (let [wake (:wake @st)
+          nap (if wake (max 0 (min 20 (- wake (now-ms)))) 20)]
+      (receive
+        [:rig/call from r op args] (serve! st from r op args)
+        [:rig/event ev] (fiber-event! st ev)
+        [:DOWN m _ _ reason] (fiber-down! st m reason)
+        (after nap nil))
+      (watch-processes! st)
+      (when (and (:wake @st) (>= (now-ms) (:wake @st)))
+        (swap! st assoc :wake nil)
+        (push! st {:ev :tick}))
+      (drain! st)
+      (answer-waiters! st)
+      (let [closing (:closing @st)]
+        (cond
+          (:halted @st) :halted
+          (and closing (or (and (empty? (:live @st)) (empty? (:is (:world @st))))
+                             (>= (now-ms) (:until closing))))
+          (do
+            ;; whatever did not stop in time is killed outright
+            (doseq [k (keys (:live @st))]
+              (let [l (get (:live @st) k)]
+                (if (:pidfd l) (bury! l) (ec.system.process/exit (:fiber l) :kill))))
+            (datom/close! (:conn @st))
+            (tell (:from closing) [:rig/reply (:ref closing) :ok]))
+          :else (recur))))))
+
+;; ── What callers use ─────────────────────────────────────────────────────────
+
+(defn- call
+  ([h op args] (call h op args 10000))
+  ([h op args timeout-ms]
+   (let [r (ec.system.process/make-ref)]
+     (tell (:owner h) [:rig/call (self) r op args])
+     (let [v (receive
+               [:rig/reply got v] :when (= got r) v
+               (after timeout-ms {:rig/error "the owner did not answer"}))]
+       (if (and (map? v) (contains? v :rig/error))
+         (throw (ex-info (:rig/error v) (or (:rig/data v) {})))
+         v)))))
+
+(defn open
+  "Start a system owner. opts:
+     :dir path           durable database (else in memory)
+     :limits {:memory n} budget a blueprint must fit
+     :cgroup-root path   where to make one cgroup per process (default: this
+                         process's own cgroup when usable; false for none)"
+  ([] (open {}))
+  ([opts]
+   (let [conn (if (:dir opts) (store/open (:dir opts)) (store/open))
+         root (cond (false? (:cgroup-root opts)) nil
+                    (:cgroup-root opts) (:cgroup-root opts)
+                    :else (own-cgroup))
+         st (atom {:conn conn
+                   :limits (or (:limits opts) {})
+                   :cgroup-root root
+                   ;; two systems in one OS process must not share cgroup names
+                   :token (ec.io.crypto/hex-encode (ec.io.crypto/rand-bytes 4))
+                   :world (assoc (store/world (datom/db conn)) :now (now-ms))
+                   :live {} :dead {} :queue [] :wake nil :waiters [] :closing nil})]
+     {:owner (spawn (fn [] (owner-loop st)))})))
+
+(defn apply!
+  "Commit `blueprint` as the desired state. Refused (throws, with :problems)
+   if it breaks a rule. Returns the transaction id; reconciling goes on in
+   the background, see `await`."
+  [h blueprint]
+  (call h :apply [blueprint]))
 
 (defn plan
-  "Preview the minimal O(Delta) transition from running `handle` to `new-config`."
-  ([handle new-config] (plan handle new-config {}))
-  ([handle new-config opts]
-   (let [sys @(:sys-atom handle)
-         eff-opts (merge (:opts sys) opts)
-         new-exp (graph/expand new-config eff-opts)]
-     (sig/plan-delta sys new-exp eff-opts))))
+  "What applying `blueprint` would do, or why it would be refused. Nothing moves."
+  [h blueprint]
+  (call h :plan [blueprint]))
 
-;; ── Live System Lifecycle (Local & Cluster) ──────────────────────────────────
-
-(defn- needs-supervisor? [sys opts]
-  (or (:supervise? opts)
-      (boolean (some #(let [s (:supervise (get (:specs sys) %))]
-                        (and (some? s) (not= s :none)))
-                     (:order sys)))))
-
-(defn start!
-  "Expand and boot `config` (parallel M:N fibers across independent DAG levels),
-   attaching Datom topology tracking, HLC causal tracing, and DAG-aware OTP
-   supervision when enabled.
-
-   `opts`:
-     :profile       — active profile keyword (default :dev)
-     :env           — optional env map override
-     :parallel?     — boot independent DAG levels concurrently (default true)
-     :datom?        — track live topology, snapshots & history in Datom (default true)
-     :state-dir     — optional directory for durable ECR2 Datom storage
-     :conn          — optional existing Datom connection (shared with app DB)
-     :trace?        — enable HLC causal tracing (default true)
-     :node-id       — local node keyword for causal traces (default :local)
-     :supervise?    — force OTP supervisor fiber on (auto-enabled if any component sets :supervise)
-     :max-restarts  — supervisor restart intensity limit (default 5)
-     :window-ms     — supervisor intensity window in ms (default 60000)
-     :root-keypair  — optional Ed25519 keypair for `cap` Biscuit tokens"
-  ([config] (start! config {}))
-  ([config opts]
-   (let [kp (or (:root-keypair opts) (bc/keypair))
-         node-id (or (:node-id opts) :local)
-         trace? (if (contains? opts :trace?) (boolean (:trace? opts)) true)
-         tracer (when trace? (rtrace/new-tracer [node-id]))
-         plugins (if tracer
-                   (conj (vec (or (:plugins opts) [])) (rtrace/trace-plugin tracer node-id))
-                   (vec (or (:plugins opts) [])))
-         eff-opts (assoc opts :root-keypair kp :plugins plugins :node-id node-id)
-         exp (graph/expand config eff-opts)
-         sys (sig/start-graph! exp eff-opts)
-         sys-atom (atom sys)
-         datom? (if (contains? opts :datom?) (boolean (:datom? opts)) true)
-         tracker (when datom?
-                   (let [tr (state/open! {:conn (:conn opts)
-                                          :dir (:state-dir opts)
-                                          :sys-id (:sys-id opts)})]
-                     (state/record-system! tr sys)
-                     (doseq [k (:order sys)]
-                       (state/record-event! tr k (or (get-in sys [:statuses k :state]) :started)
-                                            {:ms (get-in sys [:statuses k :ms])}))
-                     tr))
-         sup-handle (when (needs-supervisor? sys opts)
-                      (sup/start-supervisor!
-                       sys-atom
-                       {:default-strategy (or (:default-strategy opts) :rest-for-one)
-                        :max-restarts (:max-restarts opts)
-                        :window-ms (:window-ms opts)
-                        :on-escalate (:on-escalate opts)
-                        :on-event (fn [ev]
-                                    (when tracker
-                                      (state/record-system! tracker @sys-atom)
-                                      (state/record-event! tracker (:key ev) (:type ev) ev))
-                                    (when tracer
-                                      (rtrace/record! tracer
-                                                      {:node node-id
-                                                       :key (:key ev)
-                                                       :op (:type ev)
-                                                       :payload ev
-                                                       :error (when (contains? #{:recovery-failed :escalated} (:type ev))
-                                                                (:reason ev))})))}))]
-     {:rig/handle true
-      :sys-atom sys-atom
-      :tracker tracker
-      :tracer tracer
-      :node-id node-id
-      :supervisor sup-handle
-      :root-keypair kp
-      :opts eff-opts})))
-
-(defn sync!
-  "Apply a minimal O(Delta) hot-reload to a local system OR an atomic 2PC rollout
-   across a distributed cluster. Unchanged and frozen components stay untouched.
-
-   Optional `opts`:
-     :force?             — bypass frozen pinning and reconcile frozen components too
-     :confirm-timeout-ms — ecinit-style Magic Rollback! Returns `:confirm-token` and
-                           `:confirm!` fn; if unconfirmed before the deadline, Rig
-                           automatically rolls back to the previous config."
-  ([handle new-config] (sync! handle new-config {}))
-  ([handle new-config opts]
-   (if (:rig/cluster? handle)
-     (cluster/cluster-sync! handle new-config opts)
-     (let [cur @(:sys-atom handle)
-           prev-exp (:config cur)
-           eff-opts (merge (:opts handle) opts)
-           new-exp (graph/expand new-config eff-opts)
-           nxt (sig/reconcile! cur new-exp eff-opts)]
-       (reset! (:sys-atom handle) nxt)
-       (when-let [tr (:tracker handle)]
-         (state/record-system! tr nxt)
-         (let [lp (:last-plan nxt)]
-           (doseq [k (:reloaded lp)] (state/record-event! tr k :reloaded {}))
-           (doseq [k (:restarted lp)] (state/record-event! tr k :restarted {}))
-           (doseq [k (:start lp)] (state/record-event! tr k :started {}))
-           (doseq [k (:stop lp)] (state/record-event! tr k :stopped {}))))
-       (if-let [ct-ms (:confirm-timeout-ms opts)]
-         (let [tok (str "sw-" (ec.io.crypto/hex-encode (ec.io.crypto/rand-bytes 4)))
-               switch-state (atom {:status :pending})
-               rolled-back? (atom false)
-               timer-pid
-               (spawn
-                (fn []
-                  (let [outcome (receive
-                                  :confirmed :confirmed
-                                  (after ct-ms :timeout))]
-                    (when (= outcome :timeout)
-                      (let [res (swap! switch-state
-                                       (fn [s]
-                                         (if (= :pending (:status s))
-                                           {:status :expired :won? true}
-                                           (assoc s :won? false))))]
-                        (when (:won? res)
-                          (try
-                            (let [cur-sys @(:sys-atom handle)]
-                              (when (seq (:instances cur-sys))
-                                (let [rb (sig/reconcile! cur-sys prev-exp (assoc (:opts handle) :force? true))]
-                                  (reset! (:sys-atom handle) rb)
-                                  (reset! rolled-back? true)
-                                  (when-let [tr (:tracker handle)]
-                                    (state/record-system! tr rb)
-                                    (state/record-event! tr :rig/system :magic-rollback {:token tok}))
-                                  (when-let [tracer (:tracer handle)]
-                                    (rtrace/record! tracer {:node (:node-id handle)
-                                                            :key :rig/system
-                                                            :op :magic-rollback
-                                                            :payload {:token tok :timeout-ms ct-ms}})))))
-                            (catch _ nil))))))))]
-           (assoc handle
-                  :last-plan (:last-plan nxt)
-                  :confirm-token tok
-                  :rolled-back? rolled-back?
-                  :confirm! (fn []
-                              (let [res (swap! switch-state
-                                               (fn [s]
-                                                 (if (= :pending (:status s))
-                                                   {:status :confirmed :won? true}
-                                                   (assoc s :won? false))))
-                                    ok? (boolean (:won? res))]
-                                (when ok?
-                                  (try (ec.system.process/send timer-pid :confirmed) (catch _ nil)))
-                                (when (and ok? (:tracer handle))
-                                  (rtrace/record! (:tracer handle)
-                                                  {:node (:node-id handle)
-                                                   :key :rig/system
-                                                   :op :switch-confirmed
-                                                   :payload {:token tok}}))
-                                {:confirmed? ok? :token tok}))))
-         (assoc handle :last-plan (:last-plan nxt)))))))
-
-(defn stop!
-  "Stop a local system (supervisor, components in reverse topological order,
-   isolated Realms, Datom store) OR gracefully shut down every node in a cluster."
-  [handle]
-  (cond
-    (nil? handle) :ok
-    (:rig/cluster? handle) (cluster/stop-cluster! handle)
-    :else
-    (do
-      (when (:supervisor handle)
-        (sup/stop-supervisor! (:supervisor handle)))
-      (let [stopped (sig/stop-graph! @(:sys-atom handle))]
-        (reset! (:sys-atom handle) stopped)
-        (when-let [tr (:tracker handle)]
-          (state/record-system! tr stopped)
-          (state/close! tr)))
-      :ok)))
-
-(defn signal!
-  "Broadcast signal `sig-kw` (`:health`, `:suspend`, `:resume`, or custom `defsignal`)
-   across a local system OR across all nodes in a distributed cluster."
-  ([handle sig-kw] (signal! handle sig-kw {}))
-  ([handle sig-kw args]
-   (if (:rig/cluster? handle)
-     (cluster/cluster-signal! handle sig-kw args)
-     (let [r (sig/send-signal! @(:sys-atom handle) sig-kw args)]
-       (reset! (:sys-atom handle) (:system r))
-       (when-let [tr (:tracker handle)]
-         (state/record-event! tr :rig/system sig-kw {:results (:results r)}))
-       {:signal (:signal r) :results (:results r)}))))
-
-;; ── Component Freezing & Content-Addressed Snapshots ─────────────────────────
-
-(defn freeze!
-  "Freeze component `k` in place, capturing a content-addressed SHA-256 snapshot
-   in Datom, pinning `k` against `sync!` restarts (unless `:force? true`) and
-   supervisor restarts, and rejecting incoming cluster RPCs with `{:error :frozen}`.
-
-   Works on both local handles `(freeze! sys :db opts)` and clusters
-   `(freeze! cluster :data-1 :db opts)`."
-  ([handle k] (freeze! handle k {}))
-  ([handle a b]
-   (if (:rig/cluster? handle)
-     (cluster/cluster-freeze! handle a b {})
-     (let [r (sig/freeze-one! @(:sys-atom handle) a b)
-           snap (:snapshot r)]
-       (reset! (:sys-atom handle) (:system r))
-       (when-let [tr (:tracker handle)]
-         (state/record-system! tr (:system r))
-         (state/record-snapshot! tr snap)
-         (state/record-event! tr a :frozen {:snapshot-id (:id snap) :digest (:digest snap)}))
-       {:ok true :key a :frozen? true :snapshot snap})))
-  ([cluster node-id k opts]
-   (cluster/cluster-freeze! cluster node-id k opts)))
-
-(defn thaw!
-  "Thaw a frozen component `k` back into live `:started` state, optionally
-   restoring from a saved `:snapshot` (snapshot map or snapshot-id string).
-
-   Works on both local handles `(thaw! sys :db opts)` and clusters
-   `(thaw! cluster :data-1 :db opts)`."
-  ([handle k] (thaw! handle k {}))
-  ([handle a b]
-   (if (:rig/cluster? handle)
-     (cluster/cluster-thaw! handle a b {})
-     (let [snap-opt (:snapshot b)
-           resolved-b (if (and (string? snap-opt) (:tracker handle)
-                               (nil? (get-in @(:sys-atom handle) [:snapshots snap-opt])))
-                        (if-let [saved (state/get-snapshot (:tracker handle) snap-opt)]
-                          (assoc b :snapshot saved)
-                          b)
-                        b)
-           r (sig/thaw-one! @(:sys-atom handle) a resolved-b)]
-       (reset! (:sys-atom handle) (:system r))
-       (when-let [tr (:tracker handle)]
-         (state/record-system! tr (:system r))
-         (state/record-event! tr a :started {:thawed-from (:thawed-from r)}))
-       {:ok true :key a :frozen? false :instance (:instance r) :thawed-from (:thawed-from r)})))
-  ([cluster node-id k opts]
-   (cluster/cluster-thaw! cluster node-id k opts)))
-
-(defn snapshot
-  "Capture a portable SHA-256 snapshot of component `k` (persisting it in Datom
-   when enabled), or fetch a previously saved snapshot by `snap-id`."
-  ([handle k]
-   (let [snap (sig/snapshot-one @(:sys-atom handle) k)]
-     (swap! (:sys-atom handle) assoc-in [:snapshots (:id snap)] snap)
-     (if-let [tr (:tracker handle)]
-       (state/record-snapshot! tr snap)
-       snap)))
-  ([handle k snap-id]
-   (or (get-in @(:sys-atom handle) [:snapshots snap-id])
-       (when-let [tr (:tracker handle)]
-         (state/get-snapshot tr snap-id)))))
-
-;; ── Accessors, Introspection, Causal Tracing & Supervision ───────────────────
-
-(defn instance
-  "Return live component instance(s):
-     `(instance sys)`               — map of all local instances
-     `(instance sys k)`             — single local instance `k`
-     `(instance cluster node-id k)` — component `k` on cluster `node-id`"
-  ([handle]
-   (:instances @(:sys-atom handle)))
-  ([handle k]
-   (get-in @(:sys-atom handle) [:instances k]))
-  ([cluster node-id k]
-   (cluster/node-instance cluster node-id k)))
+(defn await
+  "Wait up to `ms` for the system to be at rest as wanted. True if it is."
+  [h ms]
+  (call h :await [ms] (+ ms 5000)))
 
 (defn status
-  "Return live topology status (local system) OR cluster-wide TCP health status."
-  [handle]
-  (if (:rig/cluster? handle)
-    (cluster/cluster-health handle)
-    (if-let [tr (:tracker handle)]
-      (state/status tr)
-      (let [sys @(:sys-atom handle)]
-        {:total (count (:order sys))
-         :components (mapv (fn [k] {:key k :state (get-in sys [:statuses k :state])})
-                           (:order sys))}))))
+  "{k status} now, or as of transaction `t`."
+  ([h] (call h :status [nil]))
+  ([h t] (call h :status [t])))
 
-(defn history
-  "Return chronological bitemporal lifecycle event history for `handle` (or component `k`)."
-  ([handle] (when-let [tr (:tracker handle)] (state/history tr)))
-  ([handle k] (when-let [tr (:tracker handle)] (state/history tr k))))
+(defn why "Root causes keeping `k` from being up." [h k] (call h :why [k]))
+(defn info "What the machine reported when `k` started (pid, tree, memory)." [h k] (call h :info [k]))
+(defn address "The address of running component `k`, for `ask`." [h k] (call h :address [k]))
+(defn db "The current database value, for queries." [h] (call h :db []))
+(defn census! "Compare belief with what this owner actually holds." [h] (call h :census []))
+(defn resume! "After reopening a durable system in a new OS process: bring it back." [h] (call h :resume []))
 
-(defn trace
-  "Return the globally HLC-ordered causal trace timeline for a local system OR
-   a distributed cluster. Optional `opts`: `:node`, `:key`, `:op`, `:error?`, `:since-eid`, `:limit`."
-  ([handle] (trace handle {}))
-  ([handle opts]
-   (if (:rig/cluster? handle)
-     (cluster/cluster-trace handle opts)
-     (rtrace/events (:tracer handle) opts))))
+(defn abandon!
+  "Die as a crashed supervisor would: everything it held is killed, the
+   database is released, and the desired state is left as it was."
+  [h]
+  (call h :abandon []))
 
-(defn trace-event!
-  "Record a custom application event into `handle`'s HLC causal trace (linked
-   automatically to component `k`'s causal ancestry). Returns the recorded event."
-  ([handle op] (trace-event! handle :rig/app op {}))
-  ([handle op payload] (trace-event! handle :rig/app op payload))
-  ([handle k op payload]
-   (let [tracer (:tracer handle)
-         node (or (when (map? payload) (:node payload))
-                  (when (:rig/cluster? handle) :rig/coordinator)
-                  (:node-id handle)
-                  :local)]
-     (rtrace/record! tracer
-                     (cond-> {:node node
-                              :key k
-                              :op op
-                              :payload (if (map? payload) (dissoc payload :node :parent :error) payload)}
-                       (and (map? payload) (contains? payload :parent)) (assoc :parent (:parent payload))
-                       (and (map? payload) (contains? payload :error)) (assoc :error (:error payload)))))))
-
-(defn explain
-  "Walk backward along HLC causal `:parent` links from `target` (an integer `:eid`
-   or event map) across components and cluster nodes to its exact root cause."
-  [handle target]
-  (if (:rig/cluster? handle)
-    (cluster/cluster-explain handle target)
-    (rtrace/explain (:tracer handle) target)))
-
-(defn watch!
-  "Subscribe to zero-polling O(Delta) DBSP system state & event deltas on `handle`."
-  [handle callback]
-  (if-let [tr (:tracker handle)]
-    (state/watch! tr callback)
-    (throw (ex-info "rig/watch! requires :datom? true (the default)" {:type :rig/no-tracker}))))
-
-(defn notify-crash!
-  "Report a crash on component `k` to `handle`'s DAG-aware OTP supervisor."
-  ([handle k] (notify-crash! handle k :crash))
-  ([handle k reason]
-   (if-let [s (:supervisor handle)]
-     (sup/notify-crash! s k reason)
-     (throw (ex-info "system has no active supervisor; pass :supervise? true or set :supervise on a component"
-                     {:type :rig/no-supervisor :key k})))))
-
-;; ── Scoped Child Systems & Testing Helpers ───────────────────────────────────
-
-(defn scope!
-  "Start a child rig system `child-config` that can `ref` / `cap` components
-   from `parent-handle`. Stopping the child never stops parent components."
-  ([parent-handle child-config] (scope! parent-handle child-config {}))
-  ([parent-handle child-config opts]
-   (let [psys @(:sys-atom parent-handle)]
-     (start! child-config
-             (merge opts
-                    {:parent-instances (:instances psys)
-                     :parent-specs (:specs psys)
-                     :root-keypair (:root-keypair parent-handle)})))))
-
-(defmacro with-system
-  "Start a rig system bound to `sym`, execute `body`, and guarantee `stop!`
-   (including Realm reaps) on exit."
-  [[sym config & [opts]] & body]
-  `(let [~sym (rig/start! ~config ~(or opts {}))]
-     (try
-       ~@body
-       (finally
-         (rig/stop! ~sym)))))
-
-(defmacro with-scope
-  "Start a scoped child rig inheriting refs from `parent`, execute `body`, and
-   guarantee clean child teardown on exit."
-  [[sym parent child-config & [opts]] & body]
-  `(let [~sym (rig/scope! ~parent ~child-config ~(or opts {}))]
-     (try
-       ~@body
-       (finally
-         (rig/stop! ~sym)))))
-
-(defn simulate
-  "Run deterministic fault-injection simulation over `config` (see `rig.sim/simulate`)."
-  ([config] (sim/simulate config))
-  ([config opts] (sim/simulate config opts)))
-
-;; ── Distributed Multi-Node Cluster (TCP Term-RPC, Biscuit & 2PC) ─────────────
-
-(defn start-cluster!
-  "Boot a multi-node distributed rig cluster from one blueprint using `:rig/node`
-   or dynamic `:rig/role` placements, injecting Biscuit-signed HLC-traced TCP proxies."
-  ([config] (cluster/start-cluster! config))
-  ([config opts] (cluster/start-cluster! config opts)))
-
-(defn join-node!
-  "Dynamically join a new node `node-id` into a running `cluster` by `:role`
-   with zero code changes and zero restarts of existing nodes."
-  ([cluster node-id] (cluster/join-node! cluster node-id))
-  ([cluster node-id opts] (cluster/join-node! cluster node-id opts)))
-
-(defn leave-node!
-  "Gracefully remove and stop `node-id` from a running `cluster`."
-  [cluster node-id]
-  (cluster/leave-node! cluster node-id))
-
-(defn call-remote!
-  "Invoke operation `op` on a cross-node remote proxy with Biscuit verification
-   and automatic cross-node HLC causal trace propagation."
-  ([proxy op] (cluster/call-remote! proxy op))
-  ([proxy op args] (cluster/call-remote! proxy op args))
-  ([proxy op args timeout-ms] (cluster/call-remote! proxy op args timeout-ms)))
+(defn close!
+  "Stop everything, leaves first, and release the database."
+  [h]
+  (call h :close [] 20000))

@@ -1,4 +1,4 @@
-(ns ec.rig.native-sim-test (:require [rig.native.sim :as s]))
+(ns ec.rig.sim-test (:require [rig.sim :as s]))
 (defn- ms [] (ec.core.time/monotonic-time :millisecond))
 (defn- run [label n opts]
   (let [t0 (ms) r (s/fuzz n opts)]

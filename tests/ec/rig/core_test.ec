@@ -1,4 +1,4 @@
-(ns ec.rig.native-core-test (:require [clojure.test :refer [deftest is run-ns-report]] [rig.native.core :as c]))
+(ns ec.rig.core-test (:require [clojure.test :refer [deftest is run-ns-report]] [rig.core :as c]))
 
 (defn- run-all
   "Drive a world to rest with a fake executor that makes every action succeed."
@@ -107,7 +107,7 @@
     (is (= [[:stop :api] [:stop :db]] (:log r)))
     (is (= #{:disk :log} (set (keys (:is (:world r))))))))
 
-(let [r (run-ns-report "ec.rig.native-core-test")]
+(let [r (run-ns-report "ec.rig.core-test")]
   (println (str "__EC_TEST_DETAIL__\t" (count (:passed r)) " deftests, " (:assertions r) " asserts"))
   (when (seq (:failed r)) (println (pr-str (:failed r))))
   (assert (= 0 (count (:failed r))))

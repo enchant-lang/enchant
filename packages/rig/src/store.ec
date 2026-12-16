@@ -1,15 +1,15 @@
-;; rig.native.store — The world lives in a Datom database.
+;; rig.store — The world lives in a Datom database.
 ;;
 ;; One entity per component key. `:want/*` is what people asked for; `:is/*`
 ;; is what the reconciler last recorded. Nothing else holds system state:
 ;; the reconciler reads a world out of the database before every step and
 ;; writes back what changed.
 
-(ns ^:native rig.native.store
+(ns ^:native rig.store
   "Datom-backed world: guarded commits of desired state, recorded observed state, queries."
   (:require [datom]
             [datom.store.durable :as durable]
-            [rig.native.core :as c]))
+            [rig.core :as c]))
 
 (def schema
   [{:db/ident :c/id        :db/valueType :db.type/string :db/unique :db.unique/identity}

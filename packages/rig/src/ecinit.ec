@@ -1,9 +1,9 @@
-;; rig.native.ecinit — An ecinit system description is a blueprint.
+;; rig.ecinit — An ecinit system description is a blueprint.
 ;;
 ;; ecinit's service map ({name {:argv .. :after [..] :memory-max .. :listen-ports ..}})
 ;; translates key for key: `after` is `:needs`, a service is a `:proc`.
 
-(ns ^:native rig.native.ecinit
+(ns ^:native rig.ecinit
   "Translate an ecinit service map into a blueprint."
   (:require [clojure.string :as str]))
 

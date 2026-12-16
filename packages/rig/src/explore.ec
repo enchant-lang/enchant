@@ -1,15 +1,15 @@
-;; rig.native.explore — Try every schedule, not a sample of them.
+;; rig.explore — Try every schedule, not a sample of them.
 ;;
 ;; For a small blueprint this walks every reachable state of the real
-;; `rig.native.core/step` joined to a fake machine: every order in which in-flight
+;; `rig.core/step` joined to a fake machine: every order in which in-flight
 ;; messages can be delivered, a crash of any running component at any moment,
 ;; a start that fails, time passing, and one change of the desired state.
 ;; In every state it checks the safety rules, and from every state it checks
 ;; that the system comes to rest correctly once faults stop.
 
-(ns ^:native rig.native.explore
+(ns ^:native rig.explore
   "Exhaustive bounded exploration of the reconciler against a fake machine."
-  (:require [rig.native.core :as c]))
+  (:require [rig.core :as c]))
 
 (def ^:private LIVE #{:up :starting :stopping})
 
