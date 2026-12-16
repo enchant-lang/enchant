@@ -59,6 +59,7 @@ const TAG_RATIO: u8 = 26;
 const TAG_WITH_META: u8 = 27;
 const TAG_SORTED_MAP: u8 = 28;
 const TAG_SORTED_SET: u8 = 29;
+const TAG_RELOCK: u8 = 30;
 
 #[derive(Clone, Debug)]
 pub struct ImageOptions {
@@ -151,6 +152,22 @@ impl<'a> Shaker<'a> {
     fn mark_fn(&mut self, fid: usize) {
         if fid < self.world.user_fns.len() && self.kept_fns.insert(fid) {
             self.work_fns.push(fid);
+            // Keep the defining namespace's var entry for every surviving named
+            // function so runtime reflection (`exported?`, `ec.ns/peek`,
+            // `resolve`, `sdk_callable!`) agrees with direct bytecode calls.
+            let uf = &self.world.user_fns[fid];
+            if let Some(name) = uf.name {
+                if let Some(val) = self.world.ns_vars.get(&uf.def_ns).and_then(|m| m.get(&name)) {
+                    if let Some(h) = val.as_heap() {
+                        if matches!(h.payload, HeapPayload::Closure { func_id, .. } if func_id as usize == fid) {
+                            self.kept_ns_vars
+                                .entry(uf.def_ns.clone())
+                                .or_default()
+                                .insert(name);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -230,6 +247,9 @@ impl<'a> Shaker<'a> {
 
         // Unqualified symbol: check def_ns -> ns_refers -> globals -> protocols -> multimethods
         self.mark_ns_var(def_ns, sym);
+        let fq_local = intern_atom(&format!("{}/{}", def_ns, s));
+        self.mark_protocol(fq_local);
+        self.mark_multimethod(fq_local);
         if let Some(ref_ns) = self
             .world
             .ns_refers
@@ -242,6 +262,14 @@ impl<'a> Shaker<'a> {
                 .or_default()
                 .insert(sym);
             self.mark_ns_var(&ref_ns, sym);
+            let fq_ref = intern_atom(&format!("{}/{}", ref_ns, s));
+            self.mark_protocol(fq_ref);
+            self.mark_multimethod(fq_ref);
+        }
+        if let Some(ps) = self.world.protocol_methods.get(&s).cloned() {
+            for p_sym in ps {
+                self.mark_protocol(p_sym);
+            }
         }
         self.mark_global(sym);
         self.mark_protocol(sym);
@@ -255,11 +283,18 @@ impl<'a> Shaker<'a> {
             self.mark_ns_var("ec.core.lazy", intern_atom("eduction-seq"));
             self.mark_ns_var("ec.core.lazy", intern_atom("eduction-reduce"));
         }
-        if trace_syms {
-            if let Some(sym) = v.as_symbol() {
+        if let Some(sym) = v.as_symbol() {
+            if trace_syms {
                 self.trace_symbol(def_ns, sym);
-                return;
+            } else {
+                // Protocol methods and multimethods are represented at runtime as
+                // `Value::symbol(msym)` and may be constant-folded into bytecode
+                // constants or stored directly in `ns_vars`. Preserve any protocol
+                // or multimethod keyed by a reachable symbol value.
+                self.mark_protocol(sym);
+                self.mark_multimethod(sym);
             }
+            return;
         }
         if v.is_atom_ref() {
             let key = v.raw_bits();
@@ -1080,6 +1115,13 @@ impl Writer {
                         self.write_val(e)?;
                     }
                     self.write_val(cmp.as_ref().unwrap_or(&Value::nil()))?;
+                }
+                HeapPayload::Resource(res) => {
+                    if crate::fd_ec::is_relock(res) {
+                        self.u8(TAG_RELOCK);
+                    } else {
+                        return Err("ecimg: unsupported native resource (cannot serialize open OS handle)".to_string());
+                    }
                 }
                 _ => return Err(format!("ecimg: unsupported heap payload {}", v)),
             }
@@ -1905,6 +1947,13 @@ pub fn save_ecimg_with_options(
         out.str(ns);
     }
 
+    // 2i. Named runtime ETS tables created during boot/load (recreated empty on image load)
+    let named_tables = crate::host_ec::tables().named_table_names(w_guard.realm_id);
+    out.varu32(named_tables.len() as u32);
+    for tname in &named_tables {
+        out.str(tname);
+    }
+
     let report = ImageReport {
         bytes: out.buf.len(),
         total_fns_before,
@@ -2168,6 +2217,7 @@ impl<'a> ImgReader<'a> {
                 let cmp = if cmp_v.is_nil() { None } else { Some(cmp_v) };
                 Value::sorted_set(elems, cmp)
             }
+            TAG_RELOCK => crate::fd_ec::new_lock(),
             _ => return Err(format!("ecimg: unknown value tag {}", tag)),
         })
     }
@@ -2618,6 +2668,16 @@ pub fn load_ecimg(bytes: &[u8]) -> Result<EvalRuntime, String> {
         loaded_ns.insert(r.str_slice()?.to_string());
     }
 
+    crate::host_ec::ensure_runtime_tables(0);
+    if r.pos < r.data.len() {
+        let n_tables = r.varu32()? as usize;
+        let tbls = crate::host_ec::tables();
+        for _ in 0..n_tables {
+            let tname = r.str_slice()?;
+            tbls.create(0, intern_atom(tname));
+        }
+    }
+
     let world = SharedWorld {
         globals,
         var_meta: HashMap::new(),
@@ -2866,6 +2926,55 @@ mod shake_make_closure_tests {
                 let r2 = rt2.eval_source(b"(opt.demo/greet nil)").expect("call2");
                 assert_eq!(format!("{}", r1), "hello, Enchant!");
                 assert_eq!(format!("{}", r2), "hello, world!");
+            })
+            .expect("spawn")
+            .join()
+            .expect("join");
+    }
+
+    #[test]
+    fn shaken_image_roundtrips_relocks_protocol_consts_and_runtime_tables() {
+        std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(|| {
+                let mut rt = EvalRuntime::new(false);
+                rt.boot_standard_env(std::path::Path::new("")).expect("boot");
+                rt.eval_source(br#"
+                  (ns ecimg.res-demo)
+                  (ec.table/new :ecimg_custom_tbl)
+                  (def top-lock (ec.system.process/lock))
+                  (defprotocol PStore (-bump [s n]))
+                  (extend-type :map PStore
+                    (-bump [s n] (+ (:base s) n)))
+                  (defn use-all [x]
+                    (ec.system.process/with-lock top-lock
+                      (fn []
+                        (ec.table/put :ecimg_custom_tbl :k x)
+                        (+ (-bump {:base 10} (ec.table/get :ecimg_custom_tbl :k 0))
+                           (if (= :__ec_agents__ (ec.table/whereis :__ec_agents__)) 1 0)))))
+                "#)
+                .expect("eval");
+                let opts = ImageOptions {
+                    shake: true,
+                    roots: vec!["ecimg.res-demo/use-all".to_string()],
+                    compile_bytecode: true,
+                    strip_bytecode_ast: true,
+                    keep_macros: false,
+                    optimize_ast: true,
+                    prune_pt_prefixes: Vec::new(),
+                };
+                let (bytes, _) = save_ecimg_with_options(&mut rt, &opts).expect("save shaken ecimg");
+
+                // Simulate a brand-new OS process where runtime tables don't exist yet.
+                let tbls = crate::host_ec::tables();
+                tbls.drop_table(0, intern_atom("__ec_agents__"));
+                tbls.drop_table(0, intern_atom("ecimg_custom_tbl"));
+
+                let mut rt2 = load_ecimg(&bytes).expect("load shaken ecimg");
+                let res = rt2
+                    .eval_source(b"(ecimg.res-demo/use-all 31)")
+                    .expect("run restored relock + protocol + tables");
+                assert_eq!(res.as_int(), Some(42));
             })
             .expect("spawn")
             .join()

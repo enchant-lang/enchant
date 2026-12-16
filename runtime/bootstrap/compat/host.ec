@@ -1932,11 +1932,13 @@
 (defn- agent-entry [initial]
   {:state (atom initial) :lock (ec.system.process/lock)})
 (defn- registry-lock []
+  (ec.table/new :__ec_agents__)
   (let [key [:agent/registry-lock]]
     (or (ec.table/get :__ec_agents__ key nil)
         (do (ec.table/put-new :__ec_agents__ key (ec.system.process/lock))
             (ec.table/get :__ec_agents__ key nil)))))
 (defn- start-agent [nm entry]
+  (ec.table/new :__ec_agents__)
   (if-let [existing (when nm (ec.system.process/whereis nm))]
     (tuple :error (tuple :already_started existing))
     (let [pid (ec.system.process/spawn (fn [] (receive [:__ec_agent_stop__] :ok)))]
@@ -1960,6 +1962,7 @@
   ([f] (start_link f nil))
   ([f opts] (start_link f opts)))
 (defn- resolve-agent [a]
+  (ec.table/new :__ec_agents__)
   (let [id (if (keyword? a) (or (ec.system.process/whereis a) a) a)]
     (or (ec.table/get :__ec_agents__ id nil)
         (when (keyword? id)

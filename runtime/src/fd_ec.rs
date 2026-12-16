@@ -108,11 +108,15 @@ impl ReLock {
     }
 }
 
-fn new_lock() -> Value {
+pub(crate) fn new_lock() -> Value {
     Value::alloc(HeapPayload::Resource(Arc::new(ReLock {
         state: Mutex::new((None, 0)),
         cv: Condvar::new(),
     })))
+}
+
+pub(crate) fn is_relock(res: &Arc<dyn std::any::Any + Send + Sync>) -> bool {
+    res.is::<ReLock>()
 }
 
 // Nested transactions on the same thread may use the same handle.
