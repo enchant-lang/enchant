@@ -1,0 +1,30 @@
+#+title: 154. Hard multi-tenant isolation, AES-256-GCM crypto-shredding, and hash-chained PII audit
+#+date: 2026-12-16
+#+subtitle: Milestone 22 execution record
+
+* Summary
+
+Milestone 22 closes Production Gap 4 (multi-tenancy, tenant budgets, GDPR
+erasure, and immutable PII auditing):
+
+- =datom.store.tenant=:
+  - Physically isolated durable Datom store per tenant with mandatory
+    =:authorize-fn= checks on every read/write and independent per-tenant
+    byte (=datom.store.retention=), tx-op, and query-row caps.
+  - Per-subject 256-bit AES-GCM (=ec.io.crypto/aes-256-gcm-encrypt= /
+    =aes-256-gcm-decrypt=) PII sealing (=seal-pii!= / =unseal-pii!=) binding
+    =[tenant-id subject-id attr]= as authenticated AAD, with keys stored in an
+    isolated keyring outside Datom WALs, snapshots, checkpoints, and PITR
+    backups.
+  - GDPR =erasure-shred!= overwrites and unlinks the subject's DEK so every
+    historical copy across =as-of=, WAL, and backups becomes cryptographically
+    unreadable instantaneously.
+  - Tamper-evident SHA-256 hash-chained PII audit log (=audit-log=,
+    =verify-audit-chain=) recording every =:seal=, =:unseal=, and =:erasure=.
+
+* Verification
+
+- =tests/ec/datom/m22_tenant_shredding_audit_test.ec=: PASS — verified
+  cross-tenant denial, per-tenant byte/row cap enforcement, AES-256-GCM AAD
+  tamper rejection, irreversible GDPR crypto-shredding, and hash-chained audit
+  tamper detection.
