@@ -1,7 +1,8 @@
 (ns datom.change.dbsp.totals
   "Place signed [entity group amount] query changes on CPU workers or Vulkan.
    Use only with trusted workers. Inputs are already authorized projections."
-  (:require [compute.backend.spirv :as spirv]))
+  (:require [compute.backend.spirv :as spirv]
+            [ec.system.concurrent.actor :as actor]))
 
 (defn- require! [ok]
   (when-not ok (throw (ex-info "Invalid totals input" {:reason :invalid-totals}))))
@@ -14,6 +15,12 @@
 (defn- digest [x]
   (ec.io.crypto/hex-encode (ec.io.crypto/sha256 (ec.data.bytes/term-encode x)) :lower))
 
+(defn- pack-row [index limit sign row]
+  (let [[id group amount] row slot (get index group)]
+    (require! (and (= 3 (count row)) (int? id) (some? slot)
+                   (int? amount) (<= (- limit) amount limit)))
+    [id slot (* sign amount)]))
+
 (defn- prepare [state view workers limit]
   (require! (and (int? workers) (<= 1 workers 32) (int? (:basis view))
                  (= (:basis state) (:previous view))
@@ -25,12 +32,8 @@
                           (= (:origin state) (vec (take 2 (:view view))))
                           (< (:basis state) (:basis view))))))
   (let [index (zipmap (:groups state) (range (count (:groups state))))
-        pack (fn [sign row]
-               (let [[id group amount] row]
-                 (require! (and (= 3 (count row)) (int? id) (contains? index group)
-                                (int? amount) (<= (- limit) amount limit)))
-                 [id (get index group) (* sign amount)]))
-        edits (into (mapv #(pack -1 %) (:removed view)) (mapv #(pack 1 %) (:added view)))
+        edits (into (mapv #(pack-row index limit -1 %) (:removed view))
+                    (map #(pack-row index limit 1 %)) (:added view))
         parts (if (= workers 1) {0 edits} (group-by #(mod (first %) workers) edits))
         token (digest [(:query view) (:basis state) (:basis view) (:groups state) edits workers])]
     {:basis (:basis view) :origin (vec (take 2 (:view view))) :query (:query view) :token token :state state
@@ -81,7 +84,9 @@
             (let [buffer (compute.gpu/alloc-i32-ssbo totals)]
               (try
                 (compute.gpu/dispatch! (:bytes shader) (cond-> [ids values buffer] lookup (conj lookup)) groups)
-                (compute.gpu/read-i32-ssbo buffer 0 (count totals))
+                (let [result (compute.gpu/read-i32-ssbo buffer 0 (count totals))]
+                  (require! (and (vector? result) (= (count totals) (count result))))
+                  result)
                 (finally (compute.gpu/free-ssbo! buffer))))
             (finally (compute.gpu/free-ssbo! values))))
         (finally (compute.gpu/free-ssbo! ids))))))
@@ -146,7 +151,11 @@
         ;; partitions directly. Only device dispatch needs a flat vector.
         _ (require! (and (vector? jobs) (<= 1 (count jobs) 32)
                          (vector? totals) (<= 1 (count totals) 65536)
-                         (every? #(vector? (:edits %)) jobs)))
+                         (every? (fn [i]
+                                   (let [job (nth jobs i)]
+                                     (and (= i (:id job)) (= (:token plan) (:token job))
+                                          (vector? (:edits job)))))
+                                 (range (count jobs)))))
         n (transduce (map #(count (:edits %))) + 0 jobs)
         valid? (fn [[_ slot amount]]
                  (and (int? slot) (<= 0 slot) (< slot (count totals))
@@ -181,36 +190,104 @@
         next (reduce step (values state) changes)]
     {:groups (:groups state) :totals (mapv next (:groups state)) :target :cpu}))
 
-(defn with-lookup
-  "Join a sequence of signed fact batches to one immutable dimension.
-   Each [entity key signed-amount] addresses an existing dimension key.
-   The supplied callback receives a reducer for use only within this call.
-   Rebuild from the full facts when the dimension changes."
-  [dimension target f]
+(defn- lookup-cpu [mapping initial packed]
+  (reduce (fn [v [_ code amount]]
+            (let [slot (nth mapping code)]
+              (assoc v slot (+ (nth v slot) amount))))
+          initial packed))
+
+(defn- lookup-worker [owner device release!]
+  ;; Only this process touches the table. Retiring a reply address must
+  ;; never free a buffer while a driver call still has it in flight.
+  (ec.system.process/spawn
+    (fn []
+      (let [watch (ec.system.process/monitor owner)]
+        (try
+          (loop []
+            (when (receive
+                    [:$call address ticket request]
+                    (let [[initial packed] request
+                          answer (try (device initial packed) (catch _ nil))]
+                      (ec.system.process/send address [:$reply ticket answer])
+                      (some? answer))
+                    [:$stop _] false
+                    [:DOWN ref :process _ _] :when (= ref watch) false)
+              (recur)))
+          (finally (release!)))))))
+
+(defn- lookup-session [dimension target timeout-ms f]
   (require! (and (map? dimension) (<= 1 (count dimension) 65536)
-                 (contains? #{:gpu :cpu} target)))
+                 (contains? #{:gpu :cpu :auto} target)))
   (let [keys-v (vec (keys dimension))
+        index (zipmap keys-v (range (count keys-v)))
         groups (vec (distinct (vals dimension)))
         codes (zipmap groups (range (count groups)))
         mapping (mapv #(get codes (get dimension %)) keys-v)
-        table (when (= target :gpu) (compute.gpu/alloc-u32-ssbo mapping))
+        table (atom nil)
+        disabled (atom (= target :cpu))
+        release! (fn []
+                   (when-let [handle @table]
+                     (reset! table nil)
+                     (if (= :gpu target)
+                       (compute.gpu/free-ssbo! handle)
+                       ;; A cleanup error after device loss must not replay the callback.
+                       (try (compute.gpu/free-ssbo! handle) (catch _ nil)))))
+        device (fn [initial packed]
+                 (when-not @table
+                   (require! (:available (compute.gpu/info)))
+                   (reset! table (compute.gpu/alloc-u32-ssbo mapping))
+                   (require! (some? @table)))
+                 (dispatch initial packed @table))
         active (atom true)
-        owner (ec.system.process/self)]
+        owner (ec.system.process/self)
+        worker (atom nil)
+        close! (fn []
+                 (if timeout-ms
+                   (when-let [pid @worker]
+                     (reset! worker nil)
+                     (actor/stop! pid))
+                   (release!)))
+        attempt (fn [initial packed]
+                  (if timeout-ms
+                    (do
+                      (when-not @worker
+                        (reset! worker (lookup-worker owner device release!)))
+                      (actor/call @worker [initial packed] timeout-ms))
+                    (device initial packed)))]
     (try
       (f (fn [old edits]
            (require! (and @active (= owner (ec.system.process/self))
-                          (or (nil? old) (= (set groups) (set (keys old))))))
+                          (<= (count edits) 1048576)
+                          (or (nil? old) (and (map? old) (= (count groups) (count old))
+                                              (every? #(contains? old %) groups)))))
+           ;; Reuse the key index alongside the resident device lookup.
            (let [initial (mapv #(get old % 0) groups)
-                 plan (split (start keys-v) {:basis 0 :added edits} 1)
-                 packed (get-in plan [:jobs 0 :edits])]
-             (require! (safe-sum? initial (:jobs plan)))
+                 packed (into [] (map #(pack-row index 2147483647 1 %)) edits)]
+             (require! (safe-sum? initial [{:edits packed}]))
              (zipmap groups
-               (if table
-                 (dispatch initial packed table)
-                 (reduce (fn [v [_ code amount]]
-                           (let [slot (nth mapping code)]
-                             (assoc v slot (+ (nth v slot) amount))))
-                         initial packed))))))
+               (cond
+                 (= :gpu target) (device initial packed)
+                 (or @disabled (not (prefer-device? [{:edits packed}] (count packed) (count groups))))
+                 (lookup-cpu mapping initial packed)
+                 :else
+                 (or (try (attempt initial packed) (catch _ nil))
+                     (do (reset! disabled true)
+                         (close!)
+                         (lookup-cpu mapping initial packed))))))))
       (finally
         (reset! active false)
-        (when table (compute.gpu/free-ssbo! table))))))
+        (close!)))))
+
+(defn with-lookup
+  "Join signed [entity key amount] batches against one immutable dimension.
+   Use the reducer only within the callback. Rebuild from full facts when
+   the dimension changes. With :auto, wide batches share a device table.
+   A device error moves the current and remaining batches to CPU.
+
+   The optional timeout in milliseconds bounds the wait for each :auto
+   device reply. The worker owns its buffers until the driver returns.
+   Input preparation and CPU recovery are outside the reply budget."
+  ([dimension target f] (lookup-session dimension target nil f))
+  ([dimension target timeout-ms f]
+   (require! (and (= :auto target) (int? timeout-ms) (<= 1 timeout-ms 60000)))
+   (lookup-session dimension target timeout-ms f)))

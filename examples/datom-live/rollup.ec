@@ -45,6 +45,12 @@
         ;; Both sides of the join change at once. Count the finished job once.
         (let [r (d/transact! c [[:db/add 100 :job/done true] [:db/add 20 :person/team "East"]])
               next (timed "Close one job and move everyone" #(live/advance v r))]
-          (assert (= [#{["East" 5115]} 2] [(:rows next) (:job-reads next)]))))
+          (assert (= [#{["East" 5115]} 2] [(:rows next) (:job-reads next)]))
+          ;; Outlive the 32 recent changes. The owner still holds the subtotal.
+          (doseq [i (range 33)]
+            (d/transact! c [[:db/add 20 :person/team (str "Team-" i)]]))
+          (let [v (timed "After 33 renames" #(live/catch-up next (d/db c)))]
+            (assert (= [#{["East" 5115]} #{["Team-32" 5115]} 0 1 0]
+                       [(:removed v) (:rows v) (:job-reads v) (:owner-reads v) (:pages v)])))))
       (finally (d/close! c))))
   (finally (ec.io.files/rm-rf path) (ec.io.files/rm-rf (str path ".blobs"))))

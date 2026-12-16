@@ -21,6 +21,8 @@
       wrong (assoc-in plan [:jobs 2 :edits] [[2 2 -1]])]
   (assert (= {:a 0 :b 2} (totals/values (totals/execute plan :cpu))))
   (doseq [target [:cpu :auto :gpu]]
+    (assert (refused #(totals/execute (assoc-in plan [:jobs 1 :id] 0) target)))
+    (assert (refused #(totals/execute (assoc-in plan [:jobs 1 :token] "stale") target)))
     (assert (refused #(totals/execute wrong target)))
     (assert (refused #(totals/execute (assoc-in plan [:jobs 1 :edits] nil) target)))))
 (defn safe? [prior portions]
@@ -33,7 +35,72 @@
 (assert (not (totals/safe-sum? [1] [{:edits [[0 0 2147483647]]} {:edits [nil]}])))
 (totals/with-lookup {0 "a" 1 "b" 2 "a"} :cpu
   (fn [step]
-    (assert (= {"a" 7 "b" 5} (step nil [[1 0 3] [2 1 5] [3 2 4]])))))
+    (let [v (step nil [[1 0 3] [2 1 5] [3 2 4]])]
+      (assert (= {"a" 7 "b" 5} v))
+      (assert (= {"a" 4 "b" 0} (step v [[1 0 -3] [2 1 -5]])))
+      (assert (refused #(step v [[1 3 1]])))
+      (assert (refused #(step v [[1 1 2147483647]])))
+      (assert (refused #(step {"a" 1 "c" 0} []))))))
+
+;; An allocation failure or lost readback retries only this batch. Even
+;; a failing device destructor must not replay the callback or its effects.
+(doseq [failure [:allocate :read]]
+  (let [calls (atom []) callback (atom 0) published (atom []) escaped (atom nil)
+        fail! (fn [] (throw (ex-info "device unavailable" {:reason :lost})))]
+    (with-redefs [totals/prefer-device? (fn [& _] true)
+                  compute.gpu/info (fn [] {:available true})
+                  compute.gpu/alloc-u32-ssbo (fn [_]
+                                              (swap! calls conj :allocate)
+                                              (if (= failure :allocate) (fail!) :table))
+                  totals/dispatch (fn [_ _ table]
+                                    (assert (= :table table))
+                                    (swap! calls conj :read)
+                                    (if (= 2 (count @calls)) [3] (fail!)))
+                  compute.gpu/free-ssbo! (fn [_] (swap! calls conj :free) (fail!))]
+      (totals/with-lookup {1 :g 2 :g} :auto
+        (fn [step]
+          (swap! callback inc)
+          (reset! escaped step)
+          (assert (refused #(step nil [[0 3 1]])))
+          (assert (empty? @calls))
+          (reduce (fn [old row]
+                    (let [v (step old [row])]
+                      (when (and (= failure :read) (= 1 (first row)))
+                        (assert (= :free (last @calls))))
+                      (swap! published conj (:g v)) v))
+                  nil [[0 1 3] [1 2 -2] [2 1 4]])))
+      (assert (= 1 @callback))
+      (assert (= [3 1 5] @published))
+      (assert (refused #(@escaped nil [])))
+      (assert (= (if (= failure :allocate) [:allocate] [:allocate :read :read :free]) @calls)))))
+
+;; A blocked driver keeps ownership of its buffers. Release its stale
+;; answer only after the caller completed a second update on the CPU.
+(let [owner (ec.system.process/self) calls (atom 0) frees (atom 0)]
+  (assert (refused #(totals/with-lookup {1 :a} :auto 0 identity)))
+  (assert (refused #(totals/with-lookup {1 :a} :gpu 5 identity)))
+  (with-redefs [totals/prefer-device? (fn [& _] true)
+                compute.gpu/info (fn [] {:available true})
+                compute.gpu/alloc-u32-ssbo (fn [_] :table)
+                totals/dispatch (fn [_ _ _]
+                                  (swap! calls inc)
+                                  (ec.system.process/send owner [:blocked (ec.system.process/self)])
+                                  (receive :resume [999] (after 5000 [998])))
+                compute.gpu/free-ssbo! (fn [_]
+                                         (swap! frees inc)
+                                         (ec.system.process/send owner :released))]
+    (totals/with-lookup {1 :a} :auto 75
+      (fn [step]
+        (let [v (step nil [[1 1 5]])
+              worker (receive [:blocked pid] pid (after 2000 nil))]
+          (assert (some? worker))
+          (assert (= {:a 5} v))
+          (assert (= {:a 3} (step v [[1 1 -2]])))
+          (assert (zero? @frees))
+          (ec.system.process/send worker :resume)
+          (assert (receive :released true (after 2000 false)))
+          (assert (= 1 @calls @frees))
+          (assert (receive [:$reply _ _] false (after 0 true))))))))
 
 ;; The conservative device bound must stop on overflow within the job.
 (assert (not (safe? [1] [[[0 0 2147483647] nil]])))
@@ -91,6 +158,7 @@
       large (totals/wide-cpu state tick 2)
       undo (assoc tick :basis 2 :previous 1 :added [] :removed (:added tick))
       bound 4611686018427387903]
+  (assert (= [0] (:totals (totals/wide-cpu state (assoc tick :added []) 2))))
   (assert (= [6553600000000] (:totals large)))
   (assert (= [0] (:totals (totals/wide-cpu large undo 1))))
   (assert (refused #(totals/split state tick 1)))

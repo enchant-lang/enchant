@@ -356,6 +356,26 @@
                    [:oauth (:oauth-scopes m)] [(:headers m) (:query m)])]]
       (ec.io.crypto/hex-encode (ec.io.crypto/hmac-sha256 key (pr-str scope)) :lower))))
 
+(defn- route-scope [ks pol ident service route op]
+  (cond
+    (or (:vault-resolver ks) (nil? (:store ks))) {:error :cache-identity-unavailable}
+    :else
+    (if-let [why (permit ks pol ident service op)]
+      (let [m (credential-for ks route)]
+        (if (:error m)
+          {:error (:error m)}
+          {:scope (cache-partition ks ident service route why m)}))
+      {:error :not-granted})))
+
+(defn- still-bound? [ks ident service op path expected]
+  ;; Re-evaluate the actual request, including opaque pagination paths.
+  ;; No saved decision from before the network wait authorizes release.
+  (try
+    (let [pol (current-policy) route (get-in pol [:routes service])]
+      (and route (policy/allowed? route op path)
+           (= expected (:scope (route-scope ks pol ident service route op)))))
+    (catch _ false)))
+
 (defn call
   "Authorize and perform one EDN-protocol request (buffered reply)."
   [ks ident req]
@@ -405,8 +425,15 @@
                          :decode :raw
                          :timeout-ms (min 120000 (max 1000 (or (:timeout-ms req) 30000)))
                          :max-bytes (min (* 16 1024 1024) (or (:max-bytes req) (* 8 1024 1024)))})
-                    out (if (and (= 0 (:status r)) (:error r))
+                    out (cond
+                          (and (:expected-scope req)
+                               (not (still-bound? ks ident route-name op path (:expected-scope req))))
+                          ;; The provider might have accepted a command. Do not
+                          ;; disclose its response or invite a blind retry.
+                          {:error :connection-changed :outcome :uncertain}
+                          (and (= 0 (:status r)) (:error r))
                           {:error :upstream :detail (:error r) :outcome (:outcome r)}
+                          :else
                           (let [scrub (dlp/scrubber (own-secrets ks))
                                 b (when (some? (:body r)) (ec.data.bytes/concat (scrub (:body r)) (scrub :end)))]
                             {:status (:status r)
@@ -428,14 +455,7 @@
       (or (nil? route) (not (contains? #{"get" "post"} op)) (not (string? path))
           (not (re-matches #"/[a-zA-Z0-9_/-]+" path)) (str/starts-with? path "//")
           (not (policy/allowed? route op path))) {:error :path-not-allowed}
-      (or (:vault-resolver ks) (nil? (:store ks))) {:error :cache-identity-unavailable}
-      :else
-      (if-let [why (permit ks pol ident service op)]
-        (let [m (credential-for ks route)]
-          (if (:error m)
-            {:error (:error m)}
-            {:scope (cache-partition ks ident service route why m)}))
-        {:error :not-granted}))))
+      :else (route-scope ks pol ident service route op))))
 
 (defn handle-edn [ks ident req]
   (let [req (if (string? (:body-b64 req))

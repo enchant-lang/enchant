@@ -312,7 +312,11 @@
                    (launch-read! address side busy read!)))]
     (try
       (let [[side value]
-            (if @switched
+            ;; A previous poll exhausted its deadline while the primary
+            ;; was still silent. Its reply belongs to the old alias. Let
+            ;; the authorized successor answer without queuing a second
+            ;; primary read or waiting for that callback to finish.
+            (if (or @switched @(first current))
               (when (launch :next) (next-answer address deadline))
               (when (launch :current)
                 (let [early (next-answer address (+ start delay))]
@@ -340,7 +344,8 @@
   "One count reader for a single pre-authorized transition. Pin the next
    endpoint to the exact successor tenure. It must independently check
    ownership and grants and serve only fresh full replacements. After
-   delay-ms of silence start that request in parallel. Keep one total
+   delay-ms of silence start that request in parallel. While the old
+   read outlives its deadline, poll the successor alone. Keep one total
    deadline. Each callback must bound its own IO and tolerate a late reply."
   [slots current! successor! delay-ms timeout-ms]
   (require! (and (fn? current!) (fn? successor!) (int? delay-ms) (int? timeout-ms)

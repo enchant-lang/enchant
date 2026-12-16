@@ -3,7 +3,7 @@
 ; the served fakes and the model check are appended below.
 
 (ns connector.acl-test
-  (:require [datom] [integrations.domains.files] [auth.access.acl :as acl] [integrations.sync.keep :as keep]
+  (:require [clojure.test :refer [deftest is run-ns-report]] [clojure.set] [datom] [integrations.domains.files] [auth.access.acl :as acl] [integrations.sync.keep :as keep]
             [compiler.datalog.relation :as rel]
             [integrations :as conn] [integrations.providers.microsoft.graph :as g] [integrations.providers.microsoft.fake-graph :as fg]
             [integrations.providers.google.drive :as gdrive] [integrations.providers.google.fake-drive :as fd]
@@ -434,3 +434,7 @@
       (is (= :seeded (:ok r)) "the mirror itself still lands")
       (is (pos? (:acl-errors r)))
       (is (= {:unknown :no-acl-data} (acl/reads-verdict (datom/db (:conn kp)) (acl/identity-key :gdrive ns :person "x@y.z") (gk "a")))))))
+
+(let [report (run-ns-report 'connector.acl-test)]
+  (assert (pos? (:total report)))
+  (when (seq (:failed report)) (throw (ex-info "Connector regression" report))))

@@ -23,7 +23,24 @@
   (actor/cast counter 25)
   (dev.test/assert-eq! "stackless GenServer call after casts" (actor/call counter :get 1000) 35)
   (dev.test/assert-eq! "stackless GenServer call inc" (actor/call counter 7 1000) 42)
+  (ec.system.process/send (ec.system.process/self) [:$reply :other 8])
+  (assert (= 42 (actor/call counter :get 1000)))
+  (assert (= 8 (receive [:$reply :other v] v (after 0 nil))))
   (actor/stop! counter))
+
+;; Release the old reply only once its caller has timed out. A second
+;; call is a barrier confirming the server already sent the late reply.
+(let [server (ec.system.process/spawn
+               (fn []
+                 (receive
+                   [:$call stale ticket _]
+                   (receive
+                     [:$call current id _]
+                     (do (ec.system.process/send stale [:$reply ticket :old])
+                         (ec.system.process/send current [:$reply id :new]))))))]
+  (assert (try (actor/call server :first 15) false (catch _ true)))
+  (assert (= :new (actor/call server :second 1000)))
+  (assert (= :empty (receive [:$reply _ _] :leak (after 0 :empty)))))
 
 ;; 2. Self-hosted :one-for-one Supervisor automatically restarting a killed fiber child
 (let [sup (actor/start-supervisor

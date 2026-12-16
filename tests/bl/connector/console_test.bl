@@ -2,7 +2,7 @@
 ; events per step/drain, pruned; a snapshot for an app; a summary for any store.
 
 (ns connector.console-test
-  (:require [datom] [datom.store.fjall] [integrations.domains.files] [datom.change.projection :as pj]
+  (:require [clojure.test :refer [deftest is run-ns-report]] [datom] [datom.store.fjall] [integrations.domains.files] [datom.change.projection :as pj]
             [integrations.sync.keep :as keep] [integrations.sync.console :as console]
             [integrations.providers.google.drive :as gdrive] [integrations.providers.google.fake-drive :as fd]))
 
@@ -48,7 +48,7 @@
     (let [s (first (:scopes snap))]
       (is (= 0 (:owed s)))
       (is (= {:applied 1 :skipped 1} (:records s)))
-      (is (= {"unsupported-type" 1} (:skipped-by-reason s)) "skip reasons are named"))
+      (is (= {(str :unsupported-type) 1} (:skipped-by-reason s)) "skip reasons are named"))
     (is (= [:drain :keep] (mapv :sync.event/kind (:events snap))) "newest first")
     (let [txt (console/render snap)]
       (is (includes? txt "scope Dupont  owed 0"))
@@ -85,3 +85,7 @@
       (is (includes? txt "skipped by reason"))
       (datom/close! c2))
     (File/rm_rf! path)))
+
+(let [report (run-ns-report 'connector.console-test)]
+  (assert (pos? (:total report)))
+  (when (seq (:failed report)) (throw (ex-info "Connector regression" report))))

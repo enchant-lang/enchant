@@ -1,4 +1,4 @@
-(ns connector.clock.test (:require [ec.core.time.clock :as clock]))
+(ns connector.clock.test (:require [clojure.test :refer [deftest is run-ns-report]] [ec.core.time.clock :as clock]))
 (deftest virtual-observation-is-owned-idempotent-and-current
  (let [c (clock/virtual 100) identity (clock/listen! c)]
   (try
@@ -28,3 +28,7 @@
   (is (clock/realtime? c))
   (is (nil? (clock/listen! c)))
   (is (= :ok (clock/unlisten! c)))))
+
+(let [report (run-ns-report 'connector.clock.test)]
+  (assert (pos? (:total report)))
+  (when (seq (:failed report)) (throw (ex-info "Connector regression" report))))

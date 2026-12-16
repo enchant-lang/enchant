@@ -40,3 +40,17 @@
   (when (:available (compute.gpu/info))
     (assert (= expected (joined :gpu)))
     (println "Vulkan indexed join" expected)))
+
+;; Amortize a stable 1,024-key dimension over many small batches.
+(when (= "1" (ec.sys/env "DATOM_LOOKUP_TIMINGS"))
+  (let [dimension (into {} (map #(vector % (mod % 8))) (range 1024))
+        rows (mapv #(vector % % 1) (range 16))
+        now #(ec.core.time/monotonic-time :microsecond)]
+    (totals/with-lookup dimension :cpu
+      (fn [step]
+        (step nil rows)
+        (let [start (now)
+              v (reduce (fn [old _] (step old rows)) nil (range 64))
+              us (- (now) start)]
+          (assert (= v (zipmap (range 8) (repeat 8 128))))
+          (println "64 batches of 16 edits in microseconds" us))))))

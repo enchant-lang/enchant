@@ -2,7 +2,7 @@
 ; rights-as-relations.md §4.1): Graph GET /users and Admin SDK users.list against the fakes.
 
 (ns connector.directory-test
-  (:require [integrations :as conn]
+  (:require [clojure.test :refer [deftest is run-ns-report]] [integrations :as conn]
             [integrations.providers.microsoft.graph :as g]
             [integrations.providers.microsoft.fake-graph :as fg]
             [integrations.providers.google.drive :as gdrive]
@@ -64,3 +64,7 @@
         (is (= false (:enabled? (get by "old@contoso.com"))))
         (is (= [:gdrive "sub-1" :person "amina@contoso.com"] (:key (get by "amina@contoso.com"))))))
     (is (nil? (:directory (gdrive/feed "sub-1" nil))) "no domain, no directory")))
+
+(let [report (run-ns-report 'connector.directory-test)]
+  (assert (pos? (:total report)))
+  (when (seq (:failed report)) (throw (ex-info "Connector regression" report))))

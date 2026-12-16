@@ -2,7 +2,7 @@
 ; P5) and browsing that writes nothing (P4).
 
 (ns connector.bytes-browse-test
-  (:require [integrations.providers.http :as http] [integrations.providers.google.drive :as gdrive]
+  (:require [clojure.test :refer [deftest is run-ns-report]] [integrations.providers.http :as http] [integrations.providers.google.drive :as gdrive]
             [integrations.providers.google.fake-drive :as fd] [datom] [integrations.domains.files]))
 
 ;; ── a one-shot local HTTP server: serves `responses` in order ───────────────
@@ -80,3 +80,7 @@
       (is (= ["Alpha" "mid.pdf" "zeta.md"] (mapv :name (:ok r))) "folders first, then by name; trashed hidden; paged")
       (is (= [:gdrive "n" "a"] (:key (first (:ok r))))))
     (is (= before (count (into [] (datom/datoms (datom/db c) :eavt)))) "no datom written")))
+
+(let [report (run-ns-report 'connector.bytes-browse-test)]
+  (assert (pos? (:total report)))
+  (when (seq (:failed report)) (throw (ex-info "Connector regression" report))))

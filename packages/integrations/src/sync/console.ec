@@ -41,13 +41,17 @@
 (defn- now [] (ec.core.time/system-time :millisecond))
 
 (defn- compact
-  "The part of a report worth keeping: counts and errors, never bytes."
+  "Retain counts and bounded diagnostics. Keep cursor values in the feed only."
   [r]
-  (let [base (select-keys r [:ok :items :dropped :pages :cursor :applied :skipped :failed
-                             :retired :owed-left :error :root])]
-    (if (seq (:errors r))
-      (assoc base :errors (into [] (take 20 (:errors r))))
-      base)))
+  (let [counts (into {} (keep (fn [k]
+                                (let [n (get r k)]
+                                  (when (and (int? n) (<= 0 n)) [k n]))))
+                     [:items :dropped :pages :applied :skipped :failed :retired :owed-left :acl-errors])]
+    (cond-> counts
+      (contains? #{:seeded :resynced :paged :idle} (:ok r)) (assoc :ok (:ok r))
+      (:error r) (assoc :error (keep/error-summary (:error r)))
+      (seq (:errors r)) (assoc :errors (into [] (comp (take 20) (map #(keep/error-summary (get % :error %))))
+                                             (:errors r))))))
 
 (defn prune!
   "Drop all but the newest KEEP events of `feed`."
@@ -113,16 +117,25 @@
     (let [s (quot (- now t) 1000)]
       (cond (< s 90) (str s "s ago") (< s 5400) (str (quot s 60)) "m ago" :else (str (quot s 3600) "h ago")))))
 
+(defn- feed-lines [n f]
+  ;; Older stores may contain arbitrary diagnostic text and cursor URLs.
+  ;; Show recency here and sanitized status codes on the event lines.
+  [(str "feed " (pr-str (:feed f)) "  cursor " (if (:cursor f) "set" "—")
+        "  stepped " (ago n (:stepped-at f)))
+   (if (some? (:error f)) (str "  last error " (ago n (:error-at f))) "  no error recorded")])
+
+(defn- event-line [n e]
+  (str (ago n (:sync.event/at e)) "  " (name (:sync.event/kind e))
+       (if (:sync.event/scope e) (str " " (:sync.event/scope e)) "")
+       "  " (:sync.event/ms e) "ms  " (pr-str (compact (:sync.event/result e)))))
+
 (defn render
-  "A snapshot as text: one block for the feed, one line per scope, the recent
-   events. What `bl sync status` prints and what an app can log."
+  "A private operator's view of feeds, scopes and recent sync events."
   [snap]
   (let [n (:at snap) f (:feed snap)]
     (join "\n"
       (concat
-        [(str "feed " (pr-str (:feed f)) "  cursor " (or (:cursor f) "—")
-              "  stepped " (ago n (:stepped-at f)))
-         (if (some? (:error f)) (str "  last error (" (ago n (:error-at f)) "): " (:error f)) "  no error recorded")]
+        (feed-lines n f)
         (map (fn [r] (str "  root " (pr-str (:root r)) (if (:seeded r) "  seeded" "  NOT SEEDED") "  " (:items r) " items"))
              (:roots f))
         [""]
@@ -131,10 +144,7 @@
                           (if (seq (:skipped-by-reason s)) (str "  skipped " (pr-str (:skipped-by-reason s))) "")))
              (:scopes snap))
         [""]
-        (map (fn [e] (str (ago n (:sync.event/at e)) "  " (name (:sync.event/kind e))
-                          (if (:sync.event/scope e) (str " " (:sync.event/scope e)) "")
-                          "  " (:sync.event/ms e) "ms  " (pr-str (:sync.event/result e))))
-             (:events snap))))))
+        (map #(event-line n %) (:events snap))))))
 
 ;; ── reading a store with no app around it ───────────────────────────────────
 
@@ -161,13 +171,9 @@
     (join "\n"
       (concat
         (mapcat (fn [f] (concat
-                          [(str "feed " (pr-str (:feed f)) "  cursor " (or (:cursor f) "—") "  stepped " (ago n (:stepped-at f)))
-                           (if (some? (:error f)) (str "  last error (" (ago n (:error-at f)) "): " (:error f)) "  no error recorded")]
+                          (feed-lines n f)
                           (map (fn [r] (str "  root " (pr-str (:root r)) "  " (:items r) " items")) (:roots f))
-                          (map (fn [e] (str "    " (ago n (:sync.event/at e)) "  " (name (:sync.event/kind e))
-                                            (if (:sync.event/scope e) (str " " (:sync.event/scope e)) "")
-                                            "  " (:sync.event/ms e) "ms  " (pr-str (:sync.event/result e))))
-                               (:events f))))
+                          (map #(str "    " (event-line n %)) (:events f))))
                 (:feeds s))
         ["" "records (projection scope state n):"]
         (map (fn [r] (str "  " (pr-str r))) (:records s))

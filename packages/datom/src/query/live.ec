@@ -69,7 +69,7 @@
   (let [[[x a k] [y b v]] patterns expr (first find) schema (db/schema-of database)]
     (and (= 2 (count patterns)) (empty? filters) (empty? excluded)
          (parse/variable? x) (parse/variable? y) (not= x y)
-         (int? k) (= k v) (int? v)
+         (int? k) (int? v)
          (= 1 (count find)) (agg/aggregate-form? expr) (= 'count (first expr))
          (= 1 (count with)) (= #{x y} (set [(second expr) (first with)]))
          (every? #(and (schema/indexed? schema %) (= :db.type/long (schema/value-type schema %))) [a b])
@@ -132,19 +132,20 @@
 (defn- scan-product [database view]
   (let [[x y] (get-in view [:plan :patterns])
         [l nl pl kl] (read-factor database view x 0)
-        [r nr pr kr] (if (= (second x) (second y)) [l 0 0 0] (read-factor database view y 1))]
+        [r nr pr kr] (if (= (rest x) (rest y)) [l 0 0 0] (read-factor database view y 1))]
     (assoc (product-view view [l r] (+ nl nr) (+ pl pr))
            :probes (+ kl kr) :seeds (+ (if (pos? kl) nl 0) (if (pos? kr) nr 0)))))
 
 (defn- advance-product [view facts]
   ;; Trusted transaction reports contain net facts. Updating both
   ;; factors before multiplying includes the simultaneous dL*dR term.
-  (let [[[_ a k] [_ b]] (get-in view [:plan :patterns])
+  (let [[[_ a k] [_ b v]] (get-in view [:plan :patterns])
         step (fn [[l r n] fact]
-               (let [w (if (idx/-op fact) 1 -1) attr (idx/-a fact)]
-                 [(if (= attr a) (+ l w) l) (if (= attr b) (+ r w) r) (inc n)]))
-        [l r n] (transduce (filter #(and (= k (idx/-v %))
-                                         (or (= a (idx/-a %)) (= b (idx/-a %)))))
+               (let [w (if (idx/-op fact) 1 -1) attr (idx/-a fact) value (idx/-v fact)
+                     left? (and (= attr a) (= value k)) right? (and (= attr b) (= value v))]
+                 [(if left? (+ l w) l) (if right? (+ r w) r)
+                  (if (or left? right?) (inc n) n)]))
+        [l r n] (transduce (filter #(or (= a (idx/-a %)) (= b (idx/-a %))))
                            (completing step) (conj (:factors view) 0) facts)]
     (assoc (product-view view [l r] n 0) :seeds n)))
 
@@ -276,7 +277,7 @@
     (check (and (<= basis t) (= (:view view) (db/view-key before))) :rebuild-required)
     (cond
       (= basis t) (assoc view :previous basis :added #{} :removed #{} :visited 0 :seeds 0
-                         :entity-seeds 0 :pages 0 :probes 0 :job-reads 0 :owner-reads 0)
+                         :entity-seeds 0 :pages 0 :probes 0 :job-reads 0 :owner-reads 0 :regrouped? false)
       (= :count-product (get-in view [:plan :strategy]))
       (do
         (check (rel/stored-attributes-stamp (get-in view [:plan :attrs])) :rebuild-required)
@@ -287,7 +288,10 @@
           (do
             (check (and (= (db/schema-of before) (db/schema-of db))
                         (rel/stored-attributes-stamp (get-in view [:plan :attrs]))) :rebuild-required)
-            (assoc (rollup/build db view) :previous basis :basis t :view (db/view-key db)))
+            (assoc (if (= missing [(get-in view [:plan :rollup :label])])
+                     (rollup/regroup view before db seeds)
+                     (rollup/build db view))
+                   :previous basis :basis t :view (db/view-key db)))
           (let [history (d/history (d/since db basis))
                 changes (mapcat (fn [a] (filter #(> (nth % 3) basis) (d/datoms history :aevt a)))
                                 missing)]
@@ -381,7 +385,7 @@
                           (rel/stored-attributes-stamp (get-in old [:plan :attrs])))
               v (if reuse? (catch-up old db) (materialize db query))
               method (cond (not reuse?) :build (pos? (get v :pages 0)) :rescan
-                           (zero? (:seeds v)) :reuse :else :delta)
+                           (:regrouped? v) :regroup (zero? (:seeds v)) :reuse :else :delta)
               entry {:view v :access (ec.core.time/monotonic-time :microsecond)}]
           (when (and (nil? cached) (>= (count @entries) capacity))
             (swap! entries dissoc (first (first (sort-by #(get-in % [1 :access]) @entries)))))

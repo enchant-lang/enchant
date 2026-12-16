@@ -73,6 +73,7 @@
 (def BIN (ec.data.bytes/from-iolist (vec (range 256))))
 
 (def remote (fake/make))
+(def reconnect-on-page (atom nil))
 (def calendar-state (atom :busy))
 (def preferred (atom "am"))
 (def submitted (atom []))
@@ -115,6 +116,11 @@
                                                                   "end" "2026-01-01T10:00:00Z"}]})}}}))
                    ((fake/get-fn remote) (str "https://www.googleapis.com" path)))
             raw (json/encode (or (:ok resp) {}))]
+        ;; Rotate after the provider builds a page and before it returns.
+        (when (and @reconnect-on-page (str/starts-with? path "/drive/v3/changes?")
+                   (zero? (swap! reconnect-on-page dec)))
+          (reset! reconnect-on-page nil)
+          (broker/connect! (broker/keys!) "fake-key" SECRET))
         (ec.unix/write fd (str "HTTP/1.1 " (or (get-in resp [:error :status]) 200)
                                " Reply\r\ncontent-type: application/json\r\ncontent-length: "
                                (ec.data.bytes/size raw) "\r\n\r\n" raw)))
@@ -349,7 +355,19 @@
       (check "projected tree excludes unrelated roots"
              (= #{["updated"] ["Folder"]} (d/q '[:find ?n :where [?e :file/name ?n]] (d/db c))))
       (let [before (mirror c)]
-        (broker/connect! (broker/keys!) "fake-key" SECRET)
+        (let [cursor #(keep/cursor (d/db c) (:feed before))
+              prior (cursor)]
+          (doseq [id ["first" "second" "withheld"]]
+            (fake/add! remote id {:name id :parent "folder" :content "body"}))
+          (reset! reconnect-on-page 2)
+          (let [report (keep/step! before)]
+            (check "reconnect during the final Drive page withholds its response"
+                   (and (nil? @reconnect-on-page) (= 1 (:pages report))
+                        (= :connection-changed (get-in report [:error :reason]))))
+            (check "the old cursor stays put and the entire staged walk is discarded"
+                   (and (= prior (cursor))
+                        (= #{["updated"] ["Folder"]}
+                           (d/q '[:find ?n :where [?e :file/name ?n]] (d/db c)))))))
         (check "new connection cannot resume another account cursor"
                (not= (:namespace (:feed before)) (:namespace (:feed (mirror c)))))
         (check "old feed refuses page after reconnect"

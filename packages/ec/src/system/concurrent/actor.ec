@@ -49,14 +49,20 @@
           [:continue state])))))
 
 (defn call
-  "Synchronous ref-tagged request/reply against a stackless `start-server` actor."
+  "Synchronous request to a server. Retire this reply address on timeout.
+   The server may still finish the request. A timeout does not cancel work."
   [server-pid req timeout-ms]
   (let [ref (ec.system.process/make-ref)
-        me  (ec.system.process/self)]
-    (ec.system.process/send server-pid [:$call me ref req])
-    (receive
-      [:$reply r val] (if (= r ref) val (throw "mismatched reply ref"))
-      (after timeout-ms (throw (str "ec.system.concurrent.actor/call timeout after " timeout-ms "ms"))))))
+        address (ec.system.process/create-alias)]
+    (try
+      (ec.system.process/send server-pid [:$call address ref req])
+      (receive
+        [:$reply r val] :when (= r ref) val
+        (after timeout-ms (throw (str "ec.system.concurrent.actor/call timeout after " timeout-ms "ms"))))
+      (finally
+        (ec.system.process/unalias address)
+        ;; A reply can arrive between the timeout and alias retirement.
+        (receive [:$reply r _] :when (= r ref) nil (after 0 nil))))))
 
 (defn cast
   "Fire-and-forget asynchronous cast to a stackless `start-server` actor."

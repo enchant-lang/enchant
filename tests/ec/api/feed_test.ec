@@ -34,9 +34,33 @@
           (assert (= :paged (:ok (k/step! b))))
           (assert (= #{["team"] ["incoming"] ["nested"] ["leaf"]} (names b)))
           (assert (= :idle (:ok (k/step! b))))
-          (assert (= :invalid-change-page
-                     (:error (k/step! (assoc-in b [:feed :changes]
-                                      (fn [_ token] {:ok {:items [] :next token}}))))))
+          ;; Re-enter during provider IO. An old response must not erase a
+          ;; newer file, regress the cursor, or overwrite the winner's status.
+          (doseq [result [:page :error :reset]]
+            (let [prior (cursor b)
+                  name (str "winner-" result)
+                  late (fn [_ _]
+                         (fake/rename! remote "leaf" name)
+                         (assert (= :paged (:ok (k/step! b))))
+                         (when (= :reset result)
+                           (d/transact! (:conn b) [{:db/id -1 :feed/key (k/feed-key feed)
+                                                   :feed/cursor prior}]))
+                         (if (= :error result) {:error :late}
+                           {:ok {:items [{:key root :removed true}] :cursor "obsolete"}}))]
+              (assert (= {:error :superseded} (k/step! (assoc-in b [:feed :changes] late))))
+              (assert (not= "obsolete" (cursor b)))
+              (assert (contains? (names b) [name]))
+              (assert (not (:file/gone (d/entity (d/db (:conn b)) [:conn/key root]))))
+              (assert (not= ":late" (:error (k/status (d/db (:conn b)) feed [root]))))))
+          (let [prior (cursor b) basis (d/basis-t (d/db (:conn b)))]
+            (doseq [markers [{:next prior} {:next false :cursor "new"}
+                             {:next "more" :cursor "new"} {:next ""} {:cursor ""} {}]]
+              (let [page (assoc markers :items [{:key root :removed true}])
+                    pull (fn [_ _] {:ok page})]
+                (assert (= :invalid-change-page
+                           (:error (k/step! (assoc-in b [:feed :changes] pull)))))
+                (assert (= prior (cursor b)))
+                (assert (= basis (d/basis-t (d/db (:conn b))))))))
           (finally (d/close! (:conn b))))))
     (finally (ec.io.files/rm-rf path))))
 

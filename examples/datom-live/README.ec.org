@@ -11,6 +11,36 @@ ec run examples/datom-live/dashboard.ec
 
 Open the printed loopback address. North starts with 13 points and South with 3. Move the eight-point job and the totals become 5 and 11. Complete it, move it again, then reopen it. Why does one move change neither bar? The query excludes completed jobs. Under the chart, watch which answer rows Datom withdraws and adds. Every click checks the result against a fresh query. Stop with Ctrl+C. All local tabs share the same demo board.
 
+** Two short recovery experiments
+
+#+begin_src sh
+ec run examples/datom-live/team-counts.ec
+ec run examples/datom-live/office-ring.ec
+#+end_src
+
+The first dashboard counts open jobs by team. Its reader closes before
+the rename. Watch how many jobs it needs to read on restart. Set
+=DATOM_SCALE= to 1 to repeat at 128, 1,024 and 8,192 jobs. The reported
+percentiles cover 100 checked writes and their live dashboard updates.
+
+The second example writes two assignments and a calendar in three
+separate stores. It interrupts repair after a single edit, then reopens
+and pulls in a ring. Each office checks both the final answer and the
+original edit IDs. All three stores run on one machine.
+
+** Storage and computation budgets
+
+#+begin_src sh
+ec run examples/datom-live/paged-working-set.ec
+DATOM_LOOKUP_TIMINGS=1 ec run examples/datom-live/workers.ec
+#+end_src
+
+The storage exercise checks every key after an update left in the log.
+Set =DATOM_LARGE_PAGES= to 1 for 96 MiB of payload. Choose a disk-backed
+=TMPDIR= with space for the log, snapshot and maintenance writes. The
+program uses 2 MiB of values by default. The worker exercise checks
+duplicate and delayed replies before timing repeated dimension lookups.
+
 ** Follow a write all the way to an answer
 :PROPERTIES:
 :CUSTOM_ID: follow-a-write-all-the-way-to-an-answer
@@ -44,6 +74,7 @@ DATOM_TIMINGS=1 DATOM_QUEUED_RETRY=1 ec run examples/datom-live/sustained.ec
 ec run examples/datom-live/point-reads.ec
 ec run examples/datom-live/partitioned-query.ec
 ec run examples/datom-live/count-product.ec
+ec run examples/datom-live/cross-desk.ec
 ec run examples/datom-live/rollup.ec
 ec run examples/datom-live/shard-count.ec
 ec run examples/datom-live/shared-desk.ec
@@ -171,6 +202,7 @@ ec run examples/datom-live/evidence.ec
 | [[file:quorum-counts.ec][Quorum counts]] | Keep desk seven writable through loss of the other publisher. Recover only the missing partition, match 96 waiting tasks and read both ranges together. See [[file:../../docs/connectors/projection-relay.ec.org#partition-private-counts][partitioned counts]]. |
 | [[file:partitioned-desk.ec][Partitioned dispatch]] | Join assignments to mock People and Calendar results. Read the last complete dashboard halfway through a transfer. Remove West, restore Ada's range on East, then bring West back. A stale assignment and a revoked grant both clear queued reads. |
 | [[file:count-product.ec][Count a busy desk]] | Count over a million combinations, retract both sides, reopen a saved query and recover one missed addition with two exact index probes. |
+| [[file:cross-desk.ec][Pair two desks]] | Neither office has a local pair. Combine desk counts across offices, move one mentor to the learner desk and recover a missed report with four index probes. |
 | [[file:shard-count.ec][Count across offices]] | Work offline, merge in different orders, retry old summaries and resume from two voters. A new job matches 512 slots across offices. |
 | [[file:shared-desk.ec][Edit a shared desk]] | Edit the same job offline in two offices. Switch publishers, select a spare after East stops answering and count one resolution delivered twice. See [[file:../../docs/connectors/projection-relay.ec.org#shared-desks][backup requirements]] and [[file:../../docs/connectors/projection-relay.ec.org#passive-count-reader][reading without voting]]. |
 | [[file:quorum-retention.ec][Quorum retention]] | Compare full replay with a four-batch window after 16 edits. Set =DATOM_TIMINGS=1= for 128 edits and timings. Each run checks identical final receipts. |
@@ -200,6 +232,8 @@ Each example is a standalone Enchant program. Try these directly.
 #+begin_src sh
 ec run examples/datom-live/handoff.ec
 ec run examples/datom-live/connections.ec
+ec run examples/datom-live/feed-overlap.ec
+ec run examples/datom-live/feed-crash.ec
 ec run examples/datom-live/browser.ec
 #+end_src
 
@@ -210,6 +244,8 @@ The checkout wrapper selects the matching native runtime. You can also use =./bi
 | [[file:query.ec][query]]             | A sampled plan, three joined patterns, a negative condition and grouped sums. Disconnect the subscriber, move a person and reopen a job. Recover the new total from two touched IDs.                                                                                                        |
 | [[file:cache.ec][cache]]             | A build, a reused answer and a withdrawal. A reader refuses a minimum basis it cannot satisfy.                                                                                                                                                         |
 | [[file:connections.ec][connections]] | Two tasks share an owner and a calendar. A one-call limit pauses the graph. Resume, reuse four receipts, invalidate one result, trace the old answer and revoke access. Watch eight hours of schedulable work appear and disappear from a local query. |
+| [[file:feed-overlap.ec][Overlapping Drive refreshes]] | Hold an older page while a replacement saves a newer name. The late poll returns =:superseded= and the next read resumes at the winning cursor. |
+| [[file:feed-crash.ec][Atomic Drive refresh]] | Stop a private worker between pages. A fresh process reopens the original mirror and commits both pages together. Requires Python 3. |
 | [[file:restart.ec][restart]]         | Close the durable store after an edit. Reopen the saved query and recover the missing retraction.                                                                                                                                                      |
 | [[file:handoff.ec][handoff]]         | Two writable stores disagree about a task. The replacement refuses an early read, keeps both edits, then publishes an explicit resolution.                                                                                                             |
 | [[file:hot-key.ec][Hot key]]         | Change one task 192 times. Compare verified reads with full entity reads across deletion and recreation. Run =ec run examples/datom-live/hot-key.ec=.                                                                                                  |
@@ -273,6 +309,8 @@ ec run examples/datom-live/tracking-cost.ec
 ec run examples/datom-live/join-cost.ec
 ec run examples/datom-live/maintenance.ec
 ec run examples/datom-live/online-maintenance.ec
+# Check 512 synced writes to one key, then 512 scattered writes, over 32 compactions each.
+DATOM_MAINTENANCE=extended ec run examples/datom-live/online-maintenance.ec
 ec run examples/datom-live/budget.ec
 DATOM_COMMITS=128 DATOM_TRIALS=3 ec run examples/datom-live/mixed.ec
 # Warm up with eight rows and print medians in microseconds. Use 9 for a longer run.
@@ -282,6 +320,11 @@ DATOM_ROWS=384 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
 # Use only for benchmarking prevalidated new facts.
 DATOM_FRESH_ONLY=1 DATOM_ROWS=1536 DATOM_TRIALS=3 ec run examples/datom-live/throughput.ec
 ec run examples/datom-live/placement.ec
+# Lose one lookup reply mid-stream. Extended mode requires working Vulkan.
+ec run examples/datom-live/device-recovery.ec
+DATOM_DEVICE=extended ec run examples/datom-live/device-recovery.ec
+# Hold a Vulkan reply until the CPU finishes the rest of the stream.
+DATOM_DEVICE=stall ec run examples/datom-live/device-recovery.ec
 # Compare many groups with the same number of updates to a few hot groups.
 DATOM_PLACEMENT=wide ec run examples/datom-live/placement.ec
 # Require Vulkan to apply the second grouped count change.

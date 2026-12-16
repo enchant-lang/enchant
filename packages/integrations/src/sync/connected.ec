@@ -46,8 +46,7 @@
 
 (defn usable [db ctx query at]
   (let [row (obs/latest db ctx query at)]
-    (when (and (:observation/complete? row) (:observation/fresh? row)
-               (<= (:observation/at row) at))
+    (when (and (:observation/complete? row) (:observation/fresh? row))
       row)))
 
 (defn plan
@@ -230,6 +229,8 @@
                          (:scope ctx) (:grant-generation ctx)])) :lower)]
     {:conn (:conn c) :feed (drive/feed account)
      :get (drive-reader c ctx)
+     :check-scope! #(try (= ctx (context! c "/drive/v3/changes/startPageToken"))
+                         (catch _ false))
      :roots (fn [_] (mapv (fn [id] [:gdrive account id]) roots))}))
 
 (def calendar-busy

@@ -57,7 +57,8 @@
 
 (defn latest [database context query now]
   (when-let [row (newest database (key context query))]
-    (assoc row :observation/fresh? (< now (:observation/expires-at row)))))
+    (assoc row :observation/fresh? (and (<= (:observation/at row) now)
+                                       (< now (:observation/expires-at row))))))
 (rel/defrelation :~connector/observation
   {:arity 2 :modes #{:ff} :provenance true
    :provider (fn [database _ _ args]

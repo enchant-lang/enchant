@@ -44,6 +44,9 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   mkdir "$DATOM_CHECKOUT"
   cp -r ${developer}/. bin tests "$DATOM_CHECKOUT/"
   SPARSE=${if sparse then "1" else "0"} MIB=1024 bash tests/scripts/durable/engine.sh | tee -a "$out/report"
+  ./bin/ec test tests/bl/connector/{acl,bytes_browse,clock,console,directory}_test.bl | tee -a "$out/report"
+  ./bin/ec run examples/datom-live/feed-overlap.ec | tee -a "$out/report"
+  ./bin/ec run examples/datom-live/feed-crash.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/disk-loss.ec | tee -a "$out/report"
   for control in 1 0 0 1 1 0; do
     DATOM_GATEWAY_CONTROL="$control" ./bin/ec run examples/datom-live/gateways.ec | tee -a "$out/report"
@@ -60,6 +63,7 @@ in pkgs.runCommand (if sparse then "datom-qualification" else "datom-live") {
   ./bin/ec run examples/datom-live/quorum-counts.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/partitioned-desk.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/count-product.ec | tee -a "$out/report"
+  ./bin/ec run examples/datom-live/cross-desk.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/shard-count.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/shared-desk.ec | tee -a "$out/report"
   ./bin/ec run examples/datom-live/quorum-retention.ec | tee -a "$out/report"

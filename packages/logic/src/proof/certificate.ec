@@ -7,6 +7,13 @@
 (def rules :bl/piecewise-ground-integer-v3)
 (def supported-rules #{legacy-rules choice-rules rules})
 (def limits {:terms 1024 :atoms 32 :nodes 8192 :depth 64 :weight-bits 4096})
+;; Native shifts can mask the count to the machine word. Compute the
+;; strict bound once using exact integer multiplication.
+(def ^:private weight-ceiling
+ (loop [n (:weight-bits limits) p 2 result 1]
+  (if (= n 1) (* result p)
+   (recur (quot n 2) (* p p) (if (odd? n) (* result p) result)))))
+
 (defn- require! [ok message]
  (when-not ok (throw (ex-info (str "proof.certificate: " message) {}))))
 (defn- digest [data]
@@ -207,7 +214,7 @@
                             (fn [sum entry]
                              (let [[id weight] entry]
                               (require! (and (vector? entry) (= 2 (count entry)) (int? weight)
-                                             (pos? weight) (< weight (ec.core.numbers/shift-left 1 (:weight-bits limits)))) "weights must be positive bounded integers")
+                                             (pos? weight) (< weight weight-ceiling)) "weights must be positive bounded integers")
                               (let [row (inequality prepared assignment id)]
                                {:coeff (coefficients (:coeff sum) (:coeff row) weight)
                                 :bound (+ (:bound sum) (* weight (:bound row)))})))

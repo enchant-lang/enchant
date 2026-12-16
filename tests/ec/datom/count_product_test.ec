@@ -9,12 +9,14 @@
                {:db/ident :desk/plain :db/valueType :db.type/long}]))
 (def q '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/slot 7]])
 (def queries [q
+              '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/slot 8]]
+              '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/job 8]]
               '[:find (count ?s) :with ?j :where [?j :desk/job 7] [?s :desk/slot 7]]
               '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/job 7]]])
 (def excluded
   ['[:find (count ?j) :where [?j :desk/job 7] [?s :desk/slot 7]]
    '[:find (count ?j) :with ?j :where [?j :desk/job 7] [?j :desk/slot 7]]
-   '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/slot 8]]
+   '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/slot ?v]]
    '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/slot 7] [(< ?j ?s)]]
    '[:find (count ?j) :with ?s :where [?j :desk/job 7] [?s :desk/plain 7]]])
 (def path (store/fresh-path ".count-product"))
@@ -36,7 +38,7 @@
                          (= (:rows v) (:rows scan) (:rows gap) (d/q q after)
                             (into (reduce disj (:rows old) (:removed v)) (:added v))))))
         result (model/forall (model/gen-elements queries) agrees? {})]
-    (assert (= [:proven-bounded 3] [(:modality result) (:tried result)]))))
+    (assert (= [:proven-bounded (count queries)] [(:modality result) (:tried result)]))))
 (try
   (let [c (open)]
     (try

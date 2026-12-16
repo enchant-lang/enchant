@@ -73,10 +73,23 @@ local choice about what we hold).
 
 ### 1.1 · The initial sync takes the cursor FIRST (FUP-119 law, restated for roots)
 
-1. `changes.getStartPageToken` → commit it as the keep's cursor.
-2. Seed each root breadth-first with `files.list` — these pages write mirror
-   rows and **never** the cursor.
-3. From then on, `changes.list` from the committed cursor owns everything.
+1. Fetch `changes.getStartPageToken` and hold it privately.
+2. Seed each root breadth-first with `files.list`. Publish the staged items,
+   root markers, available ACLs and start token in one Datom transaction.
+3. Resume `changes.list` from that cursor. Publish all pages and the next
+   cursor together after rechecking the connection and cursor version.
+
+`integrations.sync.keep/step!` budgets 16 MiB by default across encoded
+successful provider replies, normalized change pages and staged transaction
+forms. Configure `:max-step-bytes` on the keep. This measures encoded work.
+The provider must still limit individual HTTP responses, and decoded objects,
+index writes and the existing root closure need additional memory. On
+`:step-limit`, retry with a larger budget or narrow the source feed.
+On `:superseded`, restart from the current cursor. Failed walks may update
+error metadata but leave mirror rows and the cursor unchanged.
+
+Run `ec run examples/datom-live/feed-crash.ec` to stop a private worker
+between two pages and recover the previous snapshot.
 
 A change that lands during step 2 is seen by step 3, because the cursor predates
 it. Applying it twice (once from the seed, once from the change feed) is safe
@@ -124,7 +137,7 @@ which is the direction that matters.
 
 | step | request | commit rule |
 |---|---|---|
-| start | `GET /drive/v3/changes/startPageToken` | commit before any seed page (§1.1) |
+| start | `GET /drive/v3/changes/startPageToken` | fetch before seeding and commit with the seed (§1.1) |
 | walk | `GET /drive/v3/changes?pageToken=…&pageSize=1000&includeRemoved=true&fields=nextPageToken,newStartPageToken,changes(fileId,removed,time,file(id,name,mimeType,parents,trashed,version,sha256Checksum,size,modifiedTime,driveId))` | `newStartPageToken` appears only on the LAST page — commit then, and only then |
 | stale | none documented (token "doesn't expire") | the `:stale` branch is coded anyway: a 4xx on a committed token discards it and re-runs §1.1 |
 
@@ -153,9 +166,9 @@ path with an empty `before`, and the vanished items would never be marked.
 
 **`:gone` is a fact about now, not forever.** Any seed or page that asserts an
 item present and live retracts `:file/gone` (moved back in; re-added after a
-removal; marked gone by a resync while it lived on outside the roots). Within
-one page the LAST report of a key wins (`last-per-key`) — Graph may repeat an
-item, and page-tx judges against the page-start snapshot.
+removal; marked gone by a resync while it lived on outside the roots). The
+last report of a key wins across all pages in a walk (`last-per-key`).
+The closure check uses the starting snapshot.
 
 **`:enumerate` — seeding where listing is not complete.** Graph documents that
 paging `children` is not guaranteed complete under concurrent writes; delta is
@@ -271,9 +284,8 @@ With `{:acl? true}` the keep also mirrors who may read each kept item
 (`connector.acl`, rights-as-relations.md). **M1:** ACL facts are written by the
 same code path as the item, only for items the closure judgement admitted —
 nothing outside a root gets a grant row, an identity or a membership edge via
-an item. **M3:** an item's grants ride in the item's own transaction and the
-cursor in the last one, so the cursor never advances past ACL facts that are
-not durable. A failed ACL fetch writes nothing for that item (older facts age
+an item. **M3** publishes the item's grants, its facts and the final cursor
+together. A failed ACL fetch writes no new ACL for that item (older facts age
 out as `:stale`). Permission-only changes are not in delta: `refresh-acls!`
 re-fetches under a staleness budget.
 

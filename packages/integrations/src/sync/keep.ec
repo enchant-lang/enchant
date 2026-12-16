@@ -11,10 +11,10 @@
 ;   M2  cursor FIRST. With no cursor, the start token is read BEFORE the roots
 ;       are seeded, so a change made during the seed is replayed afterwards
 ;       (idempotent writes make the overlap harmless).
-;   M3  commit LAST. The new cursor is written in the SAME transaction as the
-;       last page's facts; a crash mid-walk re-reads from the old cursor.
+;   M3  commit LAST. The new cursor is written in one transaction with all
+;       pages. A crash before publication leaves the previous mirror visible.
 ;   M5  a STALE cursor (the feed answers {:error {:status 410}} or
-;       {:resync true}) is not an error: the cursor is cleared and M2 runs
+;       {:resync true}) is not an error: the previous cursor stays in place and M2 runs
 ;       again — start token, then re-seed every root (idempotent by :conn/key).
 ;       Whatever the mirror holds under a root that the re-seed no longer lists
 ;       is marked :file/gone, so a resync neither duplicates nor orphans.
@@ -34,7 +34,7 @@
 ; provider — a Graph feed is the same keep.
 
 (ns integrations.sync.keep
-  (:require [datom] [integrations.domains.files] [auth.access.acl :as acl]))
+  (:require [datom] [datom.conn :as writer] [integrations.domains.files] [auth.access.acl :as acl]))
 
 (def schema
   "The keep's own facts: one cursor + bookkeeping per feed, one seeded mark per
@@ -119,9 +119,7 @@
 ; in the SAME transaction as the item's own facts, so:
 ;   M1  they exist only for items the page/seed already judged inside the closure
 ;       — the helper is called from the branch that writes the item, nowhere else;
-;   M3  every transaction of a page/chunk carries its items' ACLs, and the cursor
-;       rides in the LAST one: no cursor advance happens before the ACL facts of
-;       everything it covers are durable (a crash re-reads from the old cursor).
+;   M3  all staged items, ACLs and the final cursor publish together.
 ; A failed `:acl` fetch writes NOTHING for that item (its older facts keep their
 ; older :acl.item/as-of, which `reads-verdict` can age out as :stale) and is
 ; counted in the step's report as :acl-errors — never swallowed, never an allow.
@@ -130,10 +128,62 @@
 
 (defn- acl-on? [k] (and (= true (:acl? k)) (some? (:acl (:feed k)))))
 
+(defn- feed-version [db feed]
+  ;; Retain assertion transactions too. An opaque cursor can return to
+  ;; an earlier value after a reset. Ignore unrelated feeds and errors.
+  (when-let [e (datom/lookup-ref db [:feed/key (feed-key feed)])]
+    (when-let [fact (first (datom/datoms db :eavt e :feed/cursor))]
+      [fact (first (datom/datoms db :eavt e :feed/stepped-at))])))
+
+(defn- commit! [{:keys [conn feed prior]} tx]
+  ;; Keep all provider calls outside the writer turn, including ACL reads.
+  (writer/serialized! conn
+    (fn []
+      (when-not (= prior (feed-version (datom/db conn) feed))
+        (throw (ex-info "Feed advanced during refresh" {:reason ::superseded})))
+      (datom/transact! conn tx))))
+
+(defn- charge! [remaining rows]
+  (when (neg? (swap! remaining - (ec.data.bytes/size (ec.data.bytes/term-encode rows))))
+    (throw (ex-info "Feed exceeds publication budget" {:reason ::step-limit}))))
+
 (defn- with-ctx
-  "A keep value carrying this step's ACL context (as-of stamp, group cache, error count)."
+  "One starting snapshot, temporary ID space and publication budget per walk."
   [k]
-  (assoc k :acl-ctx {:as-of (now) :groups (atom #{}) :errors (atom 0)}))
+  (let [db (datom/db (:conn k))
+        remaining (atom (get k :max-step-bytes 16777216))
+        fetch (:get k)]
+    (assoc k :snapshot db :prior (feed-version db (:feed k))
+             :ref (tempids db) :mark (atom CURSOR-TEMPID)
+             :pending (atom []) :remaining remaining
+             ;; Also bound providers that assemble multiple pages internally.
+             :get (when fetch
+                    (fn [url]
+                      (let [r (fetch url)]
+                        (when (contains? r :ok) (charge! remaining (:ok r)))
+                        r)))
+             :acl-ctx {:as-of (now) :groups (atom #{}) :errors (atom 0)})))
+
+(defn- stage! [k tx]
+  (when (seq tx)
+    (charge! (:remaining k) tx)
+    (swap! (:pending k) into tx)))
+
+(defn- run-step [k f]
+  (try
+    (let [ctx (with-ctx k) result (f ctx) tx @(:pending ctx)]
+      (when (and (not (contains? result :error)) (seq tx))
+        (when-let [check! (:check-scope! k)]
+          (when-not (true? (check!))
+            (throw (ex-info "Feed grant changed" {:reason :connection-changed}))))
+        (commit! ctx tx))
+      result)
+    (catch e
+      (case (:reason (ex-data e))
+        ::superseded {:error :superseded}
+        ::step-limit {:error :step-limit}
+        :connection-changed {:error :connection-changed}
+        (throw e)))))
 
 (defn- acl-tx
   "ACL (+ first-seen group membership) facts for `item` as transaction items;
@@ -164,8 +214,7 @@
 
 (defn- closure-keys
   "Every key currently inside some root: the roots themselves plus the mirror's
-   descendants of each. Computed once per page — the membership test for every
-   change in it."
+   descendants of each. Compute once for the complete change set."
   [db roots]
   (let [root-eids (keep (fn [r] (eid db r)) roots)
         desc (mapcat (fn [re] (integrations.domains.files/descendants db re)) root-eids)
@@ -188,42 +237,27 @@
         (>= (count seen) (get k :max-pages 1000)) {:error :page-limit}
         :else (recur token (into out items) (conj seen token))))))
 
-(defn- seed-tx
-  "Transactions for `root` and its whole subtree (BFS over children listings).
-   Returns {:ok [tx …] :items n} or {:error …}. Folders are expanded; a folder
-   is listed once even if it appears twice."
-  [k root-key root-item]
-  (let [db (datom/db (:conn k))]
-    (loop [frontier [root-key] seen #{root-key}
-           txs [(let [ref (tempids db)] (into (into [(item-tx ref root-item nil)] (flags-tx db ref root-item))
-                                        (acl-tx k db ref root-item)))] n 1]
-      (cond
-        (> n (get k :max-seed-items 10000)) {:error :seed-limit}
-        (empty? frontier) {:ok txs :items n}
-        :else
-        (let [pk (first frontier)
-              r (list-children k pk)]
-          (if (contains? r :error) r
-            (let [kids (remove (fn [i] (contains? seen (:key i))) (:ok r))
-                  ;; parent + children in ONE transaction: the parent is
-                  ;; re-asserted by key so its tempid resolves whether or not
-                  ;; an earlier transaction of this seed has committed it
-                  ref (or (:page-ref k) (tempids (datom/db (:conn k))))
-                  tx (if (empty? kids) []
-                       (into [{:db/id (ref pk) :conn/key pk}]
-                             (mapcat (fn [i] (into (into [(item-tx ref i (ref pk))] (flags-tx db ref i))
-                                                    (acl-tx k db ref i)))
-                                     kids)))
-                  folders (map :key (filter :folder? kids))]
-              (recur (into (into [] (rest frontier)) folders)
-                     (into seen (map :key kids))
-                     (if (empty? tx) txs (conj txs tx))
-                     (+ n (count kids))))))))))
+(defn- item-forms [k item parent]
+  (let [db (:snapshot k) ref (:ref k)]
+    (into (into [(item-tx ref item (when parent (ref parent)))] (flags-tx db ref item))
+          (acl-tx k db ref item))))
 
-(defn- listed-keys
-  "Every key a seed's transactions assert — what the provider still lists."
-  [txs]
-  (into #{} (keep (fn [e] (when (map? e) (get e :conn/key))) (apply concat txs))))
+(defn- stage-children!
+  "Stage descendants breadth first. The caller has already staged the root."
+  [k root-key]
+  (loop [frontier [root-key] seen #{root-key}]
+    (cond
+      (> (count seen) (get k :max-seed-items 10000)) {:error :seed-limit}
+      (empty? frontier) {:listed seen :items (count seen)}
+      :else
+      (let [parent (first frontier)
+            r (list-children k parent)]
+        (if (contains? r :error) r
+          (let [kids (remove #(contains? seen (:key %)) (:ok r))
+                folders (into [] (comp (filter :folder?) (map :key)) kids)]
+            (stage! k (into [] (mapcat #(item-forms k % parent)) kids))
+            (recur (into (vec (rest frontier)) folders)
+                   (into seen (map :key) kids))))))))
 
 (defn- seed-root! [k root-key]
   (let [it ((:item (:feed k)) (:get k) root-key)]
@@ -231,11 +265,12 @@
       (contains? it :error) {:error (:error it) :root root-key}
       (not (:folder? (:ok it))) {:error :root-not-a-folder :root root-key}
       :else
-        (let [r (seed-tx k root-key (:ok it))]
-          (if (contains? r :error) (assoc r :root root-key)
-            (do (doseq [tx (:ok r)] (datom/transact! (:conn k) tx))
-                (datom/transact! (:conn k) [{:db/id -1 :root/seeded root-key}])
-                {:ok (:items r) :listed (listed-keys (:ok r))}))))))
+      (do
+        (stage! k (item-forms k (:ok it) nil))
+        (let [r (stage-children! k root-key)]
+          (if (:error r) (assoc r :root root-key)
+            (do (stage! k [{:db/id (swap! (:mark k) dec) :root/seeded root-key}])
+                {:ok (:items r) :listed (:listed r)})))))))
 
 ;; ── one page of changes ─────────────────────────────────────────────────────
 
@@ -260,7 +295,7 @@
    keys that arrived and need seeding] :kept n :dropped n}."
   [k db closure items]
   (let [pk (:parent-key (:feed k))
-        ref (tempids db)]
+        ref (:ref k)]
     (reduce
       (fn [acc it]
         (let [inside (contains? closure (:key it))
@@ -274,10 +309,7 @@
                 (update acc :dropped inc))
             lands
               (-> acc
-                  (update :tx into (into (into [{:db/id (ref parent) :conn/key parent}
-                                                (item-tx ref it (ref parent))]
-                                               (flags-tx db ref it))
-                                         (acl-tx k db ref it)))
+                  (update :tx into (item-forms k it parent))
                   (update :arrived (fn [a] (if (and (:folder? it) (not inside)) (conj a (:key it)) a)))
                   (update :kept inc))
             inside
@@ -289,25 +321,37 @@
                                            (flags-tx db ref it)))
                     (update :kept inc)))
             :else (update acc :dropped inc))))
-      {:tx [] :ref ref :arrived [] :kept 0 :dropped 0}
+      {:tx [] :arrived [] :kept 0 :dropped 0}
       (last-per-key items))))
 
-(defn- expand-arrivals
-  "Build the subtree and page in one tempid space before advancing any cursor."
-  [k page items]
-  (let [by-key (reduce (fn [m it] (assoc m (:key it) it)) {} items)]
-    (loop [folders (:arrived page) tx (:tx page) n 0]
-      (if (empty? folders) {:ok tx}
-        (let [key (first folders)
-              seed (seed-tx (assoc k :page-ref (:ref page)) key (get by-key key))]
-          (cond
-            (:error seed) seed
-            (> (+ n (:items seed)) (get k :max-seed-items 10000)) {:error :seed-limit}
-            :else (recur (rest folders) (reduce into tx (rest (:ok seed))) (+ n (:items seed)))))))))
+(defn- expand-arrivals [k page]
+  (stage! k (:tx page))
+  (loop [folders (:arrived page) n 0]
+    (when (seq folders)
+      (let [seed (stage-children! k (first folders))]
+        (cond
+          (:error seed) seed
+          (> (+ n (:items seed)) (get k :max-seed-items 10000)) {:error :seed-limit}
+          :else (recur (rest folders) (+ n (:items seed))))))))
+
+(defn error-summary
+  "Keep only known categories and numeric statuses in durable diagnostics."
+  [error]
+  (let [status (:status error)
+        reason (if (keyword? error) error (:reason error))
+        summary (cond-> {}
+                  (and (int? status) (or (zero? status) (<= 100 status 599)))
+                  (assoc :status status)
+                  (contains? #{:superseded :step-limit :page-limit :seed-limit :invalid-change-page
+                               :invalid-child-page :root-not-a-folder :invalid-cursor :incomplete-changes
+                               :incomplete-listing :connection-changed :cooldown :timeout :not-granted}
+                             reason)
+                  (assoc :reason reason))]
+    (if (seq summary) summary {:reason :provider-error})))
 
 (defn- record-error! [k msg]
-  (datom/transact! (:conn k) [{:db/id -1 :feed/key (feed-key (:feed k))
-                               :feed/error (str msg) :feed/error-at (now)}]))
+  (commit! k [{:db/id -1 :feed/key (feed-key (:feed k))
+               :feed/error (str (error-summary msg)) :feed/error-at (now)}]))
 
 (defn- stale-cursor?
   "M5's trigger: a feed says its cursor can no longer be continued."
@@ -351,35 +395,20 @@
           (not (:folder? (:ok it))) {:error :root-not-a-folder :root (first rs)}
           :else (recur (rest rs) (conj out [(first rs) (:ok it)])))))))
 
-(defn- write-closure!
-  "Transact the root items, then `kept` in chunks; `extra` (fn [db] → tx items)
-   rides in the LAST transaction — where the cursor and seeded marks go (M3)."
-  [k root-entries kept extra]
-  (let [c (:conn k) pk (:parent-key (:feed k))]
-    (doseq [[_ it] root-entries]
-      (let [db (datom/db c) ref (tempids db)]
-        (datom/transact! c (into (into [(item-tx ref it nil)] (flags-tx db ref it)) (acl-tx k db ref it)))))
-    (let [chunks (if (empty? kept) [[]] (chunk kept 500))
-          lastix (- (count chunks) 1)]
-      (loop [i 0]
-        (when (<= i lastix)
-          (let [db (datom/db c) ref (tempids db)
-                body (into [] (mapcat (fn [it] (let [p (pk it)]
-                                                 (into (into [{:db/id (ref p) :conn/key p} (item-tx ref it (ref p))]
-                                                             (flags-tx db ref it))
-                                                       (acl-tx k db ref it))))
-                                      (nth chunks i)))
-                tx (if (= i lastix) (into body (extra db)) body)]
-            (when (seq tx) (datom/transact! c tx))
-            (recur (+ i 1))))))))
+(defn- stage-closure! [k root-entries kept extra]
+  (let [pk (:parent-key (:feed k))]
+    (doseq [[_ it] root-entries] (stage! k (item-forms k it nil)))
+    (doseq [items (chunk kept 500)]
+      (stage! k (into [] (mapcat #(item-forms k % (pk %))) items)))
+    (stage! k (extra (:snapshot k)))))
 
 (defn- enumerate-seed!
   "One enumeration seeds `targets` (a subset of `roots`). opts
    {:commit? write the enumeration's cursor  :resync? mark vanished gone
     :from the enumeration's start (a 410's Location) or nil}."
   [k roots targets {:keys [commit? resync? from]}]
-  (let [c (:conn k) feed (:feed k) fk (feed-key feed)
-        before (if resync? (closure-keys (datom/db c) roots) #{})
+  (let [feed (:feed k) fk (feed-key feed)
+        before (if resync? (closure-keys (:snapshot k) roots) #{})
         en ((:enumerate feed) (:get k) from)]
     (if (contains? en :error) (do (record-error! k (:error en)) en)
       (let [rs (root-items k targets)]
@@ -398,7 +427,7 @@
                                 (if commit?
                                   [{:db/id CURSOR-TEMPID :feed/key fk :feed/cursor cursor :feed/stepped-at (now)}]
                                   []))))]
-            (write-closure! k (:ok rs) kept extra)
+            (stage-closure! k (:ok rs) kept extra)
             {:ok (if resync? :resynced :seeded)
              :items (+ (count targets) (count kept)) :gone @lost :cursor cursor}))))))
 
@@ -413,15 +442,15 @@
   [k roots resync? from]
   (if (some? (:enumerate (:feed k)))
     (enumerate-seed! k roots roots {:commit? true :resync? resync? :from from})
-    (let [c (:conn k) feed (:feed k) fk (feed-key feed)
-          before (if resync? (closure-keys (datom/db c) roots) #{})
+    (let [feed (:feed k) fk (feed-key feed)
+          before (if resync? (closure-keys (:snapshot k) roots) #{})
           st ((:start-token feed) (:get k))]
       (if (contains? st :error) (do (record-error! k (:error st)) st)
         (let [seeds (map (fn [r] (seed-root! k r)) roots)
               bad (first (filter (fn [s] (contains? s :error)) seeds))]
           (if (some? bad) (do (record-error! k (:error bad)) bad)
             (let [listed (into #{} (mapcat :listed seeds))
-                  db (datom/db c)
+                  db (:snapshot k)
                   lost (if resync?
                          (into [] (keep (fn [key] (when (and (not (contains? listed key))
                                                              (not (contains? (into #{} roots) key)))
@@ -429,30 +458,34 @@
                                         before))
                          [])]
               (when (seq lost)
-                (datom/transact! c (mapv (fn [e] [:db/add e :file/gone true]) lost)))
-              (datom/transact! c [{:db/id -1 :feed/key fk :feed/cursor (:ok st) :feed/stepped-at (now)}])
+                (stage! k (mapv (fn [e] [:db/add e :file/gone true]) lost)))
+              (stage! k [{:db/id CURSOR-TEMPID :feed/key fk :feed/cursor (:ok st) :feed/stepped-at (now)}])
               {:ok (if resync? :resynced :seeded)
                :items (reduce + 0 (map :ok seeds)) :gone (count lost) :cursor (:ok st)})))))))
 
 (declare step-inner!)
 
 (defn step!
-  "One unit of keeping. Returns
+  "Publish a complete walk in one transaction. :max-step-bytes bounds the
+   encoded provider replies, normalized change pages and staged forms (default 16 MiB). A :step-limit
+   error leaves the mirror unchanged. Returns
      {:ok :seeded|:paged|:idle :items n :dropped n :pages n :cursor c}
-     {:error reason …}  (recorded on the feed entity; the cursor is untouched)
+     {:error reason …}  (no cursor advance by this attempt)
+   A competing cursor commit returns :superseded. Retry from current state.
    With `:acl? true` on the keep (and a feed `:acl`) the item facts carry their
    source ACLs too (see \"ACL facts\" above) and the report gains :acl-errors."
   [k]
-  (let [k (with-ctx k)
-        r (step-inner! k)]
-    (if (and (acl-on? k) (map? r) (contains? r :ok))
-      (assoc r :acl-errors @(:errors (:acl-ctx k)))
-      r)))
+  (run-step k
+    (fn [ctx]
+      (let [r (step-inner! ctx)]
+        (if (and (acl-on? ctx) (map? r) (contains? r :ok))
+          (assoc r :acl-errors @(:errors (:acl-ctx ctx)))
+          r)))))
 
 (defn- step-inner!
   [k]
-  (let [c (:conn k) feed (:feed k) fk (feed-key feed)
-        db (datom/db c)
+  (let [feed (:feed k) fk (feed-key feed)
+        db (:snapshot k)
         roots (into [] ((:roots k) db))
         unseeded (filter (fn [r] (not (seeded? db r))) roots)
         cur (cursor db feed)]
@@ -471,35 +504,40 @@
               bad (first (filter (fn [s] (contains? s :error)) seeds))]
           (if (some? bad) (do (record-error! k (:error bad)) bad)
             {:ok :seeded :items (reduce + 0 (map :ok seeds)) :cursor cur})))
-      ;; page the feed; commit the cursor with the LAST page (M3)
+      ;; Treat the whole delta as one page. Last report per key wins even
+      ;; when the provider splits two versions across an arbitrary boundary.
       :else
-        (loop [token cur pages 0 kept 0 dropped 0 seen #{}]
+        (loop [token cur pages 0 pending [] seen #{}]
           (let [r ((:changes feed) (:get k) token)
                 {:keys [items next cursor]} (:ok r)]
             (cond
               (stale-cursor? r) (take-cursor-and-seed! k roots true (get-in r [:error :location]))
               (:error r) (do (record-error! k (:error r)) (assoc r :pages pages))
+              ;; Exactly one continuation or final cursor. False is not
+              ;; absence and must not skip the final cursor transaction.
               (or (not (sequential? items))
-                  (and next (or (= next token) (contains? seen next)))
-                  (not (and (string? (or next cursor)) (seq (or next cursor)))))
+                  (if (nil? next)
+                    (not (and (string? cursor) (seq cursor)))
+                    (or (some? cursor) (not (string? next)) (empty? next)
+                        (= next token) (contains? seen next))))
               {:error :invalid-change-page :pages pages}
               (and next (>= (inc pages) (get k :max-pages 1000))) {:error :page-limit :pages pages}
               :else
-              (let [db (datom/db c)
-                    page (page-tx k db (closure-keys db roots) items)
-                    expanded (expand-arrivals k page items)]
-                (if (:error expanded)
-                  (do (record-error! k (:error expanded)) (assoc expanded :pages pages))
-                  (let [tx (cond-> (:ok expanded)
-                             (nil? next) (conj {:db/id CURSOR-TEMPID :feed/key fk
-                                                :feed/cursor cursor :feed/stepped-at (now)}))]
-                    (when (seq tx) (datom/transact! c tx))
-                    (if next
-                      (recur next (inc pages) (+ kept (:kept page)) (+ dropped (:dropped page))
-                             (conj seen token))
-                      {:ok (if (= 0 (+ kept (:kept page))) :idle :paged)
-                       :items (+ kept (:kept page)) :dropped (+ dropped (:dropped page))
-                       :pages (inc pages) :cursor cursor}))))))))))
+              (do
+                (charge! (:remaining k) (:ok r))
+                (let [all (into pending items)]
+                  (if next
+                    (recur next (inc pages) all (conj seen token))
+                    (let [page (page-tx k db (closure-keys db roots) all)
+                          expanded (expand-arrivals k page)]
+                      (if (:error expanded)
+                        (do (record-error! k (:error expanded)) (assoc expanded :pages pages))
+                        (do
+                          (stage! k [{:db/id CURSOR-TEMPID :feed/key fk
+                                      :feed/cursor cursor :feed/stepped-at (now)}])
+                          {:ok (if (zero? (:kept page)) :idle :paged)
+                           :items (:kept page) :dropped (:dropped page)
+                           :pages (inc pages) :cursor cursor}))))))))))))
 
 (defn status
   "What a console shows for a feed: cursor, last step, last error, roots and
@@ -519,6 +557,8 @@
 
 ;; ── the sweep: permission-only changes are not in delta ─────────────────────
 
+(declare sweep!)
+
 (defn refresh-acls!
   "Re-fetch the ACL of every LIVE item under the roots whose ACL facts are older
    than `:older-than-ms` (default 0 = all), writing in chunks of 100 items.
@@ -528,14 +568,16 @@
    the bounded-staleness half of the design: run it on a schedule, and
    `reads-verdict` ages anything older than its budget to :stale.
    opts {:older-than-ms n :now ms}. → {:refreshed n :skipped n :errors n} |
-   {:error :acl-disabled}. M1 holds by construction: only keys inside the roots'
+   {:error :acl-disabled} or {:error :superseded}. Only keys inside the roots'
    live closure are fetched or written."
   [k opts]
   (if-not (acl-on? k) {:error :acl-disabled}
-    (let [k (with-ctx k) c (:conn k)
-          now-ms (or (:now opts) (now))
+    (run-step k #(sweep! % opts))))
+
+(defn- sweep! [k opts]
+    (let [now-ms (or (:now opts) (now))
           cutoff (- now-ms (or (:older-than-ms opts) 0))
-          db0 (datom/db c)
+          db0 (:snapshot k)
           roots (into [] ((:roots k) db0))
           live-eids (into #{} (mapcat (fn [r] (let [re (eid db0 r)]
                                                 (if (nil? re) [] (into [re] (integrations.domains.files/descendants db0 re true)))))
@@ -545,8 +587,8 @@
           todo (into [] (keep (fn [e] (let [a (as-of-of e)] (when (or (nil? a) (<= a cutoff)) (key-of e)))) (sort live-eids)))
           before @(:errors (:acl-ctx k))]
       (doseq [ch (chunk todo 100)]
-        (let [db (datom/db c) ref (tempids db)
+        (let [db (:snapshot k) ref (:ref k)
               tx (into [] (mapcat (fn [ik] (acl-tx k db ref {:key ik})) ch))]
-          (when (seq tx) (datom/transact! c tx))))
+          (when (seq tx) (stage! k tx))))
       {:refreshed (- (count todo) (- @(:errors (:acl-ctx k)) before)) :skipped (- (count live-eids) (count todo))
-       :errors @(:errors (:acl-ctx k))})))
+       :errors @(:errors (:acl-ctx k))}))

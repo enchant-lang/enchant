@@ -284,6 +284,16 @@
 (defn- stale [e]
   (assoc e :resync true))
 
+(defn- nonempty-string? [x] (and (string? x) (seq x)))
+
+(defn- delta-page? [body]
+  ;; A missing collection must never certify an empty drive during reseed.
+  (let [items (get body "value") next (get body "@odata.nextLink")
+        cursor (get body "@odata.deltaLink")]
+    (and (vector? items)
+         (every? (fn [item] (and (map? item) (nonempty-string? (get item "id")))) items)
+         (if (nil? next) (nonempty-string? cursor) (and (nil? cursor) (nonempty-string? next))))))
+
 (defn- base-feed
   [drive-id base]
   {:provider :graph
@@ -292,16 +302,17 @@
                   (let [r (http-get (delta-url base drive-id "latest"))]
                     (if (contains? r :ok)
                       (let [l (get-in r [:ok "@odata.deltaLink"])]
-                        (if (nil? l) {:error {:status 0 :body "delta?token=latest answered no deltaLink"}} {:ok l}))
+                        (if (nonempty-string? l) {:ok l} {:error :invalid-cursor}))
                       r)))
    :changes (fn [http-get token]
               (let [r (http-get token)]
                 (cond
+                  (and (contains? r :ok) (not (delta-page? (:ok r)))) {:error :incomplete-changes}
                   (contains? r :ok)
                   (let [b (:ok r)]
                     {:ok {:items (mapv (fn [it] (let [m (item-map drive-id it)]
                                                   (if (:removed m) {:key (:key m) :removed true} m)))
-                                       (into [] (or (get b "value") [])))
+                                       (get b "value"))
                           :next (get b "@odata.nextLink")
                           :cursor (get b "@odata.deltaLink")}})
                   (= 410 (get-in r [:error :status]))
@@ -313,20 +324,26 @@
    ;; writes; a tokenless delta is the only guaranteed enumeration. `from` is a
    ;; 410's Location (already a full delta URL) or nil for the drive root.
    :enumerate (fn [http-get from]
-                (loop [url (or from (delta-url base drive-id nil)) out [] hops 0]
+                (loop [url (or from (delta-url base drive-id nil)) out {} seen #{}]
                   (let [r (http-get url)]
                     (cond
                       (contains? r :error) r
-                      (> hops 10000) {:error {:status 0 :body "delta enumeration did not end"}}
+                      (not (delta-page? (:ok r))) {:error :incomplete-changes}
                       :else
                       (let [b (:ok r)
-                            out (into out (keep (fn [it] (let [m (item-map drive-id it)] (if (:removed m) nil m)))
-                                                (into [] (or (get b "value") []))))
+                            ;; A deletion can supersede a live item from an earlier page.
+                            out (reduce (fn [m item]
+                                          (let [id (get item "id")]
+                                            (if (some? (get item "deleted"))
+                                              (dissoc m id) (assoc m id item))))
+                                        out (get b "value"))
                             nxt (get b "@odata.nextLink")]
                         (cond
-                          (some? nxt) (recur nxt out (+ hops 1))
-                          (nil? (get b "@odata.deltaLink")) {:error {:status 0 :body "delta enumeration ended without a deltaLink"}}
-                          :else {:ok {:items out :cursor (get b "@odata.deltaLink")}}))))))
+                          (and nxt (or (= nxt url) (contains? seen nxt))) {:error :invalid-change-page}
+                          (and nxt (>= (count seen) 9999)) {:error :page-limit}
+                          (some? nxt) (recur nxt out (conj seen url))
+                          :else {:ok {:items (mapv #(item-map drive-id %) (vals out))
+                                      :cursor (get b "@odata.deltaLink")}}))))))
    :children (fn [http-get parent-key page]
                (let [r (http-get (or page (children-url base drive-id (nth parent-key 2))))]
                  (if (contains? r :ok)

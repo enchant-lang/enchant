@@ -259,6 +259,25 @@
   (assert (= (assoc (dissoc frame :private) :position 2) (poll)))
   (assert (= [:east :west :west] @calls)))
 
+;; The old reader is still blocked when its successor becomes available
+;; between polls. No stale frame may leak into the new poll.
+(let [pending (atom nil) launches (atom 0) attempts (atom 0)
+      east (fn []
+             (swap! launches inc)
+             (reset! pending (ec.system.process/self))
+             (receive :finish :offline (after 5000 :offline)))
+      west (fn []
+             (if (= 1 (swap! attempts inc)) :offline
+               {:op "counts" :position 9 :until (+ (cc/now) 60000)
+                :kind "snapshot" :edits [[1 2]]}))
+      poll (public/successor-reader #{1} east west 20 300)]
+  (try
+    (assert (= "clear" (:kind (poll))))
+    (let [frame (poll)]
+      (assert (= ["snapshot" 2 [[1 2]] 1 2]
+                 [(:kind frame) (:position frame) (:edits frame) @launches @attempts])))
+    (finally (when @pending (ec.system.process/send @pending :finish)))))
+
 ;; Exhaustion clears the view. Even repeated polling cannot build up
 ;; extra blocked connections to either peer.
 (let [waiting (atom [])

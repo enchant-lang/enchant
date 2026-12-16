@@ -50,6 +50,8 @@
 (assert (= :spent (:status (a/current (d/db ledger) p))))
 (defn observation [plan rev t]
   (obs/latest (d/db ledger) (a/context plan rev) ["calendar.free" "My calendar"] t))
+(assert (false? (:observation/fresh? (observation p 2 99))))
+(assert (:observation/fresh? (observation p 2 100)))
 (assert (:observation/fresh? (observation p 2 159)))
 (assert (false? (:observation/fresh? (observation p 2 160))))
 (assert (nil? (observation p 3 100)))
