@@ -137,6 +137,36 @@
           (assert-eq! "realm fallback kvm? false" (get rf "kvm?") false)
           (assert-eq! "realm fallback value" (get rf "output") "42"))))
 
+    ;; 7b. Polyglot wb_eval file/JSON/sh/discovery helpers + helpful error hints
+    (let [jf (str tmp-dir "/sample.json")
+          r1 (call-wb! srv 25 "wb_eval" {"code" (str "(spit " (pr-str jf) " (to-json {:suite \"unit\" :ms [10 40 20]})) (get (read-json " (pr-str jf) ") \"suite\")")})
+          r2 (call-wb! srv 26 "wb_eval" {"code" "(:exit (sh \"true\"))"})
+          r3 (call-wb! srv 27 "wb_eval" {"code" "(contains? (apropos \"json\") \"read-json\")"})
+          r4 (call-wb! srv 28 "wb_eval" {"code" "(contains? (:helpers (wb-help)) \"slurp\")"})
+          r5 (call-wb! srv 29 "wb_eval" {"code" "(definitely-nonexistent-fn-xyz 1)"})]
+      (assert-eq! "spit + to-json + read-json works in wb_eval" (get r1 "ok") true)
+      (assert-eq! "read-json decoded suite" (get r1 "value") "\"unit\"")
+      (assert-eq! "sh helper returns exit 0" (get r2 "value") "0")
+      (assert-eq! "apropos finds read-json" (get r3 "value") "true")
+      (assert-eq! "wb-help documents slurp" (get r4 "value") "true")
+      (assert-eq! "unknown symbol returns ok=false" (get r5 "ok") false)
+      (assert-eq! "unknown symbol includes discovery hint" (string? (get r5 "hint")) true))
+
+    ;; 7c. wb_solve mode='partition' (balanced test-shard / bin-packing solver) + search syntax hint
+    (let [part (call-wb! srv 31 "wb_solve"
+                         {"mode" "partition"
+                          "bins" 2
+                          "items" [{"name" "a.test.ts" "weight" 10}
+                                   {"name" "b.test.ts" "weight" 8}
+                                   {"name" "c.test.ts" "weight" 6}
+                                   {"name" "d.test.ts" "weight" 4}]})
+          bad-s (call-wb! srv 32 "wb_solve" {"mode" "search" "code" "(logic/run* [q] (=== q 1))"})]
+      (assert-eq! "partition ok" (get part "ok") true)
+      (assert-eq! "partition bins_count" (get part "bins_count") 2)
+      (assert-eq! "partition optimal makespan=14" (get part "makespan") 14)
+      (assert-eq! "bad uKanren syntax returns ok=false" (get bad-s "ok") false)
+      (assert-eq! "bad uKanren returns syntax hint" (string? (get bad-s "hint")) true))
+
     (wb/close-workbench! srv)
 
     ;; 8. Verify ECR2 durable Datom memory survived workbench restart!

@@ -49,15 +49,19 @@
        "You have Enchant's native ~12 ms cognitive workbench attached to this workspace "
        "(works in any language repo or non-coding task, no Enchant project required).\n\n"
        "Reach for these tools instead of brittle bash/python glue:\n"
-       "- **Complex data/JSON/CSV/log wrangling or exact math (BigInt/Decimal/Ratio):** "
-       "`wb_eval` (persistent scratchpad with `datom`, `logic`, `ec.data.json`, `ec.http`, `clojure.string`, `clojure.set`; pass `isolated: true` for zero-side-effect what-if runs).\n"
+       "- **Data/JSON/log analysis & exact math (BigInt/Decimal/Ratio):** "
+       "`wb_eval` has pre-loaded helpers: `(slurp path)`, `(spit path text)`, `(read-json path)`, "
+       "`(parse-json s)`, `(to-json x)`, `(read-lines path)`, `(ls dir)`, `(glob pat)`, `(sh prog & args)`, "
+       "`(wb-help)`, `(apropos \"pat\")`, plus `str/*`, `set/*`, `datom/*`, `ec.io.files/*`, `ec.data.json/*`, `ec.http/request`. "
+       "Pass `isolated: true` for zero-side-effect what-if runs.\n"
        "- **Persistent working memory across turns & compactions:** "
        "`wb_memory_assert` / `wb_memory_query` (durable ECR2 bitemporal Datom graph with Datalog & `as_of` time-travel).\n"
-       "- **Scheduling, RBAC/IAM policies, state machines, combinatorial constraints:** "
-       "`wb_solve` (`mode: \"search\"` for `logic` uKanren relational search, `mode: \"prove\"` for certified `logic.proof` theorems).\n"
-       "- **Untrusted commands, risky builds, or destructive tests:** "
+       "- **Constraint solving, test sharding/bin-packing, & certified proofs:** "
+       "`wb_solve` (`mode: \"partition\"` for weighted shard balancing, `mode: \"search\"` for uKanren `(run 5 q (conde [(=== q :a)] [(=== q :b)]))`, "
+       "`mode: \"prove\"` for certified `logic.proof` theorems).\n"
+       "- **Untrusted commands or isolated experiments:** "
        "`wb_sandbox` (hardware-isolated Linux KVM microVM via `ecvm` with `snapshot` / `restore` undo).\n"
-       "- **Verifiable reports, financial models, or runbooks:** "
+       "- **Verifiable reports, benchmarks, or runbooks:** "
        "`wb_notebook` (creates & executes `.ec.org` living notebooks where every calculation & assertion is machine-verified).\n"
        "- **Interactive triage tables & dashboards:** "
        "`wb_ui_preview` (spins up a live local browser dashboard over Datom memory or structured rows)."))
@@ -192,6 +196,68 @@
 
 ;; ── Persistent Scratchpad Evaluator (`wb_eval`) ──────────────────────────────
 
+(def ^:private scratchpad-prelude
+  "(require '[clojure.string :as str] '[clojure.set :as set] '[datom] '[logic] '[logic.proof :as proof])
+   (def *1 nil)
+   (def *2 nil)
+   (def *3 nil)
+   (defn slurp \"Read a local file path or http(s) URL as a string.\" [src]
+     (let [s (str src)]
+       (if (or (ec.str/starts-with? s \"http://\") (ec.str/starts-with? s \"https://\"))
+         (:body (ec.http/request {:method \"GET\" :url s :timeout-ms 15000}))
+         (ec.io.files/read s))))
+   (defn spit \"Write (or :append true) content to a local file, returning nil.\" [path content & opts]
+     (let [m (if (seq opts) (apply hash-map opts) {})]
+       (if (:append m)
+         (ec.io.files/append (str path) (str content))
+         (ec.io.files/write (str path) (str content)))
+       nil))
+   (defn read-json \"Read and decode a JSON file from disk.\" [path]
+     (ec.data.json/decode (slurp path)))
+   (defn parse-json \"Decode a JSON string.\" [s]
+     (ec.data.json/decode s))
+   (defn to-json \"Encode a value as JSON.\" [v]
+     (ec.data.json/encode v))
+   (defn read-lines \"Read a file into a vector of trimmed lines.\" [path]
+     (vec (clojure.string/split-lines (slurp path))))
+   (defn ls \"List directory entries.\" [dir]
+     (ec.io.files/ls (str dir)))
+   (defn glob \"Match filesystem paths with a glob pattern.\" [pat]
+     (ec.io.files/glob (str pat)))
+   (defn sh \"Run an OS command without shell quoting: (sh \\\"git\\\" \\\"status\\\" \\\"--short\\\").\" [prog & args]
+     (let [[out code] (ec.sys/cmd (str prog) (mapv str args) {:stderr_to_stdout true})]
+       {:exit code :out out}))
+   (def wb-helpers
+     {\"slurp\"      \"(slurp path-or-url) — read local file or http(s) URL\"
+      \"spit\"       \"(spit path text [:append true]) — write/append local file\"
+      \"read-json\"  \"(read-json path) — slurp & decode JSON file\"
+      \"parse-json\" \"(parse-json s) — decode JSON string\"
+      \"to-json\"    \"(to-json v) — encode JSON string\"
+      \"read-lines\" \"(read-lines path) — vector of lines from file\"
+      \"ls\"         \"(ls dir) — list directory entries\"
+      \"glob\"       \"(glob pat) — glob filesystem paths\"
+      \"sh\"         \"(sh prog & args) — run command -> {:exit n :out s}\"
+      \"apropos\"    \"(apropos substr) — search workbench helper & builtin names\"
+      \"wb-help\"    \"(wb-help) — list pre-loaded workbench helpers & namespaces\"})
+   (defn wb-help \"Return a map of all pre-loaded workbench helpers and key namespaces.\" []
+     {:helpers wb-helpers
+      :namespaces [\"clojure.string (as str)\" \"clojure.set (as set)\" \"datom\" \"logic\" \"logic.proof (as proof)\"
+                   \"ec.io.files\" \"ec.data.json\" \"ec.http\" \"ec.sys\" \"ec.str\"]})
+   (defn apropos \"Find pre-loaded workbench helpers and common builtins matching substring `q`.\" [q]
+     (let [needle (clojure.string/lower-case (str q))
+           builtins [\"ec.io.files/read\" \"ec.io.files/write\" \"ec.io.files/append\" \"ec.io.files/exists?\"
+                     \"ec.io.files/ls\" \"ec.io.files/glob\" \"ec.io.files/stat\" \"ec.io.files/mkdir-p\"
+                     \"ec.data.json/decode\" \"ec.data.json/encode\" \"ec.http/request\"
+                     \"ec.sys/cmd\" \"ec.sys/env\" \"ec.sys/cwd\" \"ec.core.time/system-time\"
+                     \"logic/run\" \"logic/fresh\" \"logic/conde\" \"logic/===\" \"datom/q\" \"datom/transact!\"]
+           from-helpers (keep (fn [[k v]] (when (clojure.string/includes? (clojure.string/lower-case k) needle) [k v])) wb-helpers)
+           from-builtins (keep (fn [b] (when (clojure.string/includes? (clojure.string/lower-case b) needle) [b \"builtin\"])) builtins)]
+       (into {} (concat from-helpers from-builtins))))")
+
+(defn- eval-error-hint [err-str]
+  (when (and (string? err-str) (str/includes? err-str "unknown builtin/symbol"))
+    "Call (wb-help) or (apropos \"read\") to discover pre-loaded helpers: slurp, spit, read-json, parse-json, to-json, read-lines, ls, glob, sh, str/*, set/*, datom/*, ec.io.files/*, ec.data.json/*."))
+
 (defn- eval-in-scratchpad! [srv args]
   (let [code (str (or (get args "code") ""))
         isolated? (boolean (get args "isolated"))
@@ -225,7 +291,11 @@
               (:result r))
             (run-fn))
           (catch e
-            {:ok false :error (str e) :ms (- (now-ms) t0) :isolated isolated?}))))))
+            (let [es (str e)
+                  hint (eval-error-hint es)]
+              (if hint
+                {:ok false :error es :hint hint :ms (- (now-ms) t0) :isolated isolated?}
+                {:ok false :error es :ms (- (now-ms) t0) :isolated isolated?}))))))))
 
 ;; ── Constraint Solver & Theorem Prover (`wb_solve`) ──────────────────────────
 
@@ -278,18 +348,77 @@
       (pquery/prove claim {:id (or (:id stmt) :wb-theorem)
                            :assumptions assumptions}))))
 
+(defn- solve-partition [args t0]
+  (let [k-raw (get args "bins")
+        k (if (and (int? k-raw) (> k-raw 0)) k-raw 2)
+        raw-items (cond
+                    (vector? (get args "items"))
+                    (map-indexed
+                     (fn [i it]
+                       (if (map? it)
+                         {:name (str (or (get it "name") (get it "id") (str "item-" i)))
+                          :weight (+ 0.0 (or (get it "weight") (get it "ms") (get it "cost") 0))}
+                         {:name (str "item-" i) :weight (+ 0.0 it)}))
+                     (get args "items"))
+                    (vector? (get args "weights"))
+                    (map-indexed (fn [i w] {:name (str "item-" i) :weight (+ 0.0 w)})
+                                 (get args "weights"))
+                    :else nil)]
+    (if (empty? raw-items)
+      {:ok false :mode "partition"
+       :error "provide 'items' ([{\"name\":\"a\",\"weight\":10}, ...]) or 'weights' ([10, 20, ...])"
+       :ms (- (now-ms) t0)}
+      (let [sorted (vec (sort-by (fn [x] (- 0.0 (:weight x))) raw-items))
+            init-bins (vec (repeat k {:total 0.0 :items []}))
+            packed (reduce (fn [bins item]
+                             (let [best-idx (loop [i 1 best 0 best-w (:total (nth bins 0))]
+                                              (if (>= i k)
+                                                best
+                                                (let [w (:total (nth bins i))]
+                                                  (if (< w best-w)
+                                                    (recur (inc i) i w)
+                                                    (recur (inc i) best best-w)))))
+                                   b (nth bins best-idx)]
+                               (assoc bins best-idx
+                                      {:total (+ (:total b) (:weight item))
+                                       :items (conj (:items b) {"name" (:name item) "weight" (:weight item)})})))
+                           init-bins
+                           sorted)
+            totals (mapv :total packed)
+            total-sum (reduce + 0.0 totals)
+            makespan (reduce max 0.0 totals)
+            ideal (if (> k 0) (/ total-sum (+ 0.0 k)) 0.0)
+            imbalance (if (> ideal 0.0) (* 100.0 (/ (- makespan ideal) ideal)) 0.0)]
+        {:ok true
+         :mode "partition"
+         :bins_count k
+         :items_count (count sorted)
+         :total_weight total-sum
+         :ideal_per_bin ideal
+         :makespan makespan
+         :imbalance_pct imbalance
+         :totals totals
+         :bins (mapv (fn [idx b]
+                       {"bin" idx "total" (:total b) "items" (:items b)})
+                     (range k)
+                     packed)
+         :ms (- (now-ms) t0)}))))
+
 (defn- run-solver [args]
   (let [mode (str (or (get args "mode") "search"))
         t0 (now-ms)]
     (case mode
+      "partition"
+      (solve-partition args t0)
+
       "prove"
       (try
         (let [stmt-raw (get args "statement")
               stmt (if (string? stmt-raw) (edn/read-string stmt-raw) stmt-raw)
               q (compile-proof-statement stmt)
-              opts (cond-> {}
-                     (int? (get args "nodes")) (assoc :nodes (get args "nodes"))
-                     (int? (get args "rows"))  (assoc :rows (get args "rows")))
+              o0 {}
+              o1 (if (int? (get args "nodes")) (assoc o0 :nodes (get args "nodes")) o0)
+              opts (if (int? (get args "rows")) (assoc o1 :rows (get args "rows")) o1)
               res (proof/produce q opts)]
           {:ok (= :checked (:status res))
            :mode "prove"
@@ -299,12 +428,17 @@
            :result (pr-str res)
            :ms (- (now-ms) t0)})
         (catch e
-          {:ok false :mode "prove" :error (str e) :ms (- (now-ms) t0)}))
+          {:ok false :mode "prove" :error (str e)
+           :hint "Example statement: \"{:vars {:admin :bool :mfa :bool :deploy :bool} :assumptions [(=> deploy (and admin mfa)) deploy] :goal mfa}\""
+           :ms (- (now-ms) t0)}))
 
       ;; Default: uKanren relational search (`logic`)
       (let [code (str (or (get args "code") ""))]
         (if (str/blank? code)
-          {:ok false :mode "search" :error "provide 'code' with a (run ...) expression"}
+          {:ok false :mode "search"
+           :error "provide 'code' with a (run n q ...) expression"
+           :hint "Enchant logic uses a symbol `q` (not `[q]`): (run 5 q (conde [(=== q :a)] [(=== q :b)]))"
+           :ms (- (now-ms) t0)}
           (try
             (let [wrapped (str "(do (require '[logic :refer [run fresh conde === numbero symbolo booleo stringo]]) "
                                "(let [== logic/===] " code "))")
@@ -315,7 +449,9 @@
                :solutions (pr-str sols)
                :ms (- (now-ms) t0)})
             (catch e
-              {:ok false :mode "search" :error (str e) :ms (- (now-ms) t0)})))))))
+              {:ok false :mode "search" :error (str e)
+               :hint "Enchant uKanren syntax uses `(run n q goal...)` with symbol `q` (not `[q]`): e.g. `(run 5 q (fresh [x y] (conde [(=== x :a)] [(=== x :b)]) (=== y 1) (=== q [x y])))`."
+               :ms (- (now-ms) t0)})))))))
 
 ;; ── Hardware-Isolated KVM MicroVM Sandbox (`wb_sandbox`, via `ecvm`) ─────────
 
@@ -700,9 +836,9 @@
 
 (def tool-specs
   [{:name        "wb_eval"
-    :description "Evaluate Enchant code in a persistent polyglot scratchpad (pre-loaded with datom, logic, ec.data.json, ec.http, clojure.string, clojure.set, and exact BigInt/Decimal/Ratio math). Pass isolated=true to run inside a reapable isolated Realm without mutating scratchpad state."
+    :description "Evaluate Enchant code in a persistent polyglot scratchpad with exact BigInt/Decimal/Ratio math and pre-loaded helpers: (slurp path-or-url), (spit path text), (read-json path), (parse-json s), (to-json v), (read-lines path), (ls dir), (glob pat), (sh prog & args), (wb-help), (apropos \"q\"), plus str/*, set/*, datom/*, logic/*, ec.io.files/*, ec.data.json/*, ec.http/request. Pass isolated=true for a reapable isolated Realm."
     :inputSchema {:type "object"
-                  :properties {"code"     {:type "string" :description "Enchant expression(s) to evaluate"}
+                  :properties {"code"     {:type "string" :description "Enchant expression(s) to evaluate, e.g. '(read-json \"report.json\")' or '(wb-help)'"}
                                "isolated" {:type "boolean" :description "Run inside an isolated reapable Realm (default false)"}}
                   :required ["code"]}}
 
@@ -729,11 +865,14 @@
                                "limit"  {:type "integer"}}}}
 
    {:name        "wb_solve"
-    :description "Exact constraint solving & theorem proving: mode='search' runs Enchant uKanren (logic/run ...) for schedules/assignments/policies; mode='prove' runs certified Bool/linear-Int theorem proving via logic.proof/produce."
+    :description "Exact constraint solving, shard partitioning & theorem proving. Three modes: (1) mode='partition': balanced bin-packing/test-sharding via {bins: 4, items: [{name, weight}, ...]} or {bins: 4, weights: [...]}; (2) mode='search': Enchant uKanren with symbol q (NOT [q]), e.g. '(run 5 q (conde [(=== q :a)] [(=== q :b)]))'; (3) mode='prove': certified Bool/linear-Int theorem proving, e.g. statement='{:vars {:admin :bool :mfa :bool :deploy :bool} :assumptions [(=> deploy (and admin mfa)) deploy] :goal mfa}'."
     :inputSchema {:type "object"
-                  :properties {"mode"      {:type "string" :enum ["search" "prove"] :description "search (uKanren) or prove (certified theorem prover)"}
-                               "code"      {:type "string" :description "uKanren expression for mode='search'"}
+                  :properties {"mode"      {:type "string" :enum ["search" "prove" "partition"] :description "search (uKanren), prove (certified theorem prover), or partition (balanced weighted bin-packing/sharding)"}
+                               "code"      {:type "string" :description "uKanren expression for mode='search', e.g. '(run 5 q (conde [(=== q :a)] [(=== q :b)]))'"}
                                "statement" {:type "string" :description "EDN theorem statement map for mode='prove'"}
+                               "bins"      {:type "integer" :description "Number of shards/bins for mode='partition'"}
+                               "items"     {:type "array" :description "Weighted items [{name, weight}] for mode='partition'"}
+                               "weights"   {:type "array" :description "Numeric weights array for mode='partition'"}
                                "nodes"     {:type "integer"}
                                "rows"      {:type "integer"}}}}
 
@@ -773,10 +912,11 @@
          mem (open-memory! sdir mem-only?)
          eval-ns (or (:eval-ns opts) "wb")]
      ;; Prepare scratchpad namespace with useful requires & bindings
-     (let [prev-ns (try (ec.env/current-ns) (catch _ "user"))]
+     (let [prelude (str "(do\n" scratchpad-prelude "\n)")
+           prev-ns (try (ec.env/current-ns) (catch _ "user"))]
        (try
          (ec.env/set-ns! eval-ns)
-         (ec.sys/eval-string "(require '[clojure.string :as str] '[clojure.set :as set] '[datom] '[logic] '[logic.proof :as proof]) (def *1 nil) (def *2 nil) (def *3 nil)")
+         (ec.sys/eval-string prelude)
          (catch _ nil)
          (finally
            (try (ec.env/set-ns! prev-ns) (catch _ nil)))))
