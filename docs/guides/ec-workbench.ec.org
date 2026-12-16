@@ -1,8 +1,8 @@
-#+title: Enchant Polyglot Living Workbench (`ec mcp --workbench`)
+#+title: Enchant Polyglot Workbench (`ec mcp --workbench`)
 
-=ec mcp --workbench= attaches Enchant's living realm MCP server (=dev.mcp.server=)
-to *any* repository (TypeScript, Python, Rust, Go, JSON, Terraform) or non-coding
-task — zero =env.ec= required.
+=ec mcp --workbench= attaches a flight recorder, safety net, and living brain
+to *any* repository (TypeScript, Python, Rust, Go, JSON, Enchant) or non-coding
+workflow — zero =env.ec= required.
 
 * Start the Workbench
 
@@ -12,36 +12,17 @@ ec mcp --workbench --dir ~/.cache/enchant/my-workbench
 ec mcp --workbench --self-test
 #+end_src
 
-* What You Get
+* The 7 Domain-First MCP Tools
 
-1. *Just use the REPL (=enchant_repl_eval=, =enchant_repl_debug=, =enchant_repl_inspect=, =enchant_repl_discover=, =enchant_repl_fork=):*
-   - Captured stdout, safe =*1=/*2=/*3= bindings, CL/Smalltalk suspended restarts,
-     moldable inspection, live =apropos=/=what-can=/=find-fn=, and capability-sealed
-     (=TenantCaps=) speculative forks.
-   - Pre-loaded polyglot helpers (=slurp=, =spit=, =read-json=, =parse-json=,
-     =to-json=, =read-lines=, =ls=, =glob=, =sh=, =wb-db=, =wb-q=) and live reader
-     literals (=#json|...|=, =#d[...]=, =#time"..."=).
-   - Every REPL evaluation is automatically appended to a living =.ec.org= session
-     transcript (=session.ec.org=) inspectable via =wb_memory= (=action: "transcript"=).
-2. *Polyglot structural editing & atomic verified refactors (=wb_code=):*
-   - =tree=: lossless span CST (=dev.source.polyglot=) with SHA-256 =basis= for TS,
-     JS, Rust, Go, Python, JSON, Org, and Enchant (pass =node= to slice one body).
-   - =index=, =references=, =hover=: warm persistent LSP sessions (=lsp_cmd=) or
-     zero-dependency CST populating =:code.sym/*= and =:code.diag/*= in Datom.
-   - =tx= & =undo=: atomic WAL multi-file structural edits (=dev.source.transaction=
-     + =dev.source.change=) with stale-basis checks, reversible inverse splices,
-     argv =verify= and/or =verify_lsp= diagnostic gate, and automatic bit-for-bit
-     rollback on failure.
-3. *Durable ECR2 bitemporal memory, =.ec.org= transcript & live UI (=wb_memory=):*
-   - Opened with =:layout :paged-ranges= (true ECR2) and batched WAL writes.
-   - Supports valid-time (=valid_from=/=valid_to=/=valid_at=) and transaction-time
-     (=as_of=), raw Datalog joins across facts/symbols/diagnostics/tx receipts,
-     =action: "transcript"=, and =action: "view"= (live =ui.render.portable= browser
-     inspector with clickable symbol source preview, 2D time-travel, and live Undo).
-4. *Honest exact reasoning (=wb_reason=):*
-   - Certified =logic.proof= theorems, uKanren relational search, and exact
-     integer/Ratio partitioning (exact branch-and-bound for small instances,
-     honestly labeled LPT heuristic for larger inputs).
+| Tool | Purpose |
+| --- | --- |
+| =inspect= | Auto-detect repo stack (=scope: "repo"=), read file outlines + SHA-256 =basis=, slice one symbol body (=node=), or query warm LSP symbols/diagnostics/references/hover (=lsp: "auto"= + optional zero-link =allow_nix: true=) |
+| =change= | Propose (=dry_run=), apply atomically across multiple files with =verify: "auto"= (or argv / =verify_lsp=) and automatic bit-for-bit rollback on failure, or =undo= by change ID |
+| =remember= | Persist facts, decisions, owners, or pricing rules into durable ECR2 (=:paged-ranges=) bitemporal memory with human ISO effective dates (=valid_from= / =valid_to=) |
+| =recall= | Filter or Datalog-join across =facts=, =symbols=, =diagnostics=, =changes=, and =transcript= with human date slicing (=on=) and step time-travel (=as_of=) |
+| =verify= | Certified =logic.proof= theorems (=prove=), exact integer/Ratio partitioning (=optimize=), uKanren search (=search=), and kernel-sealed =TenantCaps= what-if runs (=sandbox=) |
+| =scratchpad= | Persistent ~12 ms living REPL (captured stdout, recoverable =debug_id= restarts, exact math, =#json|...|=/=#time"..."=/=#d[...]=, auto-recorded audit log) |
+| =board= | Launch or stop the human-first live browser Workbench UI (Codebase, Changes with diffs & Undo, Knowledge with 2D time-travel, result-first Audit Log) |
 
 * Quick Verification Example
 
@@ -54,8 +35,8 @@ ec mcp --workbench --self-test
       srv
       (ec.data.json/encode
         {"jsonrpc" "2.0" "id" 1 "method" "tools/call"
-         "params" {"name" "wb_reason"
-                   "arguments" {"mode" "partition" "bins" 2 "weights" [3 3 2 2 2]}}}))
+         "params" {"name" "verify"
+                   "arguments" {"mode" "optimize" "bins" 2 "weights" [3 3 2 2 2]}}}))
     (finally
       (mcp/close-server! srv))))
 #+end_src

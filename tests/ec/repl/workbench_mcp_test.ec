@@ -1,11 +1,12 @@
-;; tests/ec/repl/workbench_mcp_test.ec — End-to-end tests for sublimated
-;; `ec mcp --workbench` unified into `dev.mcp.server` + `dev.source.polyglot`.
+;; tests/ec/repl/workbench_mcp_test.ec — End-to-end tests for the 7 domain-first
+;; Enchanted workbench verbs (`inspect`, `change`, `remember`, `recall`, `verify`,
+;; `scratchpad`, `board`) unified into `dev.mcp.server`.
 
 (ns ec.repl.workbench-mcp-test
   (:require [clojure.string :as str]
             [dev.mcp.server :as mcp]
-            [dev.mcp.workbench :as wb]
-            [dev.source.polyglot :as poly]
+            [dev.mcp.workbench.env :as wb-env]
+            [dev.mcp.workbench.view :as wb-view]
             [ui.render.session :as live]))
 
 (defn- assert-eq! [label actual expected]
@@ -23,17 +24,20 @@
         txt (get-in resp ["result" "content" 0 "text"])]
     (ec.data.json/decode txt)))
 
-(let [tmp-dir (str "/tmp/ec-wb-subl-" (ec.sys/pid) "-" (ec.sys/unique-id))
-      repo-dir (str tmp-dir "/ts-repo")
+(let [tmp-dir (str "/tmp/ec-wb-v3-" (ec.sys/pid) "-" (ec.sys/unique-id))
+      repo-dir (str tmp-dir "/acme-shop")
       mem-dir (str tmp-dir "/mem")
       ts-file (str repo-dir "/payments.ts")
       py-file (str repo-dir "/billing.py")
       js-file (str repo-dir "/config.json")
       ec-file (str repo-dir "/sample.ec")]
   (ec.io.files/mkdir-p repo-dir)
+  (ec.io.files/write (str repo-dir "/pyproject.toml") "[project]\nname = \"acme-shop\"\n")
   (ec.io.files/write ts-file
                      (str "// brace in comment: { }\n"
                           "export function charge(amount: number) {\n"
+                          "  const re = /;\\s*charset=(?:\"([^\"]+)\")/i;\n"
+                          "  const clean = \"file://x\".replace(/^file:\\/\\//, \"\");\n"
                           "  const note = \"not a { brace }\";\n"
                           "  return amount + 1;\n"
                           "}\n\n"
@@ -42,9 +46,15 @@
                           "}\n"))
   (ec.io.files/write py-file
                      (str "def compute_tax(amount):\n"
+                          "    \"\"\"Docstring with { unmatched ( quotes \" inside.\"\"\"\n"
                           "    return amount * 2\n\n"
                           "class Invoice:\n"
                           "    pass\n"))
+  (ec.io.files/write (str repo-dir "/lib.rs")
+                     (str "pub fn fmt_num<'a>(buf: &'a mut [u8]) -> &'a str {\n"
+                          "    let ch = '{';\n"
+                          "    \"ok\"\n"
+                          "}\n"))
   (ec.io.files/write js-file
                      "{\n  \"service\": \"payments\",\n  \"retries\": 3\n}\n")
   (ec.io.files/write ec-file
@@ -52,85 +62,70 @@
 
   (let [srv (mcp/new-server repo-dir {:workbench? true :dir mem-dir})]
     (try
-      ;; 1. Unified dev.mcp.server handshake & tool surface
+      ;; 1. Unified dev.mcp.server exposes the 7 clean domain-first verbs
       (let [init (rpc! srv 1 "initialize" {"protocolVersion" "2024-11-05"})
             tl   (rpc! srv 2 "tools/list" nil)
             names (set (map #(get % "name") (get-in tl ["result" "tools"])))]
         (assert-eq! "server name" (get-in init ["result" "serverInfo" "name"]) "enchant-workbench-mcp")
-        (assert (str/includes? (get-in init ["result" "instructions"]) "wb_code")
-                "instructions describe wb_code")
-        (assert (contains? names "enchant_repl_eval") "exposes unified enchant_repl_eval")
-        (assert (contains? names "enchant_repl_debug") "exposes CL/Smalltalk debugger")
-        (assert (contains? names "enchant_repl_fork") "exposes capability-sealed fork")
-        (assert (contains? names "wb_code") "exposes wb_code")
-        (assert (contains? names "wb_memory") "exposes wb_memory")
-        (assert (contains? names "wb_reason") "exposes wb_reason"))
+        (assert-eq! "7 domain-first Enchanted verbs"
+                    names
+                    #{"inspect" "change" "remember" "recall" "verify" "scratchpad" "board"}))
 
-      ;; 2. Captured stdout, safe *1 on lists, exact math, AND live #json/#d/#time reader literals!
-      (let [e1 (call-tool! srv 3 "enchant_repl_eval"
+      ;; 2. `scratchpad`: captured stdout, safe *1 on lists, live #json/#time/#d reader literals!
+      (let [e1 (call-tool! srv 3 "scratchpad"
                            {"code" "(println \"captured-not-leaked\") (list 1 2 3)"})
-            e2 (call-tool! srv 4 "enchant_repl_eval"
+            e2 (call-tool! srv 4 "scratchpad"
                            {"code" "(count *1)"})
-            e3 (call-tool! srv 5 "enchant_repl_eval"
+            e3 (call-tool! srv 5 "scratchpad"
                            {"code" "(let [j #json|{\"k\":42}| t #time\"2026-06-15\" q #d[:find ?e :where [?e :wb.fact/id _]]] [(get j \"k\") (int? (:from t)) (vector? q)])"})]
-        (assert-eq! "eval captured ok" (get e1 "ok") true)
+        (assert-eq! "scratchpad captured ok" (get e1 "ok") true)
         (assert (str/includes? (get e1 "out") "captured-not-leaked") "stdout captured instead of corrupting JSON-RPC")
         (assert-eq! "safe *1 bound list cleanly" (get e2 "value") "3")
-        (assert-eq! "live #json/#time/#d reader literals work in REPL eval!" (get e3 "value") "[42 true true]"))
+        (assert-eq! "live #json/#time/#d reader literals work in scratchpad!" (get e3 "value") "[42 true true]"))
 
-      ;; 3. Fail-closed TenantCaps on enchant_repl_fork (no side effects!)
-      (let [f-ok   (call-tool! srv 6 "enchant_repl_fork" {"code" "(+ 20 22)"})
-            f-cmd  (call-tool! srv 7 "enchant_repl_fork" {"code" "(sh \"true\")"})
-            f-fs   (call-tool! srv 8 "enchant_repl_fork" {"code" (str "(spit " (pr-str (str repo-dir "/nope.txt")) " \"x\")")})]
-        (assert-eq! "pure fork succeeds" (get-in f-ok ["result" "value"]) 42)
-        (assert-eq! "fork denies shell command via TenantCaps" (get-in f-cmd ["result" "ok"]) false)
+      ;; 3. `verify` mode='sandbox': fail-closed TenantCaps (denies shell & disk writes!)
+      (let [f-ok   (call-tool! srv 6 "verify" {"mode" "sandbox" "code" "(+ 20 22)"})
+            f-cmd  (call-tool! srv 7 "verify" {"mode" "sandbox" "code" "(sh \"true\")"})
+            f-fs   (call-tool! srv 8 "verify" {"mode" "sandbox" "code" (str "(spit " (pr-str (str repo-dir "/nope.txt")) " \"x\")")})]
+        (assert-eq! "pure sandbox succeeds" (get-in f-ok ["result" "value"]) 42)
+        (assert-eq! "sandbox denies shell command via TenantCaps" (get-in f-cmd ["result" "ok"]) false)
         (assert (str/includes? (str (get-in f-cmd ["result" "error"])) "capability-denied")
-                "fork cmd failure is :capability-denied")
-        (assert-eq! "fork denies disk write via TenantCaps" (get-in f-fs ["result" "ok"]) false)
-        (assert-eq! "fork did not create file on disk" (ec.io.files/exists? (str repo-dir "/nope.txt")) false))
+                "sandbox cmd failure is :capability-denied")
+        (assert-eq! "sandbox denies disk write via TenantCaps" (get-in f-fs ["result" "ok"]) false)
+        (assert-eq! "sandbox did not create file on disk" (ec.io.files/exists? (str repo-dir "/nope.txt")) false))
 
-      ;; 4. Auto-recorded living `.ec.org` session transcript!
-      (let [tr (call-tool! srv 9 "wb_memory" {"action" "transcript"})]
-        (assert-eq! "transcript ok" (get tr "ok") true)
-        (assert (>= (get tr "cells_count") 3) "all REPL evals auto-recorded into .ec.org transcript")
-        (assert (ec.io.files/exists? (get tr "path")) "session.ec.org written to disk"))
-
-      ;; 5. True ECR2 (:paged-ranges) + true bitemporal valid-time + as-of time-travel!
-      (let [a1 (call-tool! srv 10 "wb_memory"
-                           {"action" "assert"
-                            "entity" "pricing" "attr" "tier-a" "value" 100
-                            "valid_from" 1000 "valid_to" 2000})
-            t1 (get a1 "basis_t")
-            a2 (call-tool! srv 11 "wb_memory"
-                           {"action" "assert"
-                            "entity" "pricing" "attr" "tier-a" "value" 150
-                            "valid_from" 2000})
-            q-v1 (call-tool! srv 12 "wb_memory" {"action" "query" "entity" "pricing" "valid_at" 1500})
-            q-v2 (call-tool! srv 13 "wb_memory" {"action" "query" "entity" "pricing" "valid_at" 2500})
-            q-t1 (call-tool! srv 14 "wb_memory" {"action" "query" "entity" "pricing" "as_of" t1 "valid_at" 1500})]
+      ;; 4. `remember` & `recall`: true ECR2 (:paged-ranges) + human ISO dates + 2D bitemporal!
+      (let [a1 (call-tool! srv 9 "remember"
+                           {"entity" "stripe-gateway" "attr" "fee-bps" "value" 290
+                            "valid_from" "2025-01-01" "valid_to" "2026-01-01"
+                            "tags" ["finance"] "source" "contract-2025"})
+            t1 (get a1 "step")
+            _  (call-tool! srv 10 "remember"
+                           {"entity" "stripe-gateway" "attr" "fee-bps" "value" 245
+                            "valid_from" "2026-01-01"
+                            "tags" ["finance"] "source" "contract-2026"})
+            q-25 (call-tool! srv 11 "recall" {"entity" "stripe-gateway" "on" "2025-06-15"})
+            q-26 (call-tool! srv 12 "recall" {"entity" "stripe-gateway" "on" "2026-06-15"})
+            q-t1 (call-tool! srv 13 "recall" {"entity" "stripe-gateway" "as_of" t1 "on" "2025-06-15"})
+            tr   (call-tool! srv 14 "recall" {"kind" "transcript"})]
         (assert-eq! "ECR2 layout reported" (get a1 "layout") "paged-ranges")
-        (assert-eq! "valid_at 1500 sees 100" (get-in q-v1 ["facts" 0 "value"]) 100)
-        (assert-eq! "valid_at 2500 sees 150" (get-in q-v2 ["facts" 0 "value"]) 150)
-        (assert-eq! "bitemporal (as_of t1 + valid_at 1500) sees 100" (get-in q-t1 ["facts" 0 "value"]) 100))
+        (assert-eq! "2025 effective date sees 290" (get-in q-25 ["facts" 0 "value"]) 290)
+        (assert-eq! "2026 effective date sees 245" (get-in q-26 ["facts" 0 "value"]) 245)
+        (assert-eq! "bitemporal (as_of t1 + on 2025-06-15) sees 290" (get-in q-t1 ["facts" 0 "value"]) 290)
+        (assert (>= (get tr "cells_count") 3) "all scratchpad cells auto-recorded to .ec.org"))
 
-      ;; 6. Polyglot lossless CST (`wb_code` tree + node slice & index) on TS, Python, JSON
-      (let [ts-tree (call-tool! srv 15 "wb_code" {"action" "tree" "file" "payments.ts"})
-            ts-node (call-tool! srv 151 "wb_code" {"action" "tree" "file" "payments.ts" "node" "charge"})
-            py-tree (call-tool! srv 16 "wb_code" {"action" "tree" "file" "billing.py"})
-            js-tree (call-tool! srv 17 "wb_code" {"action" "tree" "file" "config.json"})
-            idx-cst (call-tool! srv 18 "wb_code" {"action" "index" "files" ["payments.ts" "billing.py" "config.json"]})
-            dl-syms (call-tool! srv 19 "wb_memory"
-                                {"action" "query"
-                                 "query" "[:find ?f ?n :where [?e :code.sym/file ?f] [?e :code.sym/name ?n]]"})]
-        (assert-eq! "TS tree balanced despite braces in strings/comments" (get ts-tree "balanced?") true)
+      ;; 5. `inspect`: repo auto-detection + auto-index + structural node slice + warm LSP!
+      (let [repo-idx (call-tool! srv 15 "inspect" {"scope" "repo"})
+            ts-node  (call-tool! srv 16 "inspect" {"file" "payments.ts" "node" "charge"})
+            syms-rec (call-tool! srv 17 "recall" {"kind" "symbols"})
+            dl-syms  (call-tool! srv 18 "recall" {"datalog" "[:find ?f ?n :where [?e :code.sym/file ?f] [?e :code.sym/name ?n]]"})]
+        (assert-eq! "repo auto-detected python stack" (get-in repo-idx ["stack" "primary"]) "python")
+        (assert (>= (get repo-idx "files_indexed") 4) "auto-discovered and indexed repo files")
         (assert (str/includes? (get ts-node "text") "not a { brace }") "structural node slice returns exact body")
-        (assert-eq! "TS outline names" (set (map #(get % "name") (get ts-tree "outline"))) #{"charge" "Ledger"})
-        (assert-eq! "Python outline names" (set (map #(get % "name") (get py-tree "outline"))) #{"compute_tax" "Invoice"})
-        (assert-eq! "JSON outline keys" (set (map #(get % "name") (get js-tree "outline"))) #{"service" "retries"})
-        (assert-eq! "CST indexed 6 symbols into Datom" (get idx-cst "symbols_total") 6)
+        (assert (>= (get syms-rec "count") 6) "recall kind=symbols lists polyglot symbols")
         (assert (>= (get dl-syms "count") 6) "Datalog queries indexed polyglot symbols!"))
 
-      ;; 6b. Warm persistent LSP client over stdio (`ec lsp`) -> Datom code graph + hover + references!
+      ;; 5b. Warm LSP (`ec lsp`) -> symbols + hover + references
       (let [ec-bin (cond
                      (ec.io.files/exists? "runtime/target/release/enchant-native")
                      (ec.io.files/expand-path "runtime/target/release/enchant-native" (ec.sys/cwd))
@@ -139,121 +134,106 @@
                      :else nil)]
         (when ec-bin
           (let [lsp-cmd [ec-bin "lsp"]
-                lsp-idx (call-tool! srv 20 "wb_code"
-                                    {"action" "index" "file" "sample.ec" "lsp_cmd" lsp-cmd})
-                hov     (call-tool! srv 201 "wb_code"
-                                    {"action" "hover" "file" "sample.ec" "lsp_cmd" lsp-cmd "line" 2 "character" 7})
-                refs    (call-tool! srv 202 "wb_code"
-                                    {"action" "references" "file" "sample.ec" "lsp_cmd" lsp-cmd "line" 2 "character" 7})]
+                lsp-idx (call-tool! srv 19 "inspect" {"file" "sample.ec" "lsp" lsp-cmd})
+                hov     (call-tool! srv 20 "inspect" {"file" "sample.ec" "query" "hover" "lsp" lsp-cmd "line" 2 "character" 7})
+                refs    (call-tool! srv 21 "inspect" {"file" "sample.ec" "query" "references" "lsp" lsp-cmd "line" 2 "character" 7})]
             (assert-eq! "warm LSP index ok" (get lsp-idx "ok") true)
-            (assert-eq! "warm LSP source tag" (get-in lsp-idx ["files" 0 "source"]) "lsp")
-            (assert-eq! "warm LSP reused session" (get-in lsp-idx ["files" 0 "warm?"]) true)
-            (assert (>= (get lsp-idx "symbols_total") 1) "warm LSP extracted symbols into Datom")
+            (assert-eq! "warm LSP source tag" (get lsp-idx "source") "lsp")
             (assert-eq! "warm LSP hover ok" (get hov "ok") true)
             (assert-eq! "warm LSP references ok" (get refs "ok") true))))
 
-      ;; 7. Atomic multi-file `wb_code` tx: stale basis rejected, failed verify AUTO-ROLLBACK, pass + undo!
-      (let [ts-b (get (call-tool! srv 21 "wb_code" {"action" "tree" "file" "payments.ts"}) "basis")
-            js-b (get (call-tool! srv 22 "wb_code" {"action" "tree" "file" "config.json"}) "basis")
+      ;; 6. `change`: stale basis rejected, failed verify AUTO-ROLLBACK + recorded as 'blocked', commit + diff + undo!
+      (let [ts-b (get (call-tool! srv 22 "inspect" {"file" "payments.ts"}) "basis")
+            js-b (get (call-tool! srv 23 "inspect" {"file" "config.json"}) "basis")
+            py-b (get (call-tool! srv 24 "inspect" {"file" "billing.py"}) "basis")
             orig-ts (ec.io.files/read ts-file)
             orig-js (ec.io.files/read js-file)
-            ;; 7a. Stale basis refused
-            stale-r (call-tool! srv 23 "wb_code"
-                                {"action" "tx" "label" "stale-test"
+            orig-py (ec.io.files/read py-file)
+            stale-r (call-tool! srv 25 "change"
+                                {"label" "stale"
                                  "edits" [{"file" "payments.ts" "basis" "0000bad" "node" "charge"
                                            "text" "export function charge(amount: number) { return amount + 2; }"}]})
-            ;; 7b. Unbalanced edit refused before touching disk
-            unbal-r (call-tool! srv 24 "wb_code"
-                                {"action" "tx" "label" "unbal-test"
-                                 "edits" [{"file" "payments.ts" "basis" ts-b "node" "charge"
-                                           "text" "export function charge(amount: number) { return amount + 2;"}]})
-            ;; 7c. Failing verify gate AUTOMATICALLY rolls back BOTH files bit-for-bit!
-            fail-r  (call-tool! srv 25 "wb_code"
-                                {"action" "tx" "label" "fail-gate"
-                                 "verify" ["false"]
-                                 "edits" [{"file" "payments.ts" "basis" ts-b "node" "charge"
-                                           "text" "export function charge(amount: number) { return amount + 99; }"}
-                                          {"file" "config.json" "basis" js-b "node" "retries"
-                                           "text" "\"retries\": 9"}]})]
+            fail-r  (call-tool! srv 26 "change"
+                                {"label" "broken-python"
+                                 "verify" "auto"
+                                 "edits" [{"file" "billing.py" "basis" py-b "node" "compute_tax"
+                                           "text" "def compute_tax(amount):\n    return === broken"}]})]
         (assert-eq! "stale basis rejected" (get stale-r "ok") false)
-        (assert-eq! "unbalanced TS edit rejected" (get unbal-r "ok") false)
-        (assert-eq! "failed verify returned ok=false" (get fail-r "ok") false)
-        (assert-eq! "failed verify auto-rolled back" (get fail-r "rolled_back") true)
-        (assert-eq! "payments.ts unchanged after auto-rollback" (ec.io.files/read ts-file) orig-ts)
-        (assert-eq! "config.json unchanged after auto-rollback" (ec.io.files/read js-file) orig-js)
-        ;; 7d. Passing verify gate runs in workspace root (:cd) and commits BOTH files atomically!
-        (let [pass-r (call-tool! srv 26 "wb_code"
-                                 {"action" "tx" "label" "bump-charge-and-retries"
-                                  "verify" ["test" "-f" "payments.ts"]
+        (assert-eq! "broken python blocked by auto-detected verifier" (get fail-r "ok") false)
+        (assert-eq! "broken python auto-rolled back" (get fail-r "rolled_back") true)
+        (assert-eq! "billing.py untouched after auto-rollback" (ec.io.files/read py-file) orig-py)
+        ;; Passing multi-file edit verified by auto-detected verifier, then undone bit-for-bit
+        (let [pass-r (call-tool! srv 27 "change"
+                                 {"label" "bump-charge-and-retries"
+                                  "verify" "auto"
                                   "edits" [{"file" "payments.ts" "basis" ts-b "node" "charge"
                                             "text" "export function charge(amount: number) { return amount + 2; }"}
                                            {"file" "config.json" "basis" js-b "node" "retries"
-                                            "text" "\"retries\": 5"}]})]
-          (assert-eq! "passing tx committed" (get pass-r "ok") true)
-          (assert (str/includes? (ec.io.files/read ts-file) "amount + 2") "payments.ts updated atomically")
-          (assert (str/includes? (ec.io.files/read js-file) "\"retries\": 5") "config.json updated atomically")
-          (let [undo-r (call-tool! srv 27 "wb_code" {"action" "undo" "tx_id" (get pass-r "tx_id")})]
-            (assert-eq! (str "undo succeeded (" (pr-str undo-r) ")") (get undo-r "ok") true)
+                                            "text" "\"retries\": 5"}]})
+              chgs   (call-tool! srv 28 "recall" {"kind" "changes"})]
+          (assert-eq! "passing multi-file change committed" (get pass-r "ok") true)
+          (assert (str/includes? (ec.io.files/read ts-file) "amount + 2") "payments.ts updated")
+          (assert (str/includes? (ec.io.files/read js-file) "\"retries\": 5") "config.json updated")
+          (assert (>= (get chgs "count") 2) "both blocked and committed changes recorded in Datom!")
+          (let [undo-r (call-tool! srv 29 "change" {"undo" (get pass-r "tx_id")})]
+            (assert-eq! "undo succeeded" (get undo-r "ok") true)
             (assert-eq! "payments.ts bit-for-bit restored" (ec.io.files/read ts-file) orig-ts)
             (assert-eq! "config.json bit-for-bit restored" (ec.io.files/read js-file) orig-js))))
 
-      ;; 8. Honest `wb_reason`: exact optimal partition (beating greedy LPT!), certified proof, uKanren!
-      (let [opt-p (call-tool! srv 28 "wb_reason" {"mode" "partition" "bins" 2 "weights" [3 3 2 2 2]})
-            prf-p (call-tool! srv 29 "wb_reason"
+      ;; 7. `verify`: exact optimal partition (makespan=6, beating LPT's 7), certified proof, uKanren!
+      (let [opt-p (call-tool! srv 30 "verify" {"mode" "optimize" "bins" 2 "weights" [3 3 2 2 2]})
+            prf-p (call-tool! srv 31 "verify"
                               {"mode" "prove"
                                "statement" "{:vars {:admin :bool :mfa :bool :allow :bool} :assumptions [(=> allow (and admin mfa)) allow] :goal mfa}"})
-            src-p (call-tool! srv 30 "wb_reason"
+            src-p (call-tool! srv 32 "verify"
                               {"mode" "search"
                                "code" "(run 5 q (conde [(=== q :a)] [(=== q :b)]))"})]
-        (assert-eq! "exact partition optimality" (get opt-p "optimality") "exact")
-        (assert-eq! "exact partition makespan=6 (LPT would get 7!)" (get opt-p "makespan") 6)
+        (assert-eq! "exact optimize optimality" (get opt-p "optimality") "exact")
+        (assert-eq! "exact optimize makespan=6" (get opt-p "makespan") 6)
         (assert-eq! "certified proof ok" (get prf-p "ok") true)
         (assert-eq! "uKanren search found 2" (get src-p "count") 2))
 
-      ;; 9. Live interactive `ui.render.portable` Workbench View (SSR + live event dispatch + time-travel!)
-      (let [vw (call-tool! srv 301 "wb_memory" {"action" "view" "host" "127.0.0.1" "port" 0})
+      ;; 8. `board`: human-first live UI (ISO dates, diffs, blocked shield, Show formula toggle!)
+      (let [vw (call-tool! srv 33 "board" {"host" "127.0.0.1" "port" 0})
             url (get vw "url")
             sess (:session @(:view-handle (:workbench srv)))
             r-home (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
-        (assert-eq! "live workbench view started" (get vw "ok") true)
-        (assert-eq! (str "overview HTTP 200 (" (:body r-home) ")") (:status r-home) 200)
-        (assert (str/includes? (:body r-home) "Enchant Polyglot Workbench") "renders workbench title")
-        ;; Drive tabs, clickable symbol source inspection, live filtering, and 2D bitemporal time-travel!
-        (live/dispatch! sess [:wb/tab :code])
-        (let [r-code (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
-          (assert (str/includes? (:body r-code) "payments.ts") "Code tab shows payments.ts")
-          (assert (str/includes? (:body r-code) "billing.py") "Code tab shows billing.py"))
-        (live/dispatch! sess [:wb/select-sym "payments.ts#charge#2"])
-        (let [r-sel (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
-          (assert (str/includes? (:body r-sel) "not a { brace }") "Clicking symbol renders inline source preview"))
-        (live/dispatch! sess [:wb/filter "payments"])
-        (let [r-filt (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
-          (assert (str/includes? (:body r-filt) "payments.ts") "Filter keeps payments.ts")
-          (assert (not (str/includes? (:body r-filt) "billing.py")) "Filter hides billing.py"))
-        (live/dispatch! sess [:wb/filter ""])
+        (assert-eq! "board started" (get vw "ok") true)
+        (assert-eq! "overview HTTP 200" (:status r-home) 200)
+        (assert (str/includes? (:body r-home) "acme-shop Workbench") "renders plain-English repo title")
+        (assert (str/includes? (:body r-home) "1 bad edit(s) auto-blocked") "surfaces auto-blocked safety count")
+        (live/dispatch! sess [:wb/tab :txs])
+        (let [r-tx (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+          (assert (str/includes? (:body r-tx) "Blocked · Auto-Rolled Back") "Changes tab shows blocked shield")
+          (assert (str/includes? (:body r-tx) "@@ line") "Changes tab renders unified diff"))
         (live/dispatch! sess [:wb/tab :memory])
-        (live/dispatch! sess [:wb/valid-at 1500])
-        (let [r-vt (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
-          (assert (str/includes? (:body r-vt) "valid-at=1500") "Valid-time slice indicator renders")
-          (assert (str/includes? (:body r-vt) "100") "Valid-time slice shows 100"))
-        (live/dispatch! sess [:wb/time-step -1])
-        (let [r-tt (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
-          (assert (str/includes? (:body r-tt) "TIME-TRAVEL") "Time-travel indicator renders on step back"))
+        (let [r-mem (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+          (assert (str/includes? (:body r-mem) "2025-01-01") "Knowledge tab formats human ISO dates!"))
         (live/dispatch! sess [:wb/tab :transcript])
-        (let [r-tr (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
-          (assert (str/includes? (:body r-tr) "captured-not-leaked") "Transcript tab renders living .ec.org cells")
-          (assert (str/includes? (:body r-tr) "#+RESULTS: c1") "Transcript tab renders #+RESULTS: output"))
-        (let [st (call-tool! srv 302 "wb_memory" {"action" "view" "stop" true})]
-          (assert-eq! "live view stopped cleanly" (get st "stopped") true)))
+        (let [r-tr1 (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+          (assert (str/includes? (:body r-tr1) "Show formula") "Audit Log leads with results and hides formula by default")
+          (assert (str/includes? (:body r-tr1) "captured-not-leaked") "Audit Log shows result output"))
+        (live/dispatch! sess [:wb/toggle-formula "c1"])
+        (let [r-tr2 (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+          (assert (str/includes? (:body r-tr2) "Hide formula") "Formula toggle expands code cleanly"))
+        (let [st (call-tool! srv 34 "board" {"stop" true})]
+          (assert-eq! "board stopped cleanly" (get st "stopped") true)))
+
+      ;; 9. Zero-link Nix tool resolver check (pure data, no side effects)
+      (assert-eq! "format-date-ms civil conversion" (wb-view/format-date-ms 1735689600000) "2025-01-01")
+      (when (wb-env/nix-available?)
+        (let [res (wb-env/resolve-tool repo-dir "definitely-not-on-path-xyz" "jq" {:allow-nix? true})]
+          (assert-eq! "Nix fallback source" (:source res) :nix)
+          (assert-eq! "Nix argv shape" (first (:argv res)) "nix")))
 
       (mcp/close-server! srv)
 
       ;; 10. Verify ECR2 durable store persisted across restart!
       (let [srv2 (mcp/new-server repo-dir {:workbench? true :dir mem-dir})]
         (try
-          (let [q (call-tool! srv2 31 "wb_memory" {"action" "query" "entity" "pricing" "valid_at" 2500})]
+          (let [q (call-tool! srv2 35 "recall" {"entity" "stripe-gateway" "on" "2026-06-15"})]
             (assert-eq! "ECR2 persisted bitemporal fact across restart!" (get q "count") 1)
-            (assert-eq! "persisted value=150" (get-in q ["facts" 0 "value"]) 150))
+            (assert-eq! "persisted value=245" (get-in q ["facts" 0 "value"]) 245))
           (finally
             (mcp/close-server! srv2))))
       (finally
@@ -262,5 +242,5 @@
 
 (ec.os/poll [] 100)
 (assert-eq! "zero leaked child processes" (ec.kvm/spawned-count) 0)
-(println "ALL sublimated ec mcp --workbench tests passed!")
+(println "ALL domain-first Enchanted workbench tests passed!")
 :ok

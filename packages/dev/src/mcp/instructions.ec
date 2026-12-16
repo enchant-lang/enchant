@@ -56,23 +56,15 @@
   "Instructions injected in MCP `initialize` result when `--workbench` is active."
   []
   (str
-    "# Enchant Polyglot Living Workbench (`ec mcp --workbench`)\n\n"
-    "You have Enchant's living realm attached directly to this workspace (zero `env.ec` required). "
-    "Just use the REPL (`enchant_repl_eval`) — every evaluation is automatically appended to a living, "
-    "re-runnable `.ec.org` session transcript and shares one durable ECR2 bitemporal Datom graph.\n\n"
-    "- **Just use the REPL (`enchant_repl_eval` / `enchant_repl_debug` / `enchant_repl_inspect` / `enchant_repl_discover`):** "
-    "Exact BigInt/Decimal/Ratio math, captured stdout, CL/Smalltalk suspended restarts, moldable inspection, live `apropos`/`what-can`/`find-fn`, "
-    "polyglot helpers (`slurp`, `spit`, `read-json`, `parse-json`, `to-json`, `read-lines`, `ls`, `glob`, `sh`, `wb-db`, `wb-q`), "
-    "and reader literals (`#json|...|`, `#d[...]`, `#time\"...\"`). Use `enchant_repl_fork` for capability-sealed zero-side-effect what-if runs.\n"
-    "- **Polyglot structural editing & atomic verified refactors (`wb_code`):** "
-    "`tree` reads any TS/JS/Rust/Go/Python/JSON/Org/Enchant file into a lossless span CST with SHA-256 `basis` (pass `node` to slice one declaration body); "
-    "`index` / `references` / `hover` reuse warm external LSP sessions (`lsp_cmd`, e.g. `[\"typescript-language-server\" \"--stdio\"]`, `[\"rust-analyzer\"]`, `[\"ec\" \"lsp\"]`) or zero-dep CST to populate `:code.sym/*` and `:code.diag/*` in Datom; "
-    "`tx` commits multi-file structural edits atomically via WAL with `verify` argv and/or `verify_lsp` diagnostic gating and automatic bit-for-bit rollback on failure; "
-    "`undo` rolls back a committed transaction atomically.\n"
-    "- **Durable ECR2 bitemporal memory, `.ec.org` transcript & live UI (`wb_memory`):** "
-    "Persist facts with `valid_from`/`valid_to`, run Datalog joins across facts + `:code.sym/*` + `:code.diag/*` + `:wb.tx/*`, time-travel with `as_of` + `valid_at`, inspect the auto-recorded `.ec.org` session via `action: \"transcript\"`, or launch a live interactive `ui.render.portable` browser view via `action: \"view\"`.\n"
-    "- **Honest exact reasoning (`wb_reason`):** "
-    "Certified `logic.proof` theorems (`mode: \"prove\"`), uKanren relational search (`mode: \"search\"`), and exact integer/Ratio partitioning (`mode: \"partition\"`)."))
+    "# Enchant Polyglot Workbench (`ec mcp --workbench`)\n\n"
+    "You have a zero-config flight recorder, safety net, and living workspace attached to this repository. "
+    "Use these 7 domain-first tools across any language (TypeScript, Python, Rust, Go, JSON, Enchant) or non-coding task:\n\n"
+    "- **`inspect`** — Auto-detect the repo stack (`scope: \"repo\"`), read file outlines + SHA-256 `basis`, slice one exact function/class/key (`node`), or query warm LSP symbols, diagnostics, references, and hover (`lsp: \"auto\"`, with optional `allow_nix: true` for zero-link Nix provisioning).\n"
+    "- **`change`** — Propose (`dry_run: true`), apply atomically across multiple files with `verify: \"auto\"` (or explicit argv / `verify_lsp`) and **automatic bit-for-bit rollback on failure**, or `undo` any committed change by ID. Both verified changes and blocked attempts are recorded with diffs.\n"
+    "- **`remember`** & **`recall`** — Durable ECR2 bitemporal memory for facts, owners, pricing rules, and decisions with human ISO dates (`valid_from: \"2025-01-01\"`, `on: \"2025-06-15\"`), step time-travel (`as_of`), plain filters across `facts`/`symbols`/`diagnostics`/`changes`/`transcript`, and raw `datalog` joins.\n"
+    "- **`verify`** — Certified policy/logic proofs (`mode: \"prove\"`), exact integer/Ratio partitioning (`mode: \"optimize\"`), uKanren search (`mode: \"search\"`), and capability-sealed zero-side-effect what-if runs (`mode: \"sandbox\"`).\n"
+    "- **`scratchpad`** — Fast ~12 ms living REPL with captured stdout, recoverable errors (`debug_id`), exact BigInt/Decimal/Ratio math, polyglot helpers (`slurp`, `read-json`, `sh`, `wb-db`, `wb-q`, `#json|...|`, `#time\"...\"`, `#d[...]`), and automatic recording to the replayable audit log.\n"
+    "- **`board`** — Launch or stop the live interactive browser Workbench UI so a human can watch Codebase, Changes (with diffs & Undo), Knowledge (with 2D time-travel), and Audit Log in real time."))
 
 (defn render-markdown-section
   "Markdown section for AGENTS.md and SKILL.md (rendered from the same corpus)."

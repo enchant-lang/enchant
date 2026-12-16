@@ -1,16 +1,16 @@
-;; dev.source.polyglot — lossless structural span trees for non-Enchant files.
+;; dev.source.polyglot — O(N) lossless structural span trees for non-Enchant files.
 ;;
 ;; Shares Enchant Edit's exact tree contract (`dev.source.syntax` / `dev.source.org`):
 ;;   tree: {:src :len :count :nodes :lines :errors :lang :basis}
 ;;   node: {:id :kind :start :end :parent :children ...}
 ;;
-;; Source text stays ground truth; reading never throws. Every edit produces a
-;; pure reversible `dev.source.change` splice vector `[[from to text] ...]` with
-;; exact inverse and SHA-256 basis so any TypeScript, Rust, Go, Python, or JSON
-;; file can participate in Enchant's basis-checked, transactional editing pipeline.
+;; Uses single-pass linear `re-seq` tokenization (same strategy as `dev.source.syntax`)
+;; covering TS/JS regex & template literals, Python triple-quoted docstrings, Rust
+;; lifetimes & raw strings, comments, and JSON — so reading never throws and scales
+;; linearly to multi-thousand-line open-source files in milliseconds.
 
 (ns ^:native dev.source.polyglot
-  "Lossless polyglot structural CST reader and reversible splice builder."
+  "Lossless O(N) polyglot structural CST reader and reversible splice builder."
   (:require [clojure.string :as str]
             [dev.source.change :as ch]
             [dev.source.org :as org]
@@ -43,15 +43,9 @@
         :else :text))))
 
 (defn line-starts
-  "Vector of 0-based codepoint offsets where each line of `src` starts."
+  "O(N) vector of 0-based codepoint offsets where each line of `src` starts."
   [src]
-  (let [n (count src)]
-    (loop [i 0 acc [0]]
-      (let [nl (str/index-of src "\n" i)]
-        (if (nil? nl)
-          acc
-          (let [nxt (inc nl)]
-            (if (<= nxt n) (recur nxt (conj acc nxt)) acc)))))))
+  (sx/line-starts src))
 
 (defn offset->line
   "1-based line number for 0-based codepoint offset `pos`."
@@ -64,42 +58,79 @@
           (recur mid hi)
           (recur lo (dec mid)))))))
 
-(defn- hash-comment-lang? [lang]
-  (contains? #{:python :yaml :toml} lang))
-
-(defn- scan-string-end [src n pos quote-ch]
-  (loop [i (inc pos)]
-    (if (>= i n)
-      n
-      (let [c (ch/slice src i (inc i))]
-        (cond
-          (= c "\\") (recur (+ i 2))
-          (= c quote-ch) (inc i)
-          :else (recur (inc i)))))))
-
-(defn- scan-line-end [src n pos]
-  (let [nl (str/index-of src "\n" pos)]
-    (if nl nl n)))
-
-(defn- scan-block-comment-end [src n pos]
-  (let [close (str/index-of src "*/" (+ pos 2))]
-    (if close (+ close 2) n)))
-
 (def ^:private brace-openers {"{" [:brace "}"] "[" [:bracket "]"] "(" [:paren ")"]})
 (def ^:private brace-closers #{"}" "]" ")"})
 
+(def ^:private ts-token-re
+  #"(?:(?://[^\n]*)|(?:/\*[\s\S]*?\*/)|(?:[=(\[,:;!?&|{}\n][ \t]*/(?:\\[^\n]|\[(?:\\[^\n]|[^\]\n])*\]|[^/*\\\n])(?:\\[^\n]|\[(?:\\[^\n]|[^\]\n])*\]|[^/\\\n])*/[a-z]*)|(?:\"(?:\\[\s\S]|[^\"\\])*\")|(?:'(?:\\[\s\S]|[^'\\])*')|(?:`(?:\\[\s\S]|[^`\\])*`)|(?:[\{\}\[\]\(\)])|(?:[^/\"'`\{\}\[\]\(\)=,:;!?&|\n]+)|(?:[\s\S]))")
+
+(def ^:private py-token-re
+  #"(?:(?:\"\"\"[\s\S]*?\"\"\")|(?:'''[\s\S]*?''')|(?:\"(?:\\[\s\S]|[^\"\\])*\")|(?:'(?:\\[\s\S]|[^'\\])*')|(?:#[^\n]*)|(?:[\{\}\[\]\(\)])|(?:[^\"'#\{\}\[\]\(\)]+)|(?:[\s\S]))")
+
+(def ^:private rust-token-re
+  #"(?:(?://[^\n]*)|(?:/\*[\s\S]*?\*/)|(?:r##\"[\s\S]*?\"##)|(?:r#\"[\s\S]*?\"#)|(?:r\"[^\"]*\")|(?:\"(?:\\[\s\S]|[^\"\\])*\")|(?:'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|[\s\S])|[^'\\\n])')|(?:'[_a-zA-Z][_a-zA-Z0-9]*)|(?:[\{\}\[\]\(\)])|(?:[^/\"'r\{\}\[\]\(\)]+)|(?:[\s\S]))")
+
+(def ^:private json-token-re
+  #"(?:(?:\"(?:\\[\s\S]|[^\"\\])*\")|(?:[\{\}\[\]\(\)])|(?:[^\"\{\}\[\]\(\)]+)|(?:[\s\S]))")
+
+(def ^:private generic-token-re
+  #"(?:(?://[^\n]*)|(?:/\*[\s\S]*?\*/)|(?:\"(?:\\[\s\S]|[^\"\\])*\")|(?:'(?:\\[\s\S]|[^'\\])*')|(?:`(?:\\[\s\S]|[^`\\])*`)|(?:[\{\}\[\]\(\)])|(?:[^/\"'`\{\}\[\]\(\)]+)|(?:[\s\S]))")
+
+(defn- token-re-for [lang]
+  (case lang
+    (:ts :js) ts-token-re
+    :python   py-token-re
+    :rust     rust-token-re
+    :json     json-token-re
+    generic-token-re))
+
+(defn- handle-delim [c pos n lines nodes next-id stack errors braces]
+  (cond
+    (contains? brace-openers c)
+    (let [[kind closer] (get brace-openers c)
+          pid (:id (first stack))
+          nd {:id next-id :kind kind :start pos :open-end (inc pos) :end n
+              :close-start nil :parent pid :children [] :line (offset->line lines pos)}
+          ns2 (-> nodes
+                  (assoc next-id nd)
+                  (update-in [pid :children] conj next-id))
+          br2 (if (= kind :brace) (conj braces next-id) braces)]
+      [ns2 (inc next-id) (cons {:id next-id :closer closer} stack) errors br2])
+
+    (contains? brace-closers c)
+    (let [top (first stack)]
+      (if (= c (:closer top))
+        (let [fid (:id top)
+              ns2 (update nodes fid assoc :close-start pos :end (inc pos))]
+          [ns2 next-id (rest stack) errors braces])
+        (let [pid (:id top)
+              err-nd {:id next-id :kind :error :start pos :end (inc pos) :parent pid
+                      :children [] :error :unmatched :line (offset->line lines pos)}
+              ns2 (-> nodes
+                      (assoc next-id err-nd)
+                      (update-in [pid :children] conj next-id))]
+          [ns2 (inc next-id) stack
+           (conj errors {:id next-id :kind :error :error :unmatched :start pos})
+           braces])))
+
+    :else
+    [nodes next-id stack errors braces]))
+
 (defn- scan-brace-tree
-  "Single-pass lossless delimiter tree ignoring strings and comments."
+  "O(N) single-pass lossless delimiter tree ignoring strings, regexes, and comments."
   [src lang lines]
   (let [n (count src)
-        hash-c? (hash-comment-lang? lang)
-        root {:id 0 :kind :root :start 0 :end n :parent nil :children [] :line 1}]
-    (loop [i 0
+        root {:id 0 :kind :root :start 0 :end n :parent nil :children [] :line 1}
+        toks (re-seq (token-re-for lang) src)
+        ts-like? (contains? #{:ts :js} lang)]
+    (loop [xs toks
+           pos 0
            nodes {0 root}
            next-id 1
            stack [{:id 0 :closer nil}]
-           errors []]
-      (if (>= i n)
+           errors []
+           braces []]
+      (if (empty? xs)
         (let [[final-nodes final-errs]
               (reduce (fn [[ns es] frame]
                         (if (= 0 (:id frame))
@@ -110,81 +141,68 @@
                       [nodes errors]
                       (butlast stack))]
           {:src src :len n :count next-id :nodes final-nodes :lines lines
-           :errors final-errs :lang lang :basis (basis src)})
-        (let [c (ch/slice src i (inc i))
-              c2 (when (< (inc i) n) (ch/slice src i (+ i 2)))
-              top (first stack)]
+           :errors final-errs :brace-ids braces :lang lang :basis (basis src)})
+        (let [tok (first xs)
+              tlen (count tok)
+              next-pos (+ pos tlen)]
           (cond
-            (or (= c "\"") (= c "'") (= c "`"))
-            (recur (scan-string-end src n i c) nodes next-id stack errors)
+            (= tlen 1)
+            (if (or (contains? brace-openers tok) (contains? brace-closers tok))
+              (let [[ns2 nid2 st2 es2 br2] (handle-delim tok pos n lines nodes next-id stack errors braces)]
+                (recur (rest xs) next-pos ns2 nid2 st2 es2 br2))
+              (recur (rest xs) next-pos nodes next-id stack errors braces))
 
-            (and (not= lang :json) (= c2 "//"))
-            (recur (scan-line-end src n (+ i 2)) nodes next-id stack errors)
-
-            (and (not= lang :json) (= c2 "/*"))
-            (recur (scan-block-comment-end src n i) nodes next-id stack errors)
-
-            (and hash-c? (= c "#"))
-            (recur (scan-line-end src n (inc i)) nodes next-id stack errors)
-
-            (contains? brace-openers c)
-            (let [[kind closer] (get brace-openers c)
-                  pid (:id top)
-                  nd {:id next-id :kind kind :start i :open-end (inc i) :end n
-                      :close-start nil :parent pid :children [] :line (offset->line lines i)}
-                  ns2 (-> nodes
-                          (assoc next-id nd)
-                          (update-in [pid :children] conj next-id))]
-              (recur (inc i) ns2 (inc next-id) (cons {:id next-id :closer closer} stack) errors))
-
-            (contains? brace-closers c)
-            (if (= c (:closer top))
-              (let [fid (:id top)
-                    ns2 (update nodes fid assoc :close-start i :end (inc i))]
-                (recur (inc i) ns2 next-id (rest stack) errors))
-              (let [pid (:id top)
-                    err-nd {:id next-id :kind :error :start i :end (inc i) :parent pid
-                            :children [] :error :unmatched :line (offset->line lines i)}
-                    ns2 (-> nodes
-                            (assoc next-id err-nd)
-                            (update-in [pid :children] conj next-id))]
-                (recur (inc i) ns2 (inc next-id) stack
-                       (conj errors {:id next-id :kind :error :error :unmatched :start i}))))
+            ;; TS/JS regex token that absorbed a leading delimiter like `(/.../` or `{/.../`
+            (and ts-like? (> tlen 2)
+                 (let [c0 (subs tok 0 1)]
+                   (or (contains? brace-openers c0) (contains? brace-closers c0))))
+            (let [c0 (subs tok 0 1)
+                  [ns2 nid2 st2 es2 br2] (handle-delim c0 pos n lines nodes next-id stack errors braces)]
+              (recur (rest xs) next-pos ns2 nid2 st2 es2 br2))
 
             :else
-            (recur (inc i) nodes next-id stack errors)))))))
+            (recur (rest xs) next-pos nodes next-id stack errors braces)))))))
 
 (defn- decl-regex [lang]
   (case lang
-    (:ts :js) #"(?m)^([ \t]*)(?:export\s+)?(?:default\s+)?(?:async\s+)?(function\*?|class|interface|type|enum|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)"
-    :rust     #"(?m)^([ \t]*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(fn|struct|enum|trait|impl|type|mod|const)\s+([A-Za-z_][A-Za-z0-9_]*)"
+    (:ts :js) #"(?m)^([ \t]*)(?:export\s+)?(?:default\s+)?(?:declare\s+)?(?:abstract\s+)?(?:async\s+)?(function\*?|class|interface|type|enum|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)"
+    :rust     #"(?m)^([ \t]*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(?:const\s+)?(fn|struct|enum|trait|impl|type|mod|const)\s+([A-Za-z_][A-Za-z0-9_]*)"
     :go       #"(?m)^([ \t]*)(func|type|var|const)\s+(?:\([^)]*\)\s*)?([A-Za-z_][A-Za-z0-9_]*)"
     :python   #"(?m)^([ \t]*)(?:async\s+)?(def|class)\s+([A-Za-z_][A-Za-z0-9_]*)"
     nil))
 
-(defn- indent-block-end [src lines line-idx base-indent]
-  (let [total (count lines)
-        n (count src)]
-    (loop [li (inc line-idx) last-nonblank-end (if (< (inc line-idx) total) (dec (nth lines (inc line-idx))) n)]
+(defn- indent-block-end [line-vec lines line-idx base-indent]
+  (let [total (count line-vec)]
+    (loop [li (inc line-idx)
+           last-nonblank-end (+ (nth lines line-idx) (count (nth line-vec line-idx)))]
       (if (>= li total)
         last-nonblank-end
-        (let [ls (nth lines li)
-              le (if (< (inc li) total) (dec (nth lines (inc li))) n)
-              line-txt (ch/slice src ls le)]
+        (let [line-txt (nth line-vec li)
+              ls (nth lines li)]
           (if (str/blank? line-txt)
             (recur (inc li) last-nonblank-end)
             (let [ind (count (or (re-find #"^[ \t]*" line-txt) ""))]
               (if (<= ind base-indent)
                 last-nonblank-end
-                (recur (inc li) le)))))))))
+                (recur (inc li) (+ ls (count line-txt)))))))))))
 
-(defn- first-brace-after [tree pos max-pos]
-  (let [cands (filter (fn [nd]
-                        (and (= :brace (:kind nd))
-                             (>= (:start nd) pos)
-                             (<= (:start nd) max-pos)))
-                      (vals (:nodes tree)))]
-    (first (sort-by :start cands))))
+(defn- first-brace-after
+  "Binary-search sorted `:brace-ids` in O(log B) for the first `{...}` starting in [pos, max-pos]."
+  [tree pos max-pos]
+  (let [bids (:brace-ids tree)
+        nodes (:nodes tree)
+        cnt (count bids)]
+    (when (pos? cnt)
+      (loop [lo 0 hi (dec cnt) ans nil]
+        (if (> lo hi)
+          ans
+          (let [mid (quot (+ lo hi) 2)
+                nd (get nodes (nth bids mid))
+                s (:start nd)]
+            (cond
+              (< s pos) (recur (inc mid) hi ans)
+              (<= s max-pos) (recur lo (dec mid) nd)
+              :else (recur lo (dec mid) ans))))))))
 
 (defn- extract-json-decls [tree]
   (let [src (:src tree)
@@ -194,42 +212,59 @@
     (if-not top-obj
       []
       (let [obj (get (:nodes tree) top-obj)
-            n (:end obj)]
-        (loop [i (inc (:start obj)) acc []]
-          (if (>= i (dec n))
+            child-by-start (into {} (keep (fn [cid]
+                                            (let [c (get (:nodes tree) cid)]
+                                              [(:start c) c]))
+                                          (:children obj)))
+            body (ch/slice src (inc (:start obj)) (dec (:end obj)))
+            base-off (inc (:start obj))
+            toks (re-seq json-token-re body)]
+        (loop [xs toks off base-off depth 0 acc []]
+          (if (empty? xs)
             acc
-            (let [c (ch/slice src i (inc i))]
+            (let [tok (first xs)
+                  tlen (count tok)]
               (cond
-                (= c "\"")
-                (let [ke (scan-string-end src n i "\"")
-                      kname (ch/slice src (inc i) (dec ke))
-                      colon (str/index-of src ":" ke)]
-                  (if (and colon (< colon n))
-                    (let [vs (loop [p (inc colon)]
-                               (if (and (< p n) (re-matches #"\s" (ch/slice src p (inc p))))
-                                 (recur (inc p))
-                                 p))
-                          child-box (first (filter #(and (= top-obj (:parent %)) (= vs (:start %)))
-                                                   (vals (:nodes tree))))
-                          ve (cond
-                               child-box (:end child-box)
-                               (and (< vs n) (= "\"" (ch/slice src vs (inc vs)))) (scan-string-end src n vs "\"")
-                               :else (loop [p vs]
-                                       (if (or (>= p (dec n))
-                                               (contains? #{"," "}" "\n"} (ch/slice src p (inc p))))
-                                         p
-                                         (recur (inc p)))))]
-                      (recur (max (inc vs) ve)
-                             (conj acc {:kind :json-entry :name kname :start i :end ve
-                                        :line (offset->line lines i)})))
-                    (recur ke acc)))
-
-                (contains? brace-openers c)
-                (let [box (first (filter #(= i (:start %)) (vals (:nodes tree))))]
-                  (recur (if box (:end box) (inc i)) acc))
-
+                (or (= tok "{") (= tok "["))
+                (recur (rest xs) (+ off tlen) (inc depth) acc)
+                (or (= tok "}") (= tok "]"))
+                (recur (rest xs) (+ off tlen) (max 0 (dec depth)) acc)
+                (and (= depth 0) (str/starts-with? tok "\"") (> tlen 1))
+                (let [kname (subs tok 1 (dec tlen))
+                      ;; Look ahead for `: <value>` in remaining tokens
+                      after-key (rest xs)
+                      colon-skip (loop [ys after-key p (+ off tlen)]
+                                   (if (empty? ys)
+                                     nil
+                                     (let [y (first ys) yl (count y)]
+                                       (if (str/includes? y ":")
+                                         (let [ci (str/index-of y ":")
+                                               rem-s (subs y (inc ci))
+                                               trimmed (str/triml rem-s)
+                                               val-off (+ p ci 1 (- (count rem-s) (count trimmed)))]
+                                           (if (seq trimmed)
+                                             {:ys (cons trimmed (rest ys)) :off val-off}
+                                             {:ys (rest ys) :off (+ p yl)}))
+                                         (if (str/blank? y)
+                                           (recur (rest ys) (+ p yl))
+                                           nil)))))]
+                  (if-not colon-skip
+                    (recur (rest xs) (+ off tlen) depth acc)
+                    (let [vs (:off colon-skip)
+                          box (get child-by-start vs)
+                          ve (if box
+                               (:end box)
+                               (let [vtok (first (:ys colon-skip))]
+                                 (if (and vtok (str/starts-with? vtok "\""))
+                                   (+ vs (count vtok))
+                                   (let [raw (or vtok "")
+                                         cut (or (str/index-of raw ",") (str/index-of raw "\n") (count raw))]
+                                     (+ vs (count (str/trimr (subs raw 0 cut))))))))]
+                      (recur (rest xs) (+ off tlen) depth
+                             (conj acc {:kind :json-entry :name kname :start off :end ve
+                                        :line (offset->line lines off)})))))
                 :else
-                (recur (inc i) acc)))))))))
+                (recur (rest xs) (+ off tlen) depth acc)))))))))
 
 (defn- extract-decls [tree]
   (let [lang (:lang tree)
@@ -240,30 +275,30 @@
       (nil? (decl-regex lang)) []
       :else
       (let [re (decl-regex lang)
-            total-lines (count lines)
+            line-vec (vec (str/split-lines src))
             n (count src)]
         (vec
          (keep-indexed
-          (fn [li ls]
-            (let [le (if (< (inc li) total-lines) (dec (nth lines (inc li))) n)
-                  line-txt (ch/slice src ls le)]
-              (when-let [m (re-find re line-txt)]
-                (let [indent-str (nth m 1)
-                      kw-kind (nth m 2)
-                      sym-name (nth m 3)
-                      local-var? (and (> (count indent-str) 0)
-                                      (contains? #{"const" "let" "var"} kw-kind))]
-                  (when-not local-var?
-                    (let [start (+ ls (count indent-str))
-                          end-pos
-                          (if (= lang :python)
-                            (indent-block-end src lines li (count indent-str))
-                            (if-let [brace (first-brace-after tree start (min n (+ le 240)))]
-                              (:end brace)
-                              le))]
-                      {:kind (keyword kw-kind) :name sym-name :start start :end end-pos
-                       :line (inc li)}))))))
-          lines))))))
+          (fn [li line-txt]
+            (when-let [m (re-find re line-txt)]
+              (let [ls (nth lines li)
+                    le (+ ls (count line-txt))
+                    indent-str (nth m 1)
+                    kw-kind (nth m 2)
+                    sym-name (nth m 3)
+                    local-var? (and (> (count indent-str) 0)
+                                    (contains? #{"const" "let" "var"} kw-kind))]
+                (when-not local-var?
+                  (let [start (+ ls (count indent-str))
+                        end-pos
+                        (if (= lang :python)
+                          (indent-block-end line-vec lines li (count indent-str))
+                          (if-let [brace (first-brace-after tree start (min n (+ le 240)))]
+                            (:end brace)
+                            le))]
+                    {:kind (keyword kw-kind) :name sym-name :start start :end end-pos
+                     :line (inc li)})))))
+          line-vec))))))
 
 (defn- attach-decls [tree]
   (let [decls (extract-decls tree)]
@@ -303,12 +338,11 @@
                 :kind (:kind nd)
                 :name (or (:title nd) (:lang nd) (name (:kind nd)))
                 :line (offset->line lines (:start nd))
-                :start (:start nd)
-                :end (:end nd)}))
+                :start (:start nd) :end (:end nd)}))
            (sort-by :start (vals (:nodes tree)))))))
 
 (defn read-tree
-  "Read `src` for `lang-or-path` into Enchant Edit's lossless span-tree shape."
+  "Read `src` for `lang-or-path` into Enchant Edit's lossless span-tree shape in O(N)."
   [src lang-or-path]
   (let [s (str (or src ""))
         lang (detect-lang lang-or-path)]

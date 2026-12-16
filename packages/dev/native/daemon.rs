@@ -1347,10 +1347,11 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
                    (try
                      (let [ir (ec.data.json/decode (mcp/handle-jsonrpc! s \"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":1,\\\"method\\\":\\\"initialize\\\",\\\"params\\\":{{\\\"protocolVersion\\\":\\\"2024-11-05\\\"}}}}\"))
                            tl (ec.data.json/decode (mcp/handle-jsonrpc! s \"{{\\\"jsonrpc\\\":\\\"2.0\\\",\\\"id\\\":2,\\\"method\\\":\\\"tools/list\\\"}}\"))]
-                       (when-not (ec.str/contains? (get (get ir \"result\") \"instructions\") \"wb_code\")
+                       (when-not (ec.str/contains? (get (get ir \"result\") \"instructions\") \"change\")
                          (throw \"workbench MCP missing instructions\"))
-                       (when-not (some #(= \"wb_code\" (get % \"name\")) (get (get tl \"result\") \"tools\"))
-                         (throw \"workbench MCP missing wb_code tool\")))
+                       (when-not (and (some #(= \"inspect\" (get % \"name\")) (get (get tl \"result\") \"tools\"))
+                                      (some #(= \"change\" (get % \"name\")) (get (get tl \"result\") \"tools\")))
+                         (throw \"workbench MCP missing inspect/change tools\")))
                      (finally (mcp/close-server! s))))",
                 root.to_string_lossy()
             );

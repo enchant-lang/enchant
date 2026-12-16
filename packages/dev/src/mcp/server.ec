@@ -210,9 +210,16 @@
                        (assoc a "op" "fork"))]
         (dispatch-realm-op! srv fork-req))
 
-      ("wb_code" "wb_memory" "wb_reason")
+      ("inspect" "change" "remember" "recall" "verify" "scratchpad" "board")
       (if-let [wb-state (:workbench srv)]
-        (wb/call-tool! wb-state tool-name a)
+        (wb/call-tool! wb-state tool-name a
+                       {:eval!  (fn [args] (dispatch-realm-op! srv (assoc args "op" "eval")))
+                        :debug! (fn [args] (dispatch-realm-op! srv (assoc args "op" "debug")))
+                        :fork!  (fn [code]
+                                  (dispatch-realm-op!
+                                   srv
+                                   {"op" "fork" "code" code
+                                    :caps {:fs-roots [] :net false :cmd false :env-write false}}))})
         {:ok false :error "workbench tools require `ec mcp --workbench`"})
 
       "enchant_memory"
@@ -318,12 +325,8 @@
               (let [base-tools (if (:notebook srv)
                                  tool-specs
                                  (vec (remove #(= "enchant_notebook" (:name %)) tool-specs)))
-                    wb-only #{"enchant_repl_eval" "enchant_repl_debug" "enchant_repl_inspect"
-                              "enchant_repl_discover" "enchant_repl_fork" "enchant_repl_status"
-                              "enchant_notebook"}
                     exposed (if (:workbench? srv)
-                              (vec (concat (filter #(contains? wb-only (:name %)) base-tools)
-                                           wb/tool-specs))
+                              wb/tool-specs
                               base-tools)]
                 {"jsonrpc" "2.0"
                  "id"      id
