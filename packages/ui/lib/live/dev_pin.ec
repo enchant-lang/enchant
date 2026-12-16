@@ -99,12 +99,21 @@
   (when (and (string? s) (seq (String/trim s)))
     (vec (remove empty? (map String/trim (String/split s ","))))))
 
+(defn- prod-env? []
+  (let [e (or (System/get_env "EC_ENV") (System/get_env "BL_ENV") "")]
+    (or (= "production" e) (= "prod" e))))
+
 (defn effective-config
-  "Resolve the effective dev-pin configuration for `cwd`, or nil if disabled."
+  "Resolve the effective dev-pin configuration for `cwd`, or nil if disabled.
+   Opt-out in development: enabled by default unless running in a release image,
+   EC_ENV/BL_ENV=production|prod, EC_DEV_PIN=0 / BL_DEV_PIN=0, :devtools false,
+   or :dev-pin false / {:enabled? false}."
   ([] (effective-config (BeamLisp/cwd)))
   ([cwd]
    (when (and (not (release-image?))
+              (not (prod-env?))
               (not= "0" (System/get_env "BL_DEV_PIN"))
+              (not= "0" (System/get_env "EC_DEV_PIN"))
               (not= :off (Process/get :bl.serve/devtools)))
      (let [proj (try (env/project cwd) (catch _ nil))
            proj-dp (when (map? proj) (:dev-pin proj))
@@ -118,13 +127,13 @@
                               (= true fb) {:enabled? true}
                               (= false fb) {:enabled? false}
                               :else nil)))
-           force-on? (= "1" (System/get_env "BL_DEV_PIN"))
+           force-on? (or (= "1" (System/get_env "BL_DEV_PIN"))
+                         (= "1" (System/get_env "EC_DEV_PIN")))
            dp (cond
                 (and (map? raw-dp) (= false (:enabled? raw-dp))) nil
                 (and (map? proj) (= false (:devtools proj)) (not force-on?)) nil
                 (map? raw-dp) raw-dp
-                force-on? {:enabled? true}
-                :else nil)]
+                :else {:enabled? true})]
        (when (and dp (not= false (:enabled? dp)))
          (let [project-root (Path/expand (or (not-empty (System/get_env "BL_DEV_PIN_PROJECT_ROOT"))
                                              (:project-root dp)
