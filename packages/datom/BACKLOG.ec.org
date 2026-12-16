@@ -1,0 +1,47 @@
+#+title: Datom Package Backlog — Unapproved Future Frontiers
+#+date: 2026-12-16
+#+subtitle: Recorded for future evaluation; NOT approved for implementation yet
+
+* Status
+
+The items below were identified during Wave 3 / Wave 4A of Datom Next
+([[file:../../research/datom-next/ROADMAP.ec.org][Datom Next Roadmap]]) and are explicitly parked as *unapproved backlog*
+ideas to revisit later. Do not implement or advertise them as supported
+features without explicit approval and a dedicated qualification plan.
+
+* Backlog Item 1 (Wave 4 Frontier 4): Zero-Trust Speculative Computation with Deterministic Trace Certificates
+
+- *Status:* =UNAPPROVED BACKLOG — NOT IMPLEMENTED=
+- *Concept:* Because =datom.change.dbsp.compiler/checkpoint= is pure EDN,
+  =datom.replica.raft= is a pure deterministic transition core, and
+  =datom.replica.evidence/validate-trace= independently verifies safety laws
+  over execution traces, untrusted or spot compute nodes (browsers, remote
+  GPUs, cheap edge workers) could run speculative incremental maintenance or
+  workflow evaluations and return trace-checkable work bundles that a trusted
+  owner verifies in microseconds before publishing.
+- *Open questions to answer before approval:*
+  1. Cryptographic or probabilistic spot-checking cost vs trusted CPU
+     recomputation for high-fanout joins.
+  2. Information-disclosure bounds when shipping projected inputs to untrusted
+     workers (cardinality / equality leakage).
+  3. Exact failure semantics when a speculative worker returns a well-formed
+     but semantically wrong histogram.
+
+* Backlog Item 2 (Wave 4 Frontier 5): Executable Counterfactual Time-Travel for Organizations ("Branch at Basis B")
+
+- *Status:* =UNAPPROVED BACKLOG — NOT IMPLEMENTED=
+- *Concept:* Because =rig.mesh.process= captures every state transition as a
+  pure =decide-fn= over recorded inputs in Datom, and =datom/as-of= +
+  =datom.change.dbsp.compiler= + =rig.mesh.sim= are deterministic, an
+  organization could fork a live database at immutable basis =B=, swap in a
+  candidate routing rule or pricing policy, replay historical commands and
+  clock advances in a sandboxed simulation with external outbox side effects
+  disabled, and compare SLA, capacity, and escrow outcomes before promoting
+  the new rule live.
+- *Open questions to answer before approval:*
+  1. Hard isolation guarantees ensuring sandboxed replay can never leak an
+     external side effect or touch live credentials.
+  2. Handling causal feedback loops (historical customer behavior was conditioned
+     on the old rule, so pure replay cannot predict altered customer responses).
+  3. Memory and storage budgets for long counterfactual branches against
+     multi-GiB production histories.

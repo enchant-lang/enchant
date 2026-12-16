@@ -406,7 +406,7 @@
                           ds (set datoms)
                           old-m (get-in st [:row-mult row] 0)
                           new-m (+ old-m w)
-                          prov-entry {:binding binding :datoms (vec (sort-by pr-str ds))}
+                          prov-entry {:binding binding :datoms ds}
                           st1 (if (> w 0)
                                 (update-in st [:row-prov row] (fnil conj #{}) prov-entry)
                                 (update-in st [:row-prov row] (fn [s] (let [s2 (disj (or s #{}) prov-entry)]
@@ -578,12 +578,26 @@
                     (reduce (fn [r [tup w]]
                               (if (> w 0) (rel-add r tup) (rel-remove r tup)))
                             rel ds))
-        pos-after (vec (map-indexed (fn [i r] (apply-rel r (get pos-d i []))) pos-before))
-        neg-after (vec (map-indexed (fn [i r] (apply-rel r (get neg-d i []))) neg-before))
+        pos-after (if (empty? pos-d)
+                    pos-before
+                    (vec (map-indexed (fn [i r]
+                                        (if-let [ds (get pos-d i)]
+                                          (apply-rel r ds)
+                                          r))
+                                      pos-before)))
+        neg-after (if (empty? neg-d)
+                    neg-before
+                    (vec (map-indexed (fn [i r]
+                                        (if-let [ds (get neg-d i)]
+                                          (apply-rel r ds)
+                                          r))
+                                      neg-before)))
         ;; 1. Compute exact telescoping k-way positive join delta
-        raw-join-deltas (vec (mapcat (fn [i]
-                                       (join-delta-term plan pos-before pos-after i (get pos-d i [])))
-                                     (range (count pos-specs))))
+        raw-join-deltas (if (empty? pos-d)
+                          []
+                          (vec (mapcat (fn [i]
+                                         (join-delta-term plan pos-before pos-after i (get pos-d i [])))
+                                       (range (count pos-specs)))))
         filt-deltas (filterv #(eval-filters? (:filters plan) (:binding %)) raw-join-deltas)
         ;; 2. Update pos-store & neg-idx from positive join deltas (evaluated against neg-before!)
         [pstore1 nidx1 vis1]
@@ -771,7 +785,10 @@
                                            (get-in view [:binding-prov dk] #{})))
                                     dks))]
           {:row row :present? true :multiplicity (count supports) :supports supports})
-        (let [sup (vec (sort-by pr-str (get-in view [:row-prov row] #{})))]
+        (let [sup (mapv (fn [entry]
+                          {:binding (:binding entry)
+                           :datoms (vec (sort-by pr-str (:datoms entry)))})
+                        (sort-by pr-str (get-in view [:row-prov row] #{})))]
           {:row row :present? true :multiplicity (get-in view [:row-mult row] (count sup)) :supports sup}))
       (if-let [cause (get-in view [:last-retracted row])]
         {:row row :present? false :cause cause}

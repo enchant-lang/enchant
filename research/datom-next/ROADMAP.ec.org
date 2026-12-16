@@ -34,27 +34,17 @@ workstation checkout:
    =ec.data.durable= beyond full-snapshot checkpoint rewrites for datasets
    substantially larger than RAM under continuous foreground load.
 
-* Unforeseen Frontiers Opened (Wave 4 Candidates)
+* Wave 4A Delivered (Frontiers 1–3)
 
-1. *Proof-Carrying Reactive Computation:* Fusing =datom.change.dbsp.compiler=
-   (=explain=), =datom.change.dbsp.provenance=, and =datom.replica.evidence= so
-   every derived dashboard cell, router decision, or agent answer carries a live,
-   machine-checkable causal proof certificate that auto-retracts on counterexample
-   or clock expiry.
-2. *Time-as-a-First-Class-Delta (=advance-time=):* Because =:db/expires-at= now
-   drives synthetic =-1= DBSP retractions with zero Datom writes, TTLs, leases,
-   cache freshness, and parked process deadlines all unify into one temporal
-   delta stream.
-3. *Epistemic DBSP (3-Valued Incremental Views):* Lifting =integrations.sync.coverage=
-   directly into =datom.change.dbsp.compiler='s Z-set weights so incremental joins
-   and negations propagate =:present= / =:absent-complete= / =:unknown= live as
-   upstream APIs go stale or reconnect.
-4. *Hybrid CALM + Raft + Escrow Applications in One Topology:* Running
-   coordination-free CRDT registers, zero-lock offline Escrow quotas, and
-   Raft-ordered fenced leases side-by-side inside a single =rig.mesh= blueprint
-   and verifying all six invariants together via =datom.replica.evidence/validate-trace=.
-5. *Autonomous Self-Healing Agents over Durable Processes + Provenance:*
-   AI/logic agents whose multi-step plans live in =rig.mesh.process= (fenced,
-   idempotent, surviving crashes) and whose world beliefs live in
-   =datom.change.dbsp.compiler= + =provenance= (auto-invalidated the instant a
-   counterexample arrives or an observation expires).
+| Frontier | Scope | Status | Evidence |
+|----------+-------+--------+----------|
+| F1 Time-as-Delta | =datom.time.stream= — unified zero-write clock ticks across DBSP/Epistemic views, observation freshness, active leases, and parked deadlines (=next-deadline= / =step-next=) | Done | [[file:../connected-datom-consistency/journal/150-frontiers-123-and-crm-pressure-test.ec.org][Journal 150]] |
+| F2 Epistemic DBSP | =datom.change.dbsp.epistemic= — 3-valued incremental Z-sets (=:present= / =:absent-complete= / =:unknown=) across joins, dual negation, coverage drops/recovery, and zero-write clock ticks | Done | [[file:../connected-datom-consistency/journal/150-frontiers-123-and-crm-pressure-test.ec.org][Journal 150]] |
+| F3 Certified Self-Correcting Agents | =datom.change.dbsp.certified= (SHA-256 certificates with =:support-datoms=, =:absent-guards=, =:valid-until=, =:lease-fence=) + =rig.mesh.agent= (TOCTOU-guarded durable plans & counterexample auto-replan) | Done | [[file:../connected-datom-consistency/journal/150-frontiers-123-and-crm-pressure-test.ec.org][Journal 150]] |
+
+* Unapproved Backlog (Frontiers 4–5)
+
+Parked for future evaluation (not approved or implemented) in
+[[file:../../packages/datom/BACKLOG.ec.org][packages/datom/BACKLOG.ec.org]]:
+- Frontier 4: Zero-Trust Speculative Computation with Deterministic Trace Certificates
+- Frontier 5: Executable Counterfactual Time-Travel for Organizations ("Branch at Basis B")
