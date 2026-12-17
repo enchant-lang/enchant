@@ -3064,11 +3064,13 @@ pub struct GetKwIcSlot {
 pub struct AutoTierJitCode {
     _module: CnpModule,
     _ic_slots: Vec<Box<GetKwIcSlot>>,
+    _peer_jits: Vec<std::sync::Arc<AutoTierJitCode>>,
     pub fn_ptr: extern "C" fn(*const i64, *mut u64, *const u64) -> i64,
     pub expected_epoch: u64,
     pub arity: usize,
     pub returns_bool: bool,
     pub is_value_mode: bool,
+    pub uses_scratch: bool,
     pub code_bytes: usize,
     pub compile_us: f64,
 }
@@ -3556,11 +3558,13 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     Some(std::sync::Arc::new(AutoTierJitCode {
         _module: m,
         _ic_slots: Vec::new(),
+        _peer_jits: Vec::new(),
         fn_ptr,
         expected_epoch,
         arity: chunk.arity as usize,
         returns_bool,
         is_value_mode: false,
+        uses_scratch: false,
         code_bytes,
         compile_us,
     }))
@@ -3604,6 +3608,53 @@ extern "C" fn ec_jit_empty_borrowed(coll_bits: u64) -> u64 {
     crate::ec_vm::empty_without_runtime(&c)
         .map(|b| crate::value::Value::bool(b).raw_bits())
         .unwrap_or(0)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_seq_borrowed(coll_bits: u64) -> u64 {
+    let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    if c.is_nil() || c.is_empty_list() {
+        return VJIT_NIL;
+    }
+    if let Some(h) = c.as_heap() {
+        match &h.payload {
+            crate::value::HeapPayload::Cons(_, _) => coll_bits,
+            crate::value::HeapPayload::Vec(xs) if xs.is_empty() => VJIT_NIL,
+            crate::value::HeapPayload::ChampMap(n) if n.len() == 0 => VJIT_NIL,
+            crate::value::HeapPayload::Set(n) if n.len() == 0 => VJIT_NIL,
+            _ => VJIT_DEOPT,
+        }
+    } else {
+        VJIT_DEOPT
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_not_empty_borrowed(coll_bits: u64) -> u64 {
+    let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    match crate::ec_vm::empty_without_runtime(&c) {
+        Some(true) => VJIT_NIL,
+        Some(false) => coll_bits,
+        None => VJIT_DEOPT,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_rest_borrowed(coll_bits: u64) -> u64 {
+    let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    if c.is_nil() || c.is_empty_list() {
+        return crate::value::Value::empty_list().raw_bits();
+    }
+    if let Some(h) = c.as_heap() {
+        if let crate::value::HeapPayload::Cons(_, tl) = &h.payload {
+            return if tl.is_nil() {
+                crate::value::Value::empty_list().raw_bits()
+            } else {
+                tl.raw_bits()
+            };
+        }
+    }
+    VJIT_DEOPT
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -3986,11 +4037,180 @@ extern "C" fn ec_jit_str_starts_with_borrowed(s_bits: u64, p_bits: u64) -> u64 {
     if sb.starts_with(pb) { VJIT_TRUE } else { VJIT_FALSE }
 }
 
-/// Compile a read-only / non-allocating `ec_vm::ArityChunk` operating on arbitrary
-/// 64-bit NaN-boxed `Value`s (`ShapeMap` `GetKw`, `Vec` `Count`/`Nth`/`First`/`Second`,
-/// `IsNil`/`IsSome`/`IsKeyword`/`IsVec`/`IsMap`/`Identical`/`Eq`, and 48-bit small-int
-/// loops) into native x86_64 machine code with ZERO `Arc` refcount churn!
+// Per-thread scratch arena for pure Value-mode JIT allocations.
 #[cfg(target_arch = "x86_64")]
+thread_local! {
+    /// Per-thread scratch arena holding owned `Value`s produced during a pure
+    /// Value-mode JIT call (`Op::Deref`, `Op::MakeVec`, `Op::Assoc`, `Op::Conj`,
+    /// `Op::ToVec`, `cons`). Virtual registers remain raw borrowed `u64` bits
+    /// with zero RC churn; `ec_vm` clones the return value (if any) and truncates
+    /// this arena back to `mark` on return or deopt (100% leak- and exception-safe).
+    static JIT_SCRATCH_OWNED: std::cell::RefCell<Vec<crate::value::Value>> =
+        std::cell::RefCell::new(Vec::with_capacity(64));
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub fn jit_scratch_mark() -> usize {
+    JIT_SCRATCH_OWNED.with(|cell| cell.borrow().len())
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub fn jit_scratch_truncate(mark: usize) {
+    JIT_SCRATCH_OWNED.with(|cell| {
+        let mut v = cell.borrow_mut();
+        if v.len() > mark {
+            v.truncate(mark);
+        }
+    });
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn jit_scratch_retain(val: crate::value::Value) -> u64 {
+    let bits = val.raw_bits();
+    if !val.is_heap_ref() {
+        return bits;
+    }
+    JIT_SCRATCH_OWNED.with(|cell| {
+        let mut v = cell.borrow_mut();
+        if v.len() >= 8192 {
+            return VJIT_DEOPT;
+        }
+        v.push(val);
+        bits
+    })
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_deref_scratch(atom_bits: u64) -> u64 {
+    let sv = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(atom_bits) });
+    if sv.is_atom_ref() && !sv.is_special_deref() {
+        match crate::value::atom_deref(&sv) {
+            Ok(val) => jit_scratch_retain(val),
+            Err(_) => VJIT_DEOPT,
+        }
+    } else if let Some(crate::value::HeapPayload::Reduced(inner)) = sv.payload_ref() {
+        jit_scratch_retain(inner.clone())
+    } else {
+        VJIT_DEOPT
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_make_vec_scratch(raw_ptr: *const u64, len: usize) -> u64 {
+    let mut items = crate::value::take_pooled_vec(len);
+    for i in 0..len {
+        let bits = unsafe { *raw_ptr.add(i) };
+        let borrowed = std::mem::ManuallyDrop::new(unsafe {
+            std::mem::transmute::<u64, crate::value::Value>(bits)
+        });
+        items.push((*borrowed).clone());
+    }
+    jit_scratch_retain(crate::value::Value::vec(items))
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_assoc_scratch(m_bits: u64, k_bits: u64, v_bits: u64) -> u64 {
+    let mv = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(m_bits) });
+    let kv = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(k_bits) });
+    let vv = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(v_bits) });
+    if matches!(mv.payload_ref(), Some(crate::value::HeapPayload::SortedMap { .. })) {
+        return VJIT_DEOPT;
+    }
+    let out = if let Some(crate::value::HeapPayload::Vec(xs)) = mv.payload_ref() {
+        let meta = mv.meta();
+        if let Some(i) = kv.as_int() {
+            let idx = i as usize;
+            if i >= 0 && idx < xs.len() {
+                let mut nv = xs.clone();
+                nv[idx] = (*vv).clone();
+                let v = crate::value::Value::vec(nv);
+                if meta.is_nil() { v } else { v.with_meta(meta) }
+            } else if i >= 0 && idx == xs.len() {
+                let mut nv = Vec::with_capacity(xs.len() + 1);
+                nv.extend_from_slice(xs);
+                nv.push((*vv).clone());
+                let v = crate::value::Value::vec(nv);
+                if meta.is_nil() { v } else { v.with_meta(meta) }
+            } else {
+                (*mv).clone()
+            }
+        } else {
+            (*mv).clone()
+        }
+    } else {
+        (*mv).clone().map_assoc((*kv).clone(), (*vv).clone())
+    };
+    jit_scratch_retain(out)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_conj_scratch(c_bits: u64, i_bits: u64) -> u64 {
+    let cv = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(c_bits) });
+    let iv = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(i_bits) });
+    let out = if cv.is_nil() {
+        crate::value::Value::list_from_slice(&[(*iv).clone()])
+    } else if cv.is_empty_list() {
+        let meta = cv.meta();
+        let v = crate::value::Value::cons((*iv).clone(), crate::value::Value::empty_list());
+        if meta.is_nil() { v } else { v.with_meta(meta) }
+    } else if matches!(cv.payload_ref(), Some(crate::value::HeapPayload::Vec(_))) {
+        (*cv).clone().vec_conj((*iv).clone())
+    } else if matches!(cv.payload_ref(), Some(crate::value::HeapPayload::Cons(_, _))) {
+        let meta = cv.meta();
+        let v = crate::value::Value::cons((*iv).clone(), cv.unwrap_meta().clone());
+        if meta.is_nil() { v } else { v.with_meta(meta) }
+    } else if cv.is_set_like() && !matches!(cv.payload_ref(), Some(crate::value::HeapPayload::SortedSet { .. })) {
+        (*cv).clone().set_conj((*iv).clone())
+    } else {
+        return VJIT_DEOPT;
+    };
+    jit_scratch_retain(out)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_cons_scratch(hd_bits: u64, tl_bits: u64) -> u64 {
+    let hd = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(hd_bits) });
+    let tl = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(tl_bits) });
+    let out = if tl.is_nil() {
+        crate::value::Value::cons((*hd).clone(), crate::value::Value::empty_list())
+    } else if tl.is_empty_list() || matches!(tl.payload_ref(), Some(crate::value::HeapPayload::Cons(_, _))) {
+        crate::value::Value::cons((*hd).clone(), (*tl).clone())
+    } else if let Some(crate::value::HeapPayload::Vec(xs)) = tl.payload_ref() {
+        let mut tail = crate::value::Value::empty_list();
+        for item in xs.iter().rev() {
+            tail = crate::value::Value::cons(item.clone(), tail);
+        }
+        crate::value::Value::cons((*hd).clone(), tail)
+    } else {
+        return VJIT_DEOPT;
+    };
+    jit_scratch_retain(out)
+}
+
+#[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_to_vec_scratch(s_bits: u64) -> u64 {
+    let sv = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(s_bits) });
+    if sv.is_nil() || sv.is_empty_list() {
+        return jit_scratch_retain(crate::value::Value::vec(Vec::new()));
+    }
+    if matches!(sv.payload_ref(), Some(crate::value::HeapPayload::Vec(_))) {
+        return s_bits;
+    }
+    if matches!(sv.payload_ref(), Some(crate::value::HeapPayload::Cons(_, _))) {
+        let mut out = Vec::new();
+        let mut cur = (*sv).clone();
+        while let Some(crate::value::HeapPayload::Cons(hd, tl)) = cur.payload_ref() {
+            out.push(hd.clone());
+            cur = tl.clone();
+        }
+        return jit_scratch_retain(crate::value::Value::vec(out));
+    }
+    VJIT_DEOPT
+}
+
 #[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_get_kw_ic_miss(map_bits: u64, atom_id: u32, ic_ptr: *mut GetKwIcSlot) -> u64 {
     let v = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(map_bits) });
@@ -4021,6 +4241,16 @@ pub fn compile_bc_value_x64_with_self(
     expected_epoch: u64,
     self_func_id: Option<u32>,
 ) -> Option<std::sync::Arc<AutoTierJitCode>> {
+    compile_bc_value_x64_with_peers(chunk, expected_epoch, self_func_id, &[])
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn compile_bc_value_x64_with_peers(
+    chunk: &crate::ec_vm::ArityChunk,
+    expected_epoch: u64,
+    self_func_id: Option<u32>,
+    peers: &[(u32, u8, std::sync::Arc<AutoTierJitCode>)],
+) -> Option<std::sync::Arc<AutoTierJitCode>> {
     use crate::ec_vm::Op;
     if chunk.is_variadic || chunk.arity as usize > 8 || chunk.num_regs as usize > 64 || chunk.code.is_empty() {
         return None;
@@ -4043,6 +4273,7 @@ pub fn compile_bc_value_x64_with_self(
                 Op::LoadConst(..) | Op::Move(..) | Op::MoveConsume(..)
                 | Op::MakeMap(..) | Op::MakeShapeMap(..) | Op::MakeVec(..)
                 | Op::Str(..) | Op::Assoc(..) | Op::CallBuiltin(..) | Op::CallPrim(..)
+                | Op::CallUserFn(..)
                 | Op::GetKw(..) | Op::MapGet(..) | Op::Nth(..) | Op::First(..) | Op::Second(..) => {
                     pc + 1 < chunk.code.len() && cold_throw[pc + 1]
                 }
@@ -4055,9 +4286,32 @@ pub fn compile_bc_value_x64_with_self(
     }
 
     // Pass 1: Verify every reachable non-cold opcode is supported in zero-RC borrowed Value mode
+    // (with optional pure scratch-arena allocation for Deref/MakeVec/Assoc/Conj/Cons/ToVec).
     let nth_atom = crate::value::intern_atom("nth").0;
     let fast_nth_id = crate::macro_eval::FastOp::Nth as u16;
-    let mut has_self_rec = false;
+    let rest_atom = crate::value::intern_atom("rest").0;
+    let fast_rest_id = crate::macro_eval::FastOp::Rest as u16;
+    let cons_atom = crate::value::intern_atom("cons").0;
+    // Keep FBIP-mutating loops (which update a unique map/vec in place across loop iterations)
+    // on Tier-0 so `rc == 1` in-place mutation isn't defeated by scratch-arena retention.
+    let has_back_edge = chunk.code.iter().any(|op| matches!(
+        *op,
+        Op::Jump(off) | Op::JumpIfFalse(_, off) | Op::JumpIfTrue(_, off) if off < 0
+    ));
+    let has_fbip_mut_in_loop = has_back_edge
+        && chunk.code.iter().any(|op| matches!(
+            *op,
+            Op::AssocMove(..) | Op::ConjMove(..) | Op::DissocMove(..)
+        ));
+    let allow_scratch_alloc = !has_buf_mut && !has_fbip_mut_in_loop;
+    let mut has_native_call = false;
+    let mut has_make_vec = false;
+    let mut uses_scratch = false;
+    let mut kept_peers: Vec<std::sync::Arc<AutoTierJitCode>> = Vec::new();
+    let find_peer = |fid: u32, argc: u8| -> Option<(usize, bool)> {
+        peers.iter().find(|(pf, pa, pj)| *pf == fid && *pa == argc && pj.is_value_mode)
+            .map(|(_, _, pj)| (pj.fn_ptr as usize, pj.uses_scratch))
+    };
     for (pc, op) in chunk.code.iter().enumerate() {
         if cold_throw[pc] {
             continue;
@@ -4069,11 +4323,42 @@ pub fn compile_bc_value_x64_with_self(
             Op::CallUserFn(fid, _, _, argc)
                 if !has_buf_mut && self_func_id == Some(fid) && argc == chunk.arity =>
             {
-                has_self_rec = true;
+                has_native_call = true;
+            }
+            Op::CallUserFn(fid, _, _, argc)
+                if !has_buf_mut && argc <= 8 && find_peer(fid, argc).is_some() =>
+            {
+                has_native_call = true;
+                if let Some((_, _, pj)) = peers.iter().find(|(pf, pa, pj)| *pf == fid && *pa == argc && pj.is_value_mode) {
+                    if pj.uses_scratch {
+                        uses_scratch = true;
+                    }
+                    if !kept_peers.iter().any(|k| std::sync::Arc::ptr_eq(k, pj)) {
+                        kept_peers.push(std::sync::Arc::clone(pj));
+                    }
+                }
             }
             Op::CallBuiltin(aid, _, _, 2) if aid == nth_atom => {}
             Op::CallPrim(pid, _, _, 2) if pid == fast_nth_id => {}
-            Op::Move(..) | Op::MoveConsume(..)
+            Op::CallBuiltin(aid, _, _, 1) if aid == rest_atom => {}
+            Op::CallPrim(pid, _, _, 1) if pid == fast_rest_id => {}
+            Op::CallBuiltin(aid, _, _, 2) if allow_scratch_alloc && aid == cons_atom => {
+                uses_scratch = true;
+            }
+            Op::Deref(..) if allow_scratch_alloc => {
+                uses_scratch = true;
+            }
+            Op::MakeVec(_, _, len) if allow_scratch_alloc && len <= 8 => {
+                has_make_vec = true;
+                uses_scratch = true;
+            }
+            Op::Assoc(..) | Op::AssocMove(..) | Op::Conj(..) | Op::ConjMove(..) | Op::ToVec(..)
+                if allow_scratch_alloc =>
+            {
+                uses_scratch = true;
+            }
+            Op::Seq(..) | Op::NotEmpty(..)
+            | Op::Move(..) | Op::MoveConsume(..)
             | Op::GetKw(..) | Op::GetKwDefault(..)
             | Op::MapGet(..) | Op::MapGetDefault(..) | Op::Contains(..)
             | Op::Count(..) | Op::Nth(..) | Op::First(..) | Op::Second(..)
@@ -4150,6 +4435,28 @@ pub fn compile_bc_value_x64_with_self(
             Op::CallPrim(pid, d, base, 2) if pid == fast_nth_id => {
                 bump(d); bump(base); bump(base + 1);
             }
+            Op::CallBuiltin(aid, d, base, 1) if aid == rest_atom => {
+                bump(d); bump(base);
+            }
+            Op::CallPrim(pid, d, base, 1) if pid == fast_rest_id => {
+                bump(d); bump(base);
+            }
+            Op::Seq(d, s) | Op::NotEmpty(d, s) | Op::Deref(d, s) | Op::ToVec(d, s) => {
+                bump(d); bump(s);
+            }
+            Op::MakeVec(d, base, len) => {
+                bump(d);
+                for i in 0..(len as u16) { bump(base + i); }
+            }
+            Op::Assoc(d, m, k, v) | Op::AssocMove(d, m, k, v) => {
+                bump(d); bump(m); bump(k); bump(v);
+            }
+            Op::Conj(d, c, item) | Op::ConjMove(d, c, item) => {
+                bump(d); bump(c); bump(item);
+            }
+            Op::CallBuiltin(aid, d, base, 2) if aid == cons_atom => {
+                bump(d); bump(base); bump(base + 1);
+            }
             _ => {}
         }
     }
@@ -4173,7 +4480,7 @@ pub fn compile_bc_value_x64_with_self(
 
     let epoch_slot_off = (nregs * 8) as i32;
     let call_args_off = ((nregs + 1) * 8) as i32;
-    let total_slots = if has_self_rec { nregs + 1 + 8 } else { nregs };
+    let total_slots = if has_native_call || has_make_vec { nregs + 1 + 8 } else { nregs };
     let frame_bytes = (((total_slots * 8) + 15) & !15) as i32;
     let emit_load = |code: &mut Vec<u8>, reg: u16, reg_id: u8| {
         let hw = if (reg as usize) < 64 { hw_map[reg as usize] } else { -1 };
@@ -4268,8 +4575,8 @@ pub fn compile_bc_value_x64_with_self(
     b.code.extend_from_slice(&[0x48, 0x81, 0xEC]);
     b.code.extend_from_slice(&frame_bytes.to_le_bytes());
     b.code.extend_from_slice(&[0x48, 0x89, 0xF3]);
-    if has_self_rec {
-        // Save rdx (epoch_ptr) to [rsp + epoch_slot_off] for self-recursive calls
+    if has_native_call {
+        // Save rdx (epoch_ptr) to [rsp + epoch_slot_off] for native self/peer calls
         b.code.extend_from_slice(&[0x48, 0x89, 0x94, 0x24]);
         b.code.extend_from_slice(&epoch_slot_off.to_le_bytes());
     }
@@ -5044,42 +5351,149 @@ pub fn compile_bc_value_x64_with_self(
                 jump_patches.push((b.code.len(), target));
                 b.code.extend_from_slice(&0i32.to_le_bytes());
             }
+            Op::Seq(dst, cr) => {
+                emit_load(&mut b.code, cr, 7);
+                emit_call_abs(&mut b.code, ec_jit_seq_borrowed as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::NotEmpty(dst, cr) => {
+                emit_load(&mut b.code, cr, 7);
+                emit_call_abs(&mut b.code, ec_jit_not_empty_borrowed as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::CallBuiltin(aid, dst, base, 1) if aid == rest_atom => {
+                emit_load(&mut b.code, base, 7);
+                emit_call_abs(&mut b.code, ec_jit_rest_borrowed as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::CallPrim(pid, dst, base, 1) if pid == fast_rest_id => {
+                emit_load(&mut b.code, base, 7);
+                emit_call_abs(&mut b.code, ec_jit_rest_borrowed as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Deref(dst, sr) => {
+                emit_load(&mut b.code, sr, 7);
+                emit_call_abs(&mut b.code, ec_jit_deref_scratch as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::MakeVec(dst, base, len) => {
+                for i in 0..(len as u16) {
+                    emit_load(&mut b.code, base + i, 0);
+                    let disp = call_args_off + (i as i32) * 8;
+                    b.code.extend_from_slice(&[0x48, 0x89, 0x84, 0x24]);
+                    b.code.extend_from_slice(&disp.to_le_bytes());
+                }
+                // rdi = &rsp[call_args_off], rsi = len
+                b.code.extend_from_slice(&[0x48, 0x8D, 0xBC, 0x24]);
+                b.code.extend_from_slice(&call_args_off.to_le_bytes());
+                b.code.extend_from_slice(&[0xBE]); // mov esi, imm32
+                b.code.extend_from_slice(&(len as u32).to_le_bytes());
+                emit_call_abs(&mut b.code, ec_jit_make_vec_scratch as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Assoc(dst, mr, kr, vr) | Op::AssocMove(dst, mr, kr, vr) => {
+                emit_load(&mut b.code, mr, 7); // rdi = m
+                emit_load(&mut b.code, kr, 6); // rsi = k
+                emit_load(&mut b.code, vr, 2); // rdx = v
+                emit_call_abs(&mut b.code, ec_jit_assoc_scratch as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::Conj(dst, cr, ir) | Op::ConjMove(dst, cr, ir) => {
+                emit_load(&mut b.code, cr, 7); // rdi = coll
+                emit_load(&mut b.code, ir, 6); // rsi = item
+                emit_call_abs(&mut b.code, ec_jit_conj_scratch as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::ToVec(dst, sr) => {
+                emit_load(&mut b.code, sr, 7); // rdi = seq
+                emit_call_abs(&mut b.code, ec_jit_to_vec_scratch as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
+            Op::CallBuiltin(aid, dst, base, 2) if aid == cons_atom => {
+                emit_load(&mut b.code, base, 7);     // rdi = hd
+                emit_load(&mut b.code, base + 1, 6); // rsi = tl
+                emit_call_abs(&mut b.code, ec_jit_cons_scratch as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
             Op::CallUserFn(fid, dst, base, argc)
-                if self_func_id == Some(fid) && argc == chunk.arity =>
+                if (self_func_id == Some(fid) && argc == chunk.arity) || find_peer(fid, argc).is_some() =>
             {
-                // Native x86-64 self-recursion with O(1) recursion budget guard in [rbx + 8]
-                // cmp qword ptr [rbx + 8], 0; je deopt_label
+                let peer_addr = if self_func_id == Some(fid) && argc == chunk.arity {
+                    None
+                } else {
+                    find_peer(fid, argc).map(|(addr, _)| addr)
+                };
+                // Native x86-64 self/peer call with O(1) recursion budget guard in [rbx + 8]
                 b.code.extend_from_slice(&[0x48, 0x83, 0x7B, 0x08, 0x00]);
                 b.code.extend_from_slice(&[0x0F, 0x84]);
                 deopt_patches.push(b.code.len());
                 b.code.extend_from_slice(&0i32.to_le_bytes());
-                // Copy args[0..argc] into [rsp + call_args_off + i*8]
                 for i in 0..(argc as u16) {
                     emit_load(&mut b.code, base + i, 0);
                     let disp = call_args_off + (i as i32) * 8;
                     b.code.extend_from_slice(&[0x48, 0x89, 0x84, 0x24]);
                     b.code.extend_from_slice(&disp.to_le_bytes());
                 }
-                // dec qword ptr [rbx + 8]
                 b.code.extend_from_slice(&[0x48, 0xFF, 0x4B, 0x08]);
-                // lea rdi, [rsp + call_args_off]; mov rsi, rbx; mov rdx, [rsp + epoch_slot_off]
                 b.code.extend_from_slice(&[0x48, 0x8D, 0xBC, 0x24]);
                 b.code.extend_from_slice(&call_args_off.to_le_bytes());
                 b.code.extend_from_slice(&[0x48, 0x89, 0xDE]);
                 b.code.extend_from_slice(&[0x48, 0x8B, 0x94, 0x24]);
                 b.code.extend_from_slice(&epoch_slot_off.to_le_bytes());
-                // call entry (offset 0)
-                b.code.push(0xE8);
-                let rel = -(b.code.len() as i32 + 4);
-                b.code.extend_from_slice(&rel.to_le_bytes());
-                // inc qword ptr [rbx + 8]
+                if let Some(addr) = peer_addr {
+                    b.code.extend_from_slice(&[0x48, 0xB8]);
+                    b.code.extend_from_slice(&(addr as u64).to_le_bytes());
+                    b.code.extend_from_slice(&[0xFF, 0xD0]);
+                } else {
+                    b.code.push(0xE8);
+                    let rel = -(b.code.len() as i32 + 4);
+                    b.code.extend_from_slice(&rel.to_le_bytes());
+                }
                 b.code.extend_from_slice(&[0x48, 0xFF, 0x43, 0x08]);
-                // Propagate callee deopt: cmp qword ptr [rbx], 0; jne deopt_label
                 b.code.extend_from_slice(&[0x48, 0x83, 0x3B, 0x00]);
                 b.code.extend_from_slice(&[0x0F, 0x85]);
                 deopt_patches.push(b.code.len());
                 b.code.extend_from_slice(&0i32.to_le_bytes());
-                // Restore pinned r10/r11 and store return value in rax -> dst
                 b.code.extend_from_slice(&[0x49, 0xBA]);
                 b.code.extend_from_slice(&VJIT_PAYLOAD_MASK.to_le_bytes());
                 b.code.extend_from_slice(&[0x49, 0xBB]);
@@ -5125,11 +5539,13 @@ pub fn compile_bc_value_x64_with_self(
     Some(std::sync::Arc::new(AutoTierJitCode {
         _module: m,
         _ic_slots: ic_slots,
+        _peer_jits: kept_peers,
         fn_ptr,
         expected_epoch,
         arity: chunk.arity as usize,
         returns_bool: false,
         is_value_mode: true,
+        uses_scratch,
         code_bytes,
         compile_us,
     }))
@@ -5145,6 +5561,16 @@ pub fn compile_bc_value_x64_with_self(
     _chunk: &crate::ec_vm::ArityChunk,
     _expected_epoch: u64,
     _self_func_id: Option<u32>,
+) -> Option<std::sync::Arc<AutoTierJitCode>> {
+    None
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn compile_bc_value_x64_with_peers(
+    _chunk: &crate::ec_vm::ArityChunk,
+    _expected_epoch: u64,
+    _self_func_id: Option<u32>,
+    _peers: &[(u32, u8, std::sync::Arc<AutoTierJitCode>)],
 ) -> Option<std::sync::Arc<AutoTierJitCode>> {
     None
 }

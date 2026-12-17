@@ -2654,6 +2654,47 @@ impl Value {
         Value::vec(vec![item])
     }
 
+    /// Perceus FBIP `assoc` on Vec: updates `idx` in-place when rc == 1!
+    pub fn vec_assoc(self, idx: usize, val: Value) -> Value {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(inner, m) = &h.payload {
+                return inner.clone().vec_assoc(idx, val).with_meta(m.clone());
+            }
+        }
+        if self.is_heap_ref() {
+            let ptr = self.ptr();
+            let is_unique = self.is_ptr() && unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
+            if is_unique {
+                if let HeapPayload::Vec(ref mut v) = unsafe { &mut (*ptr).payload } {
+                    if idx < v.len() {
+                        FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                        unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
+                        v[idx] = val;
+                        return self;
+                    } else if idx == v.len() {
+                        FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                        unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
+                        v.push(val);
+                        return self;
+                    }
+                    return self;
+                }
+            }
+            if let HeapPayload::Vec(ref v) = unsafe { &(*ptr).payload } {
+                if idx < v.len() {
+                    FBIP_CLONES.fetch_add(1, Ordering::Relaxed);
+                    let mut next = v.clone();
+                    next[idx] = val;
+                    return Value::vec(next);
+                } else if idx == v.len() {
+                    return self.vec_conj(val);
+                }
+                return self;
+            }
+        }
+        self
+    }
+
     pub fn map_len(&self) -> usize {
         match self.payload_ref() {
             Some(HeapPayload::ShapeMap { values, .. }) => values.len(),

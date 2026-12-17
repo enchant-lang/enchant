@@ -1259,8 +1259,9 @@ impl EvalRuntime {
         Some((bc, &self.vm_regs))
     }
 
-    /// Lazy Tier-0 promotion: compile hot user fns to register bytecode on call #4,
-    /// which then auto-tiers to Option C x86_64 machine code on call #64!
+    /// Lazy Tier-0 promotion: compile loop-containing fns immediately on call #1
+    /// (avoiding O(N^2) AST tree-walker loops on one-shot streaming fns like
+    /// `fold-records`/`fold-file`), and non-loop fns on call #4.
     pub fn maybe_promote_bc_fn(&mut self, fid: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
         if cfg!(target_os = "android") || self.fuel_limit.is_some() || self.condition_hook.is_some() { return None; }
         if fid >= self.fn_hot_calls.len() {
@@ -1272,11 +1273,44 @@ impl EvalRuntime {
         }
         let next = c + 1;
         self.fn_hot_calls[fid] = next;
-        if next < 4 {
+        let uf_tmp = if next == 1 {
+            let uf = self.get_user_fn_cached(fid);
+            fn form_has_loop(v: &Value, depth: usize) -> bool {
+                if depth == 0 {
+                    return false;
+                }
+                if let Some(h) = v.as_heap() {
+                    match &h.payload {
+                        HeapPayload::Cons(hd, tl) => {
+                            if let Some(sym) = hd.as_symbol() {
+                                let s = atom_name(sym);
+                                if matches!(s.as_str(), "loop" | "loop*" | "recur" | "doseq" | "dotimes") {
+                                    return true;
+                                }
+                            }
+                            form_has_loop(hd, depth - 1) || form_has_loop(tl, depth - 1)
+                        }
+                        HeapPayload::Vec(xs) => xs.iter().any(|x| form_has_loop(x, depth - 1)),
+                        _ => false,
+                    }
+                } else {
+                    false
+                }
+            }
+            let has_loop = uf
+                .clauses
+                .iter()
+                .any(|cl| cl.body.iter().any(|b| form_has_loop(b, 14)));
+            if !has_loop {
+                return None;
+            }
+            uf
+        } else if next < 4 {
             return None;
-        }
+        } else {
+            self.get_user_fn_cached(fid)
+        };
         self.fn_hot_calls[fid] = u32::MAX;
-        let uf_tmp = self.get_user_fn_cached(fid);
         let compiled_bc = crate::ec_vm::compile_user_fn(self, &uf_tmp)?;
         let arc_bc = Arc::new(compiled_bc);
         {
@@ -11436,4 +11470,14 @@ mod native_sort_tests {
 
 pub fn is_host_namespace(name: &str) -> bool {
     matches!(name.split(['.', '/']).next(), Some("ec" | "dev" | "compiler" | "compute"))
+}
+
+pub(crate) fn is_lazy_embedded_symbol(full_name: &str) -> bool {
+    if let Some((ns, _)) = full_name.split_once('/') {
+        let bare = ns.strip_prefix("Elixir.").unwrap_or(ns);
+        LAZY_STORE_MODULES.iter().any(|&(n, _)| n == bare)
+            || LAZY_BEAM_COMPAT_NS.binary_search(&bare).is_ok()
+    } else {
+        false
+    }
 }

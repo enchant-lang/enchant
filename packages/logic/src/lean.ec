@@ -17,15 +17,15 @@
 
 (defn- at [table i]
   (when-not (and (int? i) (<= 0 i) (< i (size table)))
-    (demand false "Invalid Lean reference" {:index i}))
+    (throw (ex-info "Invalid Lean reference" {:index i})))
   (if (vector? table) (nth table i)
-    (nth (get table (bit-shift-right i page-bits)) (bit-and i offset-mask))))
+    (nth (get table (bit-shift-right i 6)) (bit-and i 63))))
 
 (defn name-at
   "Resolve a name index in an editable graph or a streamed graph."
   [g i]
   (when-not (and (int? i) (<= 0 i) (< i (size (:names g))))
-    (demand false "Invalid Lean name index" {:reason :name-index :id i}))
+    (throw (ex-info "Invalid Lean name index" {:reason :name-index :id i})))
   (at (:names g) i))
 
 (defn term-at
@@ -35,17 +35,25 @@
 (defn- append-node [g key id node]
   (let [table (get g key)]
     (when-not (and (int? id) (= (size table) id))
-      (demand false "Duplicate or nonsequential Lean index" {:table key :index id}))
-    (assoc g key
-      (if (vector? table) (conj table node)
-        (let [page (bit-shift-right id page-bits)]
-          (assoc table :size (inc id) page (conj (get table page []) node)))))))
+      (throw (ex-info "Duplicate or nonsequential Lean index" {:table key :index id})))
+    ;; Drop g's reference to table (and table's reference to page) before mutating
+    ;; so FBIP sees rc == 1 and updates pages and tables in place (zero copy!).
+    (let [g0 (assoc g key nil)]
+      (assoc g0 key
+        (if (vector? table) (conj table node)
+          (let [page (bit-shift-right id 6)
+                off (bit-and id 63)]
+            (if (= off 0)
+              (assoc table :size (inc id) page [node])
+              (let [p (get table page)
+                    t0 (assoc table page nil)]
+                (assoc t0 :size (inc id) page (conj p node))))))))))
 
 ;; A compact level graph can describe an exponentially large expression.
 ;; Charge its expanded size before substitution or structural comparison.
 ;; Both max u u and imax u u are u, including when u is zero. Contract
 ;; only identical wire references and keep the original rows for export.
-(defn- add-level [g i tag v]
+(defn- compute-level [g i tag v]
   (let [ls (:levels g) sizes (:level-sizes g)
         [term size depth]
         (case tag
@@ -54,15 +62,21 @@
                    [[:succ (at ls v)] (inc n) (inc h)])
           (do
             (when-not (and (or (= tag "max") (= tag "imax")) (vector? v) (= 2 (count v)))
-              (demand false "Malformed Lean universe" {:reason :level-shape :index i}))
+              (throw (ex-info "Malformed Lean universe" {:reason :level-shape :index i})))
             (let [[a b] v [n h] (at sizes a) [m k] (at sizes b)]
               (if (= a b) [(at ls a) n h]
                 [[(if (= tag "max") :max :imax) (at ls a) (at ls b)]
                  (+ 1 n m) (inc (max h k))]))))]
     (when-not (and (<= size 50000) (<= depth 256))
-      (demand false "Lean universe expansion limit"
-              {:reason :universe-budget :phase :levels :index i :weight size :depth depth}))
-    (append-node (append-node g :levels i term) :level-sizes i [size depth])))
+      (throw (ex-info "Lean universe expansion limit"
+                      {:reason :universe-budget :phase :levels :index i :weight size :depth depth})))
+    [term [size depth]]))
+
+(defn- add-level [g i tag v]
+  ;; Compute level metadata in a separate frame so `:levels` and `:level-sizes`
+  ;; are NOT pinned in local registers when `append-node` mutates them via FBIP!
+  (let [[term sd] (compute-level g i tag v)]
+    (append-node (append-node g :levels i term) :level-sizes i sd)))
 
 (defn- expression [g tag v]
   (let [names (:names g) levels (:levels g) terms (:terms g)]
@@ -95,23 +109,27 @@
       (demand false "Unknown Lean expression" {:tag tag}))))
 
 ;; Minimum enclosing binder count for each shared node, in topological order.
+(defn- term-depth [depths node]
+  (let [[op a b c] node]
+    (case op
+      :var (inc a)
+      :app (max (at depths a) (at depths b))
+      :pi (max (at depths a) (dec (at depths b)))
+      :lambda (max (at depths a) (dec (at depths b)))
+      :let (max (at depths a) (at depths b) (dec (at depths c)))
+      :project (at depths c)
+      :metadata (at depths a)
+      0)))
+
 (defn- add-term [g id node]
-  (let [[op a b c] node
-        depths (:depths g)
-        n (case op
-            :var (inc a)
-            :app (max (at depths a) (at depths b))
-            :pi (max (at depths a) (dec (at depths b)))
-            :lambda (max (at depths a) (dec (at depths b)))
-            :let (max (at depths a) (at depths b) (dec (at depths c)))
-            :project (at depths c)
-            :metadata (at depths a)
-            0)]
+  ;; Compute depth in a helper frame so `:depths` is NOT pinned in a local
+  ;; register during `append-node` (preserves rc == 1 in-place FBIP!).
+  (let [n (term-depth (:depths g) node)]
     (append-node (append-node g :terms id node) :depths id n)))
 
 (defn- closed! [g i]
-  (when-not (zero? (at (:depths g) i))
-    (demand false "Free variable in declaration" {:term i})))
+  (when-not (= 0 (at (:depths g) i))
+    (throw (ex-info "Free variable in declaration" {:term i}))))
 
 (def ^:private decl-kinds {"axiom" :axiom "def" :def "thm" :thm "opaque" :opaque "quot" :quot})
 (def ^:private ind-kinds {"types" :types "ctors" :ctors "recs" :recs})
@@ -125,32 +143,73 @@
       (demand false "Duplicate Lean declaration" {:name name}))
     (assoc-in g [:declarations name] {:kind kind :type t :body body :source d})))
 
+(defn- parse-ie-row [g row]
+  ;; Direct frequency-ordered lookup avoids `(keys row)` lazy-seq allocation on every term!
+  (cond
+    (contains? row "app") (expression g "app" (get row "app"))
+    (contains? row "const") (expression g "const" (get row "const"))
+    (contains? row "bvar") (expression g "bvar" (get row "bvar"))
+    (contains? row "lam") (expression g "lam" (get row "lam"))
+    (contains? row "forallE") (expression g "forallE" (get row "forallE"))
+    (contains? row "sort") (expression g "sort" (get row "sort"))
+    (contains? row "letE") (expression g "letE" (get row "letE"))
+    (contains? row "proj") (expression g "proj" (get row "proj"))
+    (contains? row "natVal") (expression g "natVal" (get row "natVal"))
+    (contains? row "strVal") (expression g "strVal" (get row "strVal"))
+    (contains? row "mdata") (expression g "mdata" (get row "mdata"))
+    :else (let [ks (keys row)
+                tag (if (= "ie" (first ks)) (second ks) (first ks))]
+            (expression g tag (get row tag)))))
+
+(defn- parse-in-row [g row]
+  (cond
+    (contains? row "str") (let [v (get row "str")] (conj (at (:names g) (get v "pre")) (get v "str")))
+    (contains? row "num") (let [v (get row "num")] (conj (at (:names g) (get v "pre")) (get v "i")))
+    :else (demand false "Unknown Lean name" {})))
+
 (defn- ingest [g row]
-  (let [index (cond (contains? row "ie") "ie"
-                    (contains? row "in") "in"
-                    (contains? row "il") "il")
-        fields (if index (dissoc row index) row)
-        tag (first (keys fields)) v (get fields tag) i (when index (get row index))]
-    (when-not (= 1 (count fields))
-      (demand false "Expected one Lean constructor" {:fields (keys fields)}))
-    (cond
-      (= index "ie") (add-term g i (expression g tag v))
-      (= index "in")
-      (append-node g :names i
-        (conj (at (:names g) (get v "pre"))
-          (case tag "str" (get v "str") "num" (get v "i") (demand false "Unknown Lean name" {}))))
-      (= index "il") (add-level g i tag v)
-      (= tag "inductive")
+  (let [ie (get row "ie")]
+    (if (some? ie)
       (do
-        (when-not (and (seq (get v "types"))
-                       (vector? (get v "types")) (vector? (get v "ctors")) (vector? (get v "recs")))
-          (demand false "Malformed inductive group" {:reason :invalid-group}))
-        (reduce (fn [acc k] (reduce #(add-declaration %1 (ind-kinds k) %2) acc (get v k)))
-                g ["types" "ctors" "recs"]))
-      :else
-      (if-let [kind (decl-kinds tag)]
-        (add-declaration g kind v)
-        (demand false "Unknown Lean declaration" {:tag tag})))))
+        (when-not (= 2 (count row))
+          (demand false "Expected one Lean constructor" {:fields (keys (dissoc row "ie"))}))
+        (let [expr (parse-ie-row g row)]
+          (add-term g ie expr)))
+      (let [in-id (get row "in")]
+        (if (some? in-id)
+          (do
+            (when-not (= 2 (count row))
+              (demand false "Expected one Lean constructor" {:fields (keys (dissoc row "in"))}))
+            (let [nm (parse-in-row g row)]
+              (append-node g :names in-id nm)))
+          (let [il (get row "il")]
+            (if (some? il)
+              (do
+                (when-not (= 2 (count row))
+                  (demand false "Expected one Lean constructor" {:fields (keys (dissoc row "il"))}))
+                (cond
+                  (contains? row "succ") (add-level g il "succ" (get row "succ"))
+                  (contains? row "max") (add-level g il "max" (get row "max"))
+                  (contains? row "imax") (add-level g il "imax" (get row "imax"))
+                  (contains? row "param") (add-level g il "param" (get row "param"))
+                  :else (let [ks (keys row)
+                              tag (if (= "il" (first ks)) (second ks) (first ks))]
+                          (add-level g il tag (get row tag)))))
+              (do
+                (when-not (= 1 (count row))
+                  (demand false "Expected one Lean constructor" {:fields (keys row)}))
+                (let [tag (first (keys row))
+                      v (get row tag)]
+                  (if (= tag "inductive")
+                    (do
+                      (when-not (and (seq (get v "types"))
+                                     (vector? (get v "types")) (vector? (get v "ctors")) (vector? (get v "recs")))
+                        (demand false "Malformed inductive group" {:reason :invalid-group}))
+                      (reduce (fn [acc k] (reduce #(add-declaration %1 (ind-kinds k) %2) acc (get v k)))
+                              g ["types" "ctors" "recs"]))
+                    (if-let [kind (decl-kinds tag)]
+                      (add-declaration g kind v)
+                      (demand false "Unknown Lean declaration" {:tag tag}))))))))))))
 
 (defn- start [row]
   (demand (= "3.1.0" (get-in row ["meta" "format" "version"]))
@@ -188,17 +247,21 @@
 (defn fold-records
   "Stream newline-delimited JSON, preserving UTF-8 across block boundaries."
   [path step initial]
-  (let [consume (fn [state line]
-                  (if (= "" line) state (step state (ec.data.json/decode line))))
-        fd (ec.io.fd/open path :read)]
+  (let [fd (ec.io.fd/open path :read)]
     (try
       (let [size (ec.io.fd/size fd)]
         (loop [offset 0 carry "" state initial]
           (if (= size offset)
-            (consume state carry)
+            (if (= "" carry) state (step state (ec.data.json/decode carry)))
             (let [[end text] (block fd offset size)
-                  lines (String/split (str carry text) "\n")]
-              (recur end (last lines) (reduce consume state (butlast lines)))))))
+                  lines (ec.str/split (str carry text) "\n")
+                  lim (dec (count lines))
+                  next-state (loop [i 0 st state]
+                               (if (= i lim) st
+                                 (let [line (nth lines i)]
+                                   (recur (inc i)
+                                          (if (= "" line) st (step st (ec.data.json/decode line)))))))]
+              (recur end (nth lines lim) next-state)))))
       (finally (ec.io.fd/close fd)))))
 
 (defn fold-file
@@ -206,22 +269,50 @@
    declaration row. Keep shared terms and discard consumed wire records.
    Access the paged tables through name-at and term."
   [path step initial]
-  (let [consume (fn [[g acc] row]
-                  (if-not g
-                    [(paged row) acc]
-                    (let [next-g (ingest g row)]
-                      [next-g (if (= (count (:declarations g)) (count (:declarations next-g)))
-                                acc (step acc next-g row))])))
-        [g acc] (fold-records path consume [nil initial])]
-    (demand g "Missing export header" {})
-    [g acc]))
+  (let [fd (ec.io.fd/open path :read)]
+    (try
+      (let [size (ec.io.fd/size fd)
+            [g acc]
+            (loop [offset 0 carry "" g nil acc initial]
+              (if (= size offset)
+                (if (= "" carry)
+                  [g acc]
+                  (let [row (ec.data.json/decode carry)]
+                    (if-not g
+                      [(paged row) acc]
+                      (let [prev-decls (count (:declarations g))
+                            next-g (ingest g row)]
+                        [next-g (if (= prev-decls (count (:declarations next-g)))
+                                  acc (step acc next-g row))]))))
+                (let [[end text] (block fd offset size)
+                      lines (ec.str/split (str carry text) "\n")
+                      lim (dec (count lines))
+                      [ng nacc]
+                      (loop [i 0 cur-g g cur-acc acc]
+                        (if (= i lim)
+                          [cur-g cur-acc]
+                          (let [line (nth lines i)]
+                            (if (= "" line)
+                              (recur (inc i) cur-g cur-acc)
+                              (let [row (ec.data.json/decode line)]
+                                (if-not cur-g
+                                  (recur (inc i) (paged row) cur-acc)
+                                  (let [prev-decls (count (:declarations cur-g))
+                                        next-g (ingest cur-g row)
+                                        next-acc (if (= prev-decls (count (:declarations next-g)))
+                                                   cur-acc (step cur-acc next-g row))]
+                                    (recur (inc i) next-g next-acc))))))))]
+                  (recur end (nth lines lim) ng nacc))))]
+        (demand g "Missing export header" {})
+        [g acc])
+      (finally (ec.io.fd/close fd)))))
 
 (defn encode [g]
   (str (string/join "\n" (map ec.data.json/encode (:records g))) "\n"))
 
 (defn- check-edge! [i j]
   (when-not (and (int? j) (<= 0 j) (< j i))
-    (demand false "Bad expression edge" {:reason :reference :index i :child j})))
+    (throw (ex-info "Bad expression edge" {:reason :reference :index i :child j}))))
 
 (defn- build-term-reader [g step shared]
   (let [memo-atom (or shared (atom {}))
@@ -311,11 +402,12 @@
         sm-max-w (if share 127 50000)
         sm0 (when use-sm?
               (let [cur @shared-memo]
-                (if (> (count cur) 16384) {} cur)))]
+                (when write-sm? (reset! shared-memo nil))
+                (if (or (nil? cur) (> (count cur) 16384)) {} cur)))]
     (loop [stack (list [root nil]) depth 0 memo {} sm sm0 n 0 n-upper 0 retained 0]
       (if (empty? stack)
         (let [res (first (get memo root))]
-          (when (and write-sm? (not (identical? sm sm0)))
+          (when write-sm?
             (reset! shared-memo sm))
           res)
         (let [frame (first stack)
@@ -352,12 +444,13 @@
                                  (inc (second c0))
                                  (inc (nth c0 2))])
                     [(if leaf (leaf parent) parent) 1 1])]
-              (demand (<= height 256) "Lean depth limit" {:reason :depth-budget :index i})
+              (when-not (<= height 256)
+                (throw (ex-info "Lean depth limit" {:reason :depth-budget :index i})))
               (when (and (>= n 20000) (not (and compact? (pos? retained))))
-                (demand false "Lean distinct node limit"
-                        {:reason :expansion-budget :phase :distinct :index i :weight weight}))
-              (demand (<= weight (max 50000 (* 32 (inc n))))
-                      "Lean expansion limit" {:reason :expansion-budget :index i :weight weight})
+                (throw (ex-info "Lean distinct node limit"
+                                {:reason :expansion-budget :phase :distinct :index i :weight weight})))
+              (when-not (<= weight (max 50000 (* 32 (inc n))))
+                (throw (ex-info "Lean expansion limit" {:reason :expansion-budget :index i :weight weight})))
               (when compact?
                 (check-storage i (+ (inc n) retained weight)))
               (if-let [shared (when (and share (= op :app) (>= weight threshold))
@@ -385,40 +478,52 @@
               (if cached
                 (recur todo depth (assoc memo i cached) sm (inc n) (+ n-upper (second cached)) retained)
                 (do
-                  (demand (and (int? i) (<= 0 i) (< i tsize)) "Invalid Lean reference" {:index i})
+                  (when-not (and (int? i) (<= 0 i) (< i tsize))
+                    (throw (ex-info "Invalid Lean reference" {:index i})))
                   (let [node (if vec-terms?
                                (nth terms i)
-                               (nth (get terms (bit-shift-right i page-bits)) (bit-and i offset-mask)))
-                        op (first node)]
+                               (nth (get terms (bit-shift-right i 6)) (bit-and i 63)))
+                        op (nth node 0)]
                     (case op
                       (:app :pi :lambda)
                       (let [a (nth node 1) b (nth node 2)]
-                        (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                        (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
-                        (demand (and (int? b) (<= 0 b) (< b i)) "Bad expression edge" {:reason :reference :index i :child b})
+                        (when-not (< depth 20000)
+                          (throw (ex-info "Lean traversal limit" {:reason :depth-budget :index i})))
+                        (when-not (and (int? a) (<= 0 a) (< a i))
+                          (throw (ex-info "Bad expression edge" {:reason :reference :index i :child a})))
+                        (when-not (and (int? b) (<= 0 b) (< b i))
+                          (throw (ex-info "Bad expression edge" {:reason :reference :index i :child b})))
                         (recur (cons [a nil] (cons [b nil] (cons [i node] todo)))
                                (inc depth) memo sm n n-upper retained))
 
                       :let
                       (let [a (nth node 1) b (nth node 2) c (nth node 3)]
-                        (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                        (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
-                        (demand (and (int? b) (<= 0 b) (< b i)) "Bad expression edge" {:reason :reference :index i :child b})
-                        (demand (and (int? c) (<= 0 c) (< c i)) "Bad expression edge" {:reason :reference :index i :child c})
+                        (when-not (< depth 20000)
+                          (throw (ex-info "Lean traversal limit" {:reason :depth-budget :index i})))
+                        (when-not (and (int? a) (<= 0 a) (< a i))
+                          (throw (ex-info "Bad expression edge" {:reason :reference :index i :child a})))
+                        (when-not (and (int? b) (<= 0 b) (< b i))
+                          (throw (ex-info "Bad expression edge" {:reason :reference :index i :child b})))
+                        (when-not (and (int? c) (<= 0 c) (< c i))
+                          (throw (ex-info "Bad expression edge" {:reason :reference :index i :child c})))
                         (recur (cons [a nil] (cons [b nil] (cons [c nil] (cons [i node] todo))))
                                (inc depth) memo sm n n-upper retained))
 
                       :project
                       (let [c (nth node 3)]
-                        (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                        (demand (and (int? c) (<= 0 c) (< c i)) "Bad expression edge" {:reason :reference :index i :child c})
+                        (when-not (< depth 20000)
+                          (throw (ex-info "Lean traversal limit" {:reason :depth-budget :index i})))
+                        (when-not (and (int? c) (<= 0 c) (< c i))
+                          (throw (ex-info "Bad expression edge" {:reason :reference :index i :child c})))
                         (recur (cons [c nil] (cons [i node] todo))
                                (inc depth) memo sm n n-upper retained))
 
                       :metadata
                       (let [a (nth node 1)]
-                        (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                        (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
+                        (when-not (< depth 20000)
+                          (throw (ex-info "Lean traversal limit" {:reason :depth-budget :index i})))
+                        (when-not (and (int? a) (<= 0 a) (< a i))
+                          (throw (ex-info "Bad expression edge" {:reason :reference :index i :child a})))
                         (recur (cons [a nil] (cons [i node] todo))
                                (inc depth) memo sm n n-upper retained))
 
@@ -426,8 +531,8 @@
                       (let [out (if leaf (leaf node) node)
                             entry [out 1 1]]
                         (when (and (>= n 20000) (not (and compact? (pos? retained))))
-                          (demand false "Lean distinct node limit"
-                                  {:reason :expansion-budget :phase :distinct :index i :weight 1}))
+                          (throw (ex-info "Lean distinct node limit"
+                                          {:reason :expansion-budget :phase :distinct :index i :weight 1})))
                         (when compact?
                           (check-storage i (+ (inc n) retained 1)))
                         (recur todo depth (assoc memo i entry)
