@@ -375,22 +375,9 @@
   (ec.io.files/glob pat))
 
 ;; ============================================================================
-;; 3. Enchant-Native Actor Server, Reactive Bus & Client Registry
-;;    (`proc.server`, `proc.bus`, `proc.reg` backed directly by `ec.system.process/*`)
-;; ============================================================================
-
-(ns ec.core)
-(def start proc.server/start)
-(def start-link proc.server/start-link)
-(def call proc.server/call)
-(def cast proc.server/cast)
-(def stop proc.server/stop)
-(def ok proc.server/ok)
-(def reply proc.server/reply)
-(def noreply proc.server/noreply)
-
-;; ============================================================================
-;; 4. Thin Pure-Enchant Legacy BEAM/Elixir Compatibility Adapters
+;; 3. Thin Pure-Enchant Legacy BEAM/Elixir Compatibility Adapters
+;;    (Actor aliases `ec.core/{start,start-link,call,cast,stop,ok,reply,noreply}`
+;;     are bound at the end of `proc.ec` once `proc.server` is defined.)
 ;; ============================================================================
 
 (ns clojure.edn)
