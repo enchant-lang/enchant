@@ -97,7 +97,7 @@
 (defmulti assert-expr (fn [msg form] (if (seq? form) (first form) :default)))
 (defmethod assert-expr :default [_ _] nil)
 
-(defmulti report :type)
+(defmulti ^:dynamic report :type)
 (defmethod report :default [m] (do-report m))
 
 (defn is-eval [form msg thunk]

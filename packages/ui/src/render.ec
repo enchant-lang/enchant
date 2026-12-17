@@ -159,6 +159,7 @@
        "(defn into ([] []) ([to] to) ([to from] (reduce conj to from)) ([to xform from] (transduce xform conj to from)))\n"
        "(defn dissoc ([m] m) ([m k] (BeamLisp.Ns.Rt/key_del m k)) ([m k & ks] (reduce (fn [acc x] (BeamLisp.Ns.Rt/key_del acc x)) (BeamLisp.Ns.Rt/key_del m k) ks)))\n"
        "(defn name [x] (let [s (str x) s2 (if (and (> (count s) 0) (= (ec.str/subs s 0 1) \":\")) (ec.str/subs s 1 (count s)) s) parts (ec.str/split s2 \"/\")] (if (> (count parts) 1) (second parts) s2)))\n"
+       "(defonce prim-fallbacks (atom {}))\n(defn register-prim-fallback! [k f] (swap! prim-fallbacks assoc k f) f)\n"
        "(ns user)\n\n"
        (read-text-safe "packages/ec/src/data/lens.ec") "\n\n"
        (read-text-safe "packages/ec/src/data/views.ec") "\n\n"

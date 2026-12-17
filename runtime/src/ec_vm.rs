@@ -1738,7 +1738,8 @@ impl<'a> BcCompiler<'a> {
                 }
                 _ => {
                     // Direct call to a known UserFn or first-class Value::Prim?
-                    if self.lookup_local(sym).is_none() {
+                    // Never bypass dynamic lookup (`binding`) for `^:dynamic` / `*earmuff*` vars.
+                    if self.lookup_local(sym).is_none() && !self.is_dynamic_var(sym) {
                         if let Some(val) = self.resolve_var_in_def_ns(sym) {
                             if let Some((prim_atom, fast_id)) = val.as_prim() {
                                 if args.len() > 255 {
@@ -3444,7 +3445,7 @@ fn exec_bc_loop(
                     } else {
                         m
                     }
-                } else if matches!(m.payload_ref(), Some(HeapPayload::SortedMap { cmp, .. }) if cmp.is_some()) {
+                } else if matches!(m.payload_ref(), Some(HeapPayload::SortedMap { .. })) {
                     rt.call_builtin("assoc", &[m, k, v])?
                 } else {
                     m.map_assoc(k, v)
@@ -3462,7 +3463,7 @@ fn exec_bc_loop(
                     if meta.is_nil() { out } else { out.with_meta(meta) }
                 } else if matches!(coll.payload_ref(), Some(HeapPayload::Vec(_))) {
                     coll.vec_conj(item)
-                } else if matches!(coll.payload_ref(), Some(HeapPayload::SortedSet { cmp, .. }) if cmp.is_some()) {
+                } else if matches!(coll.payload_ref(), Some(HeapPayload::SortedSet { .. })) {
                     rt.call_builtin("conj", &[coll, item])?
                 } else if coll.is_set_like() {
                     coll.set_conj(item)
@@ -3675,7 +3676,7 @@ fn exec_bc_loop(
                     } else {
                         m
                     }
-                } else if matches!(m.payload_ref(), Some(HeapPayload::SortedMap { cmp, .. }) if cmp.is_some()) {
+                } else if matches!(m.payload_ref(), Some(HeapPayload::SortedMap { .. })) {
                     rt.call_builtin("assoc", &[m, k, v])?
                 } else {
                     m.map_assoc(k, v)
@@ -3698,7 +3699,7 @@ fn exec_bc_loop(
                     if meta.is_nil() { out } else { out.with_meta(meta) }
                 } else if matches!(coll.payload_ref(), Some(HeapPayload::Vec(_))) {
                     coll.vec_conj(item)
-                } else if matches!(coll.payload_ref(), Some(HeapPayload::SortedSet { cmp, .. }) if cmp.is_some()) {
+                } else if matches!(coll.payload_ref(), Some(HeapPayload::SortedSet { .. })) {
                     rt.call_builtin("conj", &[coll, item])?
                 } else if coll.is_set_like() {
                     coll.set_conj(item)
