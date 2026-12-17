@@ -650,8 +650,13 @@
                                 :let 4 :project 4 :nat 2 :string 2 :metadata 3} op)
                     child (fn [t] (emit t depth))
                     inside (fn [t] (emit t (inc depth)))
-                    binder (fn [] {"type" (child a) "body" (inside b)
-                                    "name" (named [(str "x" depth)]) "binderInfo" "default"})]
+                    binder (fn []
+                             ;; Sequence side-effecting ID allocations explicitly so exported
+                             ;; NDJSON never depends on map-literal hash iteration order.
+                             (let [nm (named [(str "x" depth)])
+                                   body (inside b)
+                                   ty (child a)]
+                               {"type" ty "body" body "name" nm "binderInfo" "default"}))]
                 (demand (= arity (count node)) "Malformed core node" {:term node})
                 (intern-expr
                   (case op
@@ -659,13 +664,16 @@
                                      "Free variable in closed term" {:index a :depth depth})
                              {"bvar" a})
                     :sort {"sort" (universe a)}
-                    :const {"const" {"name" (named a) "us" (mapv universe b)}}
-                    :app {"app" {"fn" (child a) "arg" (child b)}}
+                    :const (let [nm (named a) us (mapv universe b)]
+                             {"const" {"name" nm "us" us}})
+                    :app (let [arg (child b) fn-id (child a)]
+                           {"app" {"fn" fn-id "arg" arg}})
                     :pi {"forallE" (binder)}
                     :lambda {"lam" (binder)}
-                    :let {"letE" {"type" (child a) "value" (child b) "body" (inside c)
-                                  "name" 0 "nondep" false}}
-                    :project {"proj" {"typeName" (named a) "idx" b "struct" (child c)}}
+                    :let (let [ty (child a) body (inside c) val (child b)]
+                           {"letE" {"type" ty "value" val "body" body "name" 0 "nondep" false}})
+                    :project (let [tn (named a) st (child c)]
+                               {"proj" {"typeName" tn "idx" b "struct" st}})
                     :nat {"natVal" a}
                     :string {"strVal" a}
                     :metadata {"mdata" {"expr" (child a) "data" b}}
