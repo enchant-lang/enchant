@@ -19,11 +19,31 @@
   (when-not (= :matched-live-syntax (:source-connection model))
     (throw "Expected the checked statement to match the live clauses"))
   ;; Change x+x to x-x. The implication fails for x = -3 and y = -5.
-  (let [text (lean/encode (:graph model))
-        bad (string/replace text "\"arg\":100867,\"fn\":30850},\"ie\":100868"
-                                 "\"arg\":100867,\"fn\":30858},\"ie\":100868")
+  ;; Locate Enchant.Linear.Tree.{add,sub} semantically rather than hardcoding
+  ;; JSON key order or transient graph node IDs.
+  (let [g (:graph model)
+        text (lean/encode g)
+        find-const-id (fn [target-name]
+                        (some (fn [rec]
+                                (when-let [ie (get rec "ie")]
+                                  (when (= [:const target-name []] (lean/term g ie))
+                                    ie)))
+                              (:records g)))
+        add-id (find-const-id ["Enchant" "Linear" "Tree" "add"])
+        sub-id (find-const-id ["Enchant" "Linear" "Tree" "sub"])
+        target-ie (some (fn [rec]
+                          (when-let [ie (get rec "ie")]
+                            (when (and (> ie 100000) (= add-id (get-in rec ["app" "fn"])))
+                              ie)))
+                        (reverse (:records g)))
+        _ (when-not (and add-id sub-id target-ie) (throw "Missing machine goal"))
+        bad-records (mapv (fn [rec]
+                            (if (= target-ie (get rec "ie"))
+                              (assoc-in rec ["app" "fn"] sub-id)
+                              rec))
+                          (:records g))
+        bad (lean/encode (assoc g :records bad-records))
         path (str dir "/bad-machine.ndjson")]
-    (when (= bad text) (throw "Missing machine goal"))
     (ec.io.files/write (str dir "/machine.ndjson") text)
     (ec.io.files/write path bad)
     (let [verdict (kernel/replay-file path (kernel/policy "quot"))]
