@@ -32,3 +32,11 @@ echo '{:packages ["jq"] :in "literal"}' > config.ec
 grep -F 'packages = [ "jq" ];' config.nix
 grep -F '"in" = "literal";' config.nix
 "$ec" eval "(do (require '[ecvm.control.client :as vm]) (assert (= 10 (count (vm/random-id 5)))))"
+# Packaged `ec prove` must verify functions from an external project without the repo checkout.
+mkdir -p prove-proj/src
+printf '{:paths ["src"]}\n' > prove-proj/env.ec
+cat > prove-proj/src/laws.ec <<'EC'
+(ns laws)
+(defn restore [xs] (reverse (reverse xs)))
+EC
+(cd prove-proj && "$ec" prove laws/restore --json) | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["status"]=="conditional" and d["model"]["status"]=="checked", d'

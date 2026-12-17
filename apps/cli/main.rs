@@ -1744,7 +1744,23 @@ fn main() {
             let root = core.ancestors().nth(3).unwrap_or(Path::new("."));
             let entry = root.join("packages/dev/src/verify/internal/main.ec");
             let index = Path::new(".enchant-cache/prove.ecidx");
-            let mut argv = vec![root.join("tests/fixtures/lean").display().to_string()];
+            let fixtures = env::var_os("ENCHANT_PROOF_FIXTURES")
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .or_else(|| {
+                    let packaged = root.join("packages/logic/assets/lean");
+                    packaged.is_dir().then_some(packaged)
+                })
+                .or_else(|| {
+                    let repo = root.join("tests/fixtures/lean");
+                    repo.is_dir().then_some(repo)
+                })
+                .or_else(|| {
+                    let cwd = PathBuf::from("tests/fixtures/lean");
+                    cwd.is_dir().then_some(cwd)
+                })
+                .unwrap_or_else(|| root.join("packages/logic/assets/lean"));
+            let mut argv = vec![fixtures.display().to_string()];
             match ecidx::load_or_update(index, &[".".to_owned()], Path::new("."), true) {
                 Ok(_) => argv.push(index.display().to_string()),
                 Err(e) => { eprintln!("Caller index unavailable: {e}"); argv.push(String::new()); }

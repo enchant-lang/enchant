@@ -23,4 +23,5 @@
 (let [paths (dist/layout :standard {:standard ["a" "b"]} #(get manifests %))]
   (assert (= 1 (count (filter #(= % "packages/b/env.ec") paths))))
   (assert (some #{"apps/editor/env.ec"} paths))
-  (assert (some #{"packages/ui/assets"} paths)))
+  (assert (some #{"packages/ui/assets"} paths))
+  (assert (some #{"packages/logic/assets/lean"} paths)))
