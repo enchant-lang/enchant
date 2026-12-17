@@ -25,6 +25,7 @@
             [datom.change.dbsp.compiler :as dbsp]
             [datom.change.dbsp.epistemic :as epi]
             [datom.inspect :as dinspect]
+            [datom.world :as world]
             [live.reactive-view :as rview]
             [ui.render.web :as web]))
 
@@ -104,32 +105,80 @@
 ;; ── Portable Loom Hiccup Rendering + Moldable Drawer ────────────────────────
 
 (defn- default-row-hiccup
-  [view-id basis dev-pin? devtools? entry]
+  [view-id basis dev-pin? devtools? code-meta entry]
   (let [row (:row entry)
         st (:state entry)
+        ghost (:ghost entry)
         badge (:badge entry)
-        row-key (str (name view-id) ":" (pr-str row))
+        row-key (str (name view-id) ":" (name (or ghost st)) ":" (pr-str row))
+        src-str (when code-meta (str (:file code-meta) ":" (:line code-meta)))
+        prf-str (when code-meta
+                  (str (name (or (:proof-status code-meta) :unchecked))
+                       (when (:heap-bound-bytes code-meta) (str " · AARA ≤ " (:heap-bound-bytes code-meta) "B"))))
         attrs (cond-> {:key row-key
                        :gap :related
-                       :pad 4
-                       :surface (if (= st :unknown) :sunken :base)}
+                       :pad 6
+                       :rounded true
+                       :surface (if (or (= st :unknown) ghost) :sunken :base)}
+                ghost (assoc :data-ec-ghost (name ghost))
                 dev-pin?
-                (assoc :data-ec-view (name view-id)
-                       :data-ec-row (pr-str row)
-                       :data-ec-basis (str basis)
-                       :data-ec-epistemic (name st))
+                (cond->
+                  true (assoc :data-ec-view (name view-id)
+                              :data-ec-row (pr-str row)
+                              :data-ec-basis (str basis)
+                              :data-ec-epistemic (name st))
+                  src-str (assoc :data-ec-source src-str)
+                  prf-str (assoc :data-ec-proof prf-str))
                 (and dev-pin? (= st :unknown))
                 (assoc :data-ec-reasons (pr-str (:reasons entry)))
                 devtools?
-                (assoc :on-click [:intent :inspect/nav {:axis st :row row}]))]
+                (assoc :on-click [:intent :inspect/nav {:axis (if (= st :unknown) :unknown :present) :row row}]))]
     (into [:row attrs]
           (concat
+            (when ghost
+              [[:badge {:key "ghost-pill" :pill true
+                        :tone (case ghost :added :ok :removed :error :unknown :warn :accent)}
+                (case ghost
+                  :added "+ WOULD ADD"
+                  :removed "− WOULD RETRACT"
+                  :unknown "? WOULD DEGRADE"
+                  :principal-only "ROLE DIFF"
+                  (name ghost))]])
             (vec (map-indexed (fn [i cell]
                                 [:text {:key (str "c-" i) :type :mono}
                                  (if (string? cell) cell (pr-str cell))])
                               row))
             (when (= st :unknown)
               [[:badge {:key "badge" :pill true :tone :warn} badge]])))))
+
+(defn- render-sandbox-banner [blast]
+  (when blast
+    (let [s (:summary blast)]
+      [:stack {:key "ec-sandbox-banner"
+               :data-ec-sandbox-banner "1"
+               :gap :tight
+               :pad :related
+               :rounded true}
+       [:row {:gap :related :justify :between}
+        [:row {:gap :tight}
+         [:badge {:pill true :tone :accent} "SPECULATIVE $SANDBOX"]
+         [:text {:type :small} (str (:label blast) " · $shared untouched")]]
+        [:row {:gap :tight}
+         [:text {:type :mono :ink :ok} (str "+" (:total-added s))]
+         [:text {:type :mono :ink :error} (str "−" (:total-removed s))]
+         [:text {:type :mono :ink :warn} (str "?" (:total-degraded s))]
+         [:text {:type :mono :ink :accent} (str "⚡" (:blocked-effects s) " blocked")]
+         [:button {:on-click [:intent :world/commit {}]} "Commit (Fenced)"]
+         [:button {:on-click [:intent :world/freeze-test {}]} "Freeze .ec Test"]
+         [:button {:on-click [:intent :world/discard {}]} "Discard"]]]
+       (when (seq (:blocked-side-effects blast))
+         (into [:stack {:key "ec-blocked-tray" :data-ec-blocked-tray "1" :gap 2 :pad :tight :rounded true}
+                [:text {:type :caption :ink :warn} "SIMULATED SIDE EFFECTS (HELD IN $SANDBOX — ZERO REAL EFFECTS FIRED)"]]
+               (mapv (fn [eff]
+                       [:row {:gap :related}
+                        [:badge {:pill true :tone :warn} (name (:rule-id eff))]
+                        [:text {:type :mono} (:summary eff)]])
+                     (:blocked-side-effects blast))))])))
 
 (defn- render-moldable-drawer
   "Render the opt-out Moldable Causal Inspector Drawer from an active `stream-datafy`."
@@ -190,15 +239,36 @@
          dev-pin? (dev-pin-enabled? opts)
          basis (:basis eview)
          status (:view-status eview)
-         present-items (mapv (fn [r] {:key [:p r] :ver [basis :present r] :state :present :row r})
+         blast (:blast opts)
+         vd (when blast (get-in blast [:views view-id]))
+         added-set (set (or (:added-present vd) []))
+         removed-set (set (or (:removed-present vd) []))
+         new-unk-map (into {} (map (fn [u] [(:row u) u]) (or (:newly-unknown vd) [])))
+         pdiff (:principal-diff opts)
+         only-a-set (set (or (:only-a pdiff) []))
+         code-meta (get (:code-meta opts) view-id)
+         present-items (mapv (fn [r]
+                               (let [g (cond
+                                         (contains? new-unk-map r) :unknown
+                                         (contains? removed-set r) :removed
+                                         (contains? only-a-set r) :principal-only
+                                         :else nil)
+                                     uinfo (get new-unk-map r)]
+                                 (cond-> {:key [:p r] :ver [basis :present g r]
+                                          :state (if uinfo :unknown :present)
+                                          :ghost g :row r}
+                                   uinfo (assoc :reasons (:reasons uinfo) :badge (:badge uinfo)))))
                              (sort-by pr-str (:present-rows eview)))
+         ghost-added-items (mapv (fn [r] {:key [:ga r] :ver [basis :ghost-add r]
+                                          :state :present :ghost :added :row r})
+                                 (sort-by pr-str added-set))
          unknown-items (mapv (fn [u] {:key [:u (:row u)] :ver [basis :unknown (:row u) (:reasons u)]
                                       :state :unknown :row (:row u) :reasons (:reasons u)
                                       :attrs (:attrs u) :badge (:badge u)})
                              (format-unknowns (:unknown-rows eview)))
-         items (into present-items unknown-items)
+         items (-> [] (into ghost-added-items) (into present-items) (into unknown-items))
          row-fn (or (:row-render opts)
-                    (fn [entry] (default-row-hiccup view-id basis dev-pin? devtools? entry)))
+                    (fn [entry] (default-row-hiccup view-id basis dev-pin? devtools? code-meta entry)))
          rv (rview/diff-update (:reactive opts)
                                items
                                :key
@@ -206,6 +276,7 @@
                                row-fn
                                :stack
                                {:key (str "epistemic-rows-" (name view-id)) :gap 2})
+         banner (when (and devtools? blast) (render-sandbox-banner blast))
          drawer (when devtools?
                   (render-moldable-drawer (:inspect-stream opts) (:active-tab opts) view-id))
          tree [:stack {:key (str "epistemic-view-" (name view-id))
@@ -214,6 +285,7 @@
                        :data-ec-status (name status)
                        :gap :related
                        :pad :group}
+               banner
                [:row {:gap :related :justify :between}
                 [:text {:type :title} (or (:title opts) (name view-id))]
                 [:row {:gap :tight}
@@ -373,6 +445,46 @@
                                            (assoc opts :reactive (:reactive (:projection sock))
                                                   :inspect-stream nil :active-tab :summary))]
           (assoc sock :inspect-stream nil :projection proj
+                 :last-outcome {:status :ok :op op}))
+
+        :world/speculate
+        (let [wctx {:db (:db opts)
+                    :views (or (:views opts) {(:view-id sock) eview})
+                    :now (or (:now opts) (:now eview) 0)
+                    :lenses (:lenses opts)
+                    :outbox-rules (:outbox-rules opts)
+                    :code-meta (:code-meta opts)}
+              blast (world/speculate wctx payload)
+              proj (project-epistemic-view (:view-id sock) eview
+                                           (assoc opts :reactive (:reactive (:projection sock))
+                                                  :blast blast :inspect-stream (:inspect-stream sock)
+                                                  :active-tab (:active-tab sock)))]
+          (assoc sock :blast blast :projection proj
+                 :last-outcome {:status :ok :op op :summary (:summary blast)}))
+
+        :world/commit
+        (if-let [blast (:blast sock)]
+          (if-let [conn (:conn opts)]
+            (let [res (world/commit-speculation! conn blast)]
+              (assoc sock :blast (when-not (:ok res) blast)
+                     :last-outcome {:status (if (:ok res) :ok :denied) :op op :result res}))
+            (assoc sock :last-outcome {:status :denied :reason :no-conn}))
+          (assoc sock :last-outcome {:status :denied :reason :no-active-speculation}))
+
+        :world/freeze-test
+        (if-let [blast (:blast sock)]
+          (let [src (world/freeze-as-test blast payload)]
+            (assoc sock :last-frozen-test src
+                   :last-outcome {:status :ok :op op :source src}))
+          (assoc sock :last-outcome {:status :denied :reason :no-active-speculation}))
+
+        :world/discard
+        (let [proj (project-epistemic-view (:view-id sock) eview
+                                           (assoc opts :reactive (:reactive (:projection sock))
+                                                  :blast nil :principal-diff nil
+                                                  :inspect-stream (:inspect-stream sock)
+                                                  :active-tab (:active-tab sock)))]
+          (assoc sock :blast nil :principal-diff nil :projection proj
                  :last-outcome {:status :ok :op op}))
 
         (assoc sock :last-outcome {:status :denied :reason :unknown-intent})))))

@@ -246,9 +246,11 @@
                   after-u (or (:unknown-rows ev-after) {})
                   after-uk (set (keys after-u))
                   added-p (vec (sort-by pr-str (reduce disj after-p before-p)))
-                  removed-p (vec (sort-by pr-str (reduce disj before-p after-p)))
+                  newly-uk-set (reduce disj after-uk before-uk)
+                  ;; Rows transitioning :present -> :unknown are degraded (not hard-retracted!)
+                  removed-p (vec (sort-by pr-str (reduce disj (reduce disj before-p after-p) newly-uk-set)))
                   newly-u (epi/format-unknown-entries
-                            (select-keys after-u (reduce disj after-uk before-uk)))
+                            (select-keys after-u newly-uk-set))
                   recovered-p (vec (sort-by pr-str (filter #(contains? after-p %) before-uk)))
                   q-used (or (get q-overrides vid) (:query ev0))
                   cost-after (analyze-query-cost sb-db q-used)]

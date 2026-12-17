@@ -5,7 +5,8 @@
         compute {:local/root "../compute"}
         datom {:local/root "../datom"}
         compiler {:local/root "../compiler"}}
- :install {:standard ["lib/live/diff.ec"
+ :install {:standard ["lib/live/dev_pin_native.ec"
+                      "lib/live/diff.ec"
                       "lib/live/epistemic.ec"
                       "lib/live/reactive_view.ec"
                       "lib/scene"

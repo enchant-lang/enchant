@@ -835,8 +835,8 @@ Examples:
 .fi
 .RE
 .TP
-.B ec mesh status | outbox | inspect | views | act | backup | restore | scrub [OPTIONS]
-Operational and Moldable Development CLI for Datom Next stores and rig.mesh nodes. Powered by Clojure\-conformant datafy/nav and portable Loom views: inspect node health, durable outbox queues, 4\-axis causal/epistemic/bitemporal nav paths, Datom\-stored living Datalog views, declarative actions, content\-addressed PITR backups, and cold segment scrubbing.
+.B ec mesh status | outbox | inspect | views | speculate | top | web | act | backup | restore | scrub [OPTIONS]
+Operational and Moldable Development CLI for Datom Next stores and rig.mesh nodes. Powered by native Multi\-World Epistemic Datalog ($shared/$session/$lineage/$code/$mesh), Speculative Forward Blast Radius ($sandbox), Clojure\-conformant datafy/nav, and portable Loom views across Web, TUI, and JSON.
 .RS
 .TP
 .B status
@@ -849,6 +849,15 @@ Operational and Moldable Development CLI for Datom Next stores and rig.mesh node
 
 .TP
 .B views
+
+.TP
+.B speculate
+
+.TP
+.B top
+
+.TP
+.B web
 
 .TP
 .B act
@@ -880,14 +889,29 @@ Moldable view tab to render (e.g. summary, health, outbox, stored/id)
 .B \-\-as\-of <TX>
 Bitemporal basis\-t to scrub inspection to
 .TP
+.B \-\-tx <TX_OR_EDN>
+Target tx basis (restore) or candidate tx\-data EDN (speculate)
+.TP
+.B \-\-advance\-ms <MS>
+Zero\-write logical clock jump in ms for speculate
+.TP
+.B \-\-fault\-attr <ATTR>
+Inject OAuth/provider revocation fault on attribute for speculate
+.TP
+.B \-\-freeze\-out <FILE>
+Write a runnable .ec regression test from speculate
+.TP
+.B \-\-port <PORT>
+HTTP port for `ec mesh web` (default 4050)
+.TP
+.B \-\-scenario <NAME>
+Initial What\-If scenario for `ec mesh top`/`web`
+.TP
 .B \-\-out <DIR>
 Output directory for backup or restore
 .TP
 .B \-\-from <DIR>
 Source backup directory for restore
-.TP
-.B \-\-tx <TX>
-Target transaction basis for point\-in\-time restore
 .TP
 .B \-\-incremental
 Take an incremental backup after the latest snapshot
@@ -895,20 +919,22 @@ Take an incremental backup after the latest snapshot
 .B \-\-segments\-dir <DIR>
 Leveled segment directory to inspect or scrub
 .TP
+.B \-\-demo
+Use built\-in multi\-world CRM showcase environment
+.TP
 .B \-\-json
-Emit canonical datafy JSON output for agents and scripts
+Emit canonical JSON output for agents and scripts
 .RE
 .RS
 .PP
 Examples:
 .nf
   ec mesh status \-\-dir .enchant/mesh
-  ec mesh outbox \-\-dir .enchant/mesh \-\-json
+  ec mesh web \-\-port 4050 \-\-scenario promote\-bob
+  ec mesh top \-\-scenario time\-jump
+  ec mesh speculate \-\-dir .enchant/mesh \-\-advance\-ms 4500 \-\-freeze\-out /tmp/repro_test.ec \-\-json
   ec mesh inspect \-\-dir .enchant/mesh \-\-path '[:db [:entity 1]]' \-\-as\-of 1000001
-  ec mesh views \-\-dir .enchant/mesh \-\-define vip \-\-query '[:find ?n :where [?e :cust/name ?n]]'
   ec mesh backup \-\-dir .enchant/mesh \-\-out /tmp/mesh\-bak
-  ec mesh restore \-\-from /tmp/mesh\-bak \-\-out /tmp/mesh\-restored \-\-tx 1000005
-  ec mesh scrub \-\-dir .enchant/mesh \-\-segments\-dir /tmp/segs
 .fi
 .RE
 .TP

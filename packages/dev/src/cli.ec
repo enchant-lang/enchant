@@ -280,36 +280,44 @@
 
    {:name "mesh"
     :group :inspect
-    :summary "Inspect, operate, backup, restore, and scrub a Datom Next mesh store"
-    :description "Operational and Moldable Development CLI for Datom Next stores and rig.mesh nodes. Powered by Clojure-conformant datafy/nav and portable Loom views: inspect node health, durable outbox queues, 4-axis causal/epistemic/bitemporal nav paths, Datom-stored living Datalog views, declarative actions, content-addressed PITR backups, and cold segment scrubbing."
-    :usage "{cli} mesh status | outbox | inspect | views | act | backup | restore | scrub [OPTIONS]"
+    :summary "Inspect, speculate, operate, backup, restore, and scrub a Datom Next mesh store"
+    :description "Operational and Moldable Development CLI for Datom Next stores and rig.mesh nodes. Powered by native Multi-World Epistemic Datalog ($shared/$session/$lineage/$code/$mesh), Speculative Forward Blast Radius ($sandbox), Clojure-conformant datafy/nav, and portable Loom views across Web, TUI, and JSON."
+    :usage "{cli} mesh status | outbox | inspect | views | speculate | top | web | act | backup | restore | scrub [OPTIONS]"
     :supports-json true
     :options [{:short nil :long "--dir" :arg "DIR" :description "Durable Datom store directory (default .enchant/mesh)"}
               {:short nil :long "--node" :arg "NAME" :description "Node label for health/telemetry reports (default local)"}
               {:short nil :long "--view" :arg "VIEW" :description "Moldable view tab to render (e.g. summary, health, outbox, stored/id)"}
               {:short nil :long "--path" :arg "EDN" :description "4-axis datafy/nav path vector (e.g. '[:db [:entity 1]]')"}
               {:short nil :long "--as-of" :arg "TX" :description "Bitemporal basis-t to scrub inspection to"}
+              {:short nil :long "--tx" :arg "TX_OR_EDN" :description "Target tx basis (restore) or candidate tx-data EDN (speculate)"}
+              {:short nil :long "--advance-ms" :arg "MS" :description "Zero-write logical clock jump in ms for speculate"}
+              {:short nil :long "--fault-attr" :arg "ATTR" :description "Inject OAuth/provider revocation fault on attribute for speculate"}
+              {:short nil :long "--freeze-out" :arg "FILE" :description "Write a runnable .ec regression test from speculate"}
+              {:short nil :long "--port" :arg "PORT" :description "HTTP port for `ec mesh web` (default 4050)"}
+              {:short nil :long "--scenario" :arg "NAME" :description "Initial What-If scenario for `ec mesh top`/`web`"}
               {:short nil :long "--out" :arg "DIR" :description "Output directory for backup or restore"}
               {:short nil :long "--from" :arg "DIR" :description "Source backup directory for restore"}
-              {:short nil :long "--tx" :arg "TX" :description "Target transaction basis for point-in-time restore"}
               {:short nil :long "--incremental" :arg nil :description "Take an incremental backup after the latest snapshot"}
               {:short nil :long "--segments-dir" :arg "DIR" :description "Leveled segment directory to inspect or scrub"}
-              {:short nil :long "--json" :arg nil :description "Emit canonical datafy JSON output for agents and scripts"}]
+              {:short nil :long "--demo" :arg nil :description "Use built-in multi-world CRM showcase environment"}
+              {:short nil :long "--json" :arg nil :description "Emit canonical JSON output for agents and scripts"}]
     :subcommands [{:name "status" :description "Show node health, basis-t, WAL stats, outbox depth, and views"}
                   {:name "outbox" :description "Inspect durable outbox obligations (:uncertain, :failed, :pending)"}
                   {:name "inspect" :description "Navigate live Datom/mesh objects via 4-axis datafy/nav and moldable views"}
                   {:name "views" :description "List, define, or evaluate Datom-stored living Moldable Datalog views"}
+                  {:name "speculate" :description "Run zero-write Speculative Forward Blast Radius ($sandbox) and optionally freeze a .ec test"}
+                  {:name "top" :description "Render the live Loom TUI Miller-column and Speculative Blast Radius workbench"}
+                  {:name "web" :description "Launch the live browser Moldable Mesh & Speculative Blast Radius workbench with Dev Pin"}
                   {:name "act" :description "Execute a closed-vocabulary declarative :mesh/action"}
                   {:name "backup" :description "Create and SHA-256 verify a content-addressed full or incremental PITR backup"}
                   {:name "restore" :description "Restore a durable Datom store at latest or historical --tx"}
                   {:name "scrub" :description "Verify durable store and leveled segment block checksums"}]
     :examples ["{cli} mesh status --dir .enchant/mesh"
-               "{cli} mesh outbox --dir .enchant/mesh --json"
+               "{cli} mesh web --port 4050 --scenario promote-bob"
+               "{cli} mesh top --scenario time-jump"
+               "{cli} mesh speculate --dir .enchant/mesh --advance-ms 4500 --freeze-out /tmp/repro_test.ec --json"
                "{cli} mesh inspect --dir .enchant/mesh --path '[:db [:entity 1]]' --as-of 1000001"
-               "{cli} mesh views --dir .enchant/mesh --define vip --query '[:find ?n :where [?e :cust/name ?n]]'"
-               "{cli} mesh backup --dir .enchant/mesh --out /tmp/mesh-bak"
-               "{cli} mesh restore --from /tmp/mesh-bak --out /tmp/mesh-restored --tx 1000005"
-               "{cli} mesh scrub --dir .enchant/mesh --segments-dir /tmp/segs"]
+               "{cli} mesh backup --dir .enchant/mesh --out /tmp/mesh-bak"]
     :aliases []}
    {:name "nix"
     :group :build

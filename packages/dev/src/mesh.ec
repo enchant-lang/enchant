@@ -20,6 +20,8 @@
             [datom.store.backup :as backup]
             [datom.store.durable :as disk]
             [datom.store.segments :as segs]
+            [datom.world :as world]
+            [dev.mesh.workbench :as wb]
             [rig.mesh.inspect :as minspect]
             [rig.mesh.ops :as ops]
             [ui.render.engine.surface.targets :as tui]))
@@ -42,6 +44,7 @@
             (= a "--json")        (recur (inc i) pos (assoc flags :json? true))
             (= a "--incremental") (recur (inc i) pos (assoc flags :incremental? true))
             (= a "--no-color")    (recur (inc i) pos (assoc flags :no-color? true))
+            (= a "--demo")        (recur (inc i) pos (assoc flags :demo? true))
             (and (str/starts-with? a "--") (< (inc i) (count args)))
             (let [k (keyword (subs a 2))
                   v (nth args (inc i))]
@@ -285,6 +288,61 @@
                           [:text {:type :mono} (pr-str st-stats)]]})
               (finally (close-durable! h))))))
 
+      "speculate"
+      (let [h (when-not (:demo? flags) (open-durable-conn dir))]
+        (try
+          (let [db (if h (d/db (:conn h)) (d/db (:conn (wb/create-demo-env))))
+                stored (dinspect/list-stored-views db)
+                views (reduce (fn [m s]
+                                (assoc m (:id s) (dinspect/eval-stored-view db s {:now (or (parse-int-opt (:now flags)) 0)})))
+                              {} stored)
+                tx-data (if-let [ts (:tx flags)] (parse-edn-opt ts) [])
+                adv-ms (parse-int-opt (:advance-ms flags))
+                fault-a (when-let [fa (:fault-attr flags)] (keyword fa))
+                spec (cond-> {:label (or (:label flags) "CLI Speculative What-If")
+                              :tx-data tx-data}
+                       (int? adv-ms) (assoc :advance-time-ms adv-ms)
+                       fault-a (assoc :coverage-faults {:attr {fault-a {:grant-valid? false}}}))
+                blast (world/speculate {:db db :views views :now (or (parse-int-opt (:now flags)) 0)} spec)
+                frozen (when-let [fout (:freeze-out flags)]
+                         (let [src (world/freeze-as-test blast)]
+                           (ec.io.files/write fout src)
+                           {:path fout :bytes (count src)}))
+                clean-views (reduce-kv (fn [m vid vd] (assoc m vid (dissoc vd :after-view))) {} (:views blast))]
+            {:ok true
+             :subcommand "speculate"
+             :base-basis (:base-basis blast)
+             :sandbox-basis (:sandbox-basis blast)
+             :summary (:summary blast)
+             :views clean-views
+             :blocked-side-effects (:blocked-side-effects blast)
+             :frozen frozen
+             :hiccup [:stack {:gap :tight}
+                      [:text {:type :title :ink :accent} (str "Speculative Blast Radius: " (:label blast))]
+                      [:text {:type :mono}
+                       (str "basis=" (:base-basis blast) " -> $sandbox | +"
+                            (get-in blast [:summary :total-added]) " added | -"
+                            (get-in blast [:summary :total-removed]) " retracted | ?"
+                            (get-in blast [:summary :total-degraded]) " unknown | blocked="
+                            (get-in blast [:summary :blocked-effects]))]]})
+          (finally (when h (close-durable! h)))))
+
+      "top"
+      (let [sc (if-let [s (:scenario flags)] (keyword s) :promote-bob)
+            tb (if-let [t (:tab flags)] (keyword t) :live)]
+        (wb/render-top-tui {:scenario sc :tab tb :no-color? (:no-color? flags)}))
+
+      "web"
+      (let [port (or (parse-int-opt (:port flags)) 4050)
+            host (or (:host flags) "127.0.0.1")
+            sc (when-let [s (:scenario flags)] (keyword s))
+            tb (if-let [t (:tab flags)] (keyword t) :live)
+            h (wb/start-web! {:host host :port port :initial-scenario sc :initial-tab tb})]
+        (println (str "Enchant Mesh Workbench running at " (:url h) " (Dev Pin enabled; Ctrl-C to stop)"))
+        (when-not (:no-block? flags)
+          (loop [] (ec.os/poll [] 1000) (recur)))
+        {:ok true :subcommand "web" :url (:url h) :port (:port h)})
+
       {:ok false
        :error (str "Unknown ec mesh subcommand: " (or subcommand "<none>")
-                   " — expected status | outbox | inspect | views | act | backup | restore | scrub")})))
+                   " — expected status | outbox | inspect | views | speculate | top | web | act | backup | restore | scrub")})))

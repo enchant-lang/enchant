@@ -25,6 +25,7 @@
 | M23 Provider Ops | =integrations.sync.production= (AES-GCM OAuth vault, per-tenant rate limiter/circuit breaker, HMAC webhook dedup) + =rig.mesh.process= (=migrate-process!=, =reconcile-uncertain!=) | Done | [[file:../connected-datom-consistency/journal/155-m23-oauth-vault-webhooks-reconciler-migration.ec.org][Journal 155]] |
 | M24 UI & Telemetry | =rig.mesh.ops= (Epistemic LiveView push bridge, Prometheus exposition, outbox/health admin) + [[file:POST-MERGE-QUALIFICATION.ec.org][Post-Merge Heavy Qualification Playbook]] | Done | [[file:../connected-datom-consistency/journal/156-m24-epistemic-ui-bridge-metrics-ops.ec.org][Journal 156]] |
 | M25 Moldable Stack | Clojure-conformant =clojure.datafy=, extended DBSP (=or-join=, =not-join=, stratified DRed rules, hybrid =text-match=/=similar-to=), 4-axis =datafy=/=nav= + Datom-stored living views (=:mesh.view/*=), opt-out DevTools/Dev-Pin + =live.epistemic=, native =ec mesh= CLI | Done | [[file:../connected-datom-consistency/journal/157-moldable-datafy-extended-dbsp-live-cli.ec.org][Journal 157]] |
+| M26 Multi-World v2 | Native =datom.world= (=overlay= =$sandbox=, =speculate= Forward Blast Radius, virtual =$lineage=/=$code=/=$mesh=, multiplayer =$room=, =diff-principals=, =commit-speculation!=, =freeze-as-test=), =rig.mesh.world= (PII-redacted audit chain), default opt-out =live.dev-pin-native= X-Ray + Ghost Diffs on =ui.render.portable=, =ec mesh web=/=top=/=speculate= (2 rounds Chromium visual polish) | Done | [[file:../connected-datom-consistency/journal/158-multi-world-speculative-blast-radius-devpin.ec.org][Journal 158]] |
 
 * Remaining Production & Architecture Thoughts (Post-Merge Wave 5)
 
@@ -68,27 +69,19 @@ Datom Next into a battle-tested multi-tenant SaaS & HighLevel-class CRM runtime:
   =integrations.sync.production= vault master keys via KMS/envelope encryption
   with scheduled master-key rotation (re-wrapping DEKs without touching Datom).
 
-** 3. Sublimated Moldable / Mesh Workbench Horizon (v2 Atop M25 Spine)
-- *Completed in M25 (v1 + core sublimated spine):* Clojure 1.10+ =clojure.datafy=,
+** 3. Native Multi-World & Moldable Mesh Workbench (M25 + M26 Complete)
+- *Completed in M25 + M26:* Clojure 1.10+ =clojure.datafy=,
   =or-join=/=not-join=/stratified DRed recursion/hybrid =text-match=/=similar-to=
-  in DBSP & Epistemic DBSP, 4-axis =datafy=/=nav= (structural, causal + forward
-  =:affects=, epistemic, bitemporal =:as-of=), Datom-stored living moldable views
-  (=:mesh.view/*=), live =stream-datafy=, declarative =:mesh/actions=, opt-out
-  DevTools & Dev Pin + =live.epistemic= drawer & Pin Causal Bundles, native
-  =ec mesh= CLI, and serial marking on =kernel_replay_test.ec=.
-- *Remaining v2 sublimated horizon:*
-  - *Interactive =ec mesh top= / =ec mesh web= workbench:* Live Miller-column
-    TUI (=ui.render.terminal=) & browser workbench keeping open =stream-datafy=
-    trails subscribed in O(Δ) with keyboard-driven bitemporal scrubbing.
-  - *Distributed cross-node =nav=:* Transparent =nav= across live networked Raft
-    peers (=datom.replica.raft.net=) and isolated tenant stores
-    (=datom.store.tenant=) with automatic PII audit logging and redaction.
-  - *Direct Dev Pin → Work Inbox / Agent Causal Bundle handoff:* Wire
-    =live.epistemic='s =:dev-pin/causal-bundle= directly into =live.dev-pin='s
-    Work Inbox sender and =capture-example= regression freezer.
-  - *Bidirectional =ec.data.lens= inline remediation:* Allow authorized
-    operators to edit lens-backed Datom attributes directly inside the Moldable
-    Inspector drawer with transactional invariant validation and fencing.
+  in DBSP & Epistemic DBSP, native =datom.world= copy-on-write =$sandbox=
+  overlays, Speculative Forward Blast Radius (fact edits, =ec.data.lens=
+  bidirectional putback, zero-write =advance-time=, chaos fault injection,
+  blocked outbox side-effects, =diff-principals= security diffs, fenced
+  =commit-speculation!=, and =freeze-as-test= runnable =.ec= generator),
+  queryable virtual =$lineage=/=$code=/=$mesh= Datalog worlds, multiplayer
+  synced =$room= debug sessions, tenant-safe PII-masked cross-tenant audit
+  chains (=rig.mesh.world=), default opt-out =live.dev-pin-native= X-Ray Halo &
+  Ghost Diff overlays across =ui.render.portable=, and =ec mesh web= / =top= /
+  =speculate= (verified across 2 rounds of live Chromium visual polish).
 
 * Unapproved Backlog (Frontiers 4–5)
 

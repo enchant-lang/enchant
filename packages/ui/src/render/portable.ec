@@ -393,14 +393,13 @@
                   {:status  200
                    :headers {"content-type" "text/html; charset=utf-8"}
                    :resp-body (render-web-document session (some? (:new-view opts)))}))))
-        ;; The owner's dev pin (pin a spot, say what is wrong, send it to an
-        ;; agent) wraps the page in development, as for every Enchant server.
-        pinned (if (and (not= "release" (ec.sys/env "BEAM_LISP_IMAGE"))
-                        (not= "0" (ec.sys/env "BL_DEV_PIN")))
-                 (try (ec.sys/ensure-loaded "live.dev-pin")
-                      ((ec.ns/fetch "live.dev-pin" "wrap-plug") handler)
-                      (catch _ handler))
-                 handler)
+        ;; The owner's native Dev Pin (hover X-Ray Halo, causal provenance, and
+        ;; Speculative Forward Blast Radius) wraps the page by default in dev
+        ;; (opt-out via `:dev-pin false` / `EC_DEV_PIN=0` / `BL_DEV_PIN=0` / prod).
+        pinned (try
+                 (ec.sys/ensure-loaded "live.dev-pin-native")
+                 ((ec.ns/fetch "live.dev-pin-native" "wrap-handler") handler opts)
+                 (catch _ handler))
         ;; who may use the page is decided before anything else answers
         gated (if (seq allowed)
                 (fn [conn] (if (contains? allowed (get (:headers conn) "tailscale-user-login"))
