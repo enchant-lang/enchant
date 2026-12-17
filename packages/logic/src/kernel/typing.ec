@@ -132,18 +132,6 @@
   (let [[op a b v] t
         n (count t)]
     (case op
-      :var (do (when-not (= n 2) (c/ensure! false :term-shape {}))
-               (when-not (and (int? a) (<= 0 a) (< a (count ctx)))
-                 (c/ensure! false :scope {:index a}))
-               (let [entry (nth ctx a)
-                     ty (if (= :binding (nth entry 0)) (nth entry 1) entry)]
-                 (if (and (< a 45) (not (zero? (bit-and (c/env-closed-bits env ctx) (bit-shift-left 1 a)))))
-                   ty
-                   (c/lift ty (inc a)))))
-      :const (do (when-not (= n 3) (c/ensure! false :term-shape {}))
-                 (let [d (get (:defs env) a)]
-                   (when-not d (c/ensure! false :unknown-constant {:name a}))
-                   (c/instance-type env d b)))
       :app (do (when-not (= n 3) (c/ensure! false :term-shape {}))
                (application env ctx t))
       :pi (do (when-not (= n 3) (c/ensure! false :term-shape {}))
@@ -169,7 +157,7 @@
       :project (do (when-not (= n 4) (c/ensure! false :term-shape {}))
                    (projection env ctx a b v))
       :nat (do (when-not (= n 2) (c/ensure! false :term-shape {}))
-               (when-not (and (string? a) (seq a) (or (= "0" a) (not= "0" (first a)))
+               (when-not (and (string? a) (pos? (count a)) (or (= "0" a) (not= "0" (first a)))
                               (every? #(<= 48 % 57) (String/to_charlist a))
                               (c/natural-literals? env))
                  (c/ensure! false :natural {:literal a}))
@@ -187,11 +175,43 @@
                       ty)))
       (c/ensure! false :term-shape {}))))
 
+(defn- infer-const [env t]
+  (when-not (= 3 (count t))
+    (throw (ex-info "Kernel rejected :term-shape" {:reason :term-shape})))
+  (let [a (nth t 1)
+        d (get (:defs env) a)]
+    (when-not d
+      (throw (ex-info "Kernel rejected :unknown-constant" {:name a :reason :unknown-constant})))
+    (c/instance-type env d (nth t 2))))
+
+(defn- infer-var [env ctx t]
+  (when-not (= 2 (count t))
+    (throw (ex-info "Kernel rejected :term-shape" {:reason :term-shape})))
+  (let [a (nth t 1)]
+    (when-not (and (int? a) (<= 0 a) (< a (count ctx)))
+      (throw (ex-info "Kernel rejected :scope" {:index a :reason :scope})))
+    (let [entry (nth ctx a)
+          ty (if (= :binding (nth entry 0)) (nth entry 1) entry)]
+      (if (and (< a 45) (not= 0 (bit-and (c/env-closed-bits env ctx) (bit-shift-left 1 a))))
+        ty
+        (c/lift ty (inc a))))))
+
+(defn- infer-miss [cache key env ctx t]
+  (memo/remember! cache key (infer-term env ctx t)))
+
 (defn- infer-local [env ctx t]
-  (if-let [scope (c/env-scope-id env)]
-    (let [cache (c/cache-inferred env) key [scope t]]
-      (or (memo/lookup cache key)
-          (memo/remember! cache key (infer-term env ctx t))))
+  (if (vector? t)
+    (let [op (nth t 0)]
+      (cond
+        (= :const op) (infer-const env t)
+        (= :var op) (infer-var env ctx t)
+        (and (= :sort op) (= 2 (count t)) (= :zero (nth t 1))) '[:sort [:succ :zero]]
+        :else
+        (if-let [scope (c/env-scope-id env)]
+          (let [cache (c/cache-inferred env) key [scope t]]
+            (or (memo/lookup cache key)
+                (infer-miss cache key env ctx t)))
+          (infer-term env ctx t))))
     (infer-term env ctx t)))
 
 (defn infer [env ctx t]

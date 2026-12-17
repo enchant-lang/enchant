@@ -845,13 +845,11 @@ impl<'a> BcCompiler<'a> {
         if let Some(ka) = head.as_atom() {
             if args.len() == 1 || args.len() == 2 {
                 let saved = self.next_reg;
-                let r_map = self.alloc_reg();
-                self.emit_expr(&args[0], r_map)?;
+                let r_map = self.emit_read_reg(&args[0])?;
                 if args.len() == 1 {
                     self.code.push(Op::GetKw(dst, r_map, ka.0));
                 } else {
-                    let r_def = self.alloc_reg();
-                    self.emit_expr(&args[1], r_def)?;
+                    let r_def = self.emit_read_reg(&args[1])?;
                     self.code.push(Op::GetKwDefault(dst, r_map, ka.0, r_def));
                 }
                 self.next_reg = saved;
@@ -1149,7 +1147,7 @@ impl<'a> BcCompiler<'a> {
                 "not" if args.len() == 1 => return self.emit_unary(args, dst, Op::Not),
                 "nil?" if args.len() == 1 => return self.emit_unary(args, dst, Op::IsNil),
                 "reduced" if args.len() == 1 => return self.emit_unary(args, dst, Op::Reduced),
-                "contains?" if args.len() == 2 => return self.emit_binary(args, dst, Op::Contains),
+                "contains?" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Contains),
                 "some?" if args.len() == 1 => return self.emit_unary(args, dst, Op::IsSome),
                 "keyword?" if args.len() == 1 => return self.emit_unary(args, dst, Op::IsKeyword),
                 "string?" if args.len() == 1 => return self.emit_unary(args, dst, Op::IsString),
@@ -1182,13 +1180,13 @@ impl<'a> BcCompiler<'a> {
                     if args[0].as_int() == Some(1) {
                         return self.emit_unary(&args[1..2], dst, Op::Inc);
                     }
-                    return self.emit_binary(args, dst, Op::Add);
+                    return self.emit_binary_ro(args, dst, Op::Add);
                 }
                 "-" if args.len() == 2 => {
                     if args[1].as_int() == Some(1) {
                         return self.emit_unary(&args[..1], dst, Op::Dec);
                     }
-                    return self.emit_binary(args, dst, Op::Sub);
+                    return self.emit_binary_ro(args, dst, Op::Sub);
                 }
                 // Zero-overhead inline register loop fusion for higher-order combinators!
                 comb @ ("mapv" | "filterv" | "keep" | "every?" | "some")
@@ -1353,25 +1351,25 @@ impl<'a> BcCompiler<'a> {
                         return Ok(());
                     }
                 }
-                "*" if args.len() == 2 => return self.emit_binary(args, dst, Op::Mul),
-                "bit-and" if args.len() == 2 => return self.emit_binary(args, dst, Op::BitAnd),
-                "bit-or" if args.len() == 2 => return self.emit_binary(args, dst, Op::BitOr),
-                "bit-xor" if args.len() == 2 => return self.emit_binary(args, dst, Op::BitXor),
-                "bit-shift-left" if args.len() == 2 => return self.emit_binary(args, dst, Op::BitShl),
-                "bit-shift-right" if args.len() == 2 => return self.emit_binary(args, dst, Op::BitShr),
-                "quot" if args.len() == 2 => return self.emit_binary(args, dst, Op::Quot),
-                "rem" if args.len() == 2 => return self.emit_binary(args, dst, Op::Rem),
-                "<" if args.len() == 2 => return self.emit_binary(args, dst, Op::Lt),
-                "<=" if args.len() == 2 => return self.emit_binary(args, dst, Op::Le),
-                ">" if args.len() == 2 => return self.emit_binary(args, dst, Op::Gt),
-                ">=" if args.len() == 2 => return self.emit_binary(args, dst, Op::Ge),
-                "=" if args.len() == 2 => return self.emit_binary(args, dst, Op::Eq),
-                "not=" if args.len() == 2 => return self.emit_binary(args, dst, Op::Neq),
-                "identical?" if args.len() == 2 => return self.emit_binary(args, dst, Op::Identical),
+                "*" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Mul),
+                "bit-and" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::BitAnd),
+                "bit-or" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::BitOr),
+                "bit-xor" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::BitXor),
+                "bit-shift-left" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::BitShl),
+                "bit-shift-right" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::BitShr),
+                "quot" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Quot),
+                "rem" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Rem),
+                "<" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Lt),
+                "<=" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Le),
+                ">" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Gt),
+                ">=" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Ge),
+                "=" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Eq),
+                "not=" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Neq),
+                "identical?" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Identical),
                 "index-of" | "String/index_of" | "clojure.string/index-of" | "ec.str/index-of" if args.len() == 2 => {
-                    return self.emit_binary(args, dst, Op::StrIndexOf)
+                    return self.emit_binary_ro(args, dst, Op::StrIndexOf)
                 }
-                "subvec" if args.len() == 2 => return self.emit_binary(args, dst, Op::Subvec),
+                "subvec" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Subvec),
                 "subvec" if args.len() == 3 => {
                     let saved = self.next_reg;
                     let r0 = self.alloc_reg();
@@ -1398,24 +1396,24 @@ impl<'a> BcCompiler<'a> {
                     self.next_reg = saved;
                     return Ok(());
                 }
-                "max" if args.len() == 2 => return self.emit_binary(args, dst, Op::Max),
-                "min" if args.len() == 2 => return self.emit_binary(args, dst, Op::Min),
+                "max" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Max),
+                "min" if args.len() == 2 => return self.emit_binary_ro(args, dst, Op::Min),
                 "conj" if args.len() == 2 => return self.emit_binary(args, dst, Op::ConjMove),
                 // Explicit nth must signal bounds errors. Reserve unchecked Op::Nth
                 // for destructuring (nil padding) and bounded compiler loops.
                 "starts-with?" | "String/starts_with?" | "ec.str/starts-with?" if args.len() == 2 => {
-                    return self.emit_binary(args, dst, Op::StrStartsWith)
+                    return self.emit_binary_ro(args, dst, Op::StrStartsWith)
                 }
                 // StrSplit treats its separator as text. A regex separator must
                 // reach the generic builtin, or tier-up changes the result.
                 "String/split" if args.len() == 2 && args[1].as_str_owned().is_some() => {
-                    return self.emit_binary(args, dst, Op::StrSplit)
+                    return self.emit_binary_ro(args, dst, Op::StrSplit)
                 }
                 "ec.str/split" if args.len() == 2 && args[1].as_str_owned().is_some() => {
-                    return self.emit_binary(args, dst, Op::StrSplit)
+                    return self.emit_binary_ro(args, dst, Op::StrSplit)
                 }
                 "String/slice" | "ec.str/slice" if args.len() == 2 => {
-                    return self.emit_binary(args, dst, Op::StrSlice2)
+                    return self.emit_binary_ro(args, dst, Op::StrSlice2)
                 }
                 "String/slice" | "ec.str/slice" if args.len() == 3 => {
                     let saved = self.next_reg;
@@ -1447,32 +1445,26 @@ impl<'a> BcCompiler<'a> {
                 "get" if args.len() == 2 => {
                     if let Some(ka) = args[1].as_atom() {
                         let saved = self.next_reg;
-                        let r_map = self.alloc_reg();
-                        self.emit_expr(&args[0], r_map)?;
+                        let r_map = self.emit_read_reg(&args[0])?;
                         self.code.push(Op::GetKw(dst, r_map, ka.0));
                         self.next_reg = saved;
                         return Ok(());
                     }
-                    return self.emit_binary(args, dst, Op::MapGet);
+                    return self.emit_binary_ro(args, dst, Op::MapGet);
                 }
                 "get" if args.len() == 3 => {
                     if let Some(ka) = args[1].as_atom() {
                         let saved = self.next_reg;
-                        let r_map = self.alloc_reg();
-                        let r_def = self.alloc_reg();
-                        self.emit_expr(&args[0], r_map)?;
-                        self.emit_expr(&args[2], r_def)?;
+                        let r_map = self.emit_read_reg(&args[0])?;
+                        let r_def = self.emit_read_reg(&args[2])?;
                         self.code.push(Op::GetKwDefault(dst, r_map, ka.0, r_def));
                         self.next_reg = saved;
                         return Ok(());
                     }
                     let saved = self.next_reg;
-                    let r0 = self.alloc_reg();
-                    let r1 = self.alloc_reg();
-                    let r2 = self.alloc_reg();
-                    self.emit_expr(&args[0], r0)?;
-                    self.emit_expr(&args[1], r1)?;
-                    self.emit_expr(&args[2], r2)?;
+                    let r0 = self.emit_read_reg(&args[0])?;
+                    let r1 = self.emit_read_reg(&args[1])?;
+                    let r2 = self.emit_read_reg(&args[2])?;
                     self.code.push(Op::MapGetDefault(dst, r0, r1, r2));
                     self.next_reg = saved;
                     return Ok(());
@@ -1929,11 +1921,33 @@ impl<'a> BcCompiler<'a> {
         Ok(())
     }
 
+    /// If `expr` is a local symbol, return its existing register directly (zero `Op::Move`,
+    /// zero temp-register zombie refs that can defeat FBIP!); otherwise evaluate into a fresh temp.
+    /// Safe for all read-only opcodes (which never consume or clear their source register).
+    fn emit_read_reg(&mut self, expr: &Value) -> Result<u16, ()> {
+        if let Some(sym) = expr.as_symbol() {
+            if let Some(r) = self.lookup_local(sym) {
+                return Ok(r);
+            }
+        }
+        let r = self.alloc_reg();
+        self.emit_expr(expr, r)?;
+        Ok(r)
+    }
+
     fn emit_unary<F: FnOnce(u16, u16) -> Op>(&mut self, args: &[Value], dst: u16, ctor: F) -> Result<(), ()> {
         let saved = self.next_reg;
-        let r0 = self.alloc_reg();
-        self.emit_expr(&args[0], r0)?;
+        let r0 = self.emit_read_reg(&args[0])?;
         self.code.push(ctor(dst, r0));
+        self.next_reg = saved;
+        Ok(())
+    }
+
+    fn emit_binary_ro<F: FnOnce(u16, u16, u16) -> Op>(&mut self, args: &[Value], dst: u16, ctor: F) -> Result<(), ()> {
+        let saved = self.next_reg;
+        let r0 = self.emit_read_reg(&args[0])?;
+        let r1 = self.emit_read_reg(&args[1])?;
+        self.code.push(ctor(dst, r0, r1));
         self.next_reg = saved;
         Ok(())
     }
@@ -2595,12 +2609,13 @@ pub fn dump_hot_jit_report(rt: &EvalRuntime) {
         for ch in &bc.arities {
             let calls = ch.jit_slot.calls.load(Ordering::Relaxed);
             let st = ch.jit_slot.state.load(Ordering::Relaxed);
+            let deopts = ch.jit_slot.deopts.load(Ordering::Relaxed);
             if calls == 0 && st != 1 {
                 continue;
             }
             let detail = if st == 1 {
                 if let Some(Some(ref j)) = ch.jit_slot.compiled.get() {
-                    format!("JIT({}B,scratch={})", j.code_bytes, j.uses_scratch)
+                    format!("JIT({}B,scratch={},se={},d={})", j.code_bytes, j.uses_scratch, j.has_side_effect, deopts)
                 } else {
                     "JIT".into()
                 }
@@ -2633,7 +2648,11 @@ pub fn dump_hot_jit_report(rt: &EvalRuntime) {
                         }
                     }
                 }
-                format!("VM(regs={},ops={}): {}", ch.num_regs, ch.code.len(), ops.join(", "))
+                if deopts > 0 {
+                    format!("BLACKLISTED(d={},regs={},ops={}): {}", deopts, ch.num_regs, ch.code.len(), ops.join(", "))
+                } else {
+                    format!("VM(regs={},ops={}): {}", ch.num_regs, ch.code.len(), ops.join(", "))
+                }
             };
             rows.push((calls as u64, st, ch.arity as usize, name.clone(), detail));
         }
@@ -2654,9 +2673,19 @@ fn compile_chunk_with_peers(
     ch: &ArityChunk,
     depth: u8,
 ) -> Option<Arc<crate::jit_cnp::AutoTierJitCode>> {
+    compile_chunk_with_peers_inner(rt, ch, depth).0
+}
+
+#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
+fn compile_chunk_with_peers_inner(
+    rt: &mut EvalRuntime,
+    ch: &ArityChunk,
+    depth: u8,
+) -> (Option<Arc<crate::jit_cnp::AutoTierJitCode>>, bool) {
     use std::sync::atomic::Ordering;
+    const MAX_PEER_DEPTH: u8 = 6;
     if ch.is_variadic || ch.arity > 8 {
-        return None;
+        return (None, false);
     }
     let self_fid = ch.code.iter().find_map(|op| {
         if let Op::CallUserFn(fid, _, _, c_argc) = *op {
@@ -2670,9 +2699,10 @@ fn compile_chunk_with_peers(
         }
         None
     });
-    // Collect (and bottom-up eagerly compile up to depth 3) Value-mode peer callees
+    // Collect (and bottom-up eagerly compile up to MAX_PEER_DEPTH) Value-mode peer callees
     // so inter-procedural calls stay in native x86-64 without ordering races!
     let mut peers: Vec<(u32, u8, Arc<crate::jit_cnp::AutoTierJitCode>)> = Vec::new();
+    let mut incomplete_peer = false;
     for op in &ch.code {
         if let Op::CallUserFn(fid, _, _, c_argc) = *op {
             if self_fid == Some(fid) && c_argc == ch.arity {
@@ -2686,7 +2716,11 @@ fn compile_chunk_with_peers(
                     let peer_ch = &bc.arities[ai];
                     let peer_jit = if let Some(Some(ref pj)) = peer_ch.jit_slot.compiled.get() {
                         Some(Arc::clone(pj))
-                    } else if depth < 3
+                    } else if peer_ch.jit_slot.state.load(Ordering::Acquire) == 3 {
+                        // Mutual recursion ancestor currently compiling on our call stack.
+                        incomplete_peer = true;
+                        None
+                    } else if depth < MAX_PEER_DEPTH
                         && !peer_ch.is_variadic
                         && peer_ch.arity <= 8
                         && peer_ch
@@ -2695,17 +2729,27 @@ fn compile_chunk_with_peers(
                             .compare_exchange(0, 3, Ordering::AcqRel, Ordering::Relaxed)
                             .is_ok()
                     {
-                        let p_opt = peer_ch
-                            .jit_slot
-                            .compiled
-                            .get_or_init(|| compile_chunk_with_peers(rt, peer_ch, depth + 1));
-                        if let Some(ref pj) = p_opt {
+                        let (p_opt, p_incomplete) = compile_chunk_with_peers_inner(rt, peer_ch, depth + 1);
+                        if let Some(pj) = p_opt {
+                            let _ = peer_ch.jit_slot.compiled.set(Some(Arc::clone(&pj)));
                             peer_ch.jit_slot.state.store(1, Ordering::Release);
-                            Some(Arc::clone(pj))
+                            Some(pj)
+                        } else if p_incomplete {
+                            // Do not permanently blacklist a peer that only lacked a cycle/depth peer;
+                            // release state back to 0 so it compiles cleanly on its own!
+                            peer_ch.jit_slot.state.store(0, Ordering::Release);
+                            incomplete_peer = true;
+                            None
                         } else {
+                            let _ = peer_ch.jit_slot.compiled.set(None);
                             peer_ch.jit_slot.state.store(2, Ordering::Release);
                             None
                         }
+                    } else if depth >= MAX_PEER_DEPTH
+                        && peer_ch.jit_slot.state.load(Ordering::Relaxed) == 0
+                    {
+                        incomplete_peer = true;
+                        None
                     } else {
                         None
                     };
@@ -2715,6 +2759,9 @@ fn compile_chunk_with_peers(
                         }
                     }
                 }
+            } else {
+                // Callee bytecode not yet compiled (lazy); do not permanently poison this chunk if it fails.
+                incomplete_peer = true;
             }
         }
     }
@@ -2723,14 +2770,16 @@ fn compile_chunk_with_peers(
     } else {
         crate::macro_eval::REDEF_EPOCH.load(Ordering::Acquire).max(1)
     };
-    if let Some((inlined, true)) = try_inline_leaf_calls(rt, ch) {
+    let res = if let Some((inlined, true)) = try_inline_leaf_calls(rt, ch) {
         let epoch = crate::macro_eval::REDEF_EPOCH.load(Ordering::Acquire).max(1);
         crate::jit_cnp::compile_bc_arity_x64(&inlined, epoch)
             .or_else(|| crate::jit_cnp::compile_bc_value_x64_with_peers(&inlined, epoch, self_fid, &peers))
+            .or_else(|| crate::jit_cnp::compile_bc_value_x64_with_peers(ch, peer_epoch, self_fid, &peers))
     } else {
         crate::jit_cnp::compile_bc_arity_x64(ch, 0)
             .or_else(|| crate::jit_cnp::compile_bc_value_x64_with_peers(ch, peer_epoch, self_fid, &peers))
-    }
+    };
+    (res, incomplete_peer)
 }
 
 #[inline]
@@ -2802,9 +2851,13 @@ fn try_hot_jit_call_borrowed(
     if jit.uses_scratch {
         crate::jit_cnp::jit_scratch_truncate(scratch_mark);
     }
-    crate::jit_cnp::AUTO_TIER_DEOPTS.fetch_add(1, Ordering::Relaxed);
-    if slot.deopts.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
-        slot.state.store(2, Ordering::Release);
+    // `deopt_buf[0] == 2` is an intentional fast-path side-exit (e.g., cache miss
+    // calling a non-JIT slow path): fall back to Tier-0 cleanly without blacklisting!
+    if deopt_buf[0] != 2 {
+        crate::jit_cnp::AUTO_TIER_DEOPTS.fetch_add(1, Ordering::Relaxed);
+        if slot.deopts.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
+            slot.state.store(2, Ordering::Release);
+        }
     }
     None
 }
@@ -2903,9 +2956,11 @@ fn try_auto_tier_call_inner(
                 if jit.uses_scratch {
                     crate::jit_cnp::jit_scratch_truncate(scratch_mark);
                 }
-                crate::jit_cnp::AUTO_TIER_DEOPTS.fetch_add(1, Ordering::Relaxed);
-                if slot.deopts.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
-                    slot.state.store(2, Ordering::Release);
+                if deopt_buf[0] != 2 {
+                    crate::jit_cnp::AUTO_TIER_DEOPTS.fetch_add(1, Ordering::Relaxed);
+                    if slot.deopts.fetch_add(1, Ordering::Relaxed) + 1 >= 3 {
+                        slot.state.store(2, Ordering::Release);
+                    }
                 }
             }
         }
