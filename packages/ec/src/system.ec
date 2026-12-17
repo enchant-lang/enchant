@@ -61,3 +61,22 @@
            ctor (or (:ctor r) fallback-ctor)]
        (or @c (swap! c (fn [cur] (or cur (when ctor (ctor)))))))
      r)))
+
+(defn ^:ec.image/runtime-root materialized?
+  "True when `lazy-resource` map `r` currently holds a materialized handle."
+  [r]
+  (boolean (and (map? r) (some? (:cell r)) (some? @(:cell r)))))
+
+(defn ^:ec.image/runtime-root release-resource!
+  "Release a materialized `lazy-resource` handle back to `nil` so it can be
+   re-materialized lazily on next access. Calls optional `(cleanup-fn handle)`
+   when a handle was present."
+  ([r] (release-resource! r nil))
+  ([r cleanup-fn]
+   (when (and (map? r) (some? (:cell r)))
+     (let [c (:cell r)
+           prev @c]
+       (reset! c nil)
+       (when (and (some? prev) (fn? cleanup-fn))
+         (cleanup-fn prev))))
+   :ok))

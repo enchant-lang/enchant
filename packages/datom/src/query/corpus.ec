@@ -98,12 +98,9 @@
 (defn- table []
   (when-not (table-ready?)
     ;; A first reader is not the lifetime owner of a VM-wide optional cache.
-    ;; The unlinked Agent owns the table, not its contents or query execution.
-    (let [started (Agent/start (fn [] :cache-owner) (list (t2 :name OWNER)))
-          pid (cond (= :ok (elem started 0)) (elem started 1)
-                    (= :already_started (elem (elem started 1) 0)) (elem (elem started 1) 1)
-                    :else (throw {:cache-owner-start started}))]
-      (Agent/update pid
+    ;; The unlinked process cell owns the table, not its contents or query execution.
+    (let [pid (ec.system.process/ensure-named-cell! OWNER (fn [] :cache-owner))]
+      (ec.system.process/cell-update! pid
         (env/convey
           (fn [state]
             (when-not (table-ready?)
@@ -117,7 +114,7 @@
                 (list (tuple (tuple :_ :_ :_ :_ :_ :_ :_ :_ :_) (list) (list true))))
               (ets/insert TABLE (to-list [(t2 TOTAL-KEY 0) (t2 EVICT-KEY 0)
                                           (t2 BUDGET-KEY DEFAULT-BUDGET) (t2 READY-KEY true)])))
-            state)) 30000)
+            state)))
       ;; Scoped initialization callbacks can capture request sinks. Retire
       ;; that garbage once, rather than collecting on a cache hit.
       (ec.system/collect pid)))

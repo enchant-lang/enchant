@@ -51,7 +51,7 @@
             (if-let [action (:action item)]
               (assoc item :keys (km/hint-for contexts action)) item))
           (motif/editor-menu-items kind))))
-(defonce MENU-CACHE (atom nil))
+(defonce MENU-CACHE (ec.system/ephemeral-atom nil))
 
 (defn context-menu-layout [menu w h sc]
   (let [items (:items menu)
@@ -69,14 +69,14 @@
         (reset! MENU-CACHE {:sig sig :layout result})
         result))))
 
-(defonce LAYOUT-CACHE (atom nil))
-(defonce FRAME-CACHE (atom nil))
-(defonce CACHE-EPOCH (atom 0))
+(defonce LAYOUT-CACHE (ec.system/ephemeral-atom nil))
+(defonce FRAME-CACHE (ec.system/ephemeral-atom nil))
+(defonce CACHE-EPOCH (ec.system/ephemeral-atom 0))
 
 (defn invalidate-caches!
   "Clear cached Hiccup/layout and incremental overlay frame state (called on live reload)."
   []
-  (swap! CACHE-EPOCH inc)
+  (swap! CACHE-EPOCH (fn [n] (inc (or n 0))))
   (reset! MENU-CACHE nil)
   (reset! LAYOUT-CACHE nil)
   (reset! FRAME-CACHE nil))
