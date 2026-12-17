@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use crate::numeric::{BigInt, Decimal, Ratio};
 #[cfg(target_arch = "wasm32")]
 use std::cell::{Cell, UnsafeCell};
@@ -36,6 +36,8 @@ impl RcCount {
     pub const fn new(v: u32) -> Self { Self(Cell::new(v)) }
     #[inline(always)]
     pub fn load(&self, _ord: Ordering) -> u32 { self.0.get() }
+    #[inline(always)]
+    pub fn store(&self, v: u32, _ord: Ordering) { self.0.set(v); }
     #[inline(always)]
     pub fn fetch_add(&self, n: u32, _ord: Ordering) -> u32 {
         let cur = self.0.get();
@@ -488,6 +490,10 @@ pub fn shape_keys(shape: ShapeId) -> Vec<AtomId> {
 #[repr(C)]
 pub struct HeapObj {
     pub rc: RcCount,
+    /// Cached non-zero 32-bit structural hash digest (0 = uncomputed).
+    /// Occupies the 4 bytes of alignment padding between `rc` and `payload`
+    /// (zero extra memory per HeapObj!). Invalidated on unique-RC in-place mutation.
+    pub hash_cache: RcCount,
     pub payload: HeapPayload,
 }
 
@@ -581,7 +587,40 @@ pub fn collect_atom_cycles() -> usize {
     ownership::collect()
 }
 
-struct AtomSlot {
+// Lock-free 2-level slab of cache-line-aligned atom slots.
+// Chunks are allocated on demand under AtomHub and never freed for process
+// lifetime, so fast-path clone/drop/deref/reset/cas never touch the global
+// AtomHub mutex. Thread-striped RwLocks isolate fast-path atom accesses from
+// rare cycle-collection pauses with zero cross-core cache-line bouncing.
+const ATOM_CHUNK_SHIFT: usize = 10;
+const ATOM_CHUNK_SIZE: usize = 1 << ATOM_CHUNK_SHIFT;
+const ATOM_CHUNK_MASK: usize = ATOM_CHUNK_SIZE - 1;
+const ATOM_MAX_CHUNKS: usize = 1 << 14;
+
+static ATOM_CHUNKS: [AtomicPtr<AtomSlot>; ATOM_MAX_CHUNKS] =
+    [const { AtomicPtr::new(std::ptr::null_mut()) }; ATOM_MAX_CHUNKS];
+
+const COLLECT_STRIPE_COUNT: usize = 64;
+
+#[repr(align(64))]
+struct CollectStripe(RwLock<()>);
+
+static COLLECT_STRIPES: [CollectStripe; COLLECT_STRIPE_COUNT] =
+    [const { CollectStripe(RwLock::new(())) }; COLLECT_STRIPE_COUNT];
+static NEXT_COLLECT_STRIPE: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static MY_COLLECT_STRIPE: usize =
+        NEXT_COLLECT_STRIPE.fetch_add(1, Ordering::Relaxed) & (COLLECT_STRIPE_COUNT - 1);
+}
+
+#[inline]
+fn read_collect_stripe() -> std::sync::RwLockReadGuard<'static, ()> {
+    let idx = MY_COLLECT_STRIPE.with(|&i| i);
+    COLLECT_STRIPES[idx].0.read().unwrap()
+}
+
+struct AtomCell {
     gen: u16,
     alive: bool,
     version: u64,
@@ -590,8 +629,61 @@ struct AtomSlot {
     watches: Vec<(Value, Value)>,
 }
 
+#[repr(align(64))]
+struct AtomSlot {
+    /// Packed `(gen: u16) << 48 | (rc: u48)` for lock-free handle refcounting.
+    owner_state: AtomicU64,
+    cell: Mutex<AtomCell>,
+}
+
+impl AtomSlot {
+    fn new() -> Self {
+        Self {
+            owner_state: AtomicU64::new(0),
+            cell: Mutex::new(AtomCell {
+                gen: 0,
+                alive: false,
+                version: 0,
+                realm_id: 0,
+                val: Value::nil(),
+                watches: Vec::new(),
+            }),
+        }
+    }
+}
+
+#[inline]
+fn get_atom_slot(idx: u32) -> Option<&'static AtomSlot> {
+    let chunk_idx = (idx as usize) >> ATOM_CHUNK_SHIFT;
+    if chunk_idx >= ATOM_MAX_CHUNKS {
+        return None;
+    }
+    let ptr = ATOM_CHUNKS[chunk_idx].load(Ordering::Acquire);
+    if ptr.is_null() {
+        return None;
+    }
+    let offset = (idx as usize) & ATOM_CHUNK_MASK;
+    // SAFETY: chunks are leaked Box<[AtomSlot]>, published with Release, and
+    // live for the duration of the process.
+    Some(unsafe { &*ptr.add(offset) })
+}
+
+fn ensure_atom_chunk(chunk_idx: usize) {
+    assert!(chunk_idx < ATOM_MAX_CHUNKS, "atom slab capacity exceeded");
+    if !ATOM_CHUNKS[chunk_idx].load(Ordering::Acquire).is_null() {
+        return;
+    }
+    let mut v = Vec::with_capacity(ATOM_CHUNK_SIZE);
+    for _ in 0..ATOM_CHUNK_SIZE {
+        v.push(AtomSlot::new());
+    }
+    let raw = Box::into_raw(v.into_boxed_slice()) as *mut AtomSlot;
+    ATOM_CHUNKS[chunk_idx].store(raw, Ordering::Release);
+}
+
 struct AtomHub {
-    slots: Vec<AtomSlot>,
+    len: u32,
+    capacity_slots: usize,
     free: Vec<u32>,
     live: usize,
     allocations: u64,
@@ -604,22 +696,38 @@ struct AtomHub {
 
 impl AtomHub {
     fn retire(&mut self, gen: u16, idx: u32) -> Option<(Value, Vec<(Value, Value)>)> {
-        let s = self.slots.get_mut(idx as usize)?;
-        if !s.alive || s.gen != gen { return None; }
-        s.alive = false;
+        if idx >= self.len {
+            return None;
+        }
+        let slot = get_atom_slot(idx)?;
+        let mut cell = slot.cell.lock().unwrap();
+        if !cell.alive || cell.gen != gen {
+            return None;
+        }
+        cell.alive = false;
         // Retire exhausted indices permanently. A stale handle can survive
         // explicit disposal and must never alias a later generation.
-        if s.gen < u16::MAX {
-            s.gen += 1;
+        let next_owner_gen = if cell.gen < u16::MAX {
+            cell.gen += 1;
             self.free.push(idx);
-        }
+            cell.gen
+        } else {
+            // Exhausted: live generations start at 1, so 0 never matches any handle.
+            0
+        };
+        slot.owner_state
+            .store(ownership::pack_owner(next_owner_gen, 0), Ordering::Release);
         self.live -= 1;
-        Some((std::mem::replace(&mut s.val, Value::nil()), std::mem::take(&mut s.watches)))
+        let old_val = std::mem::replace(&mut cell.val, Value::nil());
+        let old_watches = std::mem::take(&mut cell.watches);
+        drop(cell);
+        Some((old_val, old_watches))
     }
 
     fn new() -> Self {
         Self {
-            slots: Vec::with_capacity(256),
+            len: 0,
+            capacity_slots: 0,
             free: Vec::new(),
             live: 0,
             allocations: 0,
@@ -660,64 +768,89 @@ pub fn atom_alloc(init: Value, realm_id: u64) -> Value {
         collect_atom_cycles();
         hub = atom_hub().lock().unwrap();
     }
-    let (slot, gen) = if let Some(idx) = hub.free.pop() {
-        let s = &mut hub.slots[idx as usize];
-        s.alive = true;
-        s.version = 0;
-        s.realm_id = realm_id;
-        s.val = init;
-        s.watches.clear();
-        (idx, s.gen)
+    let (idx, gen) = if let Some(idx) = hub.free.pop() {
+        let slot = get_atom_slot(idx).expect("free atom slot must exist");
+        let mut cell = slot.cell.lock().unwrap();
+        let gen = cell.gen;
+        cell.alive = true;
+        cell.version = 0;
+        cell.realm_id = realm_id;
+        cell.val = init;
+        cell.watches.clear();
+        slot.owner_state
+            .store(ownership::pack_owner(gen, 1), Ordering::Release);
+        (idx, gen)
     } else {
-        let idx = hub.slots.len() as u32;
-        hub.slots.push(AtomSlot {
-            gen: 1,
-            alive: true,
-            version: 0,
-            realm_id,
-            val: init,
-            watches: Vec::new(),
-        });
+        let idx = hub.len;
+        let chunk_idx = (idx as usize) >> ATOM_CHUNK_SHIFT;
+        let offset = (idx as usize) & ATOM_CHUNK_MASK;
+        if offset == 0 {
+            ensure_atom_chunk(chunk_idx);
+            hub.capacity_slots = (chunk_idx + 1) * ATOM_CHUNK_SIZE;
+        }
+        let slot = get_atom_slot(idx).expect("allocated atom chunk must exist");
+        {
+            let mut cell = slot.cell.lock().unwrap();
+            cell.gen = 1;
+            cell.alive = true;
+            cell.version = 0;
+            cell.realm_id = realm_id;
+            cell.val = init;
+            cell.watches.clear();
+            slot.owner_state
+                .store(ownership::pack_owner(1, 1), Ordering::Release);
+        }
+        hub.len += 1;
         (idx, 1)
     };
     hub.live += 1;
     hub.allocations += 1;
     hub.peak = hub.peak.max(hub.live);
-    ownership::register(gen, slot);
-    encode_atom_ref(gen, slot)
+    encode_atom_ref(gen, idx)
 }
 
 pub fn atom_deref(v: &Value) -> Result<Value, String> {
-    let (gen, slot) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "deref expects atom".to_string())?;
-    let hub = atom_hub().lock().unwrap();
-    let s = hub.slots.get(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
-    if !s.alive || s.gen != gen {
+    let (gen, idx) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "deref expects atom".to_string())?;
+    let _stripe = read_collect_stripe();
+    let slot = get_atom_slot(idx).ok_or_else(|| "stale atom handle".to_string())?;
+    let cell = slot.cell.lock().unwrap();
+    if !cell.alive || cell.gen != gen {
         return Err("stale atom handle".to_string());
     }
-    Ok(s.val.clone())
+    Ok(cell.val.clone())
 }
 
 pub fn atom_reset(v: &Value, new_val: Value) -> Result<(Value, Vec<(Value, Value)>), String> {
-    let (gen, slot) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "reset! expects atom".to_string())?;
-    let mut hub = atom_hub().lock().unwrap();
-    let s = hub.slots.get_mut(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
-    if !s.alive || s.gen != gen {
-        return Err("stale atom handle".to_string());
-    }
-    let old = std::mem::replace(&mut s.val, new_val);
-    s.version = s.version.wrapping_add(1);
-    let watches = s.watches.clone();
-    Ok((old, watches))
+    let (gen, idx) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "reset! expects atom".to_string())?;
+    let res = {
+        let _stripe = read_collect_stripe();
+        match get_atom_slot(idx) {
+            None => Err((new_val, "stale atom handle")),
+            Some(slot) => {
+                let mut cell = slot.cell.lock().unwrap();
+                if !cell.alive || cell.gen != gen {
+                    Err((new_val, "stale atom handle"))
+                } else {
+                    let old = std::mem::replace(&mut cell.val, new_val);
+                    cell.version = cell.version.wrapping_add(1);
+                    let watches = cell.watches.clone();
+                    Ok((old, watches))
+                }
+            }
+        }
+    };
+    res.map_err(|(_unused, msg)| msg.to_string())
 }
 
 pub fn atom_deref_versioned(v: &Value) -> Result<(Value, u64), String> {
-    let (gen, slot) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "swap! expects atom".to_string())?;
-    let hub = atom_hub().lock().unwrap();
-    let s = hub.slots.get(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
-    if !s.alive || s.gen != gen {
+    let (gen, idx) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "swap! expects atom".to_string())?;
+    let _stripe = read_collect_stripe();
+    let slot = get_atom_slot(idx).ok_or_else(|| "stale atom handle".to_string())?;
+    let cell = slot.cell.lock().unwrap();
+    if !cell.alive || cell.gen != gen {
         return Err("stale atom handle".to_string());
     }
-    Ok((s.val.clone(), s.version))
+    Ok((cell.val.clone(), cell.version))
 }
 
 pub fn atom_cas_versioned(
@@ -725,65 +858,123 @@ pub fn atom_cas_versioned(
     expected_version: u64,
     new_val: Value,
 ) -> Result<Option<(Value, Vec<(Value, Value)>)>, String> {
-    let (gen, slot) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "swap! expects atom".to_string())?;
-    let mut hub = atom_hub().lock().unwrap();
-    let s = hub.slots.get_mut(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
-    if !s.alive || s.gen != gen {
-        return Err("stale atom handle".to_string());
-    }
-    if s.version != expected_version {
-        return Ok(None);
-    }
-    let old = std::mem::replace(&mut s.val, new_val);
-    s.version = s.version.wrapping_add(1);
-    let watches = s.watches.clone();
-    Ok(Some((old, watches)))
-}
-
-pub fn atom_add_watch(v: &Value, key: Value, f: Value) -> Result<(), String> {
-    let (gen, slot) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "add-watch expects atom".to_string())?;
-    let mut hub = atom_hub().lock().unwrap();
-    let s = hub.slots.get_mut(slot as usize).ok_or_else(|| "stale atom handle".to_string())?;
-    if !s.alive || s.gen != gen {
-        return Err("stale atom handle".to_string());
-    }
-    if let Some(existing) = s.watches.iter_mut().find(|(k, _)| *k == key) {
-        existing.1 = f;
-    } else {
-        s.watches.push((key, f));
-    }
-    Ok(())
-}
-
-pub fn atom_remove_watch(v: &Value, key: &Value) {
-    let Some((gen, slot)) = decode_atom_ref(v.unwrap_meta().0) else { return; };
-    let mut hub = atom_hub().lock().unwrap();
-    if let Some(s) = hub.slots.get_mut(slot as usize) {
-        if s.alive && s.gen == gen {
-            s.watches.retain(|(k, _)| k != key);
+    let (gen, idx) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "swap! expects atom".to_string())?;
+    let res = {
+        let _stripe = read_collect_stripe();
+        match get_atom_slot(idx) {
+            None => Err((new_val, "stale atom handle")),
+            Some(slot) => {
+                let mut cell = slot.cell.lock().unwrap();
+                if !cell.alive || cell.gen != gen {
+                    Err((new_val, "stale atom handle"))
+                } else if cell.version != expected_version {
+                    Ok((None, Some(new_val)))
+                } else {
+                    let old = std::mem::replace(&mut cell.val, new_val);
+                    cell.version = cell.version.wrapping_add(1);
+                    let watches = cell.watches.clone();
+                    Ok((Some((old, watches)), None))
+                }
+            }
+        }
+    };
+    match res {
+        Ok((out, unused)) => {
+            drop(unused);
+            Ok(out)
+        }
+        Err((unused, msg)) => {
+            drop(unused);
+            Err(msg.to_string())
         }
     }
 }
 
+pub fn atom_add_watch(v: &Value, key: Value, f: Value) -> Result<(), String> {
+    let (gen, idx) = decode_atom_ref(v.unwrap_meta().0).ok_or_else(|| "add-watch expects atom".to_string())?;
+    let res = {
+        let _stripe = read_collect_stripe();
+        match get_atom_slot(idx) {
+            None => Err((key, f, "stale atom handle")),
+            Some(slot) => {
+                let mut cell = slot.cell.lock().unwrap();
+                if !cell.alive || cell.gen != gen {
+                    Err((key, f, "stale atom handle"))
+                } else if let Some(existing) = cell.watches.iter_mut().find(|(k, _)| *k == key) {
+                    let old_f = std::mem::replace(&mut existing.1, f);
+                    Ok(Some((key, old_f)))
+                } else {
+                    cell.watches.push((key, f));
+                    Ok(None)
+                }
+            }
+        }
+    };
+    match res {
+        Ok(dropped) => {
+            drop(dropped);
+            Ok(())
+        }
+        Err((k, f, msg)) => {
+            drop((k, f));
+            Err(msg.to_string())
+        }
+    }
+}
+
+pub fn atom_remove_watch(v: &Value, key: &Value) {
+    let Some((gen, idx)) = decode_atom_ref(v.unwrap_meta().0) else { return; };
+    let mut removed = Vec::new();
+    {
+        let _stripe = read_collect_stripe();
+        if let Some(slot) = get_atom_slot(idx) {
+            let mut cell = slot.cell.lock().unwrap();
+            if cell.alive && cell.gen == gen {
+                let mut i = 0;
+                while i < cell.watches.len() {
+                    if &cell.watches[i].0 == key {
+                        removed.push(cell.watches.swap_remove(i));
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+    drop(removed);
+}
+
 pub fn atom_dispose(v: &Value) -> bool {
-    let Some((gen, slot)) = decode_atom_ref(v.unwrap_meta().0) else { return false; };
-    let retired = atom_hub().lock().unwrap().retire(gen, slot);
-    retired.is_some()
+    let Some((gen, idx)) = decode_atom_ref(v.unwrap_meta().0) else { return false; };
+    let retired = { atom_hub().lock().unwrap().retire(gen, idx) };
+    let ok = retired.is_some();
+    drop(retired);
+    ok
 }
 
 pub fn dispose_realm_atoms(realm_id: u64) -> usize {
     if realm_id == 0 { return 0; }
     let mut hub = atom_hub().lock().unwrap();
-    let mut retired = Vec::new();
-    for i in 0..hub.slots.len() {
-        let s = &hub.slots[i];
-        if s.alive && s.realm_id == realm_id {
-            let gen = s.gen;
-            retired.push(hub.retire(gen, i as u32));
+    let len = hub.len;
+    let mut targets = Vec::new();
+    for i in 0..len {
+        if let Some(slot) = get_atom_slot(i) {
+            let cell = slot.cell.lock().unwrap();
+            if cell.alive && cell.realm_id == realm_id {
+                targets.push((cell.gen, i));
+            }
+        }
+    }
+    let mut retired = Vec::with_capacity(targets.len());
+    for (gen, i) in targets {
+        if let Some(payload) = hub.retire(gen, i) {
+            retired.push(payload);
         }
     }
     drop(hub);
-    retired.len()
+    let n = retired.len();
+    drop(retired);
+    n
 }
 
 /// Snapshot after draining pending handle releases. No cycle scan.
@@ -799,7 +990,7 @@ pub fn retention_stats() -> [(&'static str, i64); 8] {
         ("atom-reclaimed", hub.reclaimed as i64),
         ("atom-cycle-reclaimed", hub.cycles as i64),
         ("atom-collections", hub.collections as i64),
-        ("atom-capacity", hub.slots.capacity() as i64),
+        ("atom-capacity", hub.capacity_slots as i64),
     ]
 }
 
@@ -1822,11 +2013,12 @@ impl Value {
 
     #[inline]
     pub(crate) fn alloc(payload: HeapPayload) -> Self {
-        let boxed = Box::new(HeapObj {
+        let raw = alloc_heap_obj(HeapObj {
             rc: RcCount::new(1),
+            hash_cache: RcCount::new(0),
             payload,
         });
-        let ptr = Self::pack_heap_ptr(Box::into_raw(boxed) as usize as u64);
+        let ptr = Self::pack_heap_ptr(raw as usize as u64);
         Self(TAG_PTR | ptr)
     }
 
@@ -1996,6 +2188,7 @@ impl Value {
     fn alloc_immortal(payload: HeapPayload) -> Self {
         let boxed = Box::new(HeapObj {
             rc: RcCount::new(u32::MAX / 2),
+            hash_cache: RcCount::new(0),
             payload,
         });
         let ptr = Self::pack_heap_ptr(Box::into_raw(boxed) as usize as u64);
@@ -2211,6 +2404,7 @@ impl Value {
             if is_unique {
                 if let HeapPayload::ChampMap(ref mut node) = unsafe { &mut (*ptr).payload } {
                     FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                    unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
                     node.remove_mut(&key);
                     return self;
                 }
@@ -2308,6 +2502,7 @@ impl Value {
                         }
                     }
                     FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                    unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
                     node.insert_mut(key, val);
                     return self;
                 }
@@ -2330,6 +2525,7 @@ impl Value {
                     if let Some(slot) = shape_slot(*shape, ka) {
                         if is_unique {
                             FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                            unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
                             if let HeapPayload::ShapeMap { ref mut values, .. } =
                                 unsafe { &mut (*ptr).payload }
                             {
@@ -2496,6 +2692,7 @@ impl Value {
             if is_unique {
                 if let HeapPayload::Vec(ref mut v) = unsafe { &mut (*ptr).payload } {
                     FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                    unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
                     v.push(item);
                     return self;
                 }
@@ -2509,6 +2706,47 @@ impl Value {
             }
         }
         Value::vec(vec![item])
+    }
+
+    /// Perceus FBIP `assoc` on Vec: updates `idx` in-place when rc == 1!
+    pub fn vec_assoc(self, idx: usize, val: Value) -> Value {
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(inner, m) = &h.payload {
+                return inner.clone().vec_assoc(idx, val).with_meta(m.clone());
+            }
+        }
+        if self.is_heap_ref() {
+            let ptr = self.ptr();
+            let is_unique = self.is_ptr() && unsafe { (*ptr).rc.load(Ordering::Acquire) == 1 };
+            if is_unique {
+                if let HeapPayload::Vec(ref mut v) = unsafe { &mut (*ptr).payload } {
+                    if idx < v.len() {
+                        FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                        unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
+                        v[idx] = val;
+                        return self;
+                    } else if idx == v.len() {
+                        FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                        unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
+                        v.push(val);
+                        return self;
+                    }
+                    return self;
+                }
+            }
+            if let HeapPayload::Vec(ref v) = unsafe { &(*ptr).payload } {
+                if idx < v.len() {
+                    FBIP_CLONES.fetch_add(1, Ordering::Relaxed);
+                    let mut next = v.clone();
+                    next[idx] = val;
+                    return Value::vec(next);
+                } else if idx == v.len() {
+                    return self.vec_conj(val);
+                }
+                return self;
+            }
+        }
+        self
     }
 
     pub fn map_len(&self) -> usize {
@@ -2544,6 +2782,137 @@ impl Clone for Value {
 
 /// Phase 1: Fully iterative O(1)-call-stack worklist drop across ALL recursive
 /// HeapPayload variants (Cons, Tuple, Vec, ShapeMap, ChampMap, Closure, Reduced)
+const HEAP_POOL_CAP: usize = 512;
+const VEC_POOL_CAP: usize = 256;
+
+struct HeapPool {
+    free: Vec<*mut HeapObj>,
+    /// Per-thread recycled Vec<Value> backing buffers bucketed by capacity:
+    /// bucket 0: cap 2..=3, bucket 1: cap 4..=5, bucket 2: cap 6..=8.
+    /// Eliminates glibc malloc/free arena futexes on short tuple-like vectors.
+    vecs: [Vec<Vec<Value>>; 3],
+}
+
+impl Drop for HeapPool {
+    fn drop(&mut self) {
+        let layout = std::alloc::Layout::new::<HeapObj>();
+        for ptr in self.free.drain(..) {
+            // SAFETY: every pointer in `free` was allocated with `Layout::new::<HeapObj>()`
+            // and its `HeapObj` contents were already dropped via `ptr::drop_in_place`.
+            unsafe {
+                std::alloc::dealloc(ptr as *mut u8, layout);
+            }
+        }
+    }
+}
+
+thread_local! {
+    static HEAP_POOL: std::cell::UnsafeCell<HeapPool> =
+        const {
+            std::cell::UnsafeCell::new(HeapPool {
+                free: Vec::new(),
+                vecs: [Vec::new(), Vec::new(), Vec::new()],
+            })
+        };
+}
+
+#[inline]
+pub(crate) fn take_pooled_vec(len: usize) -> Vec<Value> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let bucket = if len <= 3 {
+        0
+    } else if len <= 5 {
+        1
+    } else if len <= 8 {
+        2
+    } else {
+        return Vec::with_capacity(len);
+    };
+    let reused = HEAP_POOL
+        .try_with(|cell| {
+            // SAFETY: thread-local non-reentrant pop of an empty Vec<Value>.
+            unsafe { (*cell.get()).vecs[bucket].pop() }
+        })
+        .ok()
+        .flatten();
+    match reused {
+        Some(mut v) => {
+            if v.capacity() < len {
+                v.reserve(len);
+            }
+            v
+        }
+        None => Vec::with_capacity(match bucket {
+            0 => 3,
+            1 => 5,
+            _ => 8,
+        }),
+    }
+}
+
+#[inline]
+fn recycle_pooled_vec(v: Vec<Value>) {
+    debug_assert!(v.is_empty());
+    let cap = v.capacity();
+    let bucket = if (2..=3).contains(&cap) {
+        0
+    } else if (4..=5).contains(&cap) {
+        1
+    } else if (6..=8).contains(&cap) {
+        2
+    } else {
+        return;
+    };
+    let _ = HEAP_POOL.try_with(|cell| {
+        // SAFETY: thread-local non-reentrant push of an empty Vec<Value>.
+        let slot = unsafe { &mut (*cell.get()).vecs[bucket] };
+        if slot.len() < VEC_POOL_CAP {
+            slot.push(v);
+        }
+    });
+}
+
+#[inline]
+fn alloc_heap_obj(obj: HeapObj) -> *mut HeapObj {
+    let recycled = HEAP_POOL
+        .try_with(|cell| {
+            // SAFETY: thread-local non-reentrant pop of a raw pointer.
+            unsafe { (*cell.get()).free.pop() }
+        })
+        .ok()
+        .flatten();
+    if let Some(ptr) = recycled {
+        unsafe {
+            std::ptr::write(ptr, obj);
+        }
+        ptr
+    } else {
+        Box::into_raw(Box::new(obj))
+    }
+}
+
+#[inline]
+unsafe fn recycle_heap_obj(ptr: *mut HeapObj) {
+    std::ptr::drop_in_place(ptr);
+    let pushed = HEAP_POOL
+        .try_with(|cell| {
+            // SAFETY: thread-local non-reentrant push after drop_in_place has completed.
+            let pool = &mut *cell.get();
+            if pool.free.len() < HEAP_POOL_CAP {
+                pool.free.push(ptr);
+                true
+            } else {
+                false
+            }
+        })
+        .unwrap_or(false);
+    if !pushed {
+        std::alloc::dealloc(ptr as *mut u8, std::alloc::Layout::new::<HeapObj>());
+    }
+}
+
 /// — eliminating stack overflow on any deeply nested structure!
 #[cold]
 unsafe fn drop_heap_obj_iterative(root: *mut HeapObj) {
@@ -2566,24 +2935,23 @@ unsafe fn drop_heap_obj_iterative(root: *mut HeapObj) {
     };
 
     while let Some(ptr) = cur.take().or_else(|| worklist.pop()) {
-        let mut boxed = Box::from_raw(ptr);
-        match &mut boxed.payload {
+        match &mut (*ptr).payload {
             HeapPayload::Cons(ref mut hd, ref mut tl) => {
                 let h = std::mem::replace(hd, Value::nil());
                 let t = std::mem::replace(tl, Value::nil());
-                drop(boxed);
+                recycle_heap_obj(ptr);
                 push_val(t, &mut cur, &mut worklist);
                 push_val(h, &mut cur, &mut worklist);
             }
             HeapPayload::Reduced(ref mut inner) => {
                 let v = std::mem::replace(inner, Value::nil());
-                drop(boxed);
+                recycle_heap_obj(ptr);
                 push_val(v, &mut cur, &mut worklist);
             }
             HeapPayload::WithMeta(ref mut inner, ref mut meta) => {
                 let a = std::mem::replace(inner, Value::nil());
                 let b = std::mem::replace(meta, Value::nil());
-                drop(boxed);
+                recycle_heap_obj(ptr);
                 push_val(a, &mut cur, &mut worklist);
                 push_val(b, &mut cur, &mut worklist);
             }
@@ -2599,41 +2967,42 @@ unsafe fn drop_heap_obj_iterative(root: *mut HeapObj) {
                         }
                     }
                 }
-                drop(boxed);
+                recycle_heap_obj(ptr);
                 push_val(taken, &mut cur, &mut worklist);
             }
             HeapPayload::Vec(ref mut xs) => {
-                let taken = std::mem::take(xs);
-                drop(boxed);
-                for v in taken {
+                let mut taken = std::mem::take(xs);
+                recycle_heap_obj(ptr);
+                for v in taken.drain(..) {
                     push_val(v, &mut cur, &mut worklist);
                 }
+                recycle_pooled_vec(taken);
             }
             HeapPayload::Tuple(ref mut xs) => {
                 for slot in xs.iter_mut() {
                     let v = std::mem::replace(slot, Value::nil());
                     push_val(v, &mut cur, &mut worklist);
                 }
-                drop(boxed);
+                recycle_heap_obj(ptr);
             }
             HeapPayload::ShapeMap { ref mut values, .. } => {
                 for slot in values.iter_mut() {
                     let v = std::mem::replace(slot, Value::nil());
                     push_val(v, &mut cur, &mut worklist);
                 }
-                drop(boxed);
+                recycle_heap_obj(ptr);
             }
             HeapPayload::Closure { ref mut captures, .. } => {
                 for slot in captures.iter_mut() {
                     let v = std::mem::replace(slot, Value::nil());
                     push_val(v, &mut cur, &mut worklist);
                 }
-                drop(boxed);
+                recycle_heap_obj(ptr);
             }
             HeapPayload::ChampMap(ref mut node) => {
                 let entries = std::mem::take(&mut node.entries);
                 let children = std::mem::take(&mut node.children);
-                drop(boxed);
+                recycle_heap_obj(ptr);
                 for (k, v) in entries {
                     push_val(k, &mut cur, &mut worklist);
                     push_val(v, &mut cur, &mut worklist);
@@ -2650,7 +3019,7 @@ unsafe fn drop_heap_obj_iterative(root: *mut HeapObj) {
                 }
             }
             _ => {
-                drop(boxed);
+                recycle_heap_obj(ptr);
             }
         }
     }
@@ -2735,10 +3104,30 @@ impl PartialEq for Value {
         }
         match (self.as_heap(), other.as_heap()) {
             (Some(ha), Some(hb)) => match (&ha.payload, &hb.payload) {
-                (HeapPayload::Tuple(a), HeapPayload::Tuple(b)) => a == b,
-                (HeapPayload::Vec(a), HeapPayload::Vec(b)) => a == b,
-                (HeapPayload::Cons(ah, at), HeapPayload::Cons(bh, bt)) => ah == bh && at == bt,
+                (HeapPayload::Tuple(a), HeapPayload::Tuple(b)) => {
+                    if a.len() != b.len() { return false; }
+                    let ha_h = ha.hash_cache.load(Ordering::Relaxed);
+                    let hb_h = hb.hash_cache.load(Ordering::Relaxed);
+                    if ha_h != 0 && hb_h != 0 && ha_h != hb_h { return false; }
+                    a == b
+                }
+                (HeapPayload::Vec(a), HeapPayload::Vec(b)) => {
+                    if a.len() != b.len() { return false; }
+                    let ha_h = ha.hash_cache.load(Ordering::Relaxed);
+                    let hb_h = hb.hash_cache.load(Ordering::Relaxed);
+                    if ha_h != 0 && hb_h != 0 && ha_h != hb_h { return false; }
+                    a == b
+                }
+                (HeapPayload::Cons(ah, at), HeapPayload::Cons(bh, bt)) => {
+                    let ha_h = ha.hash_cache.load(Ordering::Relaxed);
+                    let hb_h = hb.hash_cache.load(Ordering::Relaxed);
+                    if ha_h != 0 && hb_h != 0 && ha_h != hb_h { return false; }
+                    ah == bh && at == bt
+                }
                 (HeapPayload::Vec(a), HeapPayload::Cons(_, _)) => {
+                    let ha_h = ha.hash_cache.load(Ordering::Relaxed);
+                    let hb_h = hb.hash_cache.load(Ordering::Relaxed);
+                    if ha_h != 0 && hb_h != 0 && ha_h != hb_h { return false; }
                     let mut cur = other.clone();
                     for item in a.iter() {
                         match cur.as_heap().map(|h| &h.payload) {
@@ -2752,6 +3141,9 @@ impl PartialEq for Value {
                     cur.is_empty_list() || cur.is_nil()
                 }
                 (HeapPayload::Cons(_, _), HeapPayload::Vec(b)) => {
+                    let ha_h = ha.hash_cache.load(Ordering::Relaxed);
+                    let hb_h = hb.hash_cache.load(Ordering::Relaxed);
+                    if ha_h != 0 && hb_h != 0 && ha_h != hb_h { return false; }
                     let mut cur = self.clone();
                     for item in b.iter() {
                         match cur.as_heap().map(|h| &h.payload) {
@@ -2826,11 +3218,20 @@ impl PartialEq for Value {
 
 impl Eq for Value {}
 
+#[inline(always)]
+fn fold_fnv_u32(raw: u64) -> u32 {
+    let f = (raw ^ (raw >> 32)) as u32;
+    if f == 0 { 1 } else { f }
+}
+
 impl Hash for Value {
     fn hash<H: Hasher>(&self, state: &mut H) {
         if self.is_empty_list() {
+            let mut fh = FnvHasher::new();
+            5u8.hash(&mut fh);
+            0usize.hash(&mut fh);
             5u8.hash(state);
-            0usize.hash(state);
+            fold_fnv_u32(fh.finish()).hash(state);
             return;
         }
         if !self.is_heap_ref() {
@@ -2850,40 +3251,105 @@ impl Hash for Value {
                     n.hash(state);
                 }
                 HeapPayload::Str { buf, start, len } => {
-                    2u8.hash(state);
-                    buf[*start as usize..(*start + *len) as usize].hash(state);
+                    if *len > 5 {
+                        let cached = h.hash_cache.load(Ordering::Relaxed);
+                        let h32 = if cached != 0 {
+                            cached
+                        } else {
+                            let mut fh = FnvHasher::new();
+                            2u8.hash(&mut fh);
+                            buf[*start as usize..(*start + *len) as usize].hash(&mut fh);
+                            let nz = fold_fnv_u32(fh.finish());
+                            h.hash_cache.store(nz, Ordering::Relaxed);
+                            nz
+                        };
+                        2u8.hash(state);
+                        h32.hash(state);
+                        len.hash(state);
+                    } else {
+                        2u8.hash(state);
+                        buf[*start as usize..(*start + *len) as usize].hash(state);
+                    }
                 }
                 HeapPayload::Bytes { buf, start, len } => {
+                    let cached = h.hash_cache.load(Ordering::Relaxed);
+                    let h32 = if cached != 0 {
+                        cached
+                    } else {
+                        let mut fh = FnvHasher::new();
+                        3u8.hash(&mut fh);
+                        buf[*start as usize..(*start + *len) as usize].hash(&mut fh);
+                        let nz = fold_fnv_u32(fh.finish());
+                        h.hash_cache.store(nz, Ordering::Relaxed);
+                        nz
+                    };
                     3u8.hash(state);
-                    buf[*start as usize..(*start + *len) as usize].hash(state);
+                    h32.hash(state);
+                    len.hash(state);
                 }
                 HeapPayload::Tuple(xs) => {
+                    let cached = h.hash_cache.load(Ordering::Relaxed);
+                    let h32 = if cached != 0 {
+                        cached
+                    } else {
+                        let mut fh = FnvHasher::new();
+                        4u8.hash(&mut fh);
+                        for x in xs.iter() {
+                            x.hash(&mut fh);
+                        }
+                        xs.len().hash(&mut fh);
+                        let nz = fold_fnv_u32(fh.finish());
+                        h.hash_cache.store(nz, Ordering::Relaxed);
+                        nz
+                    };
                     4u8.hash(state);
-                    xs.hash(state);
+                    h32.hash(state);
                 }
                 HeapPayload::Vec(xs) => {
+                    let cached = h.hash_cache.load(Ordering::Relaxed);
+                    let h32 = if cached != 0 {
+                        cached
+                    } else {
+                        let mut fh = FnvHasher::new();
+                        5u8.hash(&mut fh);
+                        for x in xs.iter() {
+                            x.hash(&mut fh);
+                        }
+                        xs.len().hash(&mut fh);
+                        let nz = fold_fnv_u32(fh.finish());
+                        h.hash_cache.store(nz, Ordering::Relaxed);
+                        nz
+                    };
                     5u8.hash(state);
-                    for x in xs.iter() {
-                        x.hash(state);
-                    }
-                    xs.len().hash(state);
+                    h32.hash(state);
                 }
                 HeapPayload::Cons(hd, tl) => {
-                    5u8.hash(state);
-                    hd.hash(state);
-                    let mut len = 1usize;
-                    let mut cur = tl.clone();
-                    while let Some(ch) = cur.as_heap() {
-                        if let HeapPayload::Cons(h2, t2) = &ch.payload {
-                            h2.hash(state);
-                            len += 1;
-                            cur = t2.clone();
-                        } else {
-                            cur.hash(state);
-                            break;
+                    let cached = h.hash_cache.load(Ordering::Relaxed);
+                    let h32 = if cached != 0 {
+                        cached
+                    } else {
+                        let mut fh = FnvHasher::new();
+                        5u8.hash(&mut fh);
+                        hd.hash(&mut fh);
+                        let mut len = 1usize;
+                        let mut cur = tl.clone();
+                        while let Some(ch) = cur.as_heap() {
+                            if let HeapPayload::Cons(h2, t2) = &ch.payload {
+                                h2.hash(&mut fh);
+                                len += 1;
+                                cur = t2.clone();
+                            } else {
+                                cur.hash(&mut fh);
+                                break;
+                            }
                         }
-                    }
-                    len.hash(state);
+                        len.hash(&mut fh);
+                        let nz = fold_fnv_u32(fh.finish());
+                        h.hash_cache.store(nz, Ordering::Relaxed);
+                        nz
+                    };
+                    5u8.hash(state);
+                    h32.hash(state);
                 }
                 HeapPayload::ShapeMap { .. }
                 | HeapPayload::ChampMap(_)
@@ -3917,5 +4383,38 @@ mod short_str_ord_tests {
         assert_eq!(m.map_get(&Value::atom(k_b)).as_int(), Some(10));
         assert_eq!(m.map_get(&Value::atom(k_c)).as_int(), Some(20));
         assert!(m.map_get(&Value::atom(k_missing)).is_nil());
+    }
+
+    #[test]
+    fn concurrent_local_atoms_and_cycle_collection_remain_sound() {
+        let handles: Vec<_> = (0..8)
+            .map(|tid| {
+                std::thread::spawn(move || {
+                    let a = Value::atom_cell(Value::int(0));
+                    for i in 1..=2000i64 {
+                        let cur = atom_deref(&a).unwrap().as_int().unwrap();
+                        assert_eq!(cur, i - 1);
+                        let a_clone = a.clone();
+                        atom_reset(&a_clone, Value::int(i)).unwrap();
+                        drop(a_clone);
+                    }
+                    assert_eq!(atom_deref(&a).unwrap().as_int(), Some(2000));
+                    // Create a 2-atom cycle and drop both external handles.
+                    let c1 = Value::atom_cell(Value::nil());
+                    let c2 = Value::atom_cell(c1.clone());
+                    atom_reset(&c1, c2.clone()).unwrap();
+                    drop(c1);
+                    drop(c2);
+                    if tid % 2 == 0 {
+                        let _ = collect_atom_cycles();
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
+        // Final collection reclaims any remaining dropped cycles cleanly.
+        let _ = collect_atom_cycles();
     }
 }
