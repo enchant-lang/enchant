@@ -106,11 +106,15 @@ pub enum Op {
     Dec(u16, u16),                      // dst, src (- x 1)
     CallUserFn(u32, u16, u16, u8),      // func_id, dst, base, argc
     CallBuiltin(u32, u16, u16, u8),     // sym_atom, dst, base, argc
+    CallPrim(u16, u16, u16, u8),        // fast_op_id, dst, base, argc
     CallDynamic(u16, u16, u16, u8),     // callee_reg, dst, base, argc
     BufNew(u16, u16),                   // dst, cap_reg (ec.buf/new)
     BufPush(u16, u16, u16),             // dst, buf_reg, val_reg (ec.buf/push!)
     BufPushU8(u16, u16, u16),           // dst, buf_reg, byte_reg (ec.buf/push-u8!)
     BufFreeze(u16, u16),                // dst, buf_reg (ec.buf/freeze)
+    Throw(u16),                         // src (throw val)
+    TryPush(i32, u16),                  // rel_catch_pc, ex_reg
+    TryPop,                             // pop active try handler
     Return(u16),                        // src
 }
 
@@ -389,7 +393,8 @@ fn op_written_reg(op: &Op) -> Option<u16> {
         | Op::MapGetDefault(d, _, _, _) | Op::Contains(d, _, _) | Op::Assoc(d, _, _, _)
         | Op::Conj(d, _, _) | Op::MakeVec(d, _, _) | Op::MakeMap(d, _, _)
         | Op::MakeClosure(d, _, _, _, _) | Op::CallBuiltin(_, d, _, _)
-        | Op::CallDynamic(d, _, _, _) | Op::CallUserFn(_, d, _, _)
+        | Op::CallPrim(_, d, _, _)
+        | Op::CallDynamic(_, d, _, _) | Op::CallUserFn(_, d, _, _)
         | Op::Str(d, _, _) | Op::StrLen(d, _) | Op::StrStartsWith(d, _, _)
         | Op::StrSlice2(d, _, _) | Op::StrSlice3(d, _, _, _)
         | Op::StrDowncase(d, _) | Op::StrUpcase(d, _)
@@ -476,9 +481,16 @@ struct BcCompiler<'a> {
     max_reg: u16,
     locals: Vec<HashMap<AtomId, u16>>,
     loop_stack: Vec<(usize, Vec<u16>)>,
+    bail_reason: Option<String>,
 }
 
 impl<'a> BcCompiler<'a> {
+    fn bail(&mut self, msg: impl Into<String>) -> Result<(), ()> {
+        if self.bail_reason.is_none() {
+            self.bail_reason = Some(msg.into());
+        }
+        Err(())
+    }
     fn expand_inline_body(&mut self, body: &[Value]) -> Result<Vec<Value>, ()> {
         let saved_ns = std::mem::replace(&mut self.rt.current_ns, self.def_ns.clone());
         let saved_ns_id = self.rt.current_ns_id;
@@ -622,8 +634,15 @@ impl<'a> BcCompiler<'a> {
                     for (idx, item) in pats.iter().enumerate() {
                         let is_amp = item.as_symbol().map(|s| atom_name(s) == "&").unwrap_or(false);
                         let is_as = item.as_atom().map(|a| atom_name(a) == "as").unwrap_or(false);
-                        if is_amp || is_as {
-                            return Err(());
+                        if is_amp {
+                            return self.bail("vec-destructure-rest");
+                        }
+                        if is_as {
+                            let Some(asym) = pats.get(idx + 1).and_then(|v| v.as_symbol()) else {
+                                return self.bail("vec-destructure-as-invalid");
+                            };
+                            self.locals.last_mut().unwrap().insert(asym, src_reg);
+                            break;
                         }
                         let r_idx = self.alloc_reg();
                         let ici = self.add_const(Value::int(idx as i64));
@@ -1470,14 +1489,27 @@ impl<'a> BcCompiler<'a> {
                 }
                 "get-in" if args.len() == 2 => {
                     if let Some(HeapPayload::Vec(path_items)) = args[1].as_heap().map(|h| &h.payload) {
-                        if !path_items.is_empty() && path_items.iter().all(|p| p.as_atom().is_some()) {
+                        let all_lit = !path_items.is_empty()
+                            && path_items.len() <= 8
+                            && path_items.iter().all(|p| {
+                                p.as_atom().is_some()
+                                    || p.as_int().is_some()
+                                    || p.as_str(&mut [0u8; 5]).is_some()
+                            });
+                        if all_lit {
                             let saved = self.next_reg;
                             let cur = self.alloc_reg();
+                            let rk = self.alloc_reg();
                             self.emit_expr(&args[0], cur)?;
                             for (pi, item) in path_items.iter().enumerate() {
-                                let aid = item.as_atom().unwrap();
                                 let target = if pi + 1 == path_items.len() { dst } else { cur };
-                                self.code.push(Op::GetKw(target, cur, aid.0));
+                                if let Some(aid) = item.as_atom() {
+                                    self.code.push(Op::GetKw(target, cur, aid.0));
+                                } else {
+                                    let ci = self.add_const(item.clone());
+                                    self.code.push(Op::LoadConst(rk, ci));
+                                    self.code.push(Op::MapGet(target, cur, rk));
+                                }
                             }
                             self.next_reg = saved;
                             return Ok(());
@@ -1500,14 +1532,15 @@ impl<'a> BcCompiler<'a> {
                     self.next_reg = saved;
                     return Ok(());
                 }
-                "case" if args.len() >= 2 && args.len() % 2 == 0 => {
-                    // (case expr k1 v1 k2 v2 ... default)
+                "case" if args.len() >= 2 => {
+                    // (case expr k1 v1 k2 v2 ... [default])
                     let saved = self.next_reg;
                     let r_val = self.alloc_reg();
                     let r_k = self.alloc_reg();
                     let r_eq = self.alloc_reg();
                     self.emit_expr(&args[0], r_val)?;
-                    let pair_count = (args.len() - 2) / 2;
+                    let has_default = args.len() % 2 == 0;
+                    let pair_count = (args.len() - 1 - if has_default { 1 } else { 0 }) / 2;
                     let mut end_jumps = Vec::with_capacity(pair_count);
                     for pi in 0..pair_count {
                         let test_datum = &args[1 + pi * 2];
@@ -1548,12 +1581,98 @@ impl<'a> BcCompiler<'a> {
                             self.code[skip_jpc] = Op::JumpIfFalse(r_eq, (next_pc as i32) - (skip_jpc as i32));
                         }
                     }
-                    // Default clause
-                    self.emit_expr(&args[args.len() - 1], dst)?;
+                    if has_default {
+                        self.emit_expr(&args[args.len() - 1], dst)?;
+                    } else {
+                        let msg_ci = self.add_const(Value::string("No matching clause"));
+                        self.code.push(Op::LoadConst(r_k, msg_ci));
+                        self.code.push(Op::Throw(r_k));
+                    }
                     let end_pc = self.code.len();
                     for ej in end_jumps {
                         self.code[ej] = Op::Jump((end_pc as i32) - (ej as i32));
                     }
+                    self.next_reg = saved;
+                    return Ok(());
+                }
+                "throw" => {
+                    if args.len() != 1 {
+                        return self.bail("throw-arity");
+                    }
+                    let saved = self.next_reg;
+                    let r_ex = self.alloc_reg();
+                    self.emit_expr(&args[0], r_ex)?;
+                    self.code.push(Op::Throw(r_ex));
+                    self.next_reg = saved;
+                    return Ok(());
+                }
+                "try" => {
+                    // Compile `(try body... (catch [Type] e handler...))` (without `finally`).
+                    let mut body_forms = Vec::new();
+                    let mut catch_clause: Option<(AtomId, Vec<Value>)> = None;
+                    for a in args {
+                        if let Some(items) = list_to_vec(a) {
+                            if let Some(head_s) = items.first().and_then(|v| v.as_symbol()) {
+                                let hn = atom_name(head_s);
+                                if hn == "finally" {
+                                    return self.bail("try-with-finally");
+                                }
+                                if hn == "catch" {
+                                    if catch_clause.is_some() {
+                                        return self.bail("try-multi-catch");
+                                    }
+                                    if items.len() >= 4
+                                        && items[1]
+                                            .as_symbol()
+                                            .map(|s| atom_name(s).chars().next().map(|c| c.is_uppercase()).unwrap_or(false))
+                                            .unwrap_or(false)
+                                        && items[2].as_symbol().is_some()
+                                    {
+                                        catch_clause = Some((items[2].as_symbol().unwrap(), items[3..].to_vec()));
+                                    } else if items.len() >= 3 {
+                                        if let Some(vs) = items[1].as_symbol() {
+                                            catch_clause = Some((vs, items[2..].to_vec()));
+                                        } else if items.len() >= 4 {
+                                            if let Some(vs) = items[2].as_symbol() {
+                                                catch_clause = Some((vs, items[3..].to_vec()));
+                                            }
+                                        }
+                                    }
+                                    if catch_clause.is_none() {
+                                        return self.bail("try-malformed-catch");
+                                    }
+                                    continue;
+                                }
+                            }
+                        }
+                        body_forms.push(a.clone());
+                    }
+                    let Some((ex_sym, catch_body)) = catch_clause else {
+                        return self.emit_do(&body_forms, dst);
+                    };
+                    let saved = self.next_reg;
+                    let r_ex = self.alloc_reg();
+                    let push_pc = self.code.len();
+                    self.code.push(Op::TryPush(0, r_ex));
+                    // Prevent `recur` inside `try` body from jumping past `TryPop`.
+                    let saved_loops = std::mem::take(&mut self.loop_stack);
+                    let body_res = self.emit_do(&body_forms, dst);
+                    self.loop_stack = saved_loops;
+                    body_res?;
+                    self.code.push(Op::TryPop);
+                    let skip_catch_pc = self.code.len();
+                    self.code.push(Op::Jump(0));
+                    let catch_pc = self.code.len();
+                    self.code[push_pc] = Op::TryPush((catch_pc as i32) - (push_pc as i32), r_ex);
+                    self.locals.push(HashMap::new());
+                    if atom_name(ex_sym) != "_" {
+                        self.locals.last_mut().unwrap().insert(ex_sym, r_ex);
+                    }
+                    let catch_res = self.emit_do(&catch_body, dst);
+                    self.locals.pop();
+                    catch_res?;
+                    let end_pc = self.code.len();
+                    self.code[skip_catch_pc] = Op::Jump((end_pc as i32) - (skip_catch_pc as i32));
                     self.next_reg = saved;
                     return Ok(());
                 }
@@ -1613,15 +1732,16 @@ impl<'a> BcCompiler<'a> {
                 }
                 // Unsupported special forms -> cleanly bail out to tree-walker fallback
                 "def" | "defn" | "defn-" | "defmacro" | "defonce"
-                | "try" | "throw" | "catch" | "finally" | "ns" | "require"
+                | "catch" | "finally" | "ns" | "require"
                 | "receive" | "case" | "defprotocol" | "defrecord" | "defmulti" | "defmethod" => {
-                    return Err(());
+                    return self.bail(format!("special-form:{}", eff_short_name));
                 }
                 _ => {
                     // Direct call to a known UserFn or first-class Value::Prim?
-                    if self.lookup_local(sym).is_none() {
+                    // Never bypass dynamic lookup (`binding`) for `^:dynamic` / `*earmuff*` vars.
+                    if self.lookup_local(sym).is_none() && !self.is_dynamic_var(sym) {
                         if let Some(val) = self.resolve_var_in_def_ns(sym) {
-                            if let Some((prim_atom, _)) = val.as_prim() {
+                            if let Some((prim_atom, fast_id)) = val.as_prim() {
                                 if args.len() > 255 {
                                     return Err(());
                                 }
@@ -1633,7 +1753,11 @@ impl<'a> BcCompiler<'a> {
                                 for (i, a) in args.iter().enumerate() {
                                     self.emit_expr(a, base + i as u16)?;
                                 }
-                                self.code.push(Op::CallBuiltin(prim_atom.0, dst, base, args.len() as u8));
+                                if fast_id != 0 {
+                                    self.code.push(Op::CallPrim(fast_id, dst, base, args.len() as u8));
+                                } else {
+                                    self.code.push(Op::CallBuiltin(prim_atom.0, dst, base, args.len() as u8));
+                                }
                                 self.next_reg = saved;
                                 return Ok(());
                             }
@@ -1702,7 +1826,12 @@ impl<'a> BcCompiler<'a> {
                         for (i, a) in args.iter().enumerate() {
                             self.emit_expr(a, base + i as u16)?;
                         }
-                        self.code.push(Op::CallBuiltin(sym.0, dst, base, args.len() as u8));
+                        let fast_id = crate::macro_eval::fast_op_id(sym);
+                        if fast_id != 0 {
+                            self.code.push(Op::CallPrim(fast_id, dst, base, args.len() as u8));
+                        } else {
+                            self.code.push(Op::CallBuiltin(sym.0, dst, base, args.len() as u8));
+                        }
                         self.next_reg = saved;
                         return Ok(());
                     }
@@ -1714,7 +1843,7 @@ impl<'a> BcCompiler<'a> {
         // it is a host/special builtin not directly in vm.rs — bail out cleanly to tree-walker!
         if let Some(sym) = head.as_symbol() {
             if self.lookup_local(sym).is_none() && self.resolve_var_in_def_ns(sym).is_none() {
-                return Err(());
+                return self.bail(format!("unknown-call:{}", atom_name(sym)));
             }
         }
         self.emit_dynamic_call(head, args, dst, None)
@@ -1814,14 +1943,15 @@ fn op_reads_reg(op: &Op, reg: u16) -> bool {
         Op::MakeVec(_, base, n) | Op::MakeShapeMap(_, _, base, n)
         | Op::MakeClosure(_, _, _, base, n)
         | Op::Str(_, base, n) | Op::CallUserFn(_, _, base, n)
-        | Op::CallBuiltin(_, _, base, n) => {
+        | Op::CallBuiltin(_, _, base, n) | Op::CallPrim(_, _, base, n) => {
             reg >= base && reg < base + n as u16
         }
         Op::CallDynamic(f, _, base, n) => f == reg || (reg >= base && reg < base + n as u16),
         Op::MakeMap(_, base, pairs) => reg >= base && reg < base + (pairs as u16) * 2,
-        Op::BufNew(_, s) | Op::BufFreeze(_, s) => s == reg,
+        Op::BufNew(_, s) | Op::BufFreeze(_, s) | Op::Throw(s) => s == reg,
         Op::BufPush(_, a, b) | Op::BufPushU8(_, a, b) => a == reg || b == reg,
-        Op::LoadConst(..) | Op::LoadVar(..) | Op::DerefConst(..) | Op::Jump(..) => false,
+        Op::LoadConst(..) | Op::LoadVar(..) | Op::DerefConst(..) | Op::Jump(..)
+        | Op::TryPush(..) | Op::TryPop => false,
     }
 }
 
@@ -1934,6 +2064,9 @@ fn optimize_fbip_moves(code: &mut [Op]) {
             if matches!(op, Op::Return(_)) {
                 return true;
             }
+            if matches!(op, Op::TryPush(..) | Op::TryPop | Op::Throw(_)) {
+                return false;
+            }
             // Inside a loop, conservatively stop if we hit any control-flow transfer
             // before seeing a kill/return.
             if in_loop && matches!(op, Op::Jump(_) | Op::JumpIfFalse(_, _) | Op::JumpIfTrue(_, _)) {
@@ -1970,15 +2103,18 @@ fn optimize_fbip_moves(code: &mut [Op]) {
     }
 }
 
-fn compile_clause(
+fn compile_clause_diagnosed(
     rt: &mut EvalRuntime,
     def_ns: &str,
     def_ns_id: AtomId,
     captured_env: Option<Arc<crate::macro_eval::EnvFrame>>,
     cl: &FnClause,
-) -> Option<ArityChunk> {
-    if cl.guard.is_some() || cl.params.len() > 16 {
-        return None;
+) -> Result<ArityChunk, String> {
+    if cl.guard.is_some() {
+        return Err("clause-guard".into());
+    }
+    if cl.params.len() > 16 {
+        return Err("too-many-params".into());
     }
     let is_variadic = cl.variadic.is_some();
     let total_param_slots = cl.params.len() + if is_variadic { 1 } else { 0 };
@@ -1992,10 +2128,10 @@ fn compile_clause(
     for f in &cl.body {
         match rt.macroexpand_all(f) {
             Ok(ef) => expanded_body.push(ef),
-            Err(_) => {
+            Err(e) => {
                 rt.current_ns = saved_ns;
                 rt.current_ns_id = saved_ns_id;
-                return None;
+                return Err(format!("macroexpand:{}", e));
             }
         }
     }
@@ -2013,17 +2149,22 @@ fn compile_clause(
         max_reg: total_param_slots as u16,
         locals: vec![HashMap::with_capacity(total_param_slots)],
         loop_stack: Vec::new(),
+        bail_reason: None,
     };
 
     // Bind positional & variadic parameters (supporting destructuring too!)
     let mut param_regs = Vec::with_capacity(total_param_slots);
     for (i, p) in cl.params.iter().enumerate() {
-        compiler.bind_pattern(p, i as u16).ok()?;
+        if compiler.bind_pattern(p, i as u16).is_err() {
+            return Err(compiler.bail_reason.unwrap_or_else(|| "param-destructure".into()));
+        }
         param_regs.push(i as u16);
     }
     if let Some(ref vpat) = cl.variadic {
         let vr = cl.params.len() as u16;
-        compiler.bind_pattern(vpat, vr).ok()?;
+        if compiler.bind_pattern(vpat, vr).is_err() {
+            return Err(compiler.bail_reason.unwrap_or_else(|| "variadic-destructure".into()));
+        }
         param_regs.push(vr);
     }
 
@@ -2033,13 +2174,13 @@ fn compile_clause(
 
     let ret = compiler.alloc_reg();
     if compiler.emit_do(&expanded_body, ret).is_err() {
-        return None;
+        return Err(compiler.bail_reason.unwrap_or_else(|| "unsupported-expr".into()));
     }
     compiler.code.push(Op::Return(ret));
     optimize_fbip_moves(&mut compiler.code);
 
     let proof_flags = compute_arity_proof_flags(&compiler.consts, &compiler.code);
-    Some(ArityChunk {
+    Ok(ArityChunk {
         arity: cl.params.len() as u8,
         is_variadic,
         num_regs: compiler.max_reg + 1,
@@ -2050,18 +2191,26 @@ fn compile_clause(
     })
 }
 
+/// Diagnose why a `UserFn` compiles or bails out of Tier-0 register bytecode.
+pub fn compile_user_fn_diagnosed(rt: &mut EvalRuntime, uf: &UserFn) -> Result<BytecodeFn, String> {
+    if uf.is_macro {
+        return Err("macro".into());
+    }
+    if uf.clauses.is_empty() {
+        return Err("stripped-or-empty".into());
+    }
+    let mut arities = Vec::with_capacity(uf.clauses.len());
+    for cl in &uf.clauses {
+        arities.push(compile_clause_diagnosed(rt, &uf.def_ns, uf.def_ns_id, uf.env.clone(), cl)?);
+    }
+    Ok(BytecodeFn { arities })
+}
+
 /// Attempt to compile ALL clauses of a `UserFn` into flat multi-arity register bytecode.
 /// Returns `None` for macros, lexical-capture closures, guarded clauses, or unsupported
 /// special forms so they cleanly remain on the tree-walker with 100% behavioral fidelity.
 pub fn compile_user_fn(rt: &mut EvalRuntime, uf: &UserFn) -> Option<BytecodeFn> {
-    if uf.is_macro || uf.clauses.is_empty() {
-        return None;
-    }
-    let mut arities = Vec::with_capacity(uf.clauses.len());
-    for cl in &uf.clauses {
-        arities.push(compile_clause(rt, &uf.def_ns, uf.def_ns_id, uf.env.clone(), cl)?);
-    }
-    Some(BytecodeFn { arities })
+    compile_user_fn_diagnosed(rt, uf).ok()
 }
 
 // ============================================================================
@@ -2145,6 +2294,10 @@ fn shift_op_regs(op: &Op, ro: u16, co: u16) -> Option<Op> {
         Op::Identical(d, a, b) => Op::Identical(d + ro, a + ro, b + ro),
         Op::IsPos(d, s) => Op::IsPos(d + ro, s + ro),
         Op::GetKw(d, m, aid) => Op::GetKw(d + ro, m + ro, aid),
+        Op::GetKwDefault(d, m, aid, def) => Op::GetKwDefault(d + ro, m + ro, aid, def + ro),
+        Op::MapGet(d, m, k) => Op::MapGet(d + ro, m + ro, k + ro),
+        Op::MapGetDefault(d, m, k, def) => Op::MapGetDefault(d + ro, m + ro, k + ro, def + ro),
+        Op::Contains(d, m, k) => Op::Contains(d + ro, m + ro, k + ro),
         Op::Count(d, c) => Op::Count(d + ro, c + ro),
         Op::Nth(d, c, i) => Op::Nth(d + ro, c + ro, i + ro),
         Op::First(d, c) => Op::First(d + ro, c + ro),
@@ -2155,6 +2308,20 @@ fn shift_op_regs(op: &Op, ro: u16, co: u16) -> Option<Op> {
         Op::IsVec(d, s) => Op::IsVec(d + ro, s + ro),
         Op::IsMap(d, s) => Op::IsMap(d + ro, s + ro),
         Op::IsInt(d, s) => Op::IsInt(d + ro, s + ro),
+        Op::IsString(d, s) => Op::IsString(d + ro, s + ro),
+        Op::IsSymbol(d, s) => Op::IsSymbol(d + ro, s + ro),
+        Op::IsEmpty(d, s) => Op::IsEmpty(d + ro, s + ro),
+        Op::ToBool(d, s) => Op::ToBool(d + ro, s + ro),
+        Op::StrLen(d, s) => Op::StrLen(d + ro, s + ro),
+        Op::StrStartsWith(d, s, p) => Op::StrStartsWith(d + ro, s + ro, p + ro),
+        Op::MakeVec(d, base, n) => Op::MakeVec(d + ro, base + ro, n),
+        Op::MakeMap(d, base, pairs) => Op::MakeMap(d + ro, base + ro, pairs),
+        Op::MakeShapeMap(d, sid, base, n) => Op::MakeShapeMap(d + ro, sid, base + ro, n),
+        Op::Str(d, base, n) => Op::Str(d + ro, base + ro, n),
+        Op::Assoc(d, m, k, v) => Op::Assoc(d + ro, m + ro, k + ro, v + ro),
+        Op::CallBuiltin(sym, d, base, argc) => Op::CallBuiltin(sym, d + ro, base + ro, argc),
+        Op::CallPrim(pid, d, base, argc) => Op::CallPrim(pid, d + ro, base + ro, argc),
+        Op::Throw(r) => Op::Throw(r + ro),
         Op::Add(d, a, b) => Op::Add(d + ro, a + ro, b + ro),
         Op::Sub(d, a, b) => Op::Sub(d + ro, a + ro, b + ro),
         Op::Mul(d, a, b) => Op::Mul(d + ro, a + ro, b + ro),
@@ -2187,8 +2354,13 @@ fn shift_op_regs(op: &Op, ro: u16, co: u16) -> Option<Op> {
 /// compile the entire caller+callee loop with a single hoisted `world_ver` epoch guard!
 #[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
 fn try_inline_leaf_calls(rt: &mut EvalRuntime, ch: &ArityChunk) -> Option<(ArityChunk, bool)> {
+    try_inline_leaf_calls_depth(rt, ch, 2)
+}
+
+#[cfg(all(not(target_arch = "wasm32"), target_arch = "x86_64"))]
+fn try_inline_leaf_calls_depth(rt: &mut EvalRuntime, ch: &ArityChunk, depth: u8) -> Option<(ArityChunk, bool)> {
     let has_call = ch.code.iter().any(|op| matches!(op, Op::CallUserFn(..)));
-    if !has_call {
+    if !has_call || depth == 0 {
         return None;
     }
     let mut new_consts = ch.consts.clone();
@@ -2206,8 +2378,17 @@ fn try_inline_leaf_calls(rt: &mut EvalRuntime, ch: &ArityChunk) -> Option<(Arity
                     crate::ec_vm::compile_user_fn(rt, &uf).map(Arc::new)
                 })?;
                 let cai = callee_bc.select_index(argc as usize)?;
-                let cch = &callee_bc.arities[cai];
-                if cch.is_variadic || cch.code.len() > 48 || cch.code.is_empty() {
+                let raw_cch = &callee_bc.arities[cai];
+                if raw_cch.is_variadic || raw_cch.code.len() > 64 || raw_cch.code.is_empty() {
+                    return None;
+                }
+                let nested_inlined = if depth > 1 && raw_cch.code.iter().any(|o| matches!(o, Op::CallUserFn(..))) {
+                    Some(try_inline_leaf_calls_depth(rt, raw_cch, depth - 1)?.0)
+                } else {
+                    None
+                };
+                let cch = nested_inlined.as_ref().unwrap_or(raw_cch);
+                if cch.code.len() > 160 {
                     return None;
                 }
                 let ro = next_reg;
@@ -2675,6 +2856,15 @@ pub fn exec_bc_fn_owned(
     exec_bc_loop(rt, cur_bc, cur_arity_idx, entry_sp)
 }
 
+struct TryHandler {
+    frame_depth: usize,
+    catch_pc: usize,
+    ex_reg: u16,
+    bp: usize,
+    bc: Arc<BytecodeFn>,
+    arity_idx: usize,
+}
+
 fn exec_bc_loop(
     rt: &mut EvalRuntime,
     mut cur_bc: Arc<BytecodeFn>,
@@ -2683,9 +2873,11 @@ fn exec_bc_loop(
 ) -> Result<Value, String> {
     let mut bp = entry_sp;
     let mut frames: Vec<VmFrame> = Vec::new();
+    let mut handlers: Vec<TryHandler> = Vec::new();
     let mut pc: usize = 0;
 
-    let result: Result<Value, String> = loop {
+    let result: Result<Value, String> = 'outer: loop {
+        let step_res: Result<Value, String> = loop {
         let ch = &cur_bc.arities[cur_arity_idx];
         let op = ch.code[pc].clone();
         match op {
@@ -2713,7 +2905,10 @@ fn exec_bc_loop(
                 let val = if let Some(HeapPayload::Reduced(inner)) = sv.payload_ref() {
                     inner.clone()
                 } else if sv.is_special_deref() || !sv.is_atom_ref() {
-                    rt.deref_value(&sv, None)?
+                    match rt.deref_value(&sv, None) {
+                        Ok(v) => v,
+                        Err(e) => break Err(e),
+                    }
                 } else {
                     atom_deref(&sv).unwrap_or_else(|_| Value::nil())
                 };
@@ -3250,7 +3445,7 @@ fn exec_bc_loop(
                     } else {
                         m
                     }
-                } else if matches!(m.payload_ref(), Some(HeapPayload::SortedMap { cmp, .. }) if cmp.is_some()) {
+                } else if matches!(m.payload_ref(), Some(HeapPayload::SortedMap { .. })) {
                     rt.call_builtin("assoc", &[m, k, v])?
                 } else {
                     m.map_assoc(k, v)
@@ -3268,7 +3463,7 @@ fn exec_bc_loop(
                     if meta.is_nil() { out } else { out.with_meta(meta) }
                 } else if matches!(coll.payload_ref(), Some(HeapPayload::Vec(_))) {
                     coll.vec_conj(item)
-                } else if matches!(coll.payload_ref(), Some(HeapPayload::SortedSet { cmp, .. }) if cmp.is_some()) {
+                } else if matches!(coll.payload_ref(), Some(HeapPayload::SortedSet { .. })) {
                     rt.call_builtin("conj", &[coll, item])?
                 } else if coll.is_set_like() {
                     coll.set_conj(item)
@@ -3481,7 +3676,7 @@ fn exec_bc_loop(
                     } else {
                         m
                     }
-                } else if matches!(m.payload_ref(), Some(HeapPayload::SortedMap { cmp, .. }) if cmp.is_some()) {
+                } else if matches!(m.payload_ref(), Some(HeapPayload::SortedMap { .. })) {
                     rt.call_builtin("assoc", &[m, k, v])?
                 } else {
                     m.map_assoc(k, v)
@@ -3504,7 +3699,7 @@ fn exec_bc_loop(
                     if meta.is_nil() { out } else { out.with_meta(meta) }
                 } else if matches!(coll.payload_ref(), Some(HeapPayload::Vec(_))) {
                     coll.vec_conj(item)
-                } else if matches!(coll.payload_ref(), Some(HeapPayload::SortedSet { cmp, .. }) if cmp.is_some()) {
+                } else if matches!(coll.payload_ref(), Some(HeapPayload::SortedSet { .. })) {
                     rt.call_builtin("conj", &[coll, item])?
                 } else if coll.is_set_like() {
                     coll.set_conj(item)
@@ -3957,11 +4152,56 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = val;
                 pc += 1;
             }
+            Op::CallPrim(fast_id, dst, base, argc) => {
+                let arg_start = bp + base as usize;
+                let n = argc as usize;
+                let res = if n <= 8 {
+                    let mut stack_args: [Value; 8] = std::array::from_fn(|_| Value::nil());
+                    for i in 0..n {
+                        stack_args[i] = std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil());
+                    }
+                    rt.call_fast_op_id(fast_id, &stack_args[..n])
+                } else {
+                    let mut heap_args: Vec<Value> = Vec::with_capacity(n);
+                    for i in 0..n {
+                        heap_args.push(std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil()));
+                    }
+                    rt.call_fast_op_id(fast_id, &heap_args)
+                };
+                let val = match res {
+                    Ok(v) => v,
+                    Err(e) => break Err(e),
+                };
+                rt.vm_regs[bp + dst as usize] = val;
+                pc += 1;
+            }
             Op::CallDynamic(fn_r, dst, base, argc) => {
                 let callee = std::mem::replace(&mut rt.vm_regs[bp + fn_r as usize], Value::nil());
                 let arg_start = bp + base as usize;
                 let n = argc as usize;
-                let res = if n <= 8 {
+                let res = if let Some((prim_aid, fast_id)) = callee.as_prim() {
+                    if n <= 8 {
+                        let mut stack_args: [Value; 8] = std::array::from_fn(|_| Value::nil());
+                        for i in 0..n {
+                            stack_args[i] = std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil());
+                        }
+                        if fast_id != 0 {
+                            rt.call_fast_op_id(fast_id, &stack_args[..n])
+                        } else {
+                            rt.call_symbol_builtin(prim_aid, &stack_args[..n])
+                        }
+                    } else {
+                        let mut heap_args: Vec<Value> = Vec::with_capacity(n);
+                        for i in 0..n {
+                            heap_args.push(std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil()));
+                        }
+                        if fast_id != 0 {
+                            rt.call_fast_op_id(fast_id, &heap_args)
+                        } else {
+                            rt.call_symbol_builtin(prim_aid, &heap_args)
+                        }
+                    }
+                } else if n <= 8 {
                     let mut stack_args: [Value; 8] = std::array::from_fn(|_| Value::nil());
                     for i in 0..n {
                         stack_args[i] = std::mem::replace(&mut rt.vm_regs[arg_start + i], Value::nil());
@@ -4034,6 +4274,29 @@ fn exec_bc_loop(
                 rt.vm_regs[bp + dst as usize] = Value::string(&st);
                 pc += 1;
             }
+            Op::Throw(src) => {
+                let v = rt.vm_regs[bp + src as usize].clone();
+                break Err(crate::macro_eval::throw_to_err(v));
+            }
+            Op::TryPush(rel_off, ex_reg) => {
+                let catch_pc = (pc as isize + rel_off as isize) as usize;
+                handlers.push(TryHandler {
+                    frame_depth: frames.len(),
+                    catch_pc,
+                    ex_reg,
+                    bp,
+                    bc: Arc::clone(&cur_bc),
+                    arity_idx: cur_arity_idx,
+                });
+                rt.try_depth += 1;
+                pc += 1;
+            }
+            Op::TryPop => {
+                if handlers.pop().is_some() {
+                    rt.try_depth = rt.try_depth.saturating_sub(1);
+                }
+                pc += 1;
+            }
             Op::Return(src) => {
                 let ret_val = rt.vm_regs[bp + src as usize].clone();
                 if let Some(prev) = frames.pop() {
@@ -4047,8 +4310,32 @@ fn exec_bc_loop(
                 }
             }
         }
+        };
+        match step_res {
+            Ok(v) => break 'outer Ok(v),
+            Err(e) => {
+                if e != "killed" {
+                    if let Some(h) = handlers.pop() {
+                        rt.try_depth = rt.try_depth.saturating_sub(1);
+                        frames.truncate(h.frame_depth);
+                        cur_bc = h.bc;
+                        cur_arity_idx = h.arity_idx;
+                        bp = h.bp;
+                        pc = h.catch_pc;
+                        let thrown = crate::macro_eval::recover_thrown(&e)
+                            .unwrap_or_else(|| Value::string(&e));
+                        rt.vm_regs[bp + h.ex_reg as usize] = thrown;
+                        continue 'outer;
+                    }
+                }
+                break 'outer Err(e);
+            }
+        }
     };
 
+    if !handlers.is_empty() {
+        rt.try_depth = rt.try_depth.saturating_sub(handlers.len());
+    }
     // Restore stack watermark (keep allocated capacity for zero-alloc subsequent frames!)
     rt.vm_regs.truncate(entry_sp);
     result

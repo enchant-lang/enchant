@@ -3894,8 +3894,40 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     if chunk.is_variadic || chunk.arity as usize > 8 || chunk.num_regs as usize > 64 || chunk.code.is_empty() {
         return None;
     }
-    // Pass 1: Verify every opcode is supported in zero-RC borrowed Value mode
-    for op in &chunk.code {
+    // Pass 0: Identify cold throw-bound error paths (uncommon traps).
+    // Any straight-line error construction (`ex-info`, `MakeMap`, `Str`, `Assoc`, etc.)
+    // that unconditionally ends in `Op::Throw` is compiled as a 5-byte `jmp deopt_label`,
+    // so hot bounds-checked functions (`demand`, `ensure!`, `at`, `name-at`, `no-default case`)
+    // auto-tier to native x86_64 machine code while throwing identically via Tier-0 on errors.
+    let has_buf_mut = chunk.code.iter().any(|op| matches!(op, Op::BufPush(..) | Op::BufPushU8(..)));
+    let mut cold_throw = vec![false; chunk.code.len()];
+    if !has_buf_mut {
+        for pc in (0..chunk.code.len()).rev() {
+            cold_throw[pc] = match chunk.code[pc] {
+                Op::Throw(_) => true,
+                Op::Jump(off) => {
+                    let tgt = (pc as isize + off as isize) as usize;
+                    tgt > pc && tgt < chunk.code.len() && cold_throw[tgt]
+                }
+                Op::LoadConst(..) | Op::Move(..) | Op::MoveConsume(..)
+                | Op::MakeMap(..) | Op::MakeShapeMap(..) | Op::MakeVec(..)
+                | Op::Str(..) | Op::Assoc(..) | Op::CallBuiltin(..) | Op::CallPrim(..)
+                | Op::GetKw(..) | Op::MapGet(..) | Op::Nth(..) | Op::First(..) | Op::Second(..) => {
+                    pc + 1 < chunk.code.len() && cold_throw[pc + 1]
+                }
+                _ => false,
+            };
+        }
+    }
+    if cold_throw[0] {
+        return None;
+    }
+
+    // Pass 1: Verify every reachable non-cold opcode is supported in zero-RC borrowed Value mode
+    for (pc, op) in chunk.code.iter().enumerate() {
+        if cold_throw[pc] {
+            continue;
+        }
         match *op {
             Op::LoadConst(_, ci) => {
                 if (ci as usize) >= chunk.consts.len() { return None; }
@@ -3935,7 +3967,10 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             reg_freq[r as usize] = reg_freq[r as usize].saturating_add(1);
         }
     };
-    for op in &chunk.code {
+    for (pc, op) in chunk.code.iter().enumerate() {
+        if cold_throw[pc] {
+            continue;
+        }
         match *op {
             Op::LoadConst(d, _) => bump(d),
             Op::Move(d, s) | Op::MoveConsume(d, s) | Op::GetKw(d, s, _)
@@ -4112,6 +4147,13 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             continue;
         }
         op_offsets.push(b.code.len());
+        if cold_throw[pc] {
+            // Uncommon trap: jump directly to deopt_label so Tier-0 constructs and throws.
+            b.code.push(0xE9);
+            deopt_patches.push(b.code.len());
+            b.code.extend_from_slice(&0i32.to_le_bytes());
+            continue;
+        }
         match *op {
             Op::LoadConst(dst, ci) => {
                 let bits = chunk.consts[ci as usize].raw_bits();

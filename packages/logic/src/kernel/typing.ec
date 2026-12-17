@@ -10,7 +10,7 @@
 ;; reduction have stronger requirements and keep their own metadata.
 (defn- projection [env ctx name idx obj]
   (let [[[op path us] args] (c/spine (c/whnf env (infer-local env ctx obj)))
-        d (get-in env [:defs name]) ctor (get-in env [:defs (:projection-ctor d)])]
+        d (get (:defs env) name) ctor (get (:defs env) (:projection-ctor d))]
     (c/ensure! (and (= op :const) (= name path) ctor (int? idx)
                     (= (count args) (+ (:parameters d) (:indices d)))
                     (<= 0 idx) (< idx (:fields ctor))) :projection {:name name :index idx})
@@ -87,42 +87,49 @@
                          (universe env scope body) saved))]
         (reduce (fn [t domain] [:pi domain t]) (infer env scope body) saved)))))
 
+(def ^:private nat-const [:const ["Nat"] []])
+(def ^:private string-const [:const ["String"] []])
+(def ^:private term-arity
+  {:var 2 :sort 2 :const 3 :pi 3 :lambda 3 :app 3
+   :let 4 :project 4 :shared 4 :nat 2 :string 2})
+
 (defn- infer-term [env ctx t]
-  (let [[op a b v] t]
-    (c/ensure! (and (vector? t)
-                    (= (count t) (get {:var 2 :sort 2 :const 3 :pi 3 :lambda 3 :app 3
-                                       :let 4 :project 4 :shared 4 :nat 2 :string 2} op))) :term-shape {})
+  (let [op (first t)]
+    (c/ensure! (and (vector? t) (= (count t) (get term-arity op))) :term-shape {})
     (case op
-      :shared (if-let [[small args slots] (when-let [cache (:support env)] (c/restrict cache ctx b))]
-                (c/weaken (infer env small [:shared a args v]) slots)
-                (infer-local env ctx (c/realize env a b v)))
-      :var (do (c/ensure! (and (int? a) (<= 0 a) (< a (count ctx))) :scope {:index a})
-               (let [entry (nth ctx a)]
-                 (c/lift (if (= :binding (first entry)) (second entry) entry) (inc a))))
-      :string (do
+      :shared (let [a (second t) b (nth t 2) v (nth t 3)]
+                (if-let [[small args slots] (when-let [cache (:support env)] (c/restrict cache ctx b))]
+                  (c/weaken (infer env small [:shared a args v]) slots)
+                  (infer-local env ctx (c/realize env a b v))))
+      :var (let [a (second t)]
+             (c/ensure! (and (int? a) (<= 0 a) (< a (count ctx))) :scope {:index a})
+             (let [entry (nth ctx a)]
+               (c/lift (if (= :binding (first entry)) (second entry) entry) (inc a))))
+      :string (let [a (second t)]
                 (c/ensure! (and (string? a) (<= (count a) 1024)) :string-limit {})
                 (let [ty (infer-local env ctx (c/string-term a))]
-                  (c/ensure! (= ty [:const ["String"] []]) :string-type {})
+                  (c/ensure! (= ty string-const) :string-type {})
                   ty))
-      :nat (let [nat [:const ["Nat"] []]]
+      :nat (let [a (second t)]
              (c/ensure! (and (string? a) (seq a) (or (= "0" a) (not= "0" (first a)))
                              (every? #(<= 48 % 57) (String/to_charlist a))
                              (c/natural-literals? env))
                         :natural {:literal a})
-             nat)
-      :sort [:sort (level/validate! [:succ a])]
-      :const (let [d (get-in env [:defs a])]
+             nat-const)
+      :sort [:sort (level/validate! [:succ (second t)])]
+      :const (let [a (second t) d (get (:defs env) a)]
                (c/ensure! d :unknown-constant {:name a})
-               (c/instance d b (:type d)))
+               (c/instance d (nth t 2) (:type d)))
       :pi (telescope env ctx t op)
       :lambda (telescope env ctx t op)
-      :let (do (universe env ctx a)
-               (c/ensure! (c/equal? (assoc env :ctx ctx :infer infer) a (infer-local env ctx b)) :let-value {})
-               ;; Keep the definition in the context. Substitute only into
-               ;; the inferred result when leaving the local scope.
-               (c/open env (infer env (cons [:binding a b] ctx) v) b))
+      :let (let [a (second t) b (nth t 2) v (nth t 3)]
+             (universe env ctx a)
+             (c/ensure! (c/equal? (assoc env :ctx ctx :infer infer) a (infer-local env ctx b)) :let-value {})
+             ;; Keep the definition in the context. Substitute only into
+             ;; the inferred result when leaving the local scope.
+             (c/open env (infer env (cons [:binding a b] ctx) v) b))
       :app (application env ctx t)
-      :project (projection env ctx a b v)
+      :project (projection env ctx (second t) (nth t 2) (nth t 3))
       (c/ensure! false :unsupported-constructor {:term t}))))
 
 (defn- infer-local [env ctx t]

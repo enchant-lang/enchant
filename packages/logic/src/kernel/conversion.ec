@@ -58,38 +58,36 @@
 ;; Only indices at or above their binder depth can change when
 ;; lifting an argument.
 (defn- charge [remaining root initial bindings]
-  (let [weights (when bindings (atom {}))]
-    (loop [budget remaining pending [root initial nil] closed? true]
-      (if-let [[t depth tail] pending]
-        (do
-          (when-not (pos? budget)
-            (ensure! false :expansion-budget {:phase :substitution}))
-          (let [[op a b c] t n (dec budget)]
-            (case op
-              :var
-              (if bindings
-                (let [[args start end forward?] bindings j (- a depth)]
-                  (if (and (<= 0 j) (< j (- end start)))
-                    (let [arg (nth args (if forward? (+ start j) (- (dec end) j)))]
-                      (if (contains? #{:var :sort :const :nat :string} (first arg))
-                        (recur n tail false)
-                        (let [[size _] (or (get @weights j)
-                                           (let [k (charge budget arg 0 nil)]
-                                             (swap! weights assoc j k)
-                                             k))]
-                          (ensure! (<= size budget) :expansion-budget {:phase :substitution})
-                          (recur (- budget size) tail false))))
-                    (recur n tail (and closed? (< j 0)))))
-                (recur n tail (and closed? (< a depth))))
-              :app (recur n [a depth [b depth tail]] closed?)
-              :pi (recur n [a depth [b (inc depth) tail]] closed?)
-              :lambda (recur n [a depth [b (inc depth) tail]] closed?)
-              :let (recur n [a depth [b depth [c (inc depth) tail]]] closed?)
-              :project (recur n [c depth tail] closed?)
-              :shared (do (ensure! (<= (count b) n) :expansion-budget {:phase :substitution})
-                          (recur n (reduce (fn [pending v] [v depth pending]) tail b) closed?))
-              (recur n tail closed?))))
-        (if bindings (when-not closed? @weights) [(- remaining budget) closed?])))))
+  (loop [budget remaining pending [root initial nil] closed? true weights {}]
+    (if-let [[t depth tail] pending]
+      (do
+        (when-not (pos? budget)
+          (ensure! false :expansion-budget {:phase :substitution}))
+        (let [[op a b c] t n (dec budget)]
+          (case op
+            :var
+            (if bindings
+              (let [[args start end forward?] bindings j (- a depth)]
+                (if (and (<= 0 j) (< j (- end start)))
+                  (let [arg (nth args (if forward? (+ start j) (- (dec end) j)))]
+                    (if (case (first arg) (:const :nat :sort :string :var) true false)
+                      (recur n tail false weights)
+                      (let [cached (get weights j)
+                            entry (or cached (charge budget arg 0 nil))
+                            size (first entry)]
+                        (ensure! (<= size budget) :expansion-budget {:phase :substitution})
+                        (recur (- budget size) tail false (if cached weights (assoc weights j entry))))))
+                  (recur n tail (and closed? (< j 0)) weights)))
+              (recur n tail (and closed? (< a depth)) weights))
+            :app (recur n [a depth [b depth tail]] closed? weights)
+            :pi (recur n [a depth [b (inc depth) tail]] closed? weights)
+            :lambda (recur n [a depth [b (inc depth) tail]] closed? weights)
+            :let (recur n [a depth [b depth [c (inc depth) tail]]] closed? weights)
+            :project (recur n [c depth tail] closed? weights)
+            :shared (do (ensure! (<= (count b) n) :expansion-budget {:phase :substitution})
+                        (recur n (reduce (fn [pending v] [v depth pending]) tail b) closed? weights))
+            (recur n tail closed? weights))))
+      (if bindings (when-not closed? weights) [(- remaining budget) closed?]))))
 
 ;; Telescope arguments run from outermost to innermost. Closure bindings
 ;; are already in slot order and must cover every free index.
@@ -98,20 +96,22 @@
 ;; it refers to a variable outside the substituted range.
 (defn- substitute-tree [body args start end forward?]
   (if-let [weights (charge 50000 body 0 [args start end forward?])]
-    (let [n (- end start) lifts (atom {})]
+    (let [n (- end start) lifts (atom nil)]
       (rewrite body 0 nil
         (fn [i depth]
           (let [j (- i depth)]
             (cond
               (>= j n) (do (ensure! (not forward?) :invalid-shared-node {})
                            [:var (- i n)])
-              :else (let [arg (nth args (if forward? (+ start j) (- (dec end) j)))
-                          key [j depth]]
-                      (if (or (zero? depth) (second (get weights j))) arg
-                        (or (get @lifts key)
-                            (let [v (lift arg depth)]
-                              (swap! lifts assoc key v)
-                              v)))))))))
+              :else (let [arg (nth args (if forward? (+ start j) (- (dec end) j)))]
+                      (if (or (zero? depth) (second (get weights j)))
+                        arg
+                        (let [key [j depth]
+                              m @lifts]
+                          (or (when m (get m key))
+                              (let [v (lift arg depth)]
+                                (swap! lifts assoc key v)
+                                v))))))))))
     body))
 
 (defn- substitute [body args start end forward?]
@@ -120,6 +120,12 @@
     :const body
     :string body
     :nat body
+    :var (let [i (second body)
+               n (- end start)]
+           (if (< i n)
+             (nth args (if forward? (+ start i) (- (dec end) i)))
+             (do (ensure! (not forward?) :invalid-shared-node {})
+                 [:var (- i n)])))
     (substitute-tree body args start end forward?)))
 
 (declare delayed-substitution)
@@ -213,6 +219,24 @@
 
 (defn specialize [us t]
   (rewrite t 0 (level/specializer (or us {})) nil))
+
+(defn leaf-specializer
+  "Fast leaf specialization for `logic.lean/term`: skips `:var`, `:nat`, `:string`,
+   `:sort :zero`, and empty-universe `:const` in O(1) without allocating a level
+   budget atom or entering the `rewrite` stack loop."
+  [us]
+  (let [levels (or us {})]
+    (fn [t]
+      (let [op (first t)]
+        (case op
+          :sort (let [u (second t)]
+                  (if (= :zero u) t [:sort (level/substitute levels u)]))
+          :const (let [ls (nth t 2)]
+                   (if (empty? ls)
+                     t
+                     (let [spec (level/specializer levels)]
+                       [:const (second t) (mapv spec ls)])))
+          t)))))
 
 (defn instance [d us t]
   (ensure! (= (count (:params d)) (count us)) :universe-arity {:params (:params d) :us us})
@@ -334,7 +358,7 @@
                   [:nat (str (if quotient? (quot x y) (mod x y)))])))))))))
 
 (defn- small-result [op x y]
-  (if (contains? #{"ble" "beq"} op)
+  (if (case op ("beq" "ble") true false)
     (let [yes (if (= op "ble") (<= x y) (= x y))]
       [:const ["Bool" (if yes "true" "false")] []])
     (when-let [result
@@ -351,7 +375,7 @@
 ;; use bounded decimal arithmetic without a floating-point conversion.
 (defn- closed-result [op x y]
   (or (when (and (int? x) (int? y)) (small-result op x y))
-      (if (contains? #{"ble" "beq"} op)
+      (if (case op ("beq" "ble") true false)
         (let [yes (if (= op "ble") (not (decimal/less? y x)) (= (str x) (str y)))]
           [:const ["Bool" (if yes "true" "false")] []])
         (when-let [n (decimal/calculate op x y)] [:nat n]))))
@@ -420,19 +444,21 @@
 ;; the recursive call. Keep those arguments in this judgment only. Their
 ;; levels are already instantiated and only free local variables travel
 ;; with each use. Imported template IDs always start with a Lean name.
-(defn- suspend [table arg]
-  (if (contains? #{:var :const :nat :sort :string} (first arg)) arg
+(defn- suspend [table rev arg]
+  (if (case (first arg) (:const :nat :sort :string :var) true false) arg
     (do
       (charge 50000 arg 0 nil)
       (let [[body slots] (capture arg)
             entry [(count slots) body {:params [] :us []}]
-            ;; Compare templates only. The new handle keeps its own slots.
-            ;; At most 64 entries are searched, even on a miss.
-            known (some (fn [[id stored]] (when (= entry stored) id)) @table)
+            ;; O(1) reverse-map dedup when `:redexes-rev` is present, else linear fallback.
+            known (if rev
+                    (get @rev entry)
+                    (some (fn [[id stored]] (when (= entry stored) id)) @table))
             id (or known [:beta (count @table)])]
         (when-not known
           (ensure! (< (second id) 64) :expansion-budget {:phase :beta-storage})
-          (swap! table assoc id entry))
+          (swap! table assoc id entry)
+          (when rev (swap! rev assoc entry id)))
         [:shared id slots []]))))
 
 ;; Opening a shared node can duplicate an argument just like opening
@@ -442,7 +468,8 @@
   (if (= start end) body
     (try (substitute body args start end forward?)
          (catch Exception e
-           (let [table (:redexes env)]
+           (let [table (:redexes env)
+                 rev (:redexes-rev env)]
              (if (and table (= :expansion-budget (:reason (ex-data e))))
                ;; The failed charge may have stopped before visiting the
                ;; whole body. Bound that scan independently, then suspend
@@ -452,7 +479,7 @@
                      slots (mapv (fn [i]
                                    (let [v (nth args i)
                                          j (if forward? (- i start) (- (dec end) i))]
-                                     (if (contains? used j) (suspend table v) v)))
+                                     (if (contains? used j) (suspend table rev v) v)))
                                  (range start end))]
                  (substitute body slots 0 (count slots) forward?))
                (throw e)))))))
@@ -471,7 +498,7 @@
           ;; rebuild the instantiated projection, never the original call.
           (and project? (= :project (first result)))
           (let [[_ name index value] result]
-            [:force value :project (get-in env [:defs name]) (subvec args n (count args)) index result])
+            [:force value :project (get (:defs env) name) (subvec args n (count args)) index result])
           :else (apps result (drop n args)))))))
 
 (defn- beta [env head args project?] (apply-body env head args project? nil nil))
@@ -502,7 +529,7 @@
       (= :lambda (first t)) (recur (nth t 2) (inc n))
       (and (pos? n) (= :app (first t)))
       (let [[[op name us] args] (spine t)
-            rec (when (= :const op) (get-in env [:defs name]))]
+            rec (when (= :const op) (get (:defs env) name))]
         (when (and (= :rec (:kind rec))
                    (not (:structure rec)) (not (:singleton-proof rec))
                    (= (inc (:major rec)) (count args))
@@ -514,8 +541,7 @@
                                       (:rules rec)))]
               [n (- (dec n) (second (peek args))) (:parameters rec) rules])
             (catch Exception e
-              (when-not (contains? #{:dispatch-limit :expansion-budget :universe-budget}
-                                   (:reason (ex-data e))) (throw e))
+              (when-not (case (:reason (ex-data e)) (:dispatch-limit :expansion-budget :universe-budget) true false) (throw e))
               nil))))
       :else nil)))
 
@@ -548,8 +574,8 @@
 ;; Compact values and source literals need the same constructors.
 (defn natural-literals? [env]
   (let [nat [:const ["Nat"] []]
-        z (get-in env [:defs ["Nat" "zero"]])
-        s (get-in env [:defs ["Nat" "succ"]])]
+        z (get (:defs env) ["Nat" "zero"])
+        s (get (:defs env) ["Nat" "succ"])]
     (and (= :ctor (:kind z) (:kind s)) (= nat (:type z)) (= [:pi nat nat] (:type s)))))
 
 ;; A let-bound natural may feed another division or occur on both
@@ -601,7 +627,7 @@
       :let (if (share-value? env a b c)
              [:force b :nat-let c args b]
              (apps (open env c b) args))
-      :const (let [d (get-in env [:defs a])]
+      :const (let [d (get (:defs env) a)]
                (case (:kind d)
                  ;; Apply supplied arguments directly to a transparent
                  ;; lambda telescope before rebuilding the residual spine.
@@ -615,7 +641,7 @@
                  :rec (let [i (:major d)]
                         (when (< i (count args)) [:force (nth args i) :rec d args b]))
                  nil))
-      :project [:force c :project (get-in env [:defs a]) args b]
+      :project [:force c :project (get (:defs env) a) args b]
       nil)))
 
 (defn- resume-head [env [_ _ op info args b] major]
@@ -643,8 +669,7 @@
       :sort true
       :pi true
       :lambda (not applied)
-      :const (not (contains? #{:def :rec :quot}
-                             (get-in env [:defs (second head) :kind])))
+      :const (not (case (:kind (get (:defs env) (second head))) (:def :quot :rec) true false))
       false)))
 
 (defn in-scope [env ctx]
@@ -678,7 +703,7 @@
           :let (recur [z] (inc depth) [(conj (conj tail x) y) depth pending] left)
           :var (if (and (int? x) (<= 0 x) (< x depth))
                  (recur tail depth pending left) false)
-          (if (contains? #{:const :sort :nat :string} op)
+          (if (case op (:const :nat :sort :string) true false)
             (recur tail depth pending left) false))))))
 
 (defn whnf [env term]
@@ -738,10 +763,10 @@
 ;; reconstructed structure metadata and require full application.
 (defn- fieldless? [env ty]
   (let [[[op name] args] (spine (whnf env ty))
-        d (when (= op :const) (get-in env [:defs name]))
+        d (when (= op :const) (get (:defs env) name))
         ctor (:single d)]
     (and ctor (= (:parameters d) (count args))
-         (= 0 (get-in env [:defs ctor :fields])))))
+         (= 0 (:fields (get (:defs env) ctor))))))
 
 ;; Proof irrelevance and fieldless structure eta both require that
 ;; the inferred types agree, including all their parameters.
@@ -757,9 +782,9 @@
 (defn- structure-eta? [env x y]
   (when-let [infer (:infer env)]
     (let [[[op name] args] (spine x)
-          ctor (when (= op :const) (get-in env [:defs name]))
+          ctor (when (= op :const) (get (:defs env) name))
           owner (:owner ctor)
-          info (when owner (get-in env [:defs owner]))]
+          info (when owner (get (:defs env) owner))]
       (and info (= name (:single info))
            (= (count args) (+ (:parameters info) (:fields ctor)))
            (not= [:const name] (vec (take 2 (first (spine y)))))
@@ -806,7 +831,7 @@
 ;; Give nested calls a single cutoff. On expiry continue with ordinary
 ;; weak-head conversion. Every step counts against the original fuel.
 (defn- try-congruence? [env a b [op k levels] xs ys]
-  (if (and (:fuel env) (not (:congruence-stop env)) (= op :const) (= :def (get-in env [:defs k :kind])))
+  (if (and (:fuel env) (not (:congruence-stop env)) (= op :const) (= :def (:kind (get (:defs env) k))))
     (let [remaining @(:fuel env)
           stop (- remaining (congruence-allowance remaining levels a b))]
       (try (congruent-args? (assoc env :congruence-stop stop) xs ys)
@@ -819,7 +844,7 @@
   ;; Check the template first, before opening its binders. Only the
   ;; instantiated result can witness conversion.
   (let [[[op name] args] (spine term)
-        d (when (= :const op) (get-in env [:defs name]))]
+        d (when (= :const op) (get (:defs env) name))]
     (when (= :def (:kind d))
       (loop [body (:body d) n (count args)]
         (if (and (pos? n) (= :lambda (first body)))
@@ -857,8 +882,8 @@
     :else
     (let [cache (:equations env)
           constants? (and cache (= :const (first a) (first b))
-                          (= :def (get-in env [:defs (second a) :kind]))
-                          (= :def (get-in env [:defs (second b) :kind])))
+                          (= :def (:kind (get (:defs env) (second a))))
+                          (= :def (:kind (get (:defs env) (second b)))))
           handles? (and cache (= :shared (first a) (first b)))
           key (cond
                 ;; Either template may be open. Keep successes under the
@@ -875,7 +900,7 @@
                        (and (not tried) (aligned? env a b))
                        (let [x (whnf env a) y (whnf env b)]
                          ;; Avoid repeating a failed comparison of unchanged heads.
-                         (or (= x y)
+                         (or (identical? x y) (= x y)
                              (and (not (and tried (= x a) (= y b))) (congruent? env x y))
                              (function-eta? env x y) (function-eta? env y x)
                              (structure-eta? env x y) (structure-eta? env y x)
@@ -901,7 +926,7 @@
   (let [calls (:comparisons env)
         before (when calls (request! calls (:comparison-limit env)))]
     (cond
-      (= a b) true
+      (or (identical? a b) (= a b)) true
       (not (and calls (:verdicts env))) (compare-terms env a b)
       :else
       (let [cache (:verdicts env)
@@ -919,18 +944,18 @@
   (let [op (second name) z [:const ["Nat" "zero"] []]
         s (fn [x] [:app [:const ["Nat" "succ"] []] x])
         x [:var 0] y [:var 1] f (fn [a b] (apps [:const name []] [a b]))
-        nat [:const ["Nat"] []] result (if (contains? #{"ble" "beq"} op) [:const ["Bool"] []] nat)
+        nat [:const ["Nat"] []] result (if (case op ("beq" "ble") true false) [:const ["Bool"] []] nat)
         recurrence (fn [base step]
                      (and (equal? env (f x z) base) (equal? env (f x (s y)) step)))]
     ;; A valid prelude can assign these names to unrelated definitions.
     ;; Probe the equations only for the monomorphic constructor language.
-    (if (and (= :def (get-in env [:defs name :kind]))
-             (empty? (get-in env [:defs name :params]))
-             (= [:pi nat [:pi nat result]] (get-in env [:defs name :type]))
+    (if (and (= :def (:kind (get (:defs env) name)))
+             (empty? (:params (get (:defs env) name)))
+             (= [:pi nat [:pi nat result]] (:type (get (:defs env) name)))
              (natural-literals? env)
              (or (= nat result)
                  (every? (fn [k]
-                           (let [ctor (get-in env [:defs ["Bool" k]])]
+                           (let [ctor (get (:defs env) ["Bool" k])]
                              (and (= :ctor (:kind ctor)) (= result (:type ctor)))))
                          ["false" "true"]))
              (case op
@@ -942,8 +967,8 @@
                           (equal? env (f (s x) z) [:const ["Bool" "false"] []])
                           (equal? env (f (s x) (s y)) (f x y)))
                "sub" (let [pred (fn [v] [:app [:const ["Nat" "pred"] []] v])]
-                       (and (empty? (get-in env [:defs ["Nat" "pred"] :params]))
-                            (= [:pi nat nat] (get-in env [:defs ["Nat" "pred"] :type]))
+                       (and (empty? (:params (get (:defs env) ["Nat" "pred"])))
+                            (= [:pi nat nat] (:type (get (:defs env) ["Nat" "pred"])))
                             (equal? env (pred z) z)
                             (equal? env (pred (s x)) x)
                             (recurrence x (pred (f x y)))))
