@@ -559,6 +559,8 @@ impl GraphExtractor {
             fns_vec.push(m);
         }
 
+        let kw_rt_root = Value::keyword("ec.image/runtime-root");
+        let kw_tx_fn = Value::keyword("datom/tx-fn");
         let mut ns_vars_map = Value::empty_map();
         for (ns, vars) in &world.ns_vars {
             let mut vm = Value::empty_map();
@@ -572,7 +574,27 @@ impl GraphExtractor {
                 if let Some((aid, _)) = val.as_prim() {
                     entry = entry.map_assoc(Value::keyword("prim"), Value::string(&atom_name(aid)));
                 }
-                vm = vm.map_assoc(Value::string(&atom_name(sym)), entry);
+                let sym_name = atom_name(sym);
+                let qsym = intern_atom(&format!("{ns}/{sym_name}"));
+                let vmeta = world
+                    .repl_var_meta
+                    .get(&(ns.clone(), sym))
+                    .or_else(|| world.var_meta.get(&qsym));
+                if let Some(m) = vmeta {
+                    let is_rt = m.map_get(&kw_rt_root).is_truthy();
+                    let is_tx = m.map_get(&kw_tx_fn).is_truthy();
+                    if is_rt || is_tx {
+                        let mut meta_out = Value::empty_map();
+                        if is_rt {
+                            meta_out = meta_out.map_assoc(kw_rt_root.clone(), Value::bool(true));
+                        }
+                        if is_tx {
+                            meta_out = meta_out.map_assoc(kw_tx_fn.clone(), Value::bool(true));
+                        }
+                        entry = entry.map_assoc(Value::keyword("meta"), meta_out);
+                    }
+                }
+                vm = vm.map_assoc(Value::string(&sym_name), entry);
             }
             ns_vars_map = ns_vars_map.map_assoc(Value::string(ns), vm);
         }

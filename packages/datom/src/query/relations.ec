@@ -197,20 +197,22 @@
 ;; OLD vector must not tombstone the NEW point. The value check lives here;
 ;; the Rust side stays value-blind graph arithmetic.
 
-(def INDEX-STORE :datom-relation-index-store)
+(def INDEX-STORE
+  "Logical index-store name (retained for API compatibility; storage is an
+   Enchant-native ephemeral atom + re-entrant lock rather than a legacy Agent)."
+  :datom-relation-index-store)
 
-(defn- index-store
-  "The process-wide index-state Agent, created once by name (same pattern
-   as the relation registry)."
-  []
-  (let [existing (ec.system.process/lookup INDEX-STORE)]
-    (if (= :undefined existing)
-      (let [started (Agent/start (fn [] {})
-                                 (to-list [(ec.core.collections.tuple/from-list (to-list [:name INDEX-STORE]))]))]
-        (if (= :ok (ec.core.collections.tuple/element-at-1 1 started))
-          (ec.core.collections.tuple/element-at-1 2 started)
-          (ec.core.collections.tuple/element-at-1 2 (ec.core.collections.tuple/element-at-1 2 started))))
-      existing)))
+(def ^:private index-store-state
+  "Process-wide HNSW index-state atom, marked ephemeral so native HNSW
+   resources never leak into `.ecimg` snapshots."
+  (with-meta (atom {}) {:ec.image/ephemeral true}))
+
+(def ^:private index-store-lock
+  "Serializes HNSW index advances without spawning a legacy Agent process."
+  (ec.system.process/lock))
+
+(defn- index-store-map []
+  (or @index-store-state {}))
 
 (defn- fold-delta
   "The WAL tail for `attr` in (cursor, basis], folded to one verdict per
@@ -297,7 +299,7 @@
    (nil = defaults) at this db's store, for introspection and tests
    (nil if never built)."
   [db attr params]
-  (Agent/get (index-store) (fn [m] (get m [(datom.db/store-of db) attr params]))))
+  (get (index-store-map) [(datom.db/store-of db) attr params]))
 
 (defn hnsw-adjacency
   "The DEFAULT semantic-relation provider: the k-NN graph over `attr`,
@@ -364,21 +366,24 @@
                                   (into [] hits))))]
     (fn [db mode bounds args]
       (let [key [(datom.db/store-of db) attr (get cfg :params)]
-            st (Agent/get (index-store) (fn [m] (get m key)))]
+            st (get (index-store-map) key)]
         (if (or (= strategy :exact)
                 (not (datom.time/current? db))
                 (and (some? st) (< (datom.db/basis-t db) (get st :cursor))))
           ; bypass: exact semantics, index untouched
           (exact-eval db mode bounds)
-          (do (Agent/update (index-store)
-                            (fn [m] (assoc m key (hnsw-advance (get m key) db attr cfg))))
-              (let [st2 (Agent/get (index-store) (fn [m] (get m key)))
-                    idx (get st2 :index)
-                    live (get st2 :live)]
-                (if (some? (get bounds :e))
-                  (let [a (get bounds :e) av (get live a)]
-                    (if (nil? av) [] (neighbours-of idx live a av)))
-                  (reduce (fn [acc kv]
-                            (into acc (neighbours-of idx live (get kv 0) (get kv 1))))
-                          []
-                          (into [] live))))))))))
+          (let [st2 (ec.system.process/with-lock index-store-lock
+                      (fn []
+                        (let [cur (get (index-store-map) key)
+                              next-st (hnsw-advance cur db attr cfg)]
+                          (swap! index-store-state (fn [m] (assoc (or m {}) key next-st)))
+                          next-st)))
+                idx (get st2 :index)
+                live (get st2 :live)]
+            (if (some? (get bounds :e))
+              (let [a (get bounds :e) av (get live a)]
+                (if (nil? av) [] (neighbours-of idx live a av)))
+              (reduce (fn [acc kv]
+                        (into acc (neighbours-of idx live (get kv 0) (get kv 1))))
+                      []
+                      (into [] live)))))))))

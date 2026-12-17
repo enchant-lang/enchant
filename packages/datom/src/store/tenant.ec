@@ -16,7 +16,8 @@
             [datom :as d]
             [datom.codec.safe-edn :as safe-edn]
             [datom.store.durable :as disk]
-            [datom.store.retention :as ret]))
+            [datom.store.retention :as ret]
+            [datom.tx :as tx]))
 
 (defn- safe-id! [label v]
   (when-not (and (string? v) (re-matches #"[A-Za-z0-9_.-]{1,128}" v))
@@ -191,15 +192,38 @@
     (throw (ex-info (str "Unauthorized tenant operation: " actor " -> " tenant-id " (" op ")")
                     {:kind :unauthorized :actor actor :tenant tenant-id :op op}))))
 
+(defn- verify-pure-deftx! [tenant-id sym]
+  (when-not (and (symbol? sym) (some? (namespace sym)))
+    (throw (ex-info "Tenant tx-fn allowlist requires a qualified deftx symbol"
+                    {:kind :tenant-tx-fn-disallowed :tenant tenant-id :symbol sym})))
+  (let [aud (tx/audit-tx-fn sym)]
+    (when-not (:declared? aud)
+      (throw (ex-info (str "Tenant tx-fn must be declared with deftx: " sym)
+                      {:kind :tenant-tx-fn-disallowed :tenant tenant-id :symbol sym})))
+    (when-not (and (:ok aud) (:pure? aud))
+      (throw (ex-info (str "Tenant tx-fn is not capability-pure: " sym)
+                      {:kind :tenant-tx-fn-impure
+                       :tenant tenant-id
+                       :symbol sym
+                       :detected (:detected aud)
+                       :witnesses (:witnesses aud)})))
+    aud))
+
 (defn provision-tenant!
   "Provision or open an isolated durable Datom store for `tenant-id` with its
-   own schema and resource budgets (`:max-bytes`, `:max-rows`, `:max-tx-ops`)."
+   own schema and resource budgets (`:max-bytes`, `:max-rows`, `:max-tx-ops`,
+   `:allowed-tx-fns`)."
   ([mgr tenant-id schema] (provision-tenant! mgr tenant-id schema {}))
   ([mgr tenant-id schema opts]
    (safe-id! :tenant-id tenant-id)
    (if-let [existing (get @(:tenants mgr) tenant-id)]
      existing
-     (let [tdir (str (:root mgr) "/tenants/" tenant-id "/db")
+     (let [allowed-init (reduce (fn [s sym]
+                                  (verify-pure-deftx! tenant-id sym)
+                                  (conj s sym))
+                                #{}
+                                (or (:allowed-tx-fns opts) []))
+           tdir (str (:root mgr) "/tenants/" tenant-id "/db")
            _ (ec.io.files/mkdir-p tdir)
            conn (d/connect-with (disk/open tdir {:layout :paged-ranges}) schema)
            max-b (or (:max-bytes opts) (:default-max-bytes mgr))
@@ -211,6 +235,7 @@
                   :max-bytes max-b
                   :max-rows max-r
                   :max-tx-ops max-ops
+                  :allowed-tx-fns (atom allowed-init)
                   :retention (atom (ret/make-tracker {:max-bytes max-b}))}]
        (swap! (:tenants mgr) assoc tenant-id entry)
        entry))))
@@ -220,10 +245,28 @@
       (throw (ex-info (str "Unknown tenant: " tenant-id)
                       {:kind :tenant-not-found :tenant tenant-id}))))
 
+(defn allow-tenant-tx-fn!
+  "Grant `tenant-id` permission to invoke qualified `deftx` symbol `sym` after
+   statically proving via `datom.tx/audit-tx-fn` that `sym` is declared with
+   `deftx` and reaches zero host capabilities (`:pure? true`)."
+  [mgr tenant-id sym]
+  (let [t (require-tenant! mgr tenant-id)
+        aud (verify-pure-deftx! tenant-id sym)]
+    (swap! (:allowed-tx-fns t) conj sym)
+    aud))
+
 (def ^:private ALLOWED-TENANT-OPS
   #{:db/add :db/retract :db/retractEntity :db/cas :db/fence})
 
-(defn- assert-tenant-data-ops! [tenant-id tx-data]
+(defn- tenant-tx-fn-symbol [form]
+  (when (and (vector? form) (pos? (count form)))
+    (let [head (get form 0)]
+      (cond
+        (symbol? head) head
+        (and (= head :db/fn) (>= (count form) 2) (symbol? (get form 1))) (get form 1)
+        :else nil))))
+
+(defn- assert-tenant-data-ops! [tenant-id allowed-tx-fns tx-data]
   (when-not (sequential? tx-data)
     (throw (ex-info "Tenant transaction data must be sequential"
                     {:kind :tenant-tx-invalid :tenant tenant-id})))
@@ -233,28 +276,38 @@
       (and (vector? form) (pos? (count form))
            (contains? ALLOWED-TENANT-OPS (get form 0))) nil
       :else
-      (throw (ex-info "Tenant transaction permits only plain data operations"
-                      {:kind :tenant-tx-fn-disallowed
-                       :tenant tenant-id
-                       :op (when (vector? form) (get form 0))})))))
+      (let [sym (tenant-tx-fn-symbol form)]
+        (if (and (some? sym) (contains? allowed-tx-fns sym))
+          (verify-pure-deftx! tenant-id sym)
+          (throw (ex-info "Tenant transaction permits only plain data operations or allowlisted pure deftx"
+                          {:kind :tenant-tx-fn-disallowed
+                           :tenant tenant-id
+                           :op (when (vector? form) (get form 0))})))))))
 
 (defn tenant-transact!
   "Commit `tx-data` to `tenant-id`'s isolated store after checking authorization,
-   data-only operation safety (no tx-fns), operation count limit, and per-tenant
-   byte budget."
+   data-only or capability-proved pure `deftx` operation safety, operation count
+   limit, and per-tenant byte budget."
   [mgr actor tenant-id tx-data]
   (check-auth! mgr actor tenant-id :write)
-  (assert-tenant-data-ops! tenant-id tx-data)
   (let [t (require-tenant! mgr tenant-id)
-        n-ops (count tx-data)
-        est-bytes (ec.data.bytes/size (safe-edn/encode tx-data {:max-depth 64}))]
-    (when (> n-ops (:max-tx-ops t))
-      (throw (ex-info "Tenant transaction op limit exceeded"
-                      {:kind :tenant-tx-limit :tenant tenant-id :ops n-ops :limit (:max-tx-ops t)})))
-    (swap! (:retention t)
-           (fn [r]
-             (ret/admit-bytes r (str "tx-" (ec.sys/unique-id)) :writes est-bytes)))
-    (d/transact! (:conn t) tx-data)))
+        allowed @(:allowed-tx-fns t)]
+    (assert-tenant-data-ops! tenant-id allowed tx-data)
+    (let [has-tx-fn? (boolean (some tenant-tx-fn-symbol tx-data))
+          effective (if has-tx-fn?
+                      (let [exp (tx/expand-tx-fns (d/db (:conn t)) tx-data)]
+                        (assert-tenant-data-ops! tenant-id #{} exp)
+                        exp)
+                      tx-data)
+          n-ops (count effective)
+          est-bytes (ec.data.bytes/size (safe-edn/encode effective {:max-depth 64}))]
+      (when (> n-ops (:max-tx-ops t))
+        (throw (ex-info "Tenant transaction op limit exceeded"
+                        {:kind :tenant-tx-limit :tenant tenant-id :ops n-ops :limit (:max-tx-ops t)})))
+      (swap! (:retention t)
+             (fn [r]
+               (ret/admit-bytes r (str "tx-" (ec.sys/unique-id)) :writes est-bytes)))
+      (d/transact! (:conn t) effective))))
 
 (defn tenant-db
   "Return `tenant-id`'s immutable database value after verifying authorization."

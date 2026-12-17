@@ -1568,6 +1568,60 @@ impl Value {
         None
     }
 
+    /// Canonical human-readable type name for diagnostics.
+    pub fn type_name(&self) -> &'static str {
+        if self.is_nil() {
+            return "nil";
+        }
+        if self.as_bool().is_some() {
+            return "boolean";
+        }
+        if self.as_int().is_some() {
+            return "integer";
+        }
+        if self.as_float().is_some() {
+            return "float";
+        }
+        if self.as_atom().is_some() {
+            return "keyword";
+        }
+        if self.as_symbol().is_some() {
+            return "symbol";
+        }
+        if self.is_short_str() {
+            return "string";
+        }
+        if self.is_atom_ref() {
+            return "atom";
+        }
+        if self.is_map_like() {
+            return "map";
+        }
+        if self.as_prim().is_some() {
+            return "function";
+        }
+        match self.payload_ref() {
+            Some(HeapPayload::Vec(_)) => "vector",
+            Some(HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_)) => "list",
+            Some(HeapPayload::Str { .. }) => "string",
+            Some(HeapPayload::Bytes { .. }) => "bytes",
+            Some(HeapPayload::Tuple(_)) => "tuple",
+            Some(HeapPayload::Set(_) | HeapPayload::SortedSet { .. }) => "set",
+            Some(HeapPayload::Closure { .. } | HeapPayload::BoxedClosure(_)) => "function",
+            Some(HeapPayload::Resource(_)) => "resource",
+            Some(HeapPayload::Pid(_)) => "pid",
+            Some(HeapPayload::Ref(_)) => "ref",
+            Some(HeapPayload::Port(_)) => "port",
+            Some(HeapPayload::Socket(_)) => "socket",
+            Some(HeapPayload::BigInt(_) | HeapPayload::Int64(_)) => "integer",
+            Some(HeapPayload::Ratio(_)) => "ratio",
+            Some(HeapPayload::Decimal(_)) => "decimal",
+            Some(HeapPayload::Regex(_)) => "regex",
+            Some(HeapPayload::Reduced(_)) => "reduced",
+            _ => "value",
+        }
+    }
+
     #[inline]
     pub fn is_special_deref(&self) -> bool {
         if let Some(h) = self.as_heap() {
@@ -2763,6 +2817,7 @@ thread_local! {
 }
 
 #[inline]
+#[allow(dead_code)]
 pub(crate) fn take_pooled_vec(len: usize) -> Vec<Value> {
     if len == 0 {
         return Vec::new();

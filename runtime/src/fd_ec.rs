@@ -12,26 +12,6 @@ use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::ThreadId;
 
-fn resource_kind(v: Option<&Value>) -> &'static str {
-    match v {
-        None => "missing",
-        Some(val) if val.is_nil() => "nil",
-        Some(val) if val.as_bool().is_some() => "boolean",
-        Some(val) if val.as_int().is_some() => "integer",
-        Some(val) if val.as_float().is_some() => "float",
-        Some(val) if val.as_atom().is_some() => "keyword",
-        Some(val) if val.as_symbol().is_some() => "symbol",
-        Some(val) if val.is_map_like() => "map",
-        Some(val) if val.is_atom_ref() => "atom",
-        Some(val) => match val.as_heap().map(|h| &h.payload) {
-            Some(HeapPayload::Vec(_)) => "vector",
-            Some(HeapPayload::Str { .. }) => "string",
-            Some(HeapPayload::Bytes { .. }) => "bytes",
-            _ => "value",
-        },
-    }
-}
-
 fn resource<'a, T: Send + Sync + 'static>(op: &str, v: Option<&'a Value>) -> Result<&'a T, String> {
     match v.and_then(Value::as_heap).map(|h| &h.payload) {
         Some(HeapPayload::Resource(r)) => r
@@ -39,7 +19,7 @@ fn resource<'a, T: Send + Sync + 'static>(op: &str, v: Option<&'a Value>) -> Res
             .ok_or_else(|| format!("{op}: wrong resource type")),
         _ => Err(format!(
             "{op}: expected native resource (got {})",
-            resource_kind(v)
+            v.map_or("missing", Value::type_name)
         )),
     }
 }
