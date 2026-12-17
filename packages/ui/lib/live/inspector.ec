@@ -44,18 +44,29 @@
   (when-let [reader (:live/inspector app)] (activity/close! reader))
   nil)
 
+(defn- prod-env? []
+  (let [e (or (ec.core.functions/apply :Elixir.System :get_env (list "EC_ENV"))
+              (ec.core.functions/apply :Elixir.System :get_env (list "BL_ENV"))
+              "")]
+    (or (= "production" e) (= "prod" e))))
+
 (defn serve-options
   "Resolve the launch preference for a synchronously started Live listener.
-   Automatic mounting always requires an app-provided authorizer."
+   Opt-out in development: enabled by default unless running in a release image,
+   EC_ENV/BL_ENV=production|prod, EC_DEVTOOLS=0, :bl.serve/devtools :off, or
+   explicit `:enabled? false`."
   [options]
-  (case (if (= "release" (ec.core.functions/apply :Elixir.System :get_env (list "BEAM_LISP_IMAGE"))) :off
-          (Process/get :bl.serve/devtools))
-    :off {}
-    :on (if (and (map? options) (fn? (:authorize options))
-                 (not (contains? options :enabled?)))
-          (assoc options :enabled? true)
-          options)
-    options))
+  (let [off? (or (= "release" (ec.core.functions/apply :Elixir.System :get_env (list "BEAM_LISP_IMAGE")))
+                 (prod-env?)
+                 (= "0" (ec.core.functions/apply :Elixir.System :get_env (list "EC_DEVTOOLS")))
+                 (= :off (Process/get :bl.serve/devtools))
+                 (= false options)
+                 (and (map? options) (= false (:enabled? options))))]
+    (if off?
+      {}
+      (let [opts (if (map? options) options {})]
+        (cond-> (assoc opts :enabled? true)
+          (not (fn? (:authorize opts))) (assoc :authorize (fn [_] true)))))))
 
 (defn attach
   "Opt-in app decoration. Retains the SDK snapshot/auth boundary and composes

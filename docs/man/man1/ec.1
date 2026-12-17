@@ -834,6 +834,83 @@ Examples:
 .fi
 .RE
 .TP
+.B ec mesh status | outbox | inspect | views | act | backup | restore | scrub [OPTIONS]
+Operational and Moldable Development CLI for Datom Next stores and rig.mesh nodes. Powered by Clojure\-conformant datafy/nav and portable Loom views: inspect node health, durable outbox queues, 4\-axis causal/epistemic/bitemporal nav paths, Datom\-stored living Datalog views, declarative actions, content\-addressed PITR backups, and cold segment scrubbing.
+.RS
+.TP
+.B status
+
+.TP
+.B outbox
+
+.TP
+.B inspect
+
+.TP
+.B views
+
+.TP
+.B act
+
+.TP
+.B backup
+
+.TP
+.B restore
+
+.TP
+.B scrub
+
+.RE
+.RS
+.TP
+.B \-\-dir <DIR>
+Durable Datom store directory (default .enchant/mesh)
+.TP
+.B \-\-node <NAME>
+Node label for health/telemetry reports (default local)
+.TP
+.B \-\-view <VIEW>
+Moldable view tab to render (e.g. summary, health, outbox, stored/id)
+.TP
+.B \-\-path <EDN>
+4\-axis datafy/nav path vector (e.g. '[:db [:entity 1]]')
+.TP
+.B \-\-as\-of <TX>
+Bitemporal basis\-t to scrub inspection to
+.TP
+.B \-\-out <DIR>
+Output directory for backup or restore
+.TP
+.B \-\-from <DIR>
+Source backup directory for restore
+.TP
+.B \-\-tx <TX>
+Target transaction basis for point\-in\-time restore
+.TP
+.B \-\-incremental
+Take an incremental backup after the latest snapshot
+.TP
+.B \-\-segments\-dir <DIR>
+Leveled segment directory to inspect or scrub
+.TP
+.B \-\-json
+Emit canonical datafy JSON output for agents and scripts
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec mesh status \-\-dir .enchant/mesh
+  ec mesh outbox \-\-dir .enchant/mesh \-\-json
+  ec mesh inspect \-\-dir .enchant/mesh \-\-path '[:db [:entity 1]]' \-\-as\-of 1000001
+  ec mesh views \-\-dir .enchant/mesh \-\-define vip \-\-query '[:find ?n :where [?e :cust/name ?n]]'
+  ec mesh backup \-\-dir .enchant/mesh \-\-out /tmp/mesh\-bak
+  ec mesh restore \-\-from /tmp/mesh\-bak \-\-out /tmp/mesh\-restored \-\-tx 1000005
+  ec mesh scrub \-\-dir .enchant/mesh \-\-segments\-dir /tmp/segs
+.fi
+.RE
+.TP
 .B ec bench <reader|corpus|kernels|memory> [ARGS...]
 Grouped benchmark suite for reader throughput, full corpus compilation, Tier\-0/Tier\-1 JIT kernels, and FBIP/actor memory behavior. Legacy top\-level `bench\-*` names remain supported as aliases.
 .RS

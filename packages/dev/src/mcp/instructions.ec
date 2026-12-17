@@ -34,6 +34,10 @@
     :title "Review a structural edit"
     :text  "Use `ec review commands FILE CELL` to inspect an addressed notebook cell. A model can choose from this menu with `gen.harness.review/propose!`. Keep decisions and writes in `dev.review`. Inspect `ec review show ID --json` and preview the answer at its exact token. Only record approval when authorized. A separate `ec review run ID` applies the approved edit."}
 
+   {:id    "moldable-mesh"
+    :title "Inspect Datom Next and mesh stores via datafy/nav and ec mesh"
+    :text  "Use `clojure.datafy` (`datafy`/`nav`), `enchant_repl_inspect` (which walks 4-axis structural/causal/epistemic/bitemporal `nav` paths), and `ec mesh status|outbox|inspect|views|act|backup|restore|scrub [--dir DIR] [--json]` to inspect live stores, Epistemic DBSP views, Datom-stored living `:mesh.view/*` queries, and durable outbox queues."}
+
    {:id    "architecture"
     :title "Check architecture and migration coverage"
     :text  "Run ec smell --json from the project root. Preview safe repairs with ec smell --fix. Add --apply to write an undoable batch. Review remaining advisories. Compare public APIs with ec smell --git REV. Keep CLI help, the man page and agent guidance in sync. For declarative blueprint reconciliation, Datom-backed state and managed OS process trees, use the `rig` package (`ec ask modules rig --tree`, `packages/rig/README.ec.org`)."}
