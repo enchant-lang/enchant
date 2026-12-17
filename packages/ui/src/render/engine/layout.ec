@@ -3,8 +3,11 @@
 (ns ^:native ui.render.engine.layout
   (:require [clojure.string :as str]
             [ui.render.engine.surface :as surface]
+            [ui.render.engine.geometry :as geom]
             [ui.input.text :as editor]
             [ui.style :as look]
+            [ui.style.font :as font]
+            [ui.style.protocols :as proto]
             [ui.behavior.state :as fact]
             [ui.style.theme :as theme]
             [ui.components :as parts]
@@ -167,9 +170,12 @@
           key (or (:key attrs) (:id attrs) (:node-path metrics))
           facts (part-facts attrs key (:interaction metrics))
           cache (:part-looks metrics)
+          paint-pair (or (when (vector? (:paint attrs)) (:paint attrs))
+                         (parse-data-paint (:data-paint attrs)))
           context {:container-width (or (:container-width metrics)
                                         (when-let [w (:offered-width metrics)] (logical-width metrics w)))
                    :variant (:data-variant attrs)
+                   :weight (when paint-pair (second paint-pair))
                    :ancestors (:ancestors metrics)}
           lookup [kind facts context]
           inspection (or (get @cache lookup)
@@ -181,7 +187,10 @@
           flow (:flow style)
           pad (:pad style)]
       (cond-> (assoc (select-keys style [:cols :container :material :scrim :align :justify :grow :ink :radius :surface :depth :cursor :type :fade :white-space :overflow-wrap
-                                          :line-t :line-r :line-b :line-l])
+                                          :line-t :line-r :line-b :line-l :border-w :border-style :opacity
+                                          :gradient :paint-layers :position :top :right :bottom :left :z
+                                          :transform :clip-path :before :after :font-family :font-weight :font-style
+                                          :letter-spacing :text-transform :text-decoration :inset-rule :glow :motion])
                      :loom inspection :focus-ring? (boolean (:ring style)))
         (vector? (:paint style)) (assoc :paint (:paint style))
         flow (assoc :layout (cond (= flow :grid) :grid
@@ -224,6 +233,30 @@
                    (:ink attrs)        (assoc :ink (:ink attrs))
                    (:line attrs)       (assoc :border (:line attrs))
                    (:border attrs)     (assoc :border (:border attrs))
+                   (:border-w attrs)   (assoc :border-w (:border-w attrs))
+                   (:border-style attrs) (assoc :border-style (:border-style attrs))
+                   (:opacity attrs)    (assoc :opacity (:opacity attrs))
+                   (:gradient attrs)   (assoc :gradient (:gradient attrs))
+                   (:paint-layers attrs) (assoc :paint-layers (:paint-layers attrs))
+                   (:position attrs)   (assoc :position (:position attrs))
+                   (:top attrs)        (assoc :top (:top attrs))
+                   (:right attrs)      (assoc :right (:right attrs))
+                   (:bottom attrs)     (assoc :bottom (:bottom attrs))
+                   (:left attrs)       (assoc :left (:left attrs))
+                   (:z attrs)          (assoc :z (:z attrs))
+                   (:transform attrs)  (assoc :transform (:transform attrs))
+                   (:clip-path attrs)  (assoc :clip-path (:clip-path attrs))
+                   (:radius attrs)     (assoc :radius (:radius attrs))
+                   (:material attrs)   (assoc :material (:material attrs))
+                   (:motion attrs)     (assoc :motion (:motion attrs))
+                   (:before attrs)     (assoc :before (:before attrs))
+                   (:after attrs)      (assoc :after (:after attrs))
+                   (:font-family attrs) (assoc :font-family (:font-family attrs))
+                   (:font-weight attrs) (assoc :font-weight (:font-weight attrs))
+                   (:font-style attrs) (assoc :font-style (:font-style attrs))
+                   (:letter-spacing attrs) (assoc :letter-spacing (:letter-spacing attrs))
+                   (:text-transform attrs) (assoc :text-transform (:text-transform attrs))
+                   (:text-decoration attrs) (assoc :text-decoration (:text-decoration attrs))
                    (:gap attrs)        (assoc :gap (:gap attrs))
                    (:pad attrs)        (assoc :pad (:pad attrs))
                    (:grow attrs)       (assoc :grow (:grow attrs))
@@ -410,15 +443,16 @@
 (declare norm-node)
 
 (defn- norm-kids [kids metrics path depth]
-  ;; Preserve source indices and split out overlays once, before measurement.
-  (loop [i 0 flow [] floats []]
-    (if (>= i (count kids)) [flow floats]
+  ;; Preserve source indices and split out overlays / absolute children before measurement.
+  (loop [i 0 flow [] floats [] absolutes []]
+    (if (>= i (count kids)) [flow floats absolutes]
       (let [child (norm-node (nth kids i) metrics (conj path i) depth)
             ir (:ir child)]
         (cond
-          (:hidden? ir) (recur (inc i) flow floats)
-          (:floating? ir) (recur (inc i) flow (conj floats child))
-          :else (recur (inc i) (conj flow child) floats))))))
+          (:hidden? ir) (recur (inc i) flow floats absolutes)
+          (:floating? ir) (recur (inc i) flow (conj floats child) absolutes)
+          (= :absolute (:position ir)) (recur (inc i) flow floats (conj absolutes child))
+          :else (recur (inc i) (conj flow child) floats absolutes))))))
 
 (defn- box-padding [metrics ir bw]
   (let [pad (resolve-pad metrics (:pad ir))]
@@ -460,12 +494,62 @@
           cw       (char-width metrics ir)
           lh       (line-height metrics ir)
           is-code? (= tag :code-surface)
+          is-image? (or (= tag :image) (= tag :img))
+          is-path?  (= tag :path)
+          is-canvas? (= tag :canvas)
           is-ta?   (or (= tag :textarea) (and (:region-mode attrs) (= :pre-wrap (:white-space ir))))
           is-inp?  (= tag :input)
           is-hr?   (or (= tag :hr) (:hr? ir))
-          text-only? (and (not is-ta?) (not is-inp?) (not is-hr?)
+          text-only? (and (not is-ta?) (not is-inp?) (not is-hr?) (not is-image?) (not is-path?) (not is-canvas?)
                           (or (empty? raw-kids) (all-text-children? raw-kids)))]
       (cond
+        is-image?
+        (let [sc (double (or (:scale metrics) 1.0))
+              px? (not= (:unit metrics) :cell)
+              [cx-p cy-p] (:cell-px metrics [8 16])
+              exp-w (or (:width ir) (:w attrs) 96)
+              exp-h (or (:height ir) (:h attrs) 96)
+              pw (if px? (theme/scale-px exp-w sc) (max 4 (quot (int exp-w) (max 1 cx-p))))
+              ph (if px? (theme/scale-px exp-h sc) (max 2 (quot (int exp-h) (max 1 cy-p))))]
+          {:kind :image :path path :key (or (:key attrs) (:id attrs))
+           :tag tag :attrs attrs :ir ir
+           :src (:src attrs) :fit (or (:fit attrs) :cover)
+           :alt (or (:alt attrs) (proto/image-source->alt (:src attrs)))
+           :pad pad :bw bw :gap 0 :children []
+           :pref-w pw :pref-h ph :grow grow-v})
+
+        is-path?
+        (let [sc (double (or (:scale metrics) 1.0))
+              px? (not= (:unit metrics) :cell)
+              [cx-p cy-p] (:cell-px metrics [8 16])
+              exp-w (or (:width ir) (:w attrs) 32)
+              exp-h (or (:height ir) (:h attrs) 32)
+              pw (if px? (theme/scale-px exp-w sc) (max 2 (quot (int exp-w) (max 1 cx-p))))
+              ph (if px? (theme/scale-px exp-h sc) (max 1 (quot (int exp-h) (max 1 cy-p))))]
+          {:kind :path :path path :key (or (:key attrs) (:id attrs))
+           :tag tag :attrs attrs :ir ir
+           :d (or (:d attrs) (:commands attrs) [])
+           :fill (:fill attrs) :stroke (:stroke attrs) :stroke-w (:stroke-w attrs)
+           :viewbox (:viewbox attrs)
+           :pad pad :bw bw :gap 0 :children []
+           :pref-w pw :pref-h ph :grow grow-v})
+
+        is-canvas?
+        (let [sc (double (or (:scale metrics) 1.0))
+              px? (not= (:unit metrics) :cell)
+              [cx-p cy-p] (:cell-px metrics [8 16])
+              exp-w (or (:width ir) (:w attrs) 320)
+              exp-h (or (:height ir) (:h attrs) 200)
+              pw (if px? (theme/scale-px exp-w sc) (max 12 (quot (int exp-w) (max 1 cx-p))))
+              ph (if px? (theme/scale-px exp-h sc) (max 3 (quot (int exp-h) (max 1 cy-p))))]
+          {:kind :canvas :path path :key (or (:key attrs) (:id attrs))
+           :tag tag :attrs attrs :ir ir
+           :ops (:ops attrs) :shader (:shader attrs) :uniforms (:uniforms attrs)
+           :textures (:textures attrs) :render-target (:render-target attrs)
+           :camera (:camera attrs)
+           :pad pad :bw bw :gap 0 :children []
+           :pref-w pw :pref-h ph :grow grow-v})
+
         is-code?
         (let [rows (or (:rows attrs) [])]
           {:kind :code :path path :key (or (:key attrs) (:id attrs) path)
@@ -504,7 +588,12 @@
            :grow grow-v})
 
         text-only?
-        (let [txt    (collect-inline-text raw-kids)
+        (let [raw-txt (collect-inline-text raw-kids)
+              pre    (when-let [b (:before ir)] (when (string? (:text b)) (:text b)))
+              post   (when-let [a (:after ir)] (when (string? (:text a)) (:text a)))
+              tc     (or (:text-transform ir)
+                         (:transform (theme/type-meta (:system metrics) (:type ir))))
+              txt    (font/transform-text (str (or pre "") raw-txt (or post "")) tc)
               lines  (split-lines txt)
               max-w  (reduce (fn [m l] (max m (measure-str-w l metrics ir))) 0 lines)
               n-ln   (max 1 (count lines))
@@ -534,7 +623,7 @@
               child-metrics (cond-> (assoc metrics :text-style text-style :offered-width content)
                               query (assoc :container-width query)
                               (:loom ir) (update :ancestors (fnil conj []) [(get-in ir [:loom :part]) (get-in ir [:loom :facts])]))
-              [kids floats] (norm-kids raw-kids child-metrics path next-d)
+              [kids floats absolutes] (norm-kids raw-kids child-metrics path next-d)
               dir  (or (:layout ir) :stack)
               n-k  (count kids)
               gaps (if (> n-k 1) (* gap (dec n-k)) 0)
@@ -552,14 +641,14 @@
               ph    (if (number? exp-h) (if px? (theme/scale-px exp-h sc) (int exp-h)) (+ pt pb (* 2 bw) inner-h))]
           (cond-> {:kind :container :path path :key (or (:key attrs) (:id attrs))
                    :tag tag :attrs attrs :ir ir :dir dir
-                   :pad pad :bw bw :gap gap :children kids :floats floats
+                   :pad pad :bw bw :gap gap :children kids :floats floats :absolutes absolutes
                    :pref-w (max pw (theme/scale-px (or (:min-width ir) 0) sc)) :pref-h ph :grow grow-v}
             ;; Resolve descendants once their nearest query container has an
             ;; allocated content width. Share this result across both passes.
             (:container ir)
             (assoc :children-at
                    (memoize (fn [width]
-                              (if (= width query) [kids floats]
+                              (if (= width query) [kids floats absolutes]
                                 (norm-kids raw-kids (assoc child-metrics :container-width width) path next-d)))))))))
 
     :else
@@ -667,8 +756,8 @@
                (let [[_ right _ left] (:pad node)
                      room (max 0 (- width left right (* 2 (:bw node))))
                      logical (logical-width metrics room)
-                     [kids floats] (children-at logical)]
-                 (assoc node :children kids :floats floats))
+                     [kids floats absolutes] (children-at logical)]
+                 (assoc node :children kids :floats floats :absolutes absolutes))
                node)]
     (wrap-row (grid-rows node width metrics) width metrics)))
 
@@ -763,15 +852,21 @@
           result))))
 
 (defn side-lines
-  "Individual border rectangles and roles for both pixel and cell painters."
+  "Individual border rectangles and roles/specs for both pixel and cell painters."
   [node size]
   (let [[x y w h] (:rect node) ir (:ir node)]
     (when (or (:line-t ir) (:line-b ir) (:line-l ir) (:line-r ir))
-      (keep (fn [[side rect]]
+      (keep (fn [[side make-rect]]
               (let [line (get ir side)]
-                (when (and line (not= :none line)) [rect line])))
-            [[:line-t [x y w size]] [:line-b [x (- (+ y h) size) w size]]
-             [:line-l [x y size h]] [:line-r [(- (+ x w) size) y size h]]]))))
+                (when (and line (not= :none line))
+                  (let [sw (if (and (map? line) (number? (:w line)))
+                             (max 1 (int (* (:w line) size)))
+                             size)]
+                    [(make-rect sw) line]))))
+            [[:line-t (fn [sw] [x y w sw])]
+             [:line-b (fn [sw] [x (- (+ y h) sw) w sw])]
+             [:line-l (fn [sw] [x y sw h])]
+             [:line-r (fn [sw] [(- (+ x w) sw) y sw h])]]))))
 
 (defn- arrange-node!
   [node x y w h clip metrics scroll-map root-rect out-atom]
@@ -816,6 +911,20 @@
                :inner-clip inner-clip
                :bw bw
                :text (:text node)
+               :src (:src node)
+               :fit (:fit node)
+               :alt (:alt node)
+               :d (:d node)
+               :fill (:fill node)
+               :stroke (:stroke node)
+               :stroke-w (:stroke-w node)
+               :viewbox (:viewbox node)
+               :ops (:ops node)
+               :shader (:shader node)
+               :uniforms (:uniforms node)
+               :textures (:textures node)
+               :render-target (:render-target node)
+               :camera (:camera node)
                :value (:value node)
                :field-layout (field-layout node (max 1 iw) metrics)
                :placeholder (:placeholder node)
@@ -905,6 +1014,38 @@
                              ix)]
                     (arrange-node! k kx cy kw kh inner-clip metrics scroll-map root-rect out-atom)
                     (recur (inc i) (+ cy kh gap))))))))
+        ;; ── Positioned Absolute Children (`:position :absolute`) ──────────
+        (let [sc (double (or (:scale metrics) 1.0))
+              px? (not= (:unit metrics) :cell)
+              resolve-off (fn [v dim]
+                            (cond
+                              (nil? v) nil
+                              (number? v) (if px? (theme/scale-px v sc) (int v))
+                              (and (string? v) (str/ends-with? v "%"))
+                              (int (* dim (/ (ec.str/parse-float (subs v 0 (dec (count v)))) 100.0)))
+                              :else nil))]
+          (doseq [ab (:absolutes node)]
+            (let [air (:ir ab)
+                  l-off (resolve-off (:left air) w)
+                  r-off (resolve-off (:right air) w)
+                  t-off (resolve-off (:top air) h)
+                  b-off (resolve-off (:bottom air) h)
+                  aw (cond
+                       (and l-off r-off (nil? (:width air))) (max 1 (- w l-off r-off))
+                       (pos? (:pref-w ab)) (:pref-w ab)
+                       :else (max 1 w))
+                  ah (cond
+                       (and t-off b-off (nil? (:height air))) (max 1 (- h t-off b-off))
+                       :else (max 1 (measure-wrapped-h ab aw metrics)))
+                  ax (cond
+                       (some? l-off) (+ x l-off)
+                       (some? r-off) (+ x (- w r-off aw))
+                       :else x)
+                  ay (cond
+                       (some? t-off) (+ y t-off)
+                       (some? b-off) (+ y (- h b-off ah))
+                       :else y)]
+              (arrange-node! ab ax ay aw ah my-clip metrics scroll-map root-rect out-atom))))
         ;; ── Floating Overlays (e.g. centered :dialog modal!) ──────────────
         (let [[rx ry rw rh] root-rect
               sc (double (or (:scale metrics) 1.0))]
@@ -950,7 +1091,11 @@
          clip [x y w viewport-h]]
      (when-not (get-in norm [:ir :hidden?])
        (arrange-node! norm x top w height clip metrics (or scroll-map {}) clip out))
-     @out)))
+     (let [arranged @out]
+       (if (some #(number? (:z (:ir %))) arranged)
+         (vec (map second (sort-by (fn [[idx nd]] [(or (:z (:ir nd)) 0) idx])
+                                   (map-indexed vector arranged))))
+         arranged)))))
 
 (defn layout-tree
   ([hiccup vw vh metrics] (layout-tree hiccup vw vh metrics {}))
@@ -963,15 +1108,29 @@
   (and (>= px rx) (< px (+ rx rw))
        (>= py ry) (< py (+ ry rh))))
 
+(defn- unmap-point [nd px py]
+  (if-let [tr (:transform (:ir nd))]
+    (let [[rx ry rw rh] (:rect nd)
+          cx (+ rx (* 0.5 rw))
+          cy (+ ry (* 0.5 rh))
+          m (if (and (vector? tr) (= 6 (count tr)) (every? number? tr)) tr (geom/transform tr))
+          inv (geom/invert m)]
+      (if inv
+        (let [[lx ly] (geom/point inv [(- px cx) (- py cy)])]
+          [(+ lx cx) (+ ly cy)])
+        [px py]))
+    [px py]))
+
 (defn hit-test
-  "Return the topmost interactive laid-out node under `(px, py)` (respecting clips)."
+  "Return the topmost interactive laid-out node under `(px, py)` (respecting clips, z-order, and 2D transforms)."
   [nodes px py]
   (loop [i (dec (count nodes))]
     (if (< i 0)
       nil
-      (let [nd (nth nodes i)]
+      (let [nd (nth nodes i)
+            [ux uy] (unmap-point nd px py)]
         (if (and (:interactive? nd)
-                 (point-in-rect? px py (:rect nd))
+                 (point-in-rect? ux uy (:rect nd))
                  (point-in-rect? px py (:clip nd)))
           nd
           (recur (dec i)))))))

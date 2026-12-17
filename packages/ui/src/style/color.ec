@@ -29,7 +29,8 @@
 ; BEAM-side: colour maths goes through ui.style.color.tone (float maths on :math).
 
 (ns ui.style.color
-  (:require [ui.style.color.tone :as tone]))
+  (:require [ui.style.color.tone :as tone]
+            [ui.style.protocols :as proto]))
 
 (def tones [:neutral :accent :danger :success :warning :info])
 
@@ -228,6 +229,63 @@
                       :else (throw (str "Expected an OKLCH triple or #rrggbb for " group " " k)))))
             base (seq overrides))))
 
+(defn shadow-layer->css
+  "Compile a structured shadow layer map `{:x :y :blur :spread :color :inset?}` to CSS."
+  [layer]
+  (if (string? layer)
+    layer
+    (let [x (or (:x layer) 0)
+          y (or (:y layer) 0)
+          blur (or (:blur layer) 0)
+          spread (:spread layer)
+          col (proto/color-expr->css (:color layer))
+          inset (when (:inset? layer) " inset")]
+      (str x "px " y "px " blur "px"
+           (when (some? spread) (str " " spread "px"))
+           " " col inset))))
+
+(defn depth->css
+  "Compile a structured depth entry (nil, empty vec, vector of layer maps, or legacy string) to CSS."
+  [d]
+  (cond
+    (or (nil? d) (= d :none)) "none"
+    (string? d) d
+    (vector? d) (if (empty? d) "none" (join "," (map shadow-layer->css d)))
+    (map? d) (shadow-layer->css d)
+    :else "none"))
+
+(defn ring->css
+  "Compile a structured focus ring `{:width :style :color}` (or legacy string) to CSS."
+  [r]
+  (cond
+    (string? r) r
+    (map? r) (str (or (:width r) 2) "px " (name (or (:style r) :solid)) " " (proto/color-expr->css (:color r)))
+    :else "2px solid var(--i-accent)"))
+
+(defn ring-off->css
+  "Compile a structured ring offset (number px or string) to CSS."
+  [off]
+  (cond
+    (number? off) (str off "px")
+    (string? off) off
+    :else "2px"))
+
+(defn audit-color-pair
+  "Measure WCAG contrast ratio for any resolved `[r g b]` or `[r g b a]` foreground/background pair."
+  [fg bg]
+  (let [to-rgb (fn [c]
+                 (cond
+                   (string? c) (tone/rgb c)
+                   (and (vector? c) (= 4 (count c)))
+                   [(int (+ 0.5 (* 255.0 (nth c 0))))
+                    (int (+ 0.5 (* 255.0 (nth c 1))))
+                    (int (+ 0.5 (* 255.0 (nth c 2))))]
+                   (and (vector? c) (= 3 (count c))) c
+                   :else [0 0 0]))
+        ratio (tone/contrast-lum (tone/rgb-luminance (to-rgb fg))
+                                 (tone/rgb-luminance (to-rgb bg)))]
+    {:ratio (round2 ratio) :ok (>= ratio floor)}))
+
 (defn vars
   "Every role of a system in a mode, as [custom-property value] pairs."
   [sys mode]
@@ -238,8 +296,8 @@
                                 (sort-by (fn [kv] (name (first kv))) (seq m))))]
     (vec (concat
            [["color-scheme" (name mode)]
-            ["--u" (str (:unit sys) "px")] ["--bw" (:line sys)]
-            ["--ring" (:ring sys)] ["--ring-off" (:ring-off sys)]
+            ["--u" (str (:unit sys) "px")] ["--bw" (if (number? (:line sys)) (str (:line sys) "px") (:line sys))]
+            ["--ring" (ring->css (:ring sys))] ["--ring-off" (ring-off->css (or (:ring-off sys) (when (map? (:ring sys)) (:offset (:ring sys)))))]
             ["--m-fast" (get-in sys [:motion :fast])] ["--m-slow" (get-in sys [:motion :slow])]
             ["--m-ease" (get-in sys [:motion :ease])]
             ["--scrim" (if (= mode :light) "rgb(40 44 60 / .32)" "rgb(0 0 0 / .6)")]
@@ -250,7 +308,7 @@
            (map (fn [k] [(str "--g-" (name k)) (str "calc(var(--u)*" (get (:gaps sys) k) ")")]) gap-order)
            (raw "--r-" (:radius sys))
            (raw "--f-" (:faces sys))
-           (map (fn [i] [(str "--d-" i) (nth depth i)]) (range (count depth)))
+           (map (fn [i] [(str "--d-" i) (depth->css (nth depth i))]) (range (count depth)))
            (type-vars sys)
            (paint-vars sys mode)))))
 
@@ -354,8 +412,8 @@
                         (sort-by (fn [kv] (name (first kv))) (seq m))))
         all-vars
         (-> [["color-scheme" (name mode)]
-             ["--u" (str (:unit sys) "px")] ["--bw" (:line sys)]
-             ["--ring" (:ring sys)] ["--ring-off" (:ring-off sys)]
+             ["--u" (str (:unit sys) "px")] ["--bw" (if (number? (:line sys)) (str (:line sys) "px") (:line sys))]
+             ["--ring" (ring->css (:ring sys))] ["--ring-off" (ring-off->css (or (:ring-off sys) (when (map? (:ring sys)) (:offset (:ring sys)))))]
              ["--m-fast" (get-in sys [:motion :fast])] ["--m-slow" (get-in sys [:motion :slow])]
              ["--m-ease" (get-in sys [:motion :ease])]
              ["--scrim" (if (= mode :light) "rgb(40 44 60 / .32)" "rgb(0 0 0 / .6)")]
@@ -366,7 +424,7 @@
             (into (map (fn [k] [(str "--g-" (name k)) (str "calc(var(--u)*" (get (:gaps sys) k) ")")])) gap-order)
             (into (raw-m "--r-" (:radius sys)))
             (into (raw-m "--f-" (:faces sys)))
-            (into (map (fn [i] [(str "--d-" i) (nth depth i)])) (range (count depth)))
+            (into (map (fn [i] [(str "--d-" i) (depth->css (nth depth i))])) (range (count depth)))
             (into (type-vars sys))
             (into (:paint-vars settled)))
         tokens
@@ -418,9 +476,19 @@
    :unit 4 :line "1px"
    :gaps {:tight 1.5 :related 3 :group 6 :section 11}
    :radius {:control "8px" :surface "14px" :pill "9999px" :none "0px"}
-   :depth {:dark ["none" (:rest tone/elevation) (:raise tone/elevation) (:sheet tone/elevation)]
-           :light ["none" "0 1px 2px rgb(20 24 40 / .08)" "0 8px 24px -8px rgb(20 24 40 / .16),0 2px 6px rgb(20 24 40 / .06)"
-                   "0 24px 64px -16px rgb(20 24 40 / .24),0 4px 14px rgb(20 24 40 / .08)"]}
+   :depth {:dark [[]
+                  [{:x 0 :y 1 :blur 0 :color [:rgba 255 255 255 0.05] :inset? true}
+                   {:x 0 :y 1 :blur 2 :color [:rgba 0 0 0 0.45]}]
+                  [{:x 0 :y 1 :blur 0 :color [:rgba 255 255 255 0.07] :inset? true}
+                   {:x 0 :y 10 :blur 28 :spread -6 :color [:rgba 0 0 0 0.6]}]
+                  [{:x 0 :y 1 :blur 0 :color [:rgba 255 255 255 0.08] :inset? true}
+                   {:x 0 :y 24 :blur 60 :spread -12 :color [:rgba 0 0 0 0.72]}]]
+           :light [[]
+                   [{:x 0 :y 1 :blur 2 :color [:rgba 20 24 40 0.08]}]
+                   [{:x 0 :y 8 :blur 24 :spread -8 :color [:rgba 20 24 40 0.16]}
+                    {:x 0 :y 2 :blur 6 :color [:rgba 20 24 40 0.06]}]
+                   [{:x 0 :y 24 :blur 64 :spread -16 :color [:rgba 20 24 40 0.24]}
+                    {:x 0 :y 4 :blur 14 :color [:rgba 20 24 40 0.08]}]]}
    :faces {:ui sans :data mono}
    ;; role → [weight size-px line-height tracking transform face]
    :type {:display [700 34 1.15 "-0.02em" "none" :ui]
@@ -431,7 +499,7 @@
           :small   [400 13 1.45 "0" "none" :ui]
           :data    [400 13 1.5 "0" "none" :data]}
    :motion {:fast "120ms" :slow "240ms" :ease "cubic-bezier(.2,.8,.2,1)"}
-   :ring "2px solid var(--i-accent)" :ring-off "2px"})
+   :ring {:width 2 :style :solid :color [:ink :accent] :offset 2} :ring-off "2px"})
 
 ;; ── Mobile & GPU Shader projection (ec-phone / ecwm / MobGpuView) ───
 

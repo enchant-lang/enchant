@@ -1,6 +1,12 @@
 ;; Shared projection from Loom controls into browser markup and event attributes.
-(ns ^:native ui.render.web (:require [ui.render.engine.surface :as surface] [ui.render.engine.layout :as layout] [ui.render.input :as km]
-                                  [ui.style :as look] [ui.style.theme :as theme] [clojure.string :as str]))
+(ns ^:native ui.render.web (:require [ui.render.engine.surface :as surface]
+                                  [ui.render.engine.layout :as layout]
+                                  [ui.render.engine.geometry :as geom]
+                                  [ui.render.input :as km]
+                                  [ui.style :as look]
+                                  [ui.style.protocols :as proto]
+                                  [ui.style.theme :as theme]
+                                  [clojure.string :as str]))
 
 ;; Default for callers of the single-argument compiler. Sessions pass their
 ;; own palette so simultaneous page renders never change each other's colors.
@@ -104,7 +110,24 @@
          (when (number? (:width attrs)) (str "width:" (:width attrs) "px;flex:none;box-sizing:border-box"))
          (when-let [g (:grow attrs)] (when (or (= g true) (and (number? g) (pos? g))) "flex-grow:1;min-width:0;min-height:0"))
          (when (or (:surface attrs) (:paint attrs)) (when-let [bg (color c :bg)] (str "background:" bg)))
+         (when-let [pl (or (:paint-layers attrs) (:gradient attrs))]
+           (str "background:" (proto/paint-value->css pl)))
          (when (or (:ink attrs) (:paint attrs)) (str "color:" (color c :fg)))
+         (when (number? (:opacity attrs)) (str "opacity:" (:opacity attrs)))
+         (when-let [bw (:border-w attrs)] ((:border-w look/aspects) bw))
+         (when-let [bs (:border-style attrs)] ((:border-style look/aspects) bs))
+         (when-let [pos (:position attrs)] ((:position look/aspects) pos))
+         (when (some? (:top attrs)) ((:top look/aspects) (:top attrs)))
+         (when (some? (:right attrs)) ((:right look/aspects) (:right attrs)))
+         (when (some? (:bottom attrs)) ((:bottom look/aspects) (:bottom attrs)))
+         (when (some? (:left attrs)) ((:left look/aspects) (:left attrs)))
+         (when (some? (:z attrs)) ((:z look/aspects) (:z attrs)))
+         (when-let [tr (:transform attrs)] ((:transform look/aspects) tr))
+         (when-let [cp (:clip-path attrs)] ((:clip-path look/aspects) cp))
+         (when-let [ls (:letter-spacing attrs)] ((:letter-spacing look/aspects) ls))
+         (when-let [tt (:text-transform attrs)] ((:text-transform look/aspects) tt))
+         (when-let [td (:text-decoration attrs)] ((:text-decoration look/aspects) td))
+         (when-let [r (:radius attrs)] ((:radius look/aspects) r))
          (when (:bold? (first c)) "font-weight:600")
          (when (:fade attrs) "opacity:.75")
          (case (:type attrs)
@@ -134,6 +157,48 @@
     (or (string? node) (number? node)) (str node)
     (and (layout/element? node) (= :code-surface (first node)))
     (code-surface->html (layout/attrs-of node) colors)
+
+    (and (layout/element? node) (= :image (first node)))
+    (let [attrs (layout/attrs-of node)
+          fit (name (or (:fit attrs) :cover))
+          rad (:radius attrs)
+          src (or (proto/image-source->web (:src attrs)) "")
+          alt (or (:alt attrs) (proto/image-source->alt (:src attrs)))
+          st (str/join ";"
+               (remove nil?
+                 [(str "object-fit:" fit)
+                  (when (number? (:w attrs)) (str "width:" (:w attrs) "px"))
+                  (when (number? (:h attrs)) (str "height:" (:h attrs) "px"))
+                  (when rad ((:radius look/aspects) rad))
+                  (when (number? (:opacity attrs)) (str "opacity:" (:opacity attrs)))
+                  (when-let [tr (:transform attrs)] ((:transform look/aspects) tr))
+                  (:style attrs)]))]
+      [:img (cond-> {:src src :alt alt :style st}
+              (:key attrs) (assoc :data-key (name (:key attrs))))])
+
+    (and (layout/element? node) (= :path (first node)))
+    (let [attrs (layout/attrs-of node)
+          w (or (:w attrs) 32)
+          h (or (:h attrs) 32)
+          [vx vy vw vh] (or (:viewbox attrs) [0 0 w h])
+          d-str (let [d (:d attrs)] (if (string? d) d (geom/path-data (or d []))))
+          fill (if (:fill attrs) (proto/color-expr->css (:fill attrs)) "none")
+          stroke (if (:stroke attrs) (proto/color-expr->css (:stroke attrs)) "none")]
+      [:svg (cond-> {:viewBox (str vx " " vy " " vw " " vh) :width (str w) :height (str h)
+                     :style (str/join ";" (remove nil? [(when (number? (:opacity attrs)) (str "opacity:" (:opacity attrs)))
+                                                        (when-let [tr (:transform attrs)] ((:transform look/aspects) tr))]))}
+              (:key attrs) (assoc :data-key (name (:key attrs))))
+       [:path (cond-> {:d d-str :fill fill :stroke stroke}
+                (:stroke-w attrs) (assoc :stroke-width (str (:stroke-w attrs))))]])
+
+    (and (layout/element? node) (= :canvas (first node)))
+    (let [attrs (layout/attrs-of node)
+          w (or (:w attrs) 320)
+          h (or (:h attrs) 200)]
+      [:canvas (cond-> {:width (str w) :height (str h)
+                        :data-ec-canvas "1"
+                        :style (str "width:" w "px;height:" h "px;display:block")}
+                 (:key attrs) (assoc :data-key (name (:key attrs))))])
 
     (layout/element? node)
     (let [node (layout/portable-node node)
