@@ -20,6 +20,33 @@
 
 (datom/deftx bump-declared
   "Increment :counter/n by delta (first-class deftx)."
+  {:reads [:counter/n]
+   :writes [:counter/n]
+   :pre (fn [_d _eid delta] (and (int? delta) (pos? delta)))
+   :post (fn [ops] (and (vector? ops) (pos? (count ops))))}
+  [d eid delta]
+  (let [cur (or (db/attr-value d eid :counter/n) 0)]
+    [[:db/add eid :counter/n (+ cur delta)]]))
+
+(defn- sneaky-file-sink [p s]
+  (ec.io.files/write p s))
+
+(datom/deftx impure-leaky-tx
+  "Intentionally impure deftx caught by compiler.image.audit."
+  [_d eid]
+  (sneaky-file-sink "/tmp/should-never-run" "nope")
+  [[:db/add eid :counter/n 999]])
+
+(datom/deftx disallowed-write-tx
+  "Tries to write an attribute outside its :writes contract."
+  {:writes [:counter/n]}
+  [_d eid]
+  [[:db/add eid :counter/id :hijacked]])
+
+(datom/deftx provenance-bump
+  "Records :db.tx/fn and :db.tx/fnDigest provenance on :db/current-tx."
+  {:writes [:counter/n]
+   :provenance? true}
   [d eid delta]
   (let [cur (or (db/attr-value d eid :counter/n) 0)]
     [[:db/add eid :counter/n (+ cur delta)]]))
@@ -60,6 +87,7 @@
             [datom.db :as db]
             [datom.store.tenant :as tenant]
             [datom.tx :as tx]
+            [ec.core.conditions :as conditions]
             [ec.datom.txfn-symbol.helper :as h]
             [reload.declaration :as declaration]))
 
@@ -323,18 +351,98 @@
 
 (deftest deftx-metadata-discovery-and-invocation
   (let [vm (ec.env/var-meta "ec.datom.txfn-symbol.helper" "bump-declared")
-        declared (tx/declared-tx-fns)]
+        declared (tx/declared-tx-fns)
+        insp (tx/inspect-tx-fn 'ec.datom.txfn-symbol.helper/bump-declared)
+        impure-aud (tx/audit-tx-fn 'ec.datom.txfn-symbol.helper/impure-leaky-tx)]
     (is (true? (:datom/tx-fn vm)))
     (is (= "Increment :counter/n by delta (first-class deftx)." (:doc vm)))
     (is (fn? (get declared 'ec.datom.txfn-symbol.helper/bump-declared)))
     (is (nil? (get declared 'ec.datom.txfn-symbol.helper/bump)))
+    ;; Static capability audit proves pure deftx has zero host effects and stable SHA-256 digest
+    (is (true? (:pure? insp)))
+    (is (true? (:has-pre? insp)))
+    (is (true? (:has-post? insp)))
+    (is (= 64 (count (:digest insp))))
+    ;; Impure deftx is caught with exact BFS witness chain
+    (is (false? (:ok impure-aud)))
+    (is (false? (:pure? impure-aud)))
+    (is (contains? (:disallowed impure-aud) :fs-write))
+    (is (pos? (count (get (:witnesses impure-aud) :fs-write))))
     (with-counter-conn
       (fn [c]
         (let [eid (new-counter c :deftx 5)]
           (datom/transact! c [['ec.datom.txfn-symbol.helper/bump-declared eid 7]])
           (is (= 12 (counter-n (datom/db c) eid)))
           (datom/transact! c [[`h/bump-declared eid 8]])
-          (is (= 20 (counter-n (datom/db c) eid)))))))))
+          (is (= 20 (counter-n (datom/db c) eid)))
+          ;; :pre contract refuses non-positive delta atomically
+          (is (= :tx-fn-contract-violation
+                 (error-kind #(datom/transact! c [[`h/bump-declared eid -1]]))))
+          ;; :writes contract refuses writing :counter/id atomically
+          (is (= :tx-fn-contract-violation
+                 (error-kind #(datom/transact! c [[`h/disallowed-write-tx eid]]))))
+          ;; Capability contract refuses impure deftx BEFORE execution with BFS witnesses
+          (is (= :tx-fn-capability-violation
+                 (error-kind #(datom/transact! c [[`h/impure-leaky-tx eid]]))))
+          (is (false? (ec.io.files/exists? "/tmp/should-never-run")))
+          (is (= 20 (counter-n (datom/db c) eid)))
+          ;; Provenance deftx emits :db.tx/fn and :db.tx/fnDigest onto :db/current-tx
+          (let [exp (tx/expand-tx-fns (datom/db c) [[`h/provenance-bump eid 3]])]
+            (is (= 2 (count exp)))
+            (is (= :db/current-tx (:db/id (second exp))))
+            (is (= "ec.datom.txfn-symbol.helper/provenance-bump" (:db.tx/fn (second exp))))
+            (is (= 64 (count (:db.tx/fnDigest (second exp)))))))))))
+
+(deftest tenant-allowlisted-pure-deftx-and-living-realm-restarts
+  ;; 1. Multi-tenant store accepts allowlisted capability-pure deftx, rejects impure deftx
+  (let [root (str (ec.sys/tmp-dir) "/ec-txfn-tenant-pure-" (ec.sys/unique-id))
+        sch [{:db/ident :counter/id :db/valueType :db.type/keyword :db/unique :db.unique/identity}
+             {:db/ident :counter/n :db/valueType :db.type/long}]]
+    (ec.io.files/mkdir-p root)
+    (try
+      (let [mgr (tenant/open-manager root)]
+        (try
+          (tenant/provision-tenant! mgr "acme" sch)
+          ;; Refuses impure deftx at grant time with :tenant-tx-fn-impure
+          (is (= :tenant-tx-fn-impure
+                 (error-kind #(tenant/allow-tenant-tx-fn! mgr "acme"
+                                'ec.datom.txfn-symbol.helper/impure-leaky-tx))))
+          ;; Refuses ordinary non-deftx defn at grant time
+          (is (= :tenant-tx-fn-disallowed
+                 (error-kind #(tenant/allow-tenant-tx-fn! mgr "acme"
+                                'ec.datom.txfn-symbol.helper/bump))))
+          ;; Grants capability-pure deftx and executes it safely
+          (let [aud (tenant/allow-tenant-tx-fn! mgr "acme"
+                      'ec.datom.txfn-symbol.helper/bump-declared)
+                r (tenant/tenant-transact! mgr "acme" "acme"
+                    [{:db/id -1 :counter/id :t-pure :counter/n 10}])
+                teid (get (:tempids r) -1)]
+            (is (true? (:pure? aud)))
+            (tenant/tenant-transact! mgr "acme" "acme"
+              [['ec.datom.txfn-symbol.helper/bump-declared teid 5]])
+            (is (= 15 (counter-n (tenant/tenant-db mgr "acme" "acme") teid))))
+          (finally (tenant/close-all! mgr))))
+      (finally (ec.io.files/rm-rf root))))
+  ;; 2. Living-realm resumable restarts recover from unknown/failing tx-fns in place
+  (with-counter-conn
+    (fn [c]
+      (let [eid (new-counter c :restart 10)
+            d (datom/db c)
+            recovered-fn (conditions/with-condition-handler
+                           (fn [cond _restarts]
+                             (when (= :datom/unknown-tx-fn (:type cond))
+                               [:invoke :use-fn h/bump]))
+                           (fn []
+                             (tx/expand-tx-fns d [['ec.datom.txfn-symbol.helper/not-yet-defined eid 4]])))
+            skipped-bad (conditions/with-condition-handler
+                          (fn [cond _restarts]
+                            (when (= :datom/tx-fn-contract-violation (:type cond))
+                              [:invoke :skip]))
+                          (fn []
+                            (tx/expand-tx-fns d [[:db/add eid :counter/n 11]
+                                                 [`h/bump-declared eid -5]])))]
+        (is (= [[:db/add eid :counter/n 14]] recovered-fn))
+        (is (= [[:db/add eid :counter/n 11]] skipped-bad)))))))
 
 (let [r (run-ns-report 'ec.datom.txfn-symbol-test)]
   (assert (pos? (:total r)))

@@ -277,7 +277,7 @@
                 src-upd (u/update! (assoc old-ctx :git-rev head-rev) src-cfg)]
             (assert (true? (:ok src-upd)) (str "source update failed: " src-upd))
             (assert (true? (:updated src-upd)))
-            (assert (= origin (:source_dir src-upd))))))
+            (assert (= (ec.io.files/expand-path origin) (:source_dir src-upd))))))
       (finally
         (try (ec.io.files/rm-rf tmp) (catch _ nil))))))
 

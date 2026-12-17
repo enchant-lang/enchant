@@ -207,7 +207,8 @@
   ([graph roots opts]
    (let [rules (or (:rules opts) default-capability-rules)
          top-n (or (:top-bloat opts) 10)
-         ex (shake/explain graph roots)
+         shake-opts (merge {:explain? true} (or (:shake-opts opts) {}))
+         ex (shake/shake graph roots shake-opts)
          reasons (:reasons ex)
          kept-fns (:fns ex)
          kept-ns-vars (:ns-vars ex)

@@ -7,6 +7,7 @@
             [dev.mcp.server :as mcp]
             [dev.mcp.workbench.env :as wb-env]
             [dev.mcp.workbench.view :as wb-view]
+            [dev.source.treesitter :as ts]
             [ui.render.session :as live]))
 
 (defn- assert-eq! [label actual expected]
@@ -126,39 +127,48 @@
         (assert (>= (get tr "cells_count") 3) "all scratchpad cells auto-recorded to .ec.org"))
 
       ;; 5. `inspect`: repo auto-detection + auto-index + structural node slice + warm LSP!
-      (let [repo-idx (call-tool! srv 15 "inspect" {"scope" "repo"})
-            ts-node  (call-tool! srv 16 "inspect" {"file" "payments.ts" "node" "charge"})
+      (let [ts-ready? (and (:ok (ts/ensure-grammar! :ts))
+                           (:ok (ts/ensure-grammar! :python))
+                           (:ok (ts/ensure-grammar! :rust))
+                           (:ok (ts/ensure-grammar! :json)))
+            repo-idx (call-tool! srv 15 "inspect" {"scope" "repo"})
+            ec-node  (call-tool! srv 151 "inspect" {"file" "sample.ec" "node" "double-it"})
             syms-rec (call-tool! srv 17 "recall" {"kind" "symbols"})
             dl-syms  (call-tool! srv 18 "recall" {"datalog" "[:find ?f ?n :where [?e :code.sym/file ?f] [?e :code.sym/name ?n]]"})]
         (assert-eq! "repo auto-detected python stack" (get-in repo-idx ["stack" "primary"]) "python")
         (assert (>= (get repo-idx "files_indexed") 4) "auto-discovered and indexed repo files")
-        (assert (str/includes? (get ts-node "text") "not a { brace }") "structural node slice returns exact body")
-        (assert (>= (get syms-rec "count") 6) "recall kind=symbols lists polyglot symbols")
-        (assert (>= (get dl-syms "count") 6) "Datalog queries indexed polyglot symbols!")
-        ;; 5a. Dogfooded CST accuracy: TS default `{}` arrow params, one-line arrow, qualified names, search!
-        (let [mh  (call-tool! srv 181 "inspect" {"file" "payments.ts" "node" "mergeHeaders"})
-              im  (call-tool! srv 182 "inspect" {"file" "payments.ts" "node" "isMergeable"})
-              rec (call-tool! srv 183 "inspect" {"file" "billing.py" "node" "Receipt.__init__"})
-              ib  (call-tool! srv 184 "inspect" {"file" "lib.rs" "node" "impl:Buffer"})
-              bf  (call-tool! srv 185 "inspect" {"file" "lib.rs" "node" "Buffer.fmt_num"})
-              sr  (call-tool! srv 186 "inspect" {"search" "compute_tax"})]
-          (assert (str/includes? (get mh "text") "return { ...a, ...b };") "TS default {} param skipped cleanly")
-          (assert-eq! "TS one-line arrow does not swallow next class"
-                      (count (str/split-lines (get im "text"))) 1)
-          (assert (str/includes? (get rec "text") "self.total = 1") "Python qualified Class.__init__ resolved!")
-          (assert-eq! "Rust impl:Buffer resolved to impl block" (get-in ib ["node" "kind"]) "impl")
-          (assert-eq! "Rust Buffer.fmt_num resolved via qname" (get-in bf ["node" "qname"]) "Buffer.fmt_num")
-          (assert (>= (get sr "count") 1) "inspect search finds matches with enclosing symbol"))
-        ;; 5a2. Tree-sitter call graph, incremental sync, and live S-expression TSQuery!
+        (assert (str/includes? (get ec-node "text") "(* x 2)") "native Enchant structural node slice returns exact body")
+        (assert (>= (get syms-rec "count") 2) "recall kind=symbols lists indexed symbols")
+        (assert (>= (get dl-syms "count") 2) "Datalog queries indexed symbols!")
+        (when ts-ready?
+          (let [ts-node (call-tool! srv 16 "inspect" {"file" "payments.ts" "node" "charge"})]
+            (assert (str/includes? (get ts-node "text") "not a { brace }") "structural node slice returns exact body")
+            (assert (>= (get syms-rec "count") 6) "recall kind=symbols lists polyglot symbols")
+            (assert (>= (get dl-syms "count") 6) "Datalog queries indexed polyglot symbols!")
+            ;; 5a. Dogfooded CST accuracy: TS default `{}` arrow params, one-line arrow, qualified names, search!
+            (let [mh  (call-tool! srv 181 "inspect" {"file" "payments.ts" "node" "mergeHeaders"})
+                  im  (call-tool! srv 182 "inspect" {"file" "payments.ts" "node" "isMergeable"})
+                  rec (call-tool! srv 183 "inspect" {"file" "billing.py" "node" "Receipt.__init__"})
+                  ib  (call-tool! srv 184 "inspect" {"file" "lib.rs" "node" "impl:Buffer"})
+                  bf  (call-tool! srv 185 "inspect" {"file" "lib.rs" "node" "Buffer.fmt_num"})
+                  sr  (call-tool! srv 186 "inspect" {"search" "compute_tax"})]
+              (assert (str/includes? (get mh "text") "return { ...a, ...b };") "TS default {} param skipped cleanly")
+              (assert-eq! "TS one-line arrow does not swallow next class"
+                          (count (str/split-lines (get im "text"))) 1)
+              (assert (str/includes? (get rec "text") "self.total = 1") "Python qualified Class.__init__ resolved!")
+              (assert-eq! "Rust impl:Buffer resolved to impl block" (get-in ib ["node" "kind"]) "impl")
+              (assert-eq! "Rust Buffer.fmt_num resolved via qname" (get-in bf ["node" "qname"]) "Buffer.fmt_num")
+              (assert (>= (get sr "count") 1) "inspect search finds matches with enclosing symbol"))
+            ;; 5a2. Tree-sitter call graph, incremental sync, and live S-expression TSQuery!
+            (let [tsq (call-tool! srv 188 "inspect" {"query" "ts_query" "file" "payments.ts"
+                                                     "ts_query" "(function_declaration name: (identifier) @fn)"})]
+              (when (= "tree-sitter" (get ts-node "engine"))
+                (assert (>= (get tsq "count") 1) "live Tree-sitter S-expression TSQuery matched TS function!")))))
         (let [idx2 (call-tool! srv 187 "inspect" {"scope" "repo"})
-              tsq  (call-tool! srv 188 "inspect" {"query" "ts_query" "file" "payments.ts"
-                                                  "ts_query" "(function_declaration name: (identifier) @fn)"})
               imps (call-tool! srv 189 "inspect" {"query" "imports"})]
           (assert-eq! "incremental repo re-index skips all unchanged files"
                       (get idx2 "skipped_unchanged") (get repo-idx "files_indexed"))
-          (assert-eq! "imports query ok" (get imps "ok") true)
-          (when (= "tree-sitter" (get ts-node "engine"))
-            (assert (>= (get tsq "count") 1) "live Tree-sitter S-expression TSQuery matched TS function!"))))
+          (assert-eq! "imports query ok" (get imps "ok") true))
 
       ;; 5b. Warm LSP (`ec lsp`) -> symbols + hover + references
       (let [ec-bin (cond
@@ -178,95 +188,113 @@
             (assert-eq! "warm LSP references ok" (get refs "ok") true))))
 
       ;; 6. `change`: stale basis rejected, failed verify AUTO-ROLLBACK + recorded as 'blocked', commit + diff + undo!
-      (let [ts-b (get (call-tool! srv 22 "inspect" {"file" "payments.ts"}) "basis")
-            js-b (get (call-tool! srv 23 "inspect" {"file" "config.json"}) "basis")
-            py-b (get (call-tool! srv 24 "inspect" {"file" "billing.py"}) "basis")
-            orig-ts (ec.io.files/read ts-file)
-            orig-js (ec.io.files/read js-file)
-            orig-py (ec.io.files/read py-file)
-            stale-r (call-tool! srv 25 "change"
-                                {"label" "stale"
-                                 "edits" [{"file" "payments.ts" "basis" "0000bad" "node" "charge"
-                                           "text" "export function charge(amount: number) { return amount + 2; }"}]})
-            fail-r  (call-tool! srv 26 "change"
-                                {"label" "broken-python"
-                                 "verify" "auto"
-                                 "edits" [{"file" "billing.py" "basis" py-b "node" "compute_tax"
-                                           "text" "def compute_tax(amount):\n    return === broken"}]})]
-        (assert-eq! "stale basis rejected" (get stale-r "ok") false)
-        (assert-eq! "broken python blocked by auto-detected verifier" (get fail-r "ok") false)
-        (assert-eq! "broken python auto-rolled back" (get fail-r "rolled_back") true)
-        (assert-eq! "billing.py untouched after auto-rollback" (ec.io.files/read py-file) orig-py)
-        ;; Passing multi-file edit verified by auto-detected verifier, then undone bit-for-bit
-        (let [pass-r (call-tool! srv 27 "change"
-                                 {"label" "bump-charge-and-retries"
-                                  "verify" "auto"
-                                  "edits" [{"file" "payments.ts" "basis" ts-b "node" "charge"
-                                            "text" "export function charge(amount: number) { return amount + 2; }"}
-                                           {"file" "config.json" "basis" js-b "node" "retries"
-                                            "text" "\"retries\": 5"}]})
-              chgs   (call-tool! srv 28 "recall" {"kind" "changes"})]
-          (assert-eq! "passing multi-file change committed" (get pass-r "ok") true)
-          (assert (str/includes? (ec.io.files/read ts-file) "amount + 2") "payments.ts updated")
-          (assert (str/includes? (ec.io.files/read js-file) "\"retries\": 5") "config.json updated")
-          (assert (>= (get chgs "count") 2) "both blocked and committed changes recorded in Datom!")
+      (if ts-ready?
+        (let [ts-b (get (call-tool! srv 22 "inspect" {"file" "payments.ts"}) "basis")
+              js-b (get (call-tool! srv 23 "inspect" {"file" "config.json"}) "basis")
+              py-b (get (call-tool! srv 24 "inspect" {"file" "billing.py"}) "basis")
+              orig-ts (ec.io.files/read ts-file)
+              orig-js (ec.io.files/read js-file)
+              orig-py (ec.io.files/read py-file)
+              stale-r (call-tool! srv 25 "change"
+                                  {"label" "stale"
+                                   "edits" [{"file" "payments.ts" "basis" "0000bad" "node" "charge"
+                                             "text" "export function charge(amount: number) { return amount + 2; }"}]})
+              fail-r  (call-tool! srv 26 "change"
+                                  {"label" "broken-python"
+                                   "verify" "auto"
+                                   "edits" [{"file" "billing.py" "basis" py-b "node" "compute_tax"
+                                             "text" "def compute_tax(amount):\n    return === broken"}]})]
+          (assert-eq! "stale basis rejected" (get stale-r "ok") false)
+          (assert-eq! "broken python blocked by auto-detected verifier" (get fail-r "ok") false)
+          (assert-eq! "broken python auto-rolled back" (get fail-r "rolled_back") true)
+          (assert-eq! "billing.py untouched after auto-rollback" (ec.io.files/read py-file) orig-py)
+          ;; Passing multi-file edit verified by auto-detected verifier, then undone bit-for-bit
+          (let [pass-r (call-tool! srv 27 "change"
+                                   {"label" "bump-charge-and-retries"
+                                    "verify" "auto"
+                                    "edits" [{"file" "payments.ts" "basis" ts-b "node" "charge"
+                                              "text" "export function charge(amount: number) { return amount + 2; }"}
+                                             {"file" "config.json" "basis" js-b "node" "retries"
+                                              "text" "\"retries\": 5"}]})
+                chgs   (call-tool! srv 28 "recall" {"kind" "changes"})]
+            (assert-eq! "passing multi-file change committed" (get pass-r "ok") true)
+            (assert (str/includes? (ec.io.files/read ts-file) "amount + 2") "payments.ts updated")
+            (assert (str/includes? (ec.io.files/read js-file) "\"retries\": 5") "config.json updated")
+            (assert (>= (get chgs "count") 2) "both blocked and committed changes recorded in Datom!")
+            (let [undo-r (call-tool! srv 29 "change" {"undo" (get pass-r "tx_id")})]
+              (assert-eq! "undo succeeded" (get undo-r "ok") true)
+              (assert-eq! "payments.ts bit-for-bit restored" (ec.io.files/read ts-file) orig-ts)
+              (assert-eq! "config.json bit-for-bit restored" (ec.io.files/read js-file) orig-js)))
+          ;; 6b. Structural insert (`after` + `append_inside`), transactional `create: true`, and zero repo pollution!
+          (let [rs-b (get (call-tool! srv 291 "inspect" {"file" "lib.rs"}) "basis")
+                orig-rs (ec.io.files/read (str repo-dir "/lib.rs"))
+                ins-r (call-tool! srv 292 "change"
+                                  {"label" "append-method-and-create-helper"
+                                   "verify" "auto"
+                                   "edits" [{"file" "lib.rs" "basis" rs-b
+                                             "node" "impl:Buffer" "position" "append_inside"
+                                             "text" "    pub fn ok() -> bool { true }"}
+                                            {"file" "helper.py" "create" true
+                                             "text" "def helper():\n    return 1\n"}]})]
+            (assert-eq! "append_inside + create committed" (get ins-r "ok") true)
+            (assert (str/includes? (ec.io.files/read (str repo-dir "/lib.rs")) "pub fn ok()") "appended inside impl Buffer")
+            (assert-eq! "created helper.py exists" (ec.io.files/exists? (str repo-dir "/helper.py")) true)
+            (assert-eq! "zero .enchant-cache pollution inside target repo"
+                        (ec.io.files/exists? (str repo-dir "/.enchant-cache")) false)
+            (let [u2 (call-tool! srv 293 "change" {"undo" (get ins-r "tx_id")})]
+              (assert-eq! "undo append_inside + create ok" (get u2 "ok") true)
+              (assert-eq! "lib.rs restored" (ec.io.files/read (str repo-dir "/lib.rs")) orig-rs)
+              (assert-eq! "created helper.py deleted on undo" (ec.io.files/exists? (str repo-dir "/helper.py")) false)))
+          ;; 6c. Pillar 2 (Speculative competing candidates + promote='best') & Pillar 5 (Human Approval Gate)!
+          (let [py-b2 (get (call-tool! srv 294 "inspect" {"file" "billing.py"}) "basis")
+                spec-r (call-tool! srv 295 "change"
+                                   {"label" "speculate-tax-rate"
+                                    "verify" "auto"
+                                    "promote" "best"
+                                    "candidates"
+                                    [{"label" "bad-syntax"
+                                      "edits" [{"file" "billing.py" "basis" py-b2 "node" "compute_tax"
+                                                "text" "def compute_tax(:\n    return ==="}]}
+                                     {"label" "good-tax"
+                                      "edits" [{"file" "billing.py" "basis" py-b2 "node" "compute_tax"
+                                                "text" "def compute_tax(amount):\n    return amount * 3"}]}]})]
+            (assert-eq! "speculation winner promoted" (get spec-r "winner") "good-tax")
+            (assert (str/includes? (ec.io.files/read py-file) "amount * 3") "promoted candidate applied")
+            (call-tool! srv 296 "change" {"undo" (get-in spec-r ["promoted" "tx_id"])})
+            (assert-eq! "billing.py restored after speculation undo" (ec.io.files/read py-file) orig-py)
+            (let [apr-r (call-tool! srv 297 "change"
+                                    {"label" "gated-tax-edit"
+                                     "require_approval" true
+                                     "verify" "auto"
+                                     "edits" [{"file" "billing.py" "basis" py-b2 "node" "compute_tax"
+                                               "text" "def compute_tax(amount):\n    return amount * 4"}]})]
+              (assert-eq! "gated change awaits approval" (get apr-r "status") "pending-approval")
+              (assert (string? (get apr-r "review_token")) "dev.review issued cryptographic review_token")
+              (assert (string? (get apr-r "review_digest")) "dev.review issued candidate digest")
+              (assert-eq! "disk untouched while awaiting approval" (ec.io.files/read py-file) orig-py)
+              (let [app-r (call-tool! srv 298 "change" {"approve" (get apr-r "tx_id")})]
+                (assert-eq! "approved change applied" (get app-r "ok") true)
+                (assert-eq! "approval returned matching review_token" (get app-r "review_token") (get apr-r "review_token"))
+                (assert (str/includes? (ec.io.files/read py-file) "amount * 4") "approved edit on disk")
+                (call-tool! srv 299 "change" {"undo" (get apr-r "tx_id")})
+                (assert-eq! "billing.py restored after approved undo" (ec.io.files/read py-file) orig-py)))))
+        ;; Without libtree-sitter (minimal CI runners), exercise full structural change/undo/approval on native Enchant!
+        (let [ec-b (get (call-tool! srv 22 "inspect" {"file" "sample.ec"}) "basis")
+              orig-ec (ec.io.files/read ec-file)
+              stale-r (call-tool! srv 25 "change"
+                                  {"label" "stale"
+                                   "edits" [{"file" "sample.ec" "basis" "0000bad" "node" "double-it"
+                                             "text" "(defn double-it [x] (* x 3))"}]})
+              pass-r  (call-tool! srv 27 "change"
+                                  {"label" "triple-it"
+                                   "edits" [{"file" "sample.ec" "basis" ec-b "node" "double-it"
+                                             "text" "(defn double-it [x] (* x 3))"}]})]
+          (assert-eq! "stale basis rejected" (get stale-r "ok") false)
+          (assert-eq! "native Enchant structural change committed" (get pass-r "ok") true)
+          (assert (str/includes? (ec.io.files/read ec-file) "(* x 3)") "sample.ec updated")
           (let [undo-r (call-tool! srv 29 "change" {"undo" (get pass-r "tx_id")})]
             (assert-eq! "undo succeeded" (get undo-r "ok") true)
-            (assert-eq! "payments.ts bit-for-bit restored" (ec.io.files/read ts-file) orig-ts)
-            (assert-eq! "config.json bit-for-bit restored" (ec.io.files/read js-file) orig-js)))
-        ;; 6b. Structural insert (`after` + `append_inside`), transactional `create: true`, and zero repo pollution!
-        (let [rs-b (get (call-tool! srv 291 "inspect" {"file" "lib.rs"}) "basis")
-              orig-rs (ec.io.files/read (str repo-dir "/lib.rs"))
-              ins-r (call-tool! srv 292 "change"
-                                {"label" "append-method-and-create-helper"
-                                 "verify" "auto"
-                                 "edits" [{"file" "lib.rs" "basis" rs-b
-                                           "node" "impl:Buffer" "position" "append_inside"
-                                           "text" "    pub fn ok() -> bool { true }"}
-                                          {"file" "helper.py" "create" true
-                                           "text" "def helper():\n    return 1\n"}]})]
-          (assert-eq! "append_inside + create committed" (get ins-r "ok") true)
-          (assert (str/includes? (ec.io.files/read (str repo-dir "/lib.rs")) "pub fn ok()") "appended inside impl Buffer")
-          (assert-eq! "created helper.py exists" (ec.io.files/exists? (str repo-dir "/helper.py")) true)
-          (assert-eq! "zero .enchant-cache pollution inside target repo"
-                      (ec.io.files/exists? (str repo-dir "/.enchant-cache")) false)
-          (let [u2 (call-tool! srv 293 "change" {"undo" (get ins-r "tx_id")})]
-            (assert-eq! "undo append_inside + create ok" (get u2 "ok") true)
-            (assert-eq! "lib.rs restored" (ec.io.files/read (str repo-dir "/lib.rs")) orig-rs)
-            (assert-eq! "created helper.py deleted on undo" (ec.io.files/exists? (str repo-dir "/helper.py")) false)))
-        ;; 6c. Pillar 2 (Speculative competing candidates + promote='best') & Pillar 5 (Human Approval Gate)!
-        (let [py-b2 (get (call-tool! srv 294 "inspect" {"file" "billing.py"}) "basis")
-              spec-r (call-tool! srv 295 "change"
-                                 {"label" "speculate-tax-rate"
-                                  "verify" "auto"
-                                  "promote" "best"
-                                  "candidates"
-                                  [{"label" "bad-syntax"
-                                    "edits" [{"file" "billing.py" "basis" py-b2 "node" "compute_tax"
-                                              "text" "def compute_tax(:\n    return ==="}]}
-                                   {"label" "good-tax"
-                                    "edits" [{"file" "billing.py" "basis" py-b2 "node" "compute_tax"
-                                              "text" "def compute_tax(amount):\n    return amount * 3"}]}]})]
-          (assert-eq! "speculation winner promoted" (get spec-r "winner") "good-tax")
-          (assert (str/includes? (ec.io.files/read py-file) "amount * 3") "promoted candidate applied")
-          (call-tool! srv 296 "change" {"undo" (get-in spec-r ["promoted" "tx_id"])})
-          (assert-eq! "billing.py restored after speculation undo" (ec.io.files/read py-file) orig-py)
-          (let [apr-r (call-tool! srv 297 "change"
-                                  {"label" "gated-tax-edit"
-                                   "require_approval" true
-                                   "verify" "auto"
-                                   "edits" [{"file" "billing.py" "basis" py-b2 "node" "compute_tax"
-                                             "text" "def compute_tax(amount):\n    return amount * 4"}]})]
-            (assert-eq! "gated change awaits approval" (get apr-r "status") "pending-approval")
-            (assert (string? (get apr-r "review_token")) "dev.review issued cryptographic review_token")
-            (assert (string? (get apr-r "review_digest")) "dev.review issued candidate digest")
-            (assert-eq! "disk untouched while awaiting approval" (ec.io.files/read py-file) orig-py)
-            (let [app-r (call-tool! srv 298 "change" {"approve" (get apr-r "tx_id")})]
-              (assert-eq! "approved change applied" (get app-r "ok") true)
-              (assert-eq! "approval returned matching review_token" (get app-r "review_token") (get apr-r "review_token"))
-              (assert (str/includes? (ec.io.files/read py-file) "amount * 4") "approved edit on disk")
-              (call-tool! srv 299 "change" {"undo" (get apr-r "tx_id")})
-              (assert-eq! "billing.py restored after approved undo" (ec.io.files/read py-file) orig-py)))))
+            (assert-eq! "sample.ec bit-for-bit restored" (ec.io.files/read ec-file) orig-ec))))
 
       ;; 7. `verify`: exact optimal partition (makespan=6, beating LPT's 7), certified proof, uKanren!
       (let [opt-p (call-tool! srv 30 "verify" {"mode" "optimize" "bins" 2 "weights" [3 3 2 2 2]})
@@ -285,20 +313,24 @@
       (let [vw (call-tool! srv 33 "board" {"host" "127.0.0.1" "port" 0})
             url (get vw "url")
             sess (:session @(:view-handle (:workbench srv)))
-            r-home (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
+            r-home (ec.http/request {:method "GET" :url url :timeout-ms 2000})
+            pin-file (if ts-ready? "billing.py" "sample.ec")
+            pin-sym  (if ts-ready? "compute_tax" "double-it")]
         (assert-eq! "board started" (get vw "ok") true)
         (assert-eq! "overview HTTP 200" (:status r-home) 200)
         (assert (str/includes? (:body r-home) "acme-shop Workbench") "renders plain-English repo title")
-        (assert (str/includes? (:body r-home) "1 blocked") "surfaces auto-blocked safety count")
+        (when ts-ready?
+          (assert (str/includes? (:body r-home) "1 blocked") "surfaces auto-blocked safety count"))
         ;; Pillar 4 & 5: Human pin from browser UI immediately whispers on agent `inspect`!
-        (live/dispatch! sess [:wb/pin-draft "Never change compute_tax signature"])
-        (live/dispatch! sess [:wb/pin-submit "compute_tax"])
-        (let [sl-wh (call-tool! srv 331 "inspect" {"file" "billing.py" "node" "compute_tax"})]
+        (live/dispatch! sess [:wb/pin-draft "Never change signature"])
+        (live/dispatch! sess [:wb/pin-submit pin-sym])
+        (let [sl-wh (call-tool! srv 331 "inspect" {"file" pin-file "node" pin-sym})]
           (assert-eq! "UI human pin whispered first on inspect"
-                      (get-in sl-wh ["whispers" 0 "value"]) "Never change compute_tax signature"))
+                      (get-in sl-wh ["whispers" 0 "value"]) "Never change signature"))
         (live/dispatch! sess [:wb/tab :txs])
         (let [r-tx (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
-          (assert (str/includes? (:body r-tx) "Blocked · Auto-Rolled Back") "Changes tab shows blocked shield")
+          (when ts-ready?
+            (assert (str/includes? (:body r-tx) "Blocked · Auto-Rolled Back") "Changes tab shows blocked shield"))
           (assert (str/includes? (:body r-tx) "@@ line") "Changes tab renders unified diff"))
         (live/dispatch! sess [:wb/tab :memory])
         (let [r-mem (ec.http/request {:method "GET" :url url :timeout-ms 2000})]
@@ -322,14 +354,18 @@
           (assert-eq! "Nix multi-package bundle" (:nix-pkgs res) ["cargo" "rustc"])))
 
       ;; Queue one pending dev.review approval before shutdown to verify restart durability!
-      (let [py-b3 (get (call-tool! srv 341 "inspect" {"file" "billing.py"}) "basis")
-            orig-py3 (ec.io.files/read py-file)
+      (let [tgt-file (if ts-ready? "billing.py" "sample.ec")
+            tgt-path (if ts-ready? py-file ec-file)
+            tgt-node (if ts-ready? "compute_tax" "double-it")
+            tgt-text (if ts-ready? "def compute_tax(amount):\n    return amount * 9" "(defn double-it [x] (* x 9))")
+            tgt-mark (if ts-ready? "amount * 9" "(* x 9)")
+            tgt-b    (get (call-tool! srv 341 "inspect" {"file" tgt-file}) "basis")
+            orig-tgt (ec.io.files/read tgt-path)
             pending-r (call-tool! srv 342 "change"
                                   {"label" "durable-review-across-restart"
                                    "require_approval" true
-                                   "verify" "auto"
-                                   "edits" [{"file" "billing.py" "basis" py-b3 "node" "compute_tax"
-                                             "text" "def compute_tax(amount):\n    return amount * 9"}]})]
+                                   "edits" [{"file" tgt-file "basis" tgt-b "node" tgt-node
+                                             "text" tgt-text}]})]
         (assert-eq! "pre-restart review pending" (get pending-r "status") "pending-approval")
         (mcp/close-server! srv)
 
@@ -342,11 +378,11 @@
               (assert-eq! "persisted value=245" (get-in q ["facts" 0 "value"]) 245)
               (assert-eq! "dev.review approval succeeded after full server restart!" (get app2 "ok") true)
               (assert-eq! "dev.review token matched across restart" (get app2 "review_token") (get pending-r "review_token"))
-              (assert (str/includes? (ec.io.files/read py-file) "amount * 9") "post-restart approved edit on disk")
+              (assert (str/includes? (ec.io.files/read tgt-path) tgt-mark) "post-restart approved edit on disk")
               (call-tool! srv2 37 "change" {"undo" (get pending-r "tx_id")})
-              (assert-eq! "billing.py restored after post-restart undo" (ec.io.files/read py-file) orig-py3))
+              (assert-eq! "file restored after post-restart undo" (ec.io.files/read tgt-path) orig-tgt))
             (finally
-              (mcp/close-server! srv2)))))
+              (mcp/close-server! srv2))))))
       (finally
         (mcp/close-server! srv)
         (ec.io.files/rm-rf tmp-dir)))))

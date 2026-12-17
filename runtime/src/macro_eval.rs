@@ -1808,8 +1808,8 @@ impl EvalRuntime {
             ("ec.data.bytes", include_bytes!("../../packages/ec/src/data/bytes.ec").as_slice()),
             ("ec.data.codec", include_bytes!("../../packages/ec/src/data/codec.ec").as_slice()),
             ("ec.core.functions", include_bytes!("../../packages/ec/src/core/functions.ec").as_slice()),
-            ("ec.system.process", include_bytes!("../../packages/ec/src/system/process.ec").as_slice()),
             ("ec.system", include_bytes!("../../packages/ec/src/system.ec").as_slice()),
+            ("ec.system.process", include_bytes!("../../packages/ec/src/system/process.ec").as_slice()),
             ("ec.system.timer", include_bytes!("../../packages/ec/src/system/timer.ec").as_slice()),
             ("ec.data.sorted", include_bytes!("../../packages/ec/src/data/sorted.ec").as_slice()),
         ] {
