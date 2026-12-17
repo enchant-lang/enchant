@@ -3,10 +3,11 @@
 ;; Reuse a fixed pool of worker processes across the whole replay so threads
 ;; and VM caches stay warm. Send only a completion notification and read the
 ;; judgment from the per-job cell; a missing result aborts the entire audit.
-(defn- spawn-worker [owner check]
+(defn- spawn-worker [owner check worker-init]
   (ec.system.process/spawn
     (fn []
-      (let [me (ec.system.process/self)]
+      (let [me (ec.system.process/self)
+            local (when worker-init (worker-init))]
         (loop []
           (let [msg (receive
                       [:job ref state item slot] [:job ref state item slot]
@@ -14,7 +15,7 @@
             (when-not (= :stop msg)
               (let [[_ ref state item slot] msg]
                 (try
-                  (reset! slot {:ok (check state item)})
+                  (reset! slot {:ok (if worker-init (check local state item) (check state item))})
                   (ec.system.process/send owner [:window-done ref me])
                   (catch Exception e
                     (reset! slot {:err e})
@@ -64,7 +65,8 @@
          def-eligible? (:def-eligible? opts)
          prepare (:prepare opts)
          failed? (:failed? opts)
-         workers (atom (mapv (fn [_] (spawn-worker owner check)) (range width)))
+         worker-init (:worker-init opts)
+         workers (atom (mapv (fn [_] (spawn-worker owner check worker-init)) (range width)))
          idle (atom @workers)
          live (atom {})
          pub-state (atom initial)
@@ -78,7 +80,7 @@
          (fn [tail]
            (stop-pool! @workers @live)
            (reset! live {})
-           (let [fresh (mapv (fn [_] (spawn-worker owner check)) (range width))]
+           (let [fresh (mapv (fn [_] (spawn-worker owner check worker-init)) (range width))]
              (reset! workers fresh)
              (reset! idle fresh))
            (reset! queue [])

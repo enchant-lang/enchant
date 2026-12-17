@@ -79,35 +79,38 @@
       (lift-rec t n 0 64))))
 
 (declare charge-iter)
-;; Fast recursive size/closed scan for depth <= 64, delegating only
-;; deeper subtrees to stack-safe charge-iter. Returns bit-packed
-;; ((remaining << 1) | open-bit).
+;; Fast recursive size/closed scan for depth <= 64. Returns bit-packed
+;; ((remaining << 1) | open-bit), or -1 if depth > 64 so callers fall back
+;; to stack-safe charge-iter. Zero external calls -> native x86-64 JIT!
 (defn- charge-arg-rec [t depth budget open rem]
   (cond
-    (zero? rem)
-    (let [[used closed?] (charge-iter budget t depth nil)]
-      (bit-or (bit-shift-left (- budget used) 1) (if (or (= open 1) (not closed?)) 1 0)))
+    (zero? rem) -1
     (not (pos? budget)) (ensure! false :expansion-budget {:phase :substitution})
     :else
     (let [n (dec budget) [op a b c] t]
       (case op
         :var (bit-or (bit-shift-left n 1) (if (or (= open 1) (>= a depth)) 1 0))
         :app (let [r1 (charge-arg-rec a depth n open (dec rem))]
-               (charge-arg-rec b depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem)))
+               (if (neg? r1) -1
+                 (charge-arg-rec b depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem))))
         :pi (let [r1 (charge-arg-rec a depth n open (dec rem))]
-              (charge-arg-rec b (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem)))
+              (if (neg? r1) -1
+                (charge-arg-rec b (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem))))
         :lambda (let [r1 (charge-arg-rec a depth n open (dec rem))]
-                  (charge-arg-rec b (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem)))
-        :let (let [r1 (charge-arg-rec a depth n open (dec rem))
-                   r2 (charge-arg-rec b depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem))]
-               (charge-arg-rec c (inc depth) (bit-shift-right r2 1) (bit-and r2 1) (dec rem)))
+                  (if (neg? r1) -1
+                    (charge-arg-rec b (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem))))
+        :let (let [r1 (charge-arg-rec a depth n open (dec rem))]
+               (if (neg? r1) -1
+                 (let [r2 (charge-arg-rec b depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem))]
+                   (if (neg? r2) -1
+                     (charge-arg-rec c (inc depth) (bit-shift-right r2 1) (bit-and r2 1) (dec rem))))))
         :project (charge-arg-rec c depth n open (dec rem))
         :shared (do (when-not (<= (count b) n)
                       (ensure! false :expansion-budget {:phase :substitution}))
                     (loop [i 0 cur (bit-or (bit-shift-left n 1) open)]
                       (if (= i (count b)) cur
-                        (recur (inc i)
-                               (charge-arg-rec (nth b i) depth (bit-shift-right cur 1) (bit-and cur 1) (dec rem))))))
+                        (let [r (charge-arg-rec (nth b i) depth (bit-shift-right cur 1) (bit-and cur 1) (dec rem))]
+                          (if (neg? r) -1 (recur (inc i) r))))))
         (bit-or (bit-shift-left n 1) open)))))
 
 ;; Count occurrences in the result before lifting. A value comes from
@@ -143,7 +146,9 @@
                       :string (recur n tail false weights)
                       (let [cached (get weights j)
                             k (or cached (let [r (charge-arg-rec arg 0 budget 0 64)]
-                                           [(- budget (bit-shift-right r 1)) (zero? (bit-and r 1))]))
+                                           (if (neg? r)
+                                             (charge-iter budget arg 0 nil)
+                                             [(- budget (bit-shift-right r 1)) (zero? (bit-and r 1))])))
                             size (nth k 0)]
                         (when-not (<= size budget)
                           (ensure! false :expansion-budget {:phase :substitution}))
@@ -185,7 +190,9 @@
                       cached (when wm (get wm j))
                       k (or cached
                             (let [r (charge-arg-rec arg 0 budget 0 64)]
-                              [(- budget (bit-shift-right r 1)) (zero? (bit-and r 1))]))
+                              (if (neg? r)
+                                (charge-iter budget arg 0 nil)
+                                [(- budget (bit-shift-right r 1)) (zero? (bit-and r 1))])))
                       size (nth k 0)]
                   (when-not (<= size budget)
                     (ensure! false :expansion-budget {:phase :substitution}))
@@ -226,7 +233,9 @@
         (zero? (bit-and r 1)) nil
         :else (or @wcell {})))
     (let [r (charge-arg-rec root initial remaining 0 64)]
-      [(- remaining (bit-shift-right r 1)) (zero? (bit-and r 1))])))
+      (if (neg? r)
+        (charge-iter remaining root initial nil)
+        [(- remaining (bit-shift-right r 1)) (zero? (bit-and r 1))]))))
 
 (defn- sub-var [i depth args start end n forward? weights lifts]
   (let [j (- i depth)]
@@ -494,6 +503,20 @@
 
 (defn specialize [us t]
   (spec-rec t (level/specializer (or us {})) 64))
+
+(defn leaf-specializer
+  "Fast leaf transform for `logic.lean/term`: leaves without non-trivial universe
+   expressions (`:var`, `:nat`, `:string`, `:sort :zero`, empty-`us` `:const`)
+   return in O(1) without allocating a level budget or walking `rewrite`."
+  [us]
+  (let [levels (level/specializer (or us {}))]
+    (fn [t]
+      (case (nth t 0)
+        :sort (let [a (nth t 1)]
+                (if (= :zero a) t [:sort (levels a)]))
+        :const (let [b (nth t 2)]
+                 (if (empty? b) t [:const (nth t 1) (mapv levels b)]))
+        t))))
 
 (defn instance [d us t]
   (when-not (= (count (:params d)) (count us))

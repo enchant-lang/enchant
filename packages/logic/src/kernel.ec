@@ -303,15 +303,21 @@
       after
       (into {} (remove (fn [[k _]] (contains? before k)) after)))))
 
-(defn- bundle-worker [policy limit state [g row name]]
+(defn- worker-caches []
+  {:term-memo (atom {}) :instances (atom {})})
+
+(defn- bundle-worker [policy limit local state [g row name]]
   ;; Workers have no access to the bundle index. Return the local
   ;; judgment to the caller, including failures, for ordered publication.
   (let [[tag data] (first row)
         kind (get kinds tag)
         fuel (atom limit)
-        old-nodes (get-in state [:env :nodes] {})]
+        old-nodes (get-in state [:env :nodes] {})
+        wenv (assoc (:env state) :fuel fuel
+                    :term-memo (:term-memo local)
+                    :instances (:instances local))]
     [g row (try
-             (let [env (admit-row (assoc (:env state) :fuel fuel) g policy kind data)]
+             (let [env (admit-row wenv g policy kind data)]
                {:entry (get (:defs env) name)
                 :nodes (when (= :def kind) (added-nodes old-nodes (:nodes env)))
                 :steps (- limit @fuel)})
@@ -389,9 +395,10 @@
                               :instances (when (= 1 workers) (atom {}))} :reused 0}
                [graph state] (if (= 1 workers)
                                (lean/fold-file path step initial)
-                               (window/fold path workers initial step #(bundle-worker policy limit %1 %2)
+                               (window/fold path workers initial step #(bundle-worker policy limit %1 %2 %3)
                                             publish eligible?
                                             {:def-eligible? isolated?
+                                             :worker-init worker-caches
                                              :prepare #(prepare-speculative %1 %2 %3 %4 coord-memo)}))
                defs (:defs (:env state))
                n (count (:declarations graph))]
@@ -478,10 +485,13 @@
       (not ok) (update :rejected into names)
       (not ok) (update (:status result) + (count names)))))
 
-(defn- check-member [policy limit state [graph row name]]
+(defn- check-member [policy limit local state [graph row name]]
   (let [event (atom nil)
         old-nodes (get-in state [:env :nodes] {})
-        out (audit-step policy limit #(reset! event %) state graph row)
+        wstate (assoc state :env (assoc (:env state)
+                                        :term-memo (:term-memo local)
+                                        :instances (:instances local)))
+        out (audit-step policy limit #(reset! event %) wstate graph row)
         result @event
         kind (:kind result)]
     (c/ensure! (and (= name (:name result)) (or (= :thm kind) (= :def kind))) :inventory {})
@@ -517,9 +527,10 @@
          step #(audit-step policy limit report! %1 %2 %3)
          [g state] (if (= workers 1)
                      (lean/fold-file path step initial)
-                     (window/fold path workers initial step #(check-member policy limit %1 %2)
+                     (window/fold path workers initial step #(check-member policy limit %1 %2 %3)
                                   #(publish-member report! %1 %2) isolated?
                                   {:def-eligible? isolated?
+                                   :worker-init worker-caches
                                    :prepare #(prepare-speculative %1 %2 %3 %4 coord-memo)
                                    :failed? #(not= :checked (:status (nth % 0)))}))
          defs (:defs (:env state))

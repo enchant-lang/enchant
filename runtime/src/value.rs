@@ -37,6 +37,8 @@ impl RcCount {
     #[inline(always)]
     pub fn load(&self, _ord: Ordering) -> u32 { self.0.get() }
     #[inline(always)]
+    pub fn store(&self, v: u32, _ord: Ordering) { self.0.set(v); }
+    #[inline(always)]
     pub fn fetch_add(&self, n: u32, _ord: Ordering) -> u32 {
         let cur = self.0.get();
         self.0.set(cur.wrapping_add(n));
@@ -488,6 +490,10 @@ pub fn shape_keys(shape: ShapeId) -> Vec<AtomId> {
 #[repr(C)]
 pub struct HeapObj {
     pub rc: RcCount,
+    /// Cached non-zero 32-bit structural hash digest (0 = uncomputed).
+    /// Occupies the 4 bytes of alignment padding between `rc` and `payload`
+    /// (zero extra memory per HeapObj!). Invalidated on unique-RC in-place mutation.
+    pub hash_cache: RcCount,
     pub payload: HeapPayload,
 }
 
@@ -1955,6 +1961,7 @@ impl Value {
     pub(crate) fn alloc(payload: HeapPayload) -> Self {
         let raw = alloc_heap_obj(HeapObj {
             rc: RcCount::new(1),
+            hash_cache: RcCount::new(0),
             payload,
         });
         let ptr = Self::pack_heap_ptr(raw as usize as u64);
@@ -2127,6 +2134,7 @@ impl Value {
     fn alloc_immortal(payload: HeapPayload) -> Self {
         let boxed = Box::new(HeapObj {
             rc: RcCount::new(u32::MAX / 2),
+            hash_cache: RcCount::new(0),
             payload,
         });
         let ptr = Self::pack_heap_ptr(Box::into_raw(boxed) as usize as u64);
@@ -2342,6 +2350,7 @@ impl Value {
             if is_unique {
                 if let HeapPayload::ChampMap(ref mut node) = unsafe { &mut (*ptr).payload } {
                     FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                    unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
                     node.remove_mut(&key);
                     return self;
                 }
@@ -2439,6 +2448,7 @@ impl Value {
                         }
                     }
                     FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                    unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
                     node.insert_mut(key, val);
                     return self;
                 }
@@ -2461,6 +2471,7 @@ impl Value {
                     if let Some(slot) = shape_slot(*shape, ka) {
                         if is_unique {
                             FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                            unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
                             if let HeapPayload::ShapeMap { ref mut values, .. } =
                                 unsafe { &mut (*ptr).payload }
                             {
@@ -2627,6 +2638,7 @@ impl Value {
             if is_unique {
                 if let HeapPayload::Vec(ref mut v) = unsafe { &mut (*ptr).payload } {
                     FBIP_REUSE_HITS.fetch_add(1, Ordering::Relaxed);
+                    unsafe { (*ptr).hash_cache.store(0, Ordering::Relaxed); }
                     v.push(item);
                     return self;
                 }
@@ -2997,10 +3009,30 @@ impl PartialEq for Value {
         }
         match (self.as_heap(), other.as_heap()) {
             (Some(ha), Some(hb)) => match (&ha.payload, &hb.payload) {
-                (HeapPayload::Tuple(a), HeapPayload::Tuple(b)) => a == b,
-                (HeapPayload::Vec(a), HeapPayload::Vec(b)) => a == b,
-                (HeapPayload::Cons(ah, at), HeapPayload::Cons(bh, bt)) => ah == bh && at == bt,
+                (HeapPayload::Tuple(a), HeapPayload::Tuple(b)) => {
+                    if a.len() != b.len() { return false; }
+                    let ha_h = ha.hash_cache.load(Ordering::Relaxed);
+                    let hb_h = hb.hash_cache.load(Ordering::Relaxed);
+                    if ha_h != 0 && hb_h != 0 && ha_h != hb_h { return false; }
+                    a == b
+                }
+                (HeapPayload::Vec(a), HeapPayload::Vec(b)) => {
+                    if a.len() != b.len() { return false; }
+                    let ha_h = ha.hash_cache.load(Ordering::Relaxed);
+                    let hb_h = hb.hash_cache.load(Ordering::Relaxed);
+                    if ha_h != 0 && hb_h != 0 && ha_h != hb_h { return false; }
+                    a == b
+                }
+                (HeapPayload::Cons(ah, at), HeapPayload::Cons(bh, bt)) => {
+                    let ha_h = ha.hash_cache.load(Ordering::Relaxed);
+                    let hb_h = hb.hash_cache.load(Ordering::Relaxed);
+                    if ha_h != 0 && hb_h != 0 && ha_h != hb_h { return false; }
+                    ah == bh && at == bt
+                }
                 (HeapPayload::Vec(a), HeapPayload::Cons(_, _)) => {
+                    let ha_h = ha.hash_cache.load(Ordering::Relaxed);
+                    let hb_h = hb.hash_cache.load(Ordering::Relaxed);
+                    if ha_h != 0 && hb_h != 0 && ha_h != hb_h { return false; }
                     let mut cur = other.clone();
                     for item in a.iter() {
                         match cur.as_heap().map(|h| &h.payload) {
@@ -3014,6 +3046,9 @@ impl PartialEq for Value {
                     cur.is_empty_list() || cur.is_nil()
                 }
                 (HeapPayload::Cons(_, _), HeapPayload::Vec(b)) => {
+                    let ha_h = ha.hash_cache.load(Ordering::Relaxed);
+                    let hb_h = hb.hash_cache.load(Ordering::Relaxed);
+                    if ha_h != 0 && hb_h != 0 && ha_h != hb_h { return false; }
                     let mut cur = self.clone();
                     for item in b.iter() {
                         match cur.as_heap().map(|h| &h.payload) {
@@ -3088,11 +3123,20 @@ impl PartialEq for Value {
 
 impl Eq for Value {}
 
+#[inline(always)]
+fn fold_fnv_u32(raw: u64) -> u32 {
+    let f = (raw ^ (raw >> 32)) as u32;
+    if f == 0 { 1 } else { f }
+}
+
 impl Hash for Value {
     fn hash<H: Hasher>(&self, state: &mut H) {
         if self.is_empty_list() {
+            let mut fh = FnvHasher::new();
+            5u8.hash(&mut fh);
+            0usize.hash(&mut fh);
             5u8.hash(state);
-            0usize.hash(state);
+            fold_fnv_u32(fh.finish()).hash(state);
             return;
         }
         if !self.is_heap_ref() {
@@ -3112,40 +3156,105 @@ impl Hash for Value {
                     n.hash(state);
                 }
                 HeapPayload::Str { buf, start, len } => {
-                    2u8.hash(state);
-                    buf[*start as usize..(*start + *len) as usize].hash(state);
+                    if *len > 5 {
+                        let cached = h.hash_cache.load(Ordering::Relaxed);
+                        let h32 = if cached != 0 {
+                            cached
+                        } else {
+                            let mut fh = FnvHasher::new();
+                            2u8.hash(&mut fh);
+                            buf[*start as usize..(*start + *len) as usize].hash(&mut fh);
+                            let nz = fold_fnv_u32(fh.finish());
+                            h.hash_cache.store(nz, Ordering::Relaxed);
+                            nz
+                        };
+                        2u8.hash(state);
+                        h32.hash(state);
+                        len.hash(state);
+                    } else {
+                        2u8.hash(state);
+                        buf[*start as usize..(*start + *len) as usize].hash(state);
+                    }
                 }
                 HeapPayload::Bytes { buf, start, len } => {
+                    let cached = h.hash_cache.load(Ordering::Relaxed);
+                    let h32 = if cached != 0 {
+                        cached
+                    } else {
+                        let mut fh = FnvHasher::new();
+                        3u8.hash(&mut fh);
+                        buf[*start as usize..(*start + *len) as usize].hash(&mut fh);
+                        let nz = fold_fnv_u32(fh.finish());
+                        h.hash_cache.store(nz, Ordering::Relaxed);
+                        nz
+                    };
                     3u8.hash(state);
-                    buf[*start as usize..(*start + *len) as usize].hash(state);
+                    h32.hash(state);
+                    len.hash(state);
                 }
                 HeapPayload::Tuple(xs) => {
+                    let cached = h.hash_cache.load(Ordering::Relaxed);
+                    let h32 = if cached != 0 {
+                        cached
+                    } else {
+                        let mut fh = FnvHasher::new();
+                        4u8.hash(&mut fh);
+                        for x in xs.iter() {
+                            x.hash(&mut fh);
+                        }
+                        xs.len().hash(&mut fh);
+                        let nz = fold_fnv_u32(fh.finish());
+                        h.hash_cache.store(nz, Ordering::Relaxed);
+                        nz
+                    };
                     4u8.hash(state);
-                    xs.hash(state);
+                    h32.hash(state);
                 }
                 HeapPayload::Vec(xs) => {
+                    let cached = h.hash_cache.load(Ordering::Relaxed);
+                    let h32 = if cached != 0 {
+                        cached
+                    } else {
+                        let mut fh = FnvHasher::new();
+                        5u8.hash(&mut fh);
+                        for x in xs.iter() {
+                            x.hash(&mut fh);
+                        }
+                        xs.len().hash(&mut fh);
+                        let nz = fold_fnv_u32(fh.finish());
+                        h.hash_cache.store(nz, Ordering::Relaxed);
+                        nz
+                    };
                     5u8.hash(state);
-                    for x in xs.iter() {
-                        x.hash(state);
-                    }
-                    xs.len().hash(state);
+                    h32.hash(state);
                 }
                 HeapPayload::Cons(hd, tl) => {
-                    5u8.hash(state);
-                    hd.hash(state);
-                    let mut len = 1usize;
-                    let mut cur = tl.clone();
-                    while let Some(ch) = cur.as_heap() {
-                        if let HeapPayload::Cons(h2, t2) = &ch.payload {
-                            h2.hash(state);
-                            len += 1;
-                            cur = t2.clone();
-                        } else {
-                            cur.hash(state);
-                            break;
+                    let cached = h.hash_cache.load(Ordering::Relaxed);
+                    let h32 = if cached != 0 {
+                        cached
+                    } else {
+                        let mut fh = FnvHasher::new();
+                        5u8.hash(&mut fh);
+                        hd.hash(&mut fh);
+                        let mut len = 1usize;
+                        let mut cur = tl.clone();
+                        while let Some(ch) = cur.as_heap() {
+                            if let HeapPayload::Cons(h2, t2) = &ch.payload {
+                                h2.hash(&mut fh);
+                                len += 1;
+                                cur = t2.clone();
+                            } else {
+                                cur.hash(&mut fh);
+                                break;
+                            }
                         }
-                    }
-                    len.hash(state);
+                        len.hash(&mut fh);
+                        let nz = fold_fnv_u32(fh.finish());
+                        h.hash_cache.store(nz, Ordering::Relaxed);
+                        nz
+                    };
+                    5u8.hash(state);
+                    h32.hash(state);
                 }
                 HeapPayload::ShapeMap { .. }
                 | HeapPayload::ChampMap(_)
