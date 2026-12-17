@@ -141,6 +141,10 @@ const LAZY_STORE_MODULES: &[(&str, &[u8])] = &[
     ("datom.wal", include_bytes!("../../packages/datom/src/wal.ec").as_slice()),
 ];
 
+const LAZY_STANDALONE_MODULES: &[(&str, &[u8])] = &[
+    ("ec.io.slurp", include_bytes!("../../packages/ec/src/io/slurp.ec").as_slice()),
+];
+
 #[derive(Clone)]
 pub struct FnClause {
     pub params: Vec<Value>, // supports symbol, vector, or map destructuring patterns!
@@ -1718,12 +1722,17 @@ impl EvalRuntime {
         }
         let bare = ns_name.strip_prefix("Elixir.").unwrap_or(ns_name);
         let is_beam_lazy = LAZY_BEAM_COMPAT_NS.binary_search(&bare).is_ok();
-        let store_pos = if is_beam_lazy {
+        let standalone = if is_beam_lazy {
+            None
+        } else {
+            LAZY_STANDALONE_MODULES.iter().find(|&&(n, _)| n == bare)
+        };
+        let store_pos = if is_beam_lazy || standalone.is_some() {
             None
         } else {
             LAZY_STORE_MODULES.iter().position(|&(n, _)| n == bare)
         };
-        if !is_beam_lazy && store_pos.is_none() {
+        if !is_beam_lazy && standalone.is_none() && store_pos.is_none() {
             return Ok(false);
         }
         let lock = {
@@ -1758,6 +1767,17 @@ impl EvalRuntime {
                     .unwrap()
                     .loaded_ns
                     .insert("__ec_beam_lazy__".to_string());
+                self.bump_world_ver_lazy_aware(false);
+            }
+            r
+        } else if let Some(&(dep_ns, bytes)) = standalone {
+            let r = self.eval_embedded_chunk(dep_ns, bytes);
+            if r.is_ok() {
+                self.world
+                    .write()
+                    .unwrap()
+                    .loaded_ns
+                    .insert(dep_ns.to_string());
                 self.bump_world_ver_lazy_aware(false);
             }
             r
@@ -11484,6 +11504,7 @@ pub(crate) fn is_lazy_embedded_symbol(full_name: &str) -> bool {
     if let Some((ns, _)) = full_name.split_once('/') {
         let bare = ns.strip_prefix("Elixir.").unwrap_or(ns);
         LAZY_STORE_MODULES.iter().any(|&(n, _)| n == bare)
+            || LAZY_STANDALONE_MODULES.iter().any(|&(n, _)| n == bare)
             || LAZY_BEAM_COMPAT_NS.binary_search(&bare).is_ok()
     } else {
         false

@@ -2398,6 +2398,29 @@
 (def group-by (register-prim-fallback! :group-by group-by))
 (def reduce (register-prim-fallback! :reduce reduce))
 (def reverse (register-prim-fallback! :reverse reverse))
+
+;; Universal protocol-driven I/O (`slurp` / `spit`).
+;; Only the open protocols and thin lazy delegations live in `core.ec`;
+;; URI parsing, charset codecs, and HTTP redirects lazy-load from `ec.io.slurp`.
+(defprotocol Slurpable
+  :extend-via-metadata true
+  (slurp-from [source opts] "Read all content from `source` as a string."))
+
+(defprotocol Spittable
+  :extend-via-metadata true
+  (spit-to [sink content opts] "Write `content` to `sink`, returning nil."))
+
+(defn slurp
+  "Opens a reader on `f` and reads all its contents, returning a string.
+   Delegates lazily to `ec.io.slurp/slurp`."
+  [f & opts]
+  (apply ec.io.slurp/slurp f opts))
+
+(defn spit
+  "Opposite of `slurp`. Writes `content` to `f`, returning `nil`.
+   Delegates lazily to `ec.io.slurp/spit`."
+  [f content & opts]
+  (apply ec.io.slurp/spit f content opts))
 (def into (register-prim-fallback! :into into))
 (def vec (register-prim-fallback! :vec vec))
 (def second (register-prim-fallback! :second second))
