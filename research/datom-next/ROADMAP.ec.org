@@ -24,6 +24,7 @@
 | M22 Multi-Tenancy | =datom.store.tenant= (per-tenant isolated stores & budgets, AES-256-GCM GDPR crypto-shredding, hash-chained PII audit log) | Done | [[file:../connected-datom-consistency/journal/154-m22-multi-tenancy-crypto-shredding-audit.ec.org][Journal 154]] |
 | M23 Provider Ops | =integrations.sync.production= (AES-GCM OAuth vault, per-tenant rate limiter/circuit breaker, HMAC webhook dedup) + =rig.mesh.process= (=migrate-process!=, =reconcile-uncertain!=) | Done | [[file:../connected-datom-consistency/journal/155-m23-oauth-vault-webhooks-reconciler-migration.ec.org][Journal 155]] |
 | M24 UI & Telemetry | =rig.mesh.ops= (Epistemic LiveView push bridge, Prometheus exposition, outbox/health admin) + [[file:POST-MERGE-QUALIFICATION.ec.org][Post-Merge Heavy Qualification Playbook]] | Done | [[file:../connected-datom-consistency/journal/156-m24-epistemic-ui-bridge-metrics-ops.ec.org][Journal 156]] |
+| M25 Moldable Stack | Clojure-conformant =clojure.datafy=, extended DBSP (=or-join=, =not-join=, stratified DRed rules, hybrid =text-match=/=similar-to=), 4-axis =datafy=/=nav= + Datom-stored living views (=:mesh.view/*=), opt-out DevTools/Dev-Pin + =live.epistemic=, native =ec mesh= CLI | Done | [[file:../connected-datom-consistency/journal/157-moldable-datafy-extended-dbsp-live-cli.ec.org][Journal 157]] |
 
 * Remaining Production & Architecture Thoughts (Post-Merge Wave 5)
 
@@ -67,22 +68,27 @@ Datom Next into a battle-tested multi-tenant SaaS & HighLevel-class CRM runtime:
   =integrations.sync.production= vault master keys via KMS/envelope encryption
   with scheduled master-key rotation (re-wrapping DEKs without touching Datom).
 
-** 3. Query, Search & UI Completeness for CRM / Agent Apps
-- *Richer Datalog → DBSP lowering:* Lower =or-join=, multi-clause
-  =(not-join [...] ...)=, stratified recursive rules (org charts, attribution
-  DAGs), and hybrid full-text / trigram + vector similarity clauses directly
-  into =datom.change.dbsp.compiler= so every CRM search box stays incremental.
-- *LiveView WebSocket wiring:* Connect =rig.mesh.ops/epistemic-patch-frame= and
-  =reconnect-frame= directly into =live.socket= / =ui.render.web= so browser
-  screens render live =:present= rows and honest =:unknown= refresh badges out
-  of the box.
-- *CLI operational commands:* Add =ec mesh status=, =ec mesh outbox=,
-  =ec mesh backup/restore=, and =ec mesh scrub= subcommands to
-  =packages/dev/src/cli.ec= (keeping =docs/man/man1/ec.1= in sync).
-- *CI parallel timeout budget:* =tests/ec/compiler/kernel_replay_test.ec= takes
-  ~93 s standalone and can exceed the 120 s worker cap under 8-way parallel
-  load; mark it serial or raise its worker budget on slow builders so
-  =.githooks/pre-push= is deterministic under load.
+** 3. Sublimated Moldable / Mesh Workbench Horizon (v2 Atop M25 Spine)
+- *Completed in M25 (v1 + core sublimated spine):* Clojure 1.10+ =clojure.datafy=,
+  =or-join=/=not-join=/stratified DRed recursion/hybrid =text-match=/=similar-to=
+  in DBSP & Epistemic DBSP, 4-axis =datafy=/=nav= (structural, causal + forward
+  =:affects=, epistemic, bitemporal =:as-of=), Datom-stored living moldable views
+  (=:mesh.view/*=), live =stream-datafy=, declarative =:mesh/actions=, opt-out
+  DevTools & Dev Pin + =live.epistemic= drawer & Pin Causal Bundles, native
+  =ec mesh= CLI, and serial marking on =kernel_replay_test.ec=.
+- *Remaining v2 sublimated horizon:*
+  - *Interactive =ec mesh top= / =ec mesh web= workbench:* Live Miller-column
+    TUI (=ui.render.terminal=) & browser workbench keeping open =stream-datafy=
+    trails subscribed in O(Δ) with keyboard-driven bitemporal scrubbing.
+  - *Distributed cross-node =nav=:* Transparent =nav= across live networked Raft
+    peers (=datom.replica.raft.net=) and isolated tenant stores
+    (=datom.store.tenant=) with automatic PII audit logging and redaction.
+  - *Direct Dev Pin → Work Inbox / Agent Causal Bundle handoff:* Wire
+    =live.epistemic='s =:dev-pin/causal-bundle= directly into =live.dev-pin='s
+    Work Inbox sender and =capture-example= regression freezer.
+  - *Bidirectional =ec.data.lens= inline remediation:* Allow authorized
+    operators to edit lens-backed Datom attributes directly inside the Moldable
+    Inspector drawer with transactional invariant validation and fencing.
 
 * Unapproved Backlog (Frontiers 4–5)
 

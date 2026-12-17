@@ -13,8 +13,39 @@
      If Alice's Google Calendar token expires (`{[alice-eid :cust/next-appt]
      {:complete? true :expires-at 2000}}`), ONLY Alice's rows degrade from
      `:present` to `:unknown` at `t=2000` — Bob's rows stay `:present`!"
-  (:require [datom :as d]
+  (:require [clojure.string :as str]
+            [datom :as d]
             [datom.change.dbsp.compiler :as dbsp]))
+
+(defn reason->badge
+  "Map an epistemic uncertainty reason keyword to an honest user-facing UI badge."
+  [reason]
+  (case reason
+    :stale-expired       "Source stale — refreshing"
+    :incomplete-coverage "Sync in progress — partial coverage"
+    :provider-error      "Upstream provider error — paused"
+    :revoked             "Access revoked — reconnect required"
+    :unobserved          "Waiting for initial sync"
+    "Status uncertain"))
+
+(defn format-unknown-entries
+  "Normalize an Epistemic DBSP `:unknown-rows` map into a sorted vector of
+   UI/inspector-ready entries carrying honest `:badge` labels."
+  [unknown-map]
+  (->> unknown-map
+       (map (fn [[row info]]
+              (let [reasons (vec (or (:reasons info) []))]
+                (cond-> {:row row
+                         :state :unknown
+                         :reasons reasons
+                         :attrs (vec (or (:attrs info) []))
+                         :badge (if (seq reasons)
+                                  (str/join "; " (map reason->badge reasons))
+                                  (reason->badge :unknown))}
+                  (seq (:eids info)) (assoc :eids (vec (:eids info)))
+                  (seq (:scopes info)) (assoc :scopes (vec (:scopes info)))))))
+       (sort-by #(pr-str (:row %)))
+       vec))
 
 (defn- eval-source-coverage
   "Evaluate a single source coverage spec at logical time `now`."

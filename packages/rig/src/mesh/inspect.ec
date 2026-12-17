@@ -259,7 +259,7 @@
             target (or dir (:backup-dir ctx))]
         (when-not (and conn target)
           (throw (ex-info "backup! requires :conn and backup directory" {:action action})))
-        {:ok true :action action :result (backup/backup-full! conn target)})
+        {:ok true :action action :result (backup/backup-full! (d/db conn) target)})
 
       :define-view!
       (let [[_ spec] action

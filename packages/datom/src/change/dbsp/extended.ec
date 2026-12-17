@@ -281,7 +281,9 @@
 
 ;; Base and derived relation helpers for rule evaluation
 
-(defn- unify-term [binding term val]
+(defn unify-term
+  "Unify a Datalog term (variable, wildcard `_`, or literal) against value `val`."
+  [binding term val]
   (cond
     (parse/variable? term)
     (if (contains? binding term)

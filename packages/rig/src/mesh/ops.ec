@@ -15,36 +15,19 @@
         actionable `:healthy` / `:degraded` / `:unhealthy` diagnostics."
   (:require [clojure.string :as str]
             [datom :as d]
+            [datom.change.dbsp.epistemic :as epi]
             [datom.store.durable :as disk]
             [datom.store.retention :as ret]
             [rig.mesh.process :as proc]))
 
 ;; ── 1. Epistemic LiveView / Push Subscription Bridge ────────────────────────
 
-(defn reason->badge
+(def reason->badge
   "Map an epistemic uncertainty reason keyword to an honest user-facing UI badge."
-  [reason]
-  (case reason
-    :stale-expired       "Source stale — refreshing"
-    :incomplete-coverage "Sync in progress — partial coverage"
-    :provider-error      "Upstream provider error — paused"
-    :revoked             "Access revoked — reconnect required"
-    :unobserved          "Waiting for initial sync"
-    "Status uncertain"))
+  epi/reason->badge)
 
 (defn- format-unknown-entries [unknown-map]
-  (->> unknown-map
-       (map (fn [[row info]]
-              (let [reasons (vec (or (:reasons info) []))]
-                {:row row
-                 :state :unknown
-                 :reasons reasons
-                 :attrs (vec (or (:attrs info) []))
-                 :badge (if (seq reasons)
-                          (str/join "; " (map reason->badge reasons))
-                          (reason->badge :unknown))})))
-       (sort-by #(pr-str (:row %)))
-       vec))
+  (epi/format-unknown-entries unknown-map))
 
 (defn epistemic-snapshot-frame
   "Build a full UI push snapshot frame from Epistemic DBSP view `eview`."

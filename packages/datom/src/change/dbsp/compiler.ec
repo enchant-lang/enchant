@@ -423,29 +423,19 @@
                           (update-in acc [:by-arg i] dissoc v))))
                acc))))))))
 
-(defn- unify-term [binding term val]
-  (cond
-    (parse/variable? term)
-    (if (contains? binding term)
-      (when (= (get binding term) val) binding)
-      (assoc binding term val))
-    (parse/blank? term) binding
-    (= term val) binding
-    :else nil))
-
 (defn- unify-tuple [binding spec tuple]
   (case (:kind spec)
     :pattern
     (let [[e _ v] tuple]
-      (when-let [b1 (unify-term binding (:e-term spec) e)]
-        (unify-term b1 (:v-term spec) v)))
+      (when-let [b1 (ext/unify-term binding (:e-term spec) e)]
+        (ext/unify-term b1 (:v-term spec) v)))
 
     :rule-call
     (let [args (:args spec)]
       (when (= (count args) (count tuple))
         (loop [i 0 b binding]
           (if (< i (count args))
-            (if-let [b2 (unify-term b (nth args i) (nth tuple i))]
+            (if-let [b2 (ext/unify-term b (nth args i) (nth tuple i))]
               (recur (inc i) b2)
               nil)
             b))))
@@ -454,15 +444,15 @@
     (let [ov (:out-vars spec)]
       (loop [i 0 b binding]
         (if (and (< i (count ov)) (< i (count tuple)))
-          (if-let [b2 (unify-term b (nth ov i) (nth tuple i))]
+          (if-let [b2 (ext/unify-term b (nth ov i) (nth tuple i))]
             (recur (inc i) b2)
             nil)
           b)))
 
     ;; Negation specs (legacy map without :kind)
     (let [[e _ v] tuple]
-      (when-let [b1 (unify-term binding (:e-term spec) e)]
-        (unify-term b1 (:v-term spec) v)))))
+      (when-let [b1 (ext/unify-term binding (:e-term spec) e)]
+        (ext/unify-term b1 (:v-term spec) v)))))
 
 (defn- probe-rel [rel spec binding]
   (case (:kind spec)

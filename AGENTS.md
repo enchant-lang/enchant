@@ -143,3 +143,15 @@ A model can choose from this menu with `gen.harness.review/propose!`.
 Keep decisions and writes in `dev.review`. Inspect `ec review show ID --json` and
 preview the answer at its exact token. Only record approval when authorized.
 A separate `ec review run ID` applies the approved edit.
+
+## Moldable inspection and mesh operations (`ec mesh`)
+
+Use `clojure.datafy` (`datafy`/`nav`), `datom.inspect`, and `rig.mesh.inspect`
+for 4-axis causal/epistemic/bitemporal/structural inspection across REPL
+(`enchant_repl_inspect`), LiveView (`live.epistemic`, opt-out devtools & dev-pin
+in dev), and CLI:
+
+- `ec mesh status|outbox|inspect|views|act|backup|restore|scrub [--dir DIR] [--json]`
+- Use `--path EDN`, `--view VIEW`, and `--as-of TX` on `ec mesh inspect` to walk
+  4-axis `nav` paths and Datom-stored living `:mesh.view/*` queries.
+- Execute closed-vocabulary remediation actions via `ec mesh act`.

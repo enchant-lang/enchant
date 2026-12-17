@@ -123,15 +123,6 @@
     :datom/entity
     :else nil))
 
-(defn- reason->badge [reason]
-  (case reason
-    :stale-expired       "Source stale — refreshing"
-    :incomplete-coverage "Sync in progress — partial coverage"
-    :provider-error      "Upstream provider error — paused"
-    :revoked             "Access revoked — reconnect required"
-    :unobserved          "Waiting for initial sync"
-    "Status uncertain"))
-
 ;; ── Portable Loom Hiccup builders (rendered identically to Web, TUI, GUI) ──
 
 (defn- kv-table-hiccup [title pairs]
@@ -444,16 +435,7 @@
 
        :datom/epistemic-view
        (let [present (vec (sort-by pr-str (:present-rows x)))
-             unknowns (->> (:unknown-rows x)
-                           (map (fn [[row info]]
-                                  (let [rs (vec (or (:reasons info) []))]
-                                    {:row row :state :unknown :reasons rs
-                                     :attrs (vec (or (:attrs info) []))
-                                     :eids (vec (or (:eids info) []))
-                                     :scopes (vec (or (:scopes info) []))
-                                     :badge (if (seq rs) (str/join "; " (map reason->badge rs)) (reason->badge :unknown))})))
-                           (sort-by #(pr-str (:row %)))
-                           vec)
+             unknowns (epi/format-unknown-entries (:unknown-rows x))
              ps (plan-summary (:plan x))
              data {:datom.inspect/kind :datom/epistemic-view
                    :query (:query x)
@@ -484,8 +466,8 @@
                                    :epistemic-state :unknown
                                    :epistemic-info info
                                    :badge (if (seq (:reasons info))
-                                            (str/join "; " (map reason->badge (:reasons info)))
-                                            (reason->badge :unknown)))
+                                            (str/join "; " (map epi/reason->badge (:reasons info)))
+                                            (epi/reason->badge :unknown)))
                             ctx))
 
                         (= key :base) (datafy-value (:base x) ctx)

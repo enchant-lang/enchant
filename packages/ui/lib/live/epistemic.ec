@@ -23,6 +23,7 @@
   (:require [clojure.datafy :as datafy]
             [clojure.string :as str]
             [datom.change.dbsp.compiler :as dbsp]
+            [datom.change.dbsp.epistemic :as epi]
             [datom.inspect :as dinspect]
             [live.reactive-view :as rview]
             [ui.render.web :as web]))
@@ -60,28 +61,10 @@
 
 ;; ── Epistemic UI badges & wire frames (identical shape to `rig.mesh.ops`) ───
 
-(defn reason->badge [reason]
-  (case reason
-    :stale-expired       "Source stale — refreshing"
-    :incomplete-coverage "Sync in progress — partial coverage"
-    :provider-error      "Upstream provider error — paused"
-    :revoked             "Access revoked — reconnect required"
-    :unobserved          "Waiting for initial sync"
-    "Status uncertain"))
+(def reason->badge epi/reason->badge)
 
 (defn- format-unknowns [unknown-map]
-  (->> unknown-map
-       (map (fn [[row info]]
-              (let [reasons (vec (or (:reasons info) []))]
-                {:row row
-                 :state :unknown
-                 :reasons reasons
-                 :attrs (vec (or (:attrs info) []))
-                 :badge (if (seq reasons)
-                          (str/join "; " (map reason->badge reasons))
-                          (reason->badge :unknown))})))
-       (sort-by #(pr-str (:row %)))
-       vec))
+  (epi/format-unknown-entries unknown-map))
 
 (defn snapshot-frame
   "Build a consistent full UI snapshot frame for Epistemic DBSP view `eview`."
