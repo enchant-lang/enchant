@@ -41,6 +41,14 @@
         ;; 7: app/boot-hook -> reachable through ec.system/boot!'s atom cell
         {:def-ns "app"
          :name "boot-hook"
+         :edges {}}
+        ;; 8: ec.system.process/lock -> implicit ephemeral-lock runtime root
+        {:def-ns "ec.system.process"
+         :name "lock"
+         :edges {}}
+        ;; 9: ec.system.process/with-lock -> implicit ephemeral-lock runtime root
+        {:def-ns "ec.system.process"
+         :name "with-lock"
          :edges {}}]
 
        :ns-vars
@@ -48,7 +56,9 @@
                "helper" {:fn-id 1 :edges {:fns [1 2]}}
                "captured-by-helper" {:fn-id 2 :edges {:fns [2]}}
                "dead" {:fn-id 6 :edges {:fns [6]}}}
-        "ec.system" {"boot!" {:fn-id 5 :edges {:fns [5]}}}}
+        "ec.system" {"boot!" {:fn-id 5 :edges {:fns [5]}}}
+        "ec.system.process" {"lock" {:fn-id 8 :edges {:fns [8]}}
+                             "with-lock" {:fn-id 9 :edges {:fns [9]}}}}
 
        :globals {}
        :ns-aliases {"app" {"ds" "datom.store"}}
@@ -83,19 +93,25 @@
   (assert (contains? (:protocols res) "-put") "qualified protocol-methods kept")
   (assert (contains? (:fns res) 4) "qualified protocol impl kept")
 
-  ;; 5. Implicit runtime boot lifecycle root (`ec.system/boot!`) + its cell edges
+  ;; 5. Implicit runtime lifecycle & ephemeral-lock roots (`ec.system/boot!`, `ec.system.process/{lock,with-lock}`)
   (assert (contains? (get (:ns-vars res) "ec.system") "boot!") "runtime boot! root kept")
   (assert (contains? (:fns res) 5) "boot! fn kept")
   (assert (contains? (:fns res) 7) "boot hook referenced via cell kept")
+  (assert (contains? (get (:ns-vars res) "ec.system.process") "lock") "runtime lock root kept")
+  (assert (contains? (get (:ns-vars res) "ec.system.process") "with-lock") "runtime with-lock root kept")
+  (assert (contains? (:fns res) 8) "lock fn kept")
+  (assert (contains? (:fns res) 9) "with-lock fn kept")
 
   ;; 6. Provenance explanations
   (assert (= [:root "app/main"] (get (:reasons res) [:var "app" "main"])))
   (assert (= [:fn-var 1] (get (:reasons res) [:var "app" "helper"])))
   (assert (= [:const-sym "app" "-update"] (get (:reasons res) [:protocol "-update"])))
 
-  ;; 7. Custom `:runtime-roots []` omits ec.system/boot! when requested
+  ;; 7. Custom `:runtime-roots []` omits implicit runtime roots when requested
   (let [minimal (shake/shake graph ["app/main"] {:runtime-roots []})]
     (assert (not (contains? (:fns minimal) 5)) "boot! omitted when :runtime-roots []")
-    (assert (not (contains? (:fns minimal) 7)) "boot hook omitted when :runtime-roots []")))
+    (assert (not (contains? (:fns minimal) 7)) "boot hook omitted when :runtime-roots []")
+    (assert (not (contains? (:fns minimal) 8)) "lock omitted when :runtime-roots []")
+    (assert (not (contains? (:fns minimal) 9)) "with-lock omitted when :runtime-roots []")))
 
 :ok

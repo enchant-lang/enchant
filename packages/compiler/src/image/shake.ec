@@ -201,8 +201,8 @@
   "Compute the reachable subset of `graph` from `roots`.
 
    Optional `opts`:
-   - `:runtime-roots` (default `[\"ec.system/boot!\"]`): implicit lifecycle roots
-     retained whenever present in `:ns-vars`.
+   - `:runtime-roots` (default `[\"ec.system/boot!\" \"ec.system.process/lock\" \"ec.system.process/with-lock\"]`):
+     implicit lifecycle & ephemeral-lock runtime roots retained whenever present in `:ns-vars`.
    - `:explain?` (default `false`): record `:reasons` explaining why each kept
      item survived."
   ([graph roots] (shake graph roots nil))
@@ -210,7 +210,9 @@
    (let [explain? (if (and (some? opts) (:explain? opts)) true false)
          rt-roots (if (and (some? opts) (contains? opts :runtime-roots))
                     (:runtime-roots opts)
-                    ["ec.system/boot!"])
+                    ["ec.system/boot!"
+                     "ec.system.process/lock"
+                     "ec.system.process/with-lock"])
          init {:kept-fns #{}
                :kept-ns-vars {}
                :kept-globals #{}

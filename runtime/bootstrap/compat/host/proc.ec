@@ -454,3 +454,15 @@
    (when-let [p (:pid task)]
      (try (ec.system.process/exit p :kill) (catch _ nil)))
    nil))
+
+;; Bind `ec.core` actor convenience aliases AFTER `proc.server` functions exist so
+;; they resolve to real `UserFn` closures (and survive `.ecimg` reachability shaking).
+(ns ec.core)
+(def start proc.server/start)
+(def start-link proc.server/start-link)
+(def call proc.server/call)
+(def cast proc.server/cast)
+(def stop proc.server/stop)
+(def ok proc.server/ok)
+(def reply proc.server/reply)
+(def noreply proc.server/noreply)

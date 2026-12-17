@@ -662,10 +662,15 @@
     :else nil))
 (defn- agent-entry [initial]
   {:state (atom initial) :lock (ec.system.process/lock)})
+(defn- ensure-agents-table! []
+  (when (not= :__ec_agents__ (ec.table/whereis :__ec_agents__))
+    (ec.table/raw-new :__ec_agents__))
+  :__ec_agents__)
 (defn- registry-lock []
   (let [key [:agent/registry-lock]]
     (or (ec.table/get :__ec_agents__ key nil)
-        (do (ec.table/put-new :__ec_agents__ key (ec.system.process/lock))
+        (do (ensure-agents-table!)
+            (ec.table/put-new :__ec_agents__ key (ec.system.process/lock))
             (ec.table/get :__ec_agents__ key nil)))))
 (defn- start-agent [nm entry]
   (if-let [existing (when nm (ec.system.process/whereis nm))]
@@ -673,6 +678,7 @@
     (let [pid (ec.system.process/spawn (fn [] (receive [:__ec_agent_stop__] :ok)))]
       ;; Publish the cell before the name. Resolving either name or pid must
       ;; enter the same lock, even during the first concurrent connect.
+      (ensure-agents-table!)
       (ec.table/put :__ec_agents__ pid entry)
       (when nm (ec.system.process/register nm pid))
       (tuple :ok pid))))
@@ -694,6 +700,7 @@
   (let [id (if (keyword? a) (or (ec.system.process/whereis a) a) a)]
     (or (ec.table/get :__ec_agents__ id nil)
         (when (keyword? id)
+          (ensure-agents-table!)
           (ec.table/put-new :__ec_agents__ id (agent-entry {}))
           (ec.table/get :__ec_agents__ id nil))
         (throw (ex-info "Agent unavailable" {})))))

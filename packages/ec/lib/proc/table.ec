@@ -134,7 +134,7 @@
   [v]
   (or (nil? v) (= :undefined v)))
 
-(defn- tid-of [nm] (ec.core.functions/apply :ets :whereis (list nm)))
+(defn- tid-of [nm] (ets/whereis nm))
 
 (defn tid
   "The ETS table for `nm`, or nil when it does not exist."
@@ -149,7 +149,7 @@
    invariant nobody can read is a comment."
   [nm]
   (let [t (tid-of nm)]
-    (when-not (missing? t) (ec.core.functions/apply :ets :info (list t :owner)))))
+    (when-not (missing? t) (ets/info t :owner))))
 
 ;; ── the heir ────────────────────────────────────────────────────────────
 ;;
@@ -181,7 +181,7 @@
   (handle-call [:give-to nm pid] [_from st]
     (let [t (get st nm)]
       (if (some? t)
-        (do (ec.core.functions/apply :ets :give_away (list t pid nil))
+        (do (ets/give_away t pid nil)
             (reply :given (assoc st nm nil)))
         (reply :nothing st)))))
 
@@ -194,7 +194,7 @@
         base (or (:options spec) [:public :named_table])
         heir (Process/whereis HEIR)
         opts (concat [type] base (if (some? heir) [(tuple :heir heir nm)] []))]
-    (ec.core.functions/apply :ets :new (list nm (to-list opts)))))
+    (ets/new nm (to-list opts))))
 
 (defserver table-keeper
   (init [spec]

@@ -12,19 +12,42 @@ use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread::ThreadId;
 
-fn resource<T: Send + Sync + 'static>(v: Option<&Value>) -> Result<&T, String> {
+fn resource_kind(v: Option<&Value>) -> &'static str {
+    match v {
+        None => "missing",
+        Some(val) if val.is_nil() => "nil",
+        Some(val) if val.as_bool().is_some() => "boolean",
+        Some(val) if val.as_int().is_some() => "integer",
+        Some(val) if val.as_float().is_some() => "float",
+        Some(val) if val.as_atom().is_some() => "keyword",
+        Some(val) if val.as_symbol().is_some() => "symbol",
+        Some(val) if val.is_map_like() => "map",
+        Some(val) if val.is_atom_ref() => "atom",
+        Some(val) => match val.as_heap().map(|h| &h.payload) {
+            Some(HeapPayload::Vec(_)) => "vector",
+            Some(HeapPayload::Str { .. }) => "string",
+            Some(HeapPayload::Bytes { .. }) => "bytes",
+            _ => "value",
+        },
+    }
+}
+
+fn resource<'a, T: Send + Sync + 'static>(op: &str, v: Option<&'a Value>) -> Result<&'a T, String> {
     match v.and_then(Value::as_heap).map(|h| &h.payload) {
-        Some(HeapPayload::Resource(r)) => {
-            r.downcast_ref().ok_or_else(|| "wrong resource type".into())
-        }
-        _ => Err("expected native resource".into()),
+        Some(HeapPayload::Resource(r)) => r
+            .downcast_ref()
+            .ok_or_else(|| format!("{op}: wrong resource type")),
+        _ => Err(format!(
+            "{op}: expected native resource (got {})",
+            resource_kind(v)
+        )),
     }
 }
 
 type Handle = Mutex<Option<Arc<File>>>;
 
 fn fd_of(name: &str, v: Option<&Value>) -> Result<Arc<File>, String> {
-    resource::<Handle>(v)?
+    resource::<Handle>(name, v)?
         .lock()
         .unwrap()
         .clone()
@@ -124,7 +147,7 @@ pub fn with_lock<R>(lock: &Value, f: impl FnOnce() -> Result<R, String>) -> Resu
             self.0.release();
         }
     }
-    let l = resource::<ReLock>(Some(lock))?;
+    let l = resource::<ReLock>("ec.system.process/with-lock", Some(lock))?;
     l.acquire();
     let _guard = Guard(l);
     f()
@@ -168,7 +191,7 @@ pub fn dispatch(
             ))))))
         }
         "ec.io.fd/close" => {
-            resource::<Handle>(args.first())?.lock().unwrap().take();
+            resource::<Handle>(name, args.first())?.lock().unwrap().take();
             Value::keyword("ok")
         }
         "ec.io.fd/open?" => Value::bool(fd_of(name, args.first()).is_ok()),
@@ -219,7 +242,7 @@ pub fn dispatch(
         }
         "ec.io.fd/append" => {
             // Keep seek + write indivisible for users sharing this handle.
-            let guard = resource::<Handle>(args.first())?.lock().unwrap();
+            let guard = resource::<Handle>(name, args.first())?.lock().unwrap();
             let fd = guard.as_ref().ok_or("append on closed file")?;
             let data = args.get(1).ok_or("ec.io.fd/append expects bytes")?;
             let mut f = fd.as_ref();
