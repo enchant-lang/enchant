@@ -110,7 +110,33 @@
                        c' (lift-rec c n depth (dec rem))]
                    (if (nil? c') nil
                      (if (identical? c' c) t [:project (nth t 1) (nth t 2) c'])))
-        :shared (if (empty? (nth t 2)) t nil)
+        :shared (let [b (nth t 2) cnt (count b)]
+                  (cond
+                    (= cnt 0) t
+                    (= cnt 1) (let [b0 (nth b 0) b0' (lift-rec b0 n depth (dec rem))]
+                                (if (nil? b0') nil (if (identical? b0' b0) t [:shared (nth t 1) [b0'] (nth t 3)])))
+                    (= cnt 2) (let [b0 (nth b 0) b0' (lift-rec b0 n depth (dec rem))]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (lift-rec b1 n depth (dec rem))]
+                                    (if (nil? b1') nil
+                                      (if (and (identical? b0' b0) (identical? b1' b1)) t [:shared (nth t 1) [b0' b1'] (nth t 3)])))))
+                    (= cnt 3) (let [b0 (nth b 0) b0' (lift-rec b0 n depth (dec rem))]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (lift-rec b1 n depth (dec rem))]
+                                    (if (nil? b1') nil
+                                      (let [b2 (nth b 2) b2' (lift-rec b2 n depth (dec rem))]
+                                        (if (nil? b2') nil
+                                          (if (and (identical? b0' b0) (identical? b1' b1) (identical? b2' b2)) t [:shared (nth t 1) [b0' b1' b2'] (nth t 3)])))))))
+                    (= cnt 4) (let [b0 (nth b 0) b0' (lift-rec b0 n depth (dec rem))]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (lift-rec b1 n depth (dec rem))]
+                                    (if (nil? b1') nil
+                                      (let [b2 (nth b 2) b2' (lift-rec b2 n depth (dec rem))]
+                                        (if (nil? b2') nil
+                                          (let [b3 (nth b 3) b3' (lift-rec b3 n depth (dec rem))]
+                                            (if (nil? b3') nil
+                                              (if (and (identical? b0' b0) (identical? b1' b1) (identical? b2' b2) (identical? b3' b3)) t [:shared (nth t 1) [b0' b1' b2' b3'] (nth t 3)])))))))))
+                    :else nil))
         t))))
 
 (defn lift [t n]
@@ -276,39 +302,39 @@
                         (if (< r 0) -1 (recur (inc i) r))))))
         (bit-or (bit-shift-left n 1) open)))))
 
-;; Pure zero-atom, zero-map budget/closedness scan when every substituted arg is atomic.
-;; Eligible for x86-64 JIT via cold_throw uncommon traps!
+;; Pure zero-atom, zero-map, non-throwing budget/closedness scan when every substituted arg is atomic.
+;; Returns bit-packed ((remaining << 1) | open-bit), -1 on depth > 64, or -2 on budget exhaustion.
 (defn- charge-sub-atomic-rec [t depth budget open rem n-args]
   (cond
     (= rem 0) -1
-    (not (pos? budget)) (throw (ex-info "Kernel rejected :expansion-budget" {:phase :substitution :reason :expansion-budget}))
+    (not (pos? budget)) -2
     :else
     (let [n (dec budget) op (nth t 0)]
       (case op
         :var (let [j (- (nth t 1) depth)]
                (bit-or (bit-shift-left n 1) (if (or (= open 1) (>= j 0)) 1 0)))
         :app (let [r1 (charge-sub-atomic-rec (nth t 1) depth n open (dec rem) n-args)]
-               (if (< r1 0) -1
+               (if (< r1 0) r1
                  (charge-sub-atomic-rec (nth t 2) depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem) n-args)))
         :pi (let [r1 (charge-sub-atomic-rec (nth t 1) depth n open (dec rem) n-args)]
-              (if (< r1 0) -1
+              (if (< r1 0) r1
                 (charge-sub-atomic-rec (nth t 2) (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem) n-args)))
         :lambda (let [r1 (charge-sub-atomic-rec (nth t 1) depth n open (dec rem) n-args)]
-                  (if (< r1 0) -1
+                  (if (< r1 0) r1
                     (charge-sub-atomic-rec (nth t 2) (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem) n-args)))
         :let (let [r1 (charge-sub-atomic-rec (nth t 1) depth n open (dec rem) n-args)]
-               (if (< r1 0) -1
+               (if (< r1 0) r1
                  (let [r2 (charge-sub-atomic-rec (nth t 2) depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem) n-args)]
-                   (if (< r2 0) -1
+                   (if (< r2 0) r2
                      (charge-sub-atomic-rec (nth t 3) (inc depth) (bit-shift-right r2 1) (bit-and r2 1) (dec rem) n-args)))))
         :project (charge-sub-atomic-rec (nth t 3) depth n open (dec rem) n-args)
         :shared (let [b (nth t 2)]
-                  (when-not (<= (count b) n)
-                    (throw (ex-info "Kernel rejected :expansion-budget" {:phase :substitution :reason :expansion-budget})))
-                  (loop [i 0 cur (bit-or (bit-shift-left n 1) open)]
-                    (if (= i (count b)) cur
-                      (let [r (charge-sub-atomic-rec (nth b i) depth (bit-shift-right cur 1) (bit-and cur 1) (dec rem) n-args)]
-                        (if (< r 0) -1 (recur (inc i) r))))))
+                  (if-not (<= (count b) n)
+                    -2
+                    (loop [i 0 cur (bit-or (bit-shift-left n 1) open)]
+                      (if (= i (count b)) cur
+                        (let [r (charge-sub-atomic-rec (nth b i) depth (bit-shift-right cur 1) (bit-and cur 1) (dec rem) n-args)]
+                          (if (< r 0) r (recur (inc i) r)))))))
         (bit-or (bit-shift-left n 1) open)))))
 
 ;; Non-throwing size/closedness probe for pre-measuring small substitution args
@@ -347,51 +373,51 @@
                           (if (< r 0) -1 (recur (inc i) r)))))))
         (bit-or (bit-shift-left n 1) open)))))
 
-;; Pure zero-atom, zero-map budget/closedness scan for single pre-measured arg.
-;; Eligible for native x86-64 JIT via cold_throw uncommon traps!
+;; Pure zero-atom, zero-map, non-throwing budget/closedness scan for single pre-measured arg.
+;; Returns bit-packed ((remaining << 1) | open-bit), -1 on depth > 64, or -2 on budget exhaustion.
 (defn- charge-one-sized-rec [t depth budget open rem arg-size]
   (cond
     (= rem 0) -1
-    (not (pos? budget)) (throw (ex-info "Kernel rejected :expansion-budget" {:phase :substitution :reason :expansion-budget}))
+    (not (pos? budget)) -2
     :else
     (let [n (dec budget) op (nth t 0)]
       (case op
         :var (let [j (- (nth t 1) depth)]
                (if (= j 0)
-                 (do (when-not (<= arg-size budget)
-                       (throw (ex-info "Kernel rejected :expansion-budget" {:phase :substitution :reason :expansion-budget})))
-                     (bit-or (bit-shift-left (- budget arg-size) 1) 1))
+                 (if-not (<= arg-size budget)
+                   -2
+                   (bit-or (bit-shift-left (- budget arg-size) 1) 1))
                  (bit-or (bit-shift-left n 1) (if (or (= open 1) (> j 0)) 1 0))))
         :app (let [r1 (charge-one-sized-rec (nth t 1) depth n open (dec rem) arg-size)]
-               (if (< r1 0) -1
+               (if (< r1 0) r1
                  (charge-one-sized-rec (nth t 2) depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem) arg-size)))
         :pi (let [r1 (charge-one-sized-rec (nth t 1) depth n open (dec rem) arg-size)]
-              (if (< r1 0) -1
+              (if (< r1 0) r1
                 (charge-one-sized-rec (nth t 2) (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem) arg-size)))
         :lambda (let [r1 (charge-one-sized-rec (nth t 1) depth n open (dec rem) arg-size)]
-                  (if (< r1 0) -1
+                  (if (< r1 0) r1
                     (charge-one-sized-rec (nth t 2) (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem) arg-size)))
         :let (let [r1 (charge-one-sized-rec (nth t 1) depth n open (dec rem) arg-size)]
-               (if (< r1 0) -1
+               (if (< r1 0) r1
                  (let [r2 (charge-one-sized-rec (nth t 2) depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem) arg-size)]
-                   (if (< r2 0) -1
+                   (if (< r2 0) r2
                      (charge-one-sized-rec (nth t 3) (inc depth) (bit-shift-right r2 1) (bit-and r2 1) (dec rem) arg-size)))))
         :project (charge-one-sized-rec (nth t 3) depth n open (dec rem) arg-size)
         :shared (let [b (nth t 2)]
-                  (when-not (<= (count b) n)
-                    (throw (ex-info "Kernel rejected :expansion-budget" {:phase :substitution :reason :expansion-budget})))
-                  (loop [i 0 cur (bit-or (bit-shift-left n 1) open)]
-                    (if (= i (count b)) cur
-                      (let [r (charge-one-sized-rec (nth b i) depth (bit-shift-right cur 1) (bit-and cur 1) (dec rem) arg-size)]
-                        (if (< r 0) -1 (recur (inc i) r))))))
+                  (if-not (<= (count b) n)
+                    -2
+                    (loop [i 0 cur (bit-or (bit-shift-left n 1) open)]
+                      (if (= i (count b)) cur
+                        (let [r (charge-one-sized-rec (nth b i) depth (bit-shift-right cur 1) (bit-and cur 1) (dec rem) arg-size)]
+                          (if (< r 0) r (recur (inc i) r)))))))
         (bit-or (bit-shift-left n 1) open)))))
 
-;; Pure zero-atom, zero-map budget/closedness scan for multi-arg pre-measured `sizes` vector
+;; Pure zero-atom, zero-map, non-throwing budget/closedness scan for multi-arg pre-measured `sizes` vector
 ;; (indexed in slot order `j = 0..n-args-1`). Eligible for native x86-64 JIT!
 (defn- charge-sized-rec [t depth budget open rem sizes]
   (cond
     (= rem 0) -1
-    (not (pos? budget)) (throw (ex-info "Kernel rejected :expansion-budget" {:phase :substitution :reason :expansion-budget}))
+    (not (pos? budget)) -2
     :else
     (let [n (dec budget) op (nth t 0)]
       (case op
@@ -399,60 +425,92 @@
                    n-args (count sizes)]
                (if (and (<= 0 j) (< j n-args))
                  (let [sz (nth sizes j)]
-                   (when-not (<= sz budget)
-                     (throw (ex-info "Kernel rejected :expansion-budget" {:phase :substitution :reason :expansion-budget})))
-                   (bit-or (bit-shift-left (- budget sz) 1) 1))
+                   (if-not (<= sz budget)
+                     -2
+                     (bit-or (bit-shift-left (- budget sz) 1) 1)))
                  (bit-or (bit-shift-left n 1) (if (or (= open 1) (>= j 0)) 1 0))))
         :app (let [r1 (charge-sized-rec (nth t 1) depth n open (dec rem) sizes)]
-               (if (< r1 0) -1
+               (if (< r1 0) r1
                  (charge-sized-rec (nth t 2) depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem) sizes)))
         :pi (let [r1 (charge-sized-rec (nth t 1) depth n open (dec rem) sizes)]
-              (if (< r1 0) -1
+              (if (< r1 0) r1
                 (charge-sized-rec (nth t 2) (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem) sizes)))
         :lambda (let [r1 (charge-sized-rec (nth t 1) depth n open (dec rem) sizes)]
-                  (if (< r1 0) -1
+                  (if (< r1 0) r1
                     (charge-sized-rec (nth t 2) (inc depth) (bit-shift-right r1 1) (bit-and r1 1) (dec rem) sizes)))
         :let (let [r1 (charge-sized-rec (nth t 1) depth n open (dec rem) sizes)]
-               (if (< r1 0) -1
+               (if (< r1 0) r1
                  (let [r2 (charge-sized-rec (nth t 2) depth (bit-shift-right r1 1) (bit-and r1 1) (dec rem) sizes)]
-                   (if (< r2 0) -1
+                   (if (< r2 0) r2
                      (charge-sized-rec (nth t 3) (inc depth) (bit-shift-right r2 1) (bit-and r2 1) (dec rem) sizes)))))
         :project (charge-sized-rec (nth t 3) depth n open (dec rem) sizes)
         :shared (let [b (nth t 2)]
-                  (when-not (<= (count b) n)
-                    (throw (ex-info "Kernel rejected :expansion-budget" {:phase :substitution :reason :expansion-budget})))
-                  (loop [i 0 cur (bit-or (bit-shift-left n 1) open)]
-                    (if (= i (count b)) cur
-                      (let [r (charge-sized-rec (nth b i) depth (bit-shift-right cur 1) (bit-and cur 1) (dec rem) sizes)]
-                        (if (< r 0) -1 (recur (inc i) r))))))
+                  (if-not (<= (count b) n)
+                    -2
+                    (loop [i 0 cur (bit-or (bit-shift-left n 1) open)]
+                      (if (= i (count b)) cur
+                        (let [r (charge-sized-rec (nth b i) depth (bit-shift-right cur 1) (bit-and cur 1) (dec rem) sizes)]
+                          (if (< r 0) r (recur (inc i) r)))))))
         (bit-or (bit-shift-left n 1) open)))))
 
-;; Pre-measure up to 16 args in slot order (returning [sizes closed-mask max-open-size] or nil
+(defn- arg-measure [arg]
+  (case (nth arg 0)
+    :var 2046
+    :sort 2046
+    :const 2046
+    :nat 2046
+    :string 2046
+    (measure-arg-rec arg 0 1024 0 64)))
+
+;; Pre-measure up to 16 args in slot order (returning [sizes open-mask max-open-size] or nil
 ;; if any arg exceeds 1024 nodes / depth 64 so caller uses exact lazy path).
+;; Unrolled n=2,3 fast paths stay 100% loop-free native x86-64 JIT!
 (defn- premeasure-args [args start end forward?]
   (let [n (- end start)]
-    (if (> n 16)
+    (cond
+      (= n 2)
+      (let [r0 (arg-measure (nth args (if forward? start (dec end))))]
+        (if (< r0 0) nil
+          (let [r1 (arg-measure (nth args (if forward? (inc start) (- end 2))))]
+            (if (< r1 0) nil
+              (let [s0 (- 1024 (bit-shift-right r0 1))
+                    o0 (bit-and r0 1)
+                    s1 (- 1024 (bit-shift-right r1 1))
+                    o1 (bit-and r1 1)
+                    om (bit-or o0 (bit-shift-left o1 1))
+                    mo (max (if (= o0 1) s0 0) (if (= o1 1) s1 0))]
+                [[s0 s1] om mo])))))
+      (= n 3)
+      (let [r0 (arg-measure (nth args (if forward? start (dec end))))]
+        (if (< r0 0) nil
+          (let [r1 (arg-measure (nth args (if forward? (inc start) (- end 2))))]
+            (if (< r1 0) nil
+              (let [r2 (arg-measure (nth args (if forward? (+ start 2) (- end 3))))]
+                (if (< r2 0) nil
+                  (let [s0 (- 1024 (bit-shift-right r0 1))
+                        o0 (bit-and r0 1)
+                        s1 (- 1024 (bit-shift-right r1 1))
+                        o1 (bit-and r1 1)
+                        s2 (- 1024 (bit-shift-right r2 1))
+                        o2 (bit-and r2 1)
+                        om (bit-or o0 (bit-or (bit-shift-left o1 1) (bit-shift-left o2 2)))
+                        mo (max (if (= o0 1) s0 0) (max (if (= o1 1) s1 0) (if (= o2 1) s2 0)))]
+                    [[s0 s1 s2] om mo])))))))
+      (> n 16)
       nil
+      :else
       (loop [j 0 sizes [] open-mask 0 max-open 0]
         (if (= j n)
           [sizes open-mask max-open]
-          (let [arg (nth args (if forward? (+ start j) (- (dec end) j)))
-                op (nth arg 0)]
-            (case op
-              :var (recur (inc j) (conj sizes 1) open-mask max-open)
-              :sort (recur (inc j) (conj sizes 1) open-mask max-open)
-              :const (recur (inc j) (conj sizes 1) open-mask max-open)
-              :nat (recur (inc j) (conj sizes 1) open-mask max-open)
-              :string (recur (inc j) (conj sizes 1) open-mask max-open)
-              (let [r (measure-arg-rec arg 0 1024 0 64)]
-                (if (< r 0)
-                  nil
-                  (let [sz (- 1024 (bit-shift-right r 1))
-                        open? (not= 0 (bit-and r 1))]
-                    (recur (inc j)
-                           (conj sizes sz)
-                           (if open? (bit-or open-mask (bit-shift-left 1 j)) open-mask)
-                           (if (and open? (> sz max-open)) sz max-open))))))))))))
+          (let [r (arg-measure (nth args (if forward? (+ start j) (- (dec end) j))))]
+            (if (< r 0)
+              nil
+              (let [sz (- 1024 (bit-shift-right r 1))
+                    open? (not= 0 (bit-and r 1))]
+                (recur (inc j)
+                       (conj sizes sz)
+                       (if open? (bit-or open-mask (bit-shift-left 1 j)) open-mask)
+                       (if (and open? (> sz max-open)) sz max-open))))))))))
 
 (defn- all-atomic-args? [args start end]
   (loop [i start]
@@ -594,7 +652,33 @@
                        c' (sub-one-closed-rec c depth (dec rem) arg forward?)]
                    (if (nil? c') nil
                      (if (identical? c' c) t [:project (nth t 1) (nth t 2) c'])))
-        :shared (if (empty? (nth t 2)) t nil)
+        :shared (let [b (nth t 2) cnt (count b)]
+                  (cond
+                    (= cnt 0) t
+                    (= cnt 1) (let [b0 (nth b 0) b0' (sub-one-closed-rec b0 depth (dec rem) arg forward?)]
+                                (if (nil? b0') nil (if (identical? b0' b0) t [:shared (nth t 1) [b0'] (nth t 3)])))
+                    (= cnt 2) (let [b0 (nth b 0) b0' (sub-one-closed-rec b0 depth (dec rem) arg forward?)]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (sub-one-closed-rec b1 depth (dec rem) arg forward?)]
+                                    (if (nil? b1') nil
+                                      (if (and (identical? b0' b0) (identical? b1' b1)) t [:shared (nth t 1) [b0' b1'] (nth t 3)])))))
+                    (= cnt 3) (let [b0 (nth b 0) b0' (sub-one-closed-rec b0 depth (dec rem) arg forward?)]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (sub-one-closed-rec b1 depth (dec rem) arg forward?)]
+                                    (if (nil? b1') nil
+                                      (let [b2 (nth b 2) b2' (sub-one-closed-rec b2 depth (dec rem) arg forward?)]
+                                        (if (nil? b2') nil
+                                          (if (and (identical? b0' b0) (identical? b1' b1) (identical? b2' b2)) t [:shared (nth t 1) [b0' b1' b2'] (nth t 3)])))))))
+                    (= cnt 4) (let [b0 (nth b 0) b0' (sub-one-closed-rec b0 depth (dec rem) arg forward?)]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (sub-one-closed-rec b1 depth (dec rem) arg forward?)]
+                                    (if (nil? b1') nil
+                                      (let [b2 (nth b 2) b2' (sub-one-closed-rec b2 depth (dec rem) arg forward?)]
+                                        (if (nil? b2') nil
+                                          (let [b3 (nth b 3) b3' (sub-one-closed-rec b3 depth (dec rem) arg forward?)]
+                                            (if (nil? b3') nil
+                                              (if (and (identical? b0' b0) (identical? b1' b1) (identical? b2' b2) (identical? b3' b3)) t [:shared (nth t 1) [b0' b1' b2' b3'] (nth t 3)])))))))))
+                    :else nil))
         t))))
 
 ;; Pure JIT-eligible substitution when EVERY substituted arg is closed or atomic
@@ -647,7 +731,33 @@
                        c' (sub-closed-rec c depth (dec rem) spec)]
                    (if (nil? c') nil
                      (if (identical? c' c) t [:project (nth t 1) (nth t 2) c'])))
-        :shared (if (empty? (nth t 2)) t nil)
+        :shared (let [b (nth t 2) cnt (count b)]
+                  (cond
+                    (= cnt 0) t
+                    (= cnt 1) (let [b0 (nth b 0) b0' (sub-closed-rec b0 depth (dec rem) spec)]
+                                (if (nil? b0') nil (if (identical? b0' b0) t [:shared (nth t 1) [b0'] (nth t 3)])))
+                    (= cnt 2) (let [b0 (nth b 0) b0' (sub-closed-rec b0 depth (dec rem) spec)]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (sub-closed-rec b1 depth (dec rem) spec)]
+                                    (if (nil? b1') nil
+                                      (if (and (identical? b0' b0) (identical? b1' b1)) t [:shared (nth t 1) [b0' b1'] (nth t 3)])))))
+                    (= cnt 3) (let [b0 (nth b 0) b0' (sub-closed-rec b0 depth (dec rem) spec)]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (sub-closed-rec b1 depth (dec rem) spec)]
+                                    (if (nil? b1') nil
+                                      (let [b2 (nth b 2) b2' (sub-closed-rec b2 depth (dec rem) spec)]
+                                        (if (nil? b2') nil
+                                          (if (and (identical? b0' b0) (identical? b1' b1) (identical? b2' b2)) t [:shared (nth t 1) [b0' b1' b2'] (nth t 3)])))))))
+                    (= cnt 4) (let [b0 (nth b 0) b0' (sub-closed-rec b0 depth (dec rem) spec)]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (sub-closed-rec b1 depth (dec rem) spec)]
+                                    (if (nil? b1') nil
+                                      (let [b2 (nth b 2) b2' (sub-closed-rec b2 depth (dec rem) spec)]
+                                        (if (nil? b2') nil
+                                          (let [b3 (nth b 3) b3' (sub-closed-rec b3 depth (dec rem) spec)]
+                                            (if (nil? b3') nil
+                                              (if (and (identical? b0' b0) (identical? b1' b1) (identical? b2' b2) (identical? b3' b3)) t [:shared (nth t 1) [b0' b1' b2' b3'] (nth t 3)])))))))))
+                    :else nil))
         t))))
 
 ;; Pure JIT-eligible substitution for small open args (max-open-size <= 32, zero atoms!).
@@ -704,7 +814,33 @@
                        c' (sub-open-small-rec c depth (dec rem) spec)]
                    (if (nil? c') nil
                      (if (identical? c' c) t [:project (nth t 1) (nth t 2) c'])))
-        :shared (if (empty? (nth t 2)) t nil)
+        :shared (let [b (nth t 2) cnt (count b)]
+                  (cond
+                    (= cnt 0) t
+                    (= cnt 1) (let [b0 (nth b 0) b0' (sub-open-small-rec b0 depth (dec rem) spec)]
+                                (if (nil? b0') nil (if (identical? b0' b0) t [:shared (nth t 1) [b0'] (nth t 3)])))
+                    (= cnt 2) (let [b0 (nth b 0) b0' (sub-open-small-rec b0 depth (dec rem) spec)]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (sub-open-small-rec b1 depth (dec rem) spec)]
+                                    (if (nil? b1') nil
+                                      (if (and (identical? b0' b0) (identical? b1' b1)) t [:shared (nth t 1) [b0' b1'] (nth t 3)])))))
+                    (= cnt 3) (let [b0 (nth b 0) b0' (sub-open-small-rec b0 depth (dec rem) spec)]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (sub-open-small-rec b1 depth (dec rem) spec)]
+                                    (if (nil? b1') nil
+                                      (let [b2 (nth b 2) b2' (sub-open-small-rec b2 depth (dec rem) spec)]
+                                        (if (nil? b2') nil
+                                          (if (and (identical? b0' b0) (identical? b1' b1) (identical? b2' b2)) t [:shared (nth t 1) [b0' b1' b2'] (nth t 3)])))))))
+                    (= cnt 4) (let [b0 (nth b 0) b0' (sub-open-small-rec b0 depth (dec rem) spec)]
+                                (if (nil? b0') nil
+                                  (let [b1 (nth b 1) b1' (sub-open-small-rec b1 depth (dec rem) spec)]
+                                    (if (nil? b1') nil
+                                      (let [b2 (nth b 2) b2' (sub-open-small-rec b2 depth (dec rem) spec)]
+                                        (if (nil? b2') nil
+                                          (let [b3 (nth b 3) b3' (sub-open-small-rec b3 depth (dec rem) spec)]
+                                            (if (nil? b3') nil
+                                              (if (and (identical? b0' b0) (identical? b1' b1) (identical? b2' b2) (identical? b3' b3)) t [:shared (nth t 1) [b0' b1' b2' b3'] (nth t 3)])))))))))
+                    :else nil))
         t))))
 
 (defn- substitute-tree [body args start end forward?]
@@ -809,6 +945,71 @@
                         res)))
                   body)))))))))
 
+;; 100% pure, zero-TryPush fast substitution for native x86-64 JIT.
+;; Returns the substituted term on the common path (< 50k nodes, depth <= 64, no non-empty :shared,
+;; open args <= 64 nodes), or nil so `delayed-substitution` falls back to `delayed-retry`/`substitute`.
+(defn- substitute-fast [body args start end forward?]
+  (let [op (nth body 0)]
+    (case op
+      :sort body
+      :const body
+      :string body
+      :nat body
+      :var (let [i (nth body 1) n (- end start)]
+             (if (>= i n)
+               (if forward? nil [:var (- i n)])
+               (let [arg (nth args (if forward? (+ start i) (- (dec end) i)))]
+                 (case (nth arg 0)
+                   :var arg
+                   :sort arg
+                   :const arg
+                   :nat arg
+                   :string arg
+                   (if (>= (measure-arg-rec arg 0 1024 0 64) 0) arg nil)))))
+      (let [n-args (- end start)]
+        (if (= n-args 1)
+          (let [arg (nth args start)
+                arg-op (nth arg 0)
+                atomic? (case arg-op :var true :sort true :const true :nat true :string true false)]
+            (if atomic?
+              (let [r (charge-sub-atomic-rec body 0 50000 0 64 1)]
+                (cond
+                  (< r 0) nil
+                  (= 0 (bit-and r 1)) body
+                  :else (sub-one-closed-rec body 0 64 arg forward?)))
+              (let [mr (measure-arg-rec arg 0 1024 0 64)]
+                (if (< mr 0)
+                  nil
+                  (let [arg-size (- 1024 (bit-shift-right mr 1))
+                        arg-closed? (= 0 (bit-and mr 1))
+                        r (charge-one-sized-rec body 0 50000 0 64 arg-size)]
+                    (cond
+                      (< r 0) nil
+                      (= 0 (bit-and r 1)) body
+                      arg-closed? (sub-one-closed-rec body 0 64 arg forward?)
+                      (<= arg-size 64) (sub-open-small-rec body 0 64 [args start end 1 forward? 1])
+                      :else nil))))))
+          (let [atomic? (all-atomic-args? args start end)]
+            (if atomic?
+              (let [r (charge-sub-atomic-rec body 0 50000 0 64 n-args)]
+                (cond
+                  (< r 0) nil
+                  (= 0 (bit-and r 1)) body
+                  :else (sub-closed-rec body 0 64 [args start end n-args forward?])))
+              (let [pm (premeasure-args args start end forward?)]
+                (if (nil? pm)
+                  nil
+                  (let [sizes (nth pm 0)
+                        open-mask (nth pm 1)
+                        max-open (nth pm 2)
+                        r (charge-sized-rec body 0 50000 0 64 sizes)]
+                    (cond
+                      (< r 0) nil
+                      (= 0 (bit-and r 1)) body
+                      (= open-mask 0) (sub-closed-rec body 0 64 [args start end n-args forward?])
+                      (<= max-open 64) (sub-open-small-rec body 0 64 [args start end n-args forward? open-mask])
+                      :else nil)))))))))))
+
 (defn- substitute [body args start end forward?]
   (case (nth body 0)
     :sort body
@@ -848,21 +1049,26 @@
     [:var (+ depth slot)]))
 
 (defn- capture-rec [t depth rem slots args]
-  (if (zero? rem)
+  (if (= rem 0)
     (rewrite t depth nil (fn [i d] (capture-var i d slots args)))
     (let [[op a b c] t]
       (case op
         :var (if (< a depth) t (capture-var a depth slots args))
-        :app [:app (capture-rec a depth (dec rem) slots args)
-                   (capture-rec b depth (dec rem) slots args)]
-        :pi [:pi (capture-rec a depth (dec rem) slots args)
-                 (capture-rec b (inc depth) (dec rem) slots args)]
-        :lambda [:lambda (capture-rec a depth (dec rem) slots args)
-                         (capture-rec b (inc depth) (dec rem) slots args)]
-        :let [:let (capture-rec a depth (dec rem) slots args)
-                   (capture-rec b depth (dec rem) slots args)
-                   (capture-rec c (inc depth) (dec rem) slots args)]
-        :project [:project a b (capture-rec c depth (dec rem) slots args)]
+        :app (let [a' (capture-rec a depth (dec rem) slots args)
+                   b' (capture-rec b depth (dec rem) slots args)]
+               (if (and (identical? a' a) (identical? b' b)) t [:app a' b']))
+        :pi (let [a' (capture-rec a depth (dec rem) slots args)
+                  b' (capture-rec b (inc depth) (dec rem) slots args)]
+              (if (and (identical? a' a) (identical? b' b)) t [:pi a' b']))
+        :lambda (let [a' (capture-rec a depth (dec rem) slots args)
+                      b' (capture-rec b (inc depth) (dec rem) slots args)]
+                  (if (and (identical? a' a) (identical? b' b)) t [:lambda a' b']))
+        :let (let [a' (capture-rec a depth (dec rem) slots args)
+                   b' (capture-rec b depth (dec rem) slots args)
+                   c' (capture-rec c (inc depth) (dec rem) slots args)]
+               (if (and (identical? a' a) (identical? b' b) (identical? c' c)) t [:let a' b' c']))
+        :project (let [c' (capture-rec c depth (dec rem) slots args)]
+                   (if (identical? c' c) t [:project a b c']))
         :shared (if (empty? b) t
                   [:shared a (mapv #(capture-rec % depth (dec rem) slots args) b) c])
         t))))
@@ -898,7 +1104,7 @@
         (memo/remember! cache entry (vec free)))))
 
 (defn- renumber-rec [t depth old new positions rem]
-  (if (zero? rem)
+  (if (= rem 0)
     (rewrite t depth nil (fn [i d]
                            (let [j (get positions (+ old (- i d)))]
                              (when-not (and (some? j) (>= j new))
@@ -911,16 +1117,21 @@
                  (when-not (and (some? j) (>= j new))
                    (ensure! false :scope {:index a}))
                  [:var (+ depth (- j new))]))
-        :app [:app (renumber-rec a depth old new positions (dec rem))
-                   (renumber-rec b depth old new positions (dec rem))]
-        :pi [:pi (renumber-rec a depth old new positions (dec rem))
-                 (renumber-rec b (inc depth) old new positions (dec rem))]
-        :lambda [:lambda (renumber-rec a depth old new positions (dec rem))
-                         (renumber-rec b (inc depth) old new positions (dec rem))]
-        :let [:let (renumber-rec a depth old new positions (dec rem))
-                   (renumber-rec b depth old new positions (dec rem))
-                   (renumber-rec c (inc depth) old new positions (dec rem))]
-        :project [:project a b (renumber-rec c depth old new positions (dec rem))]
+        :app (let [a' (renumber-rec a depth old new positions (dec rem))
+                   b' (renumber-rec b depth old new positions (dec rem))]
+               (if (and (identical? a' a) (identical? b' b)) t [:app a' b']))
+        :pi (let [a' (renumber-rec a depth old new positions (dec rem))
+                  b' (renumber-rec b (inc depth) old new positions (dec rem))]
+              (if (and (identical? a' a) (identical? b' b)) t [:pi a' b']))
+        :lambda (let [a' (renumber-rec a depth old new positions (dec rem))
+                      b' (renumber-rec b (inc depth) old new positions (dec rem))]
+                  (if (and (identical? a' a) (identical? b' b)) t [:lambda a' b']))
+        :let (let [a' (renumber-rec a depth old new positions (dec rem))
+                   b' (renumber-rec b depth old new positions (dec rem))
+                   c' (renumber-rec c (inc depth) old new positions (dec rem))]
+               (if (and (identical? a' a) (identical? b' b) (identical? c' c)) t [:let a' b' c']))
+        :project (let [c' (renumber-rec c depth old new positions (dec rem))]
+                   (if (identical? c' c) t [:project a b c']))
         :shared (if (empty? b) t
                   [:shared a (mapv #(renumber-rec % depth old new positions (dec rem)) b) c])
         t))))
@@ -1085,7 +1296,23 @@
                    (if (nil? r1) nil
                      (let [c' (nth r1 0)]
                        [(if (identical? c' c) t [:project (nth t 1) (nth t 2) c']) (nth r1 1)])))
-        :shared nil
+        :shared (let [b (nth t 2) c (nth t 3)
+                      cr (spec-levels us c bud)]
+                  (if (nil? cr) nil
+                    (let [c' (nth cr 0) bud0 (nth cr 1) cnt (count b)]
+                      (cond
+                        (= cnt 0) [(if (identical? c' c) t [:shared (nth t 1) b c']) bud0]
+                        (= cnt 1) (let [b0 (nth b 0) r0 (spec-pure-rec b0 us (dec rem) bud0)]
+                                    (if (nil? r0) nil
+                                      (let [b0' (nth r0 0)]
+                                        [(if (and (identical? c' c) (identical? b0' b0)) t [:shared (nth t 1) [b0'] c']) (nth r0 1)])))
+                        (= cnt 2) (let [b0 (nth b 0) r0 (spec-pure-rec b0 us (dec rem) bud0)]
+                                    (if (nil? r0) nil
+                                      (let [b0' (nth r0 0) b1 (nth b 1) r1 (spec-pure-rec b1 us (dec rem) (nth r0 1))]
+                                        (if (nil? r1) nil
+                                          (let [b1' (nth r1 0)]
+                                            [(if (and (identical? c' c) (identical? b0' b0) (identical? b1' b1)) t [:shared (nth t 1) [b0' b1'] c']) (nth r1 1)])))))
+                        :else nil))))
         [t bud]))))
 
 (defn specialize [us t]
@@ -1117,6 +1344,9 @@
   (if (or (empty? us) (= us (:us d))) t
     (specialize (zipmap (:params d) us) t)))
 
+(defn- instance-type-miss [cache key d us t]
+  (memo/remember! cache key (specialize (zipmap (:params d) us) t)))
+
 (defn instance-type
   "Memoized constant type instantiation preserving pointer identity across calls."
   [env d us]
@@ -1127,7 +1357,7 @@
       (if-let [cache (:instances env)]
         (let [key [(:name d) us]]
           (or (memo/lookup cache key)
-              (memo/remember! cache key (specialize (zipmap (:params d) us) t))))
+              (instance-type-miss cache key d us t)))
         (specialize (zipmap (:params d) us) t)))))
 
 (defn apps [f args] (reduce (fn [t x] [:app t x]) f args))
@@ -1407,7 +1637,7 @@
           (recur t depth stack true))))))
 
 (defn- capture-beta-rec [t depth rem slots args]
-  (if (zero? rem)
+  (if (= rem 0)
     (capture-beta-iter t depth slots args)
     (let [[op a b c] t]
       (case op
@@ -1493,9 +1723,12 @@
       :const body
       :nat body
       :string body
-      (if (cache-redexes env)
-        (delayed-retry env body args start end forward?)
-        (substitute body args start end forward?)))))
+      (let [fast (substitute-fast body args start end forward?)]
+        (if (some? fast)
+          fast
+          (if (cache-redexes env)
+            (delayed-retry env body args start end forward?)
+            (substitute body args start end forward?)))))))
 
 ;; The telescope shape is independent of universe arguments. Only
 ;; specialize the part that survives, before inserting any caller terms.
@@ -1720,10 +1953,16 @@
       false)))
 
 (defn- has-bindings? [ctx]
-  (loop [xs ctx]
-    (if (seq xs)
-      (if (= :binding (first (first xs))) true (recur (rest xs)))
-      false)))
+  (if (vector? ctx)
+    (let [n (count ctx)]
+      (loop [i 0]
+        (if (= i n)
+          false
+          (if (= :binding (nth (nth ctx i) 0)) true (recur (inc i))))))
+    (loop [xs ctx]
+      (if (seq xs)
+        (if (= :binding (nth (first xs) 0)) true (recur (rest xs)))
+        false))))
 
 (defn in-scope [env ctx]
   (let [cache (cache-inferred env)
@@ -2147,29 +2386,25 @@
                   true))
               ok))))))
 
-(defn- comparison-budget! [n]
-  (throw (ex-info "Conversion request budget"
-                  {:reason :comparison-budget :phase :conversion :requests n})))
-
 (defn- request! [calls limit]
   (let [n (inc @calls)]
-    (reset! calls n)
-    (when (and limit (> n limit)) (comparison-budget! n))
-    n))
+    (when (and limit (> n limit))
+      (throw (ex-info "Conversion request budget"
+                      {:reason :comparison-budget :phase :conversion :requests n})))
+    (reset! calls n)))
 
-(defn equal? [env a b]
-  ;; Cached heads can hide a large comparison tree from the reduction
-  ;; counter. Remember completed comparisons in this judgment only.
-  ;; Both verdicts require the exact local context and conversion mode.
-  ;; Charge every lookup, including a syntactic match or a cached hit.
+(defn- equal-fast [a b]
+  (cond
+    (= a b) :true
+    (and (= :nat (nth a 0)) (= :nat (nth b 0))) :false
+    (and (= :sort (nth a 0)) (= :sort (nth b 0))) (if (level/equivalent? (nth a 1) (nth b 1)) :true :false)
+    :else nil))
+
+(defn- equal-slow [env a b]
   (let [calls (:comparisons env)
         before (when calls (request! calls (:comparison-limit env)))]
-    (cond
-      (= a b) true
-      (and (= :nat (nth a 0)) (= :nat (nth b 0))) false
-      (and (= :sort (nth a 0)) (= :sort (nth b 0))) (level/equivalent? (nth a 1) (nth b 1))
-      (not (and calls (cache-verdicts env))) (compare-terms env a b)
-      :else
+    (if (not (and calls (cache-verdicts env)))
+      (compare-terms env a b)
       (let [cache (cache-verdicts env)
             non-empty? (pos? (count @cache))
             key (when non-empty? [(scope-key env) (some? (:infer env)) (:expand-open env) a b])
@@ -2182,6 +2417,18 @@
                 (or key [(scope-key env) (some? (:infer env)) (:expand-open env) a b])
                 (if ok :equal :different)))
             ok))))))
+
+(defn equal? [env a b]
+  ;; Cached heads can hide a large comparison tree from the reduction
+  ;; counter. Remember completed comparisons in this judgment only.
+  ;; Both verdicts require the exact local context and conversion mode.
+  ;; Charge every lookup, including a syntactic match or a cached hit.
+  (let [fast (equal-fast a b)]
+    (if (some? fast)
+      (do (when-let [calls (:comparisons env)]
+            (request! calls (:comparison-limit env)))
+          (identical? :true fast))
+      (equal-slow env a b))))
 
 ;; Certify the defining equations on fresh variables before using the
 ;; bounded host arithmetic operations for closed numerals.

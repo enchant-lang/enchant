@@ -3055,10 +3055,11 @@ pub static AUTO_TIER_DEOPTS: std::sync::atomic::AtomicU64 = std::sync::atomic::A
 pub static AUTO_TIER_INLINED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Monomorphic Inline Cache (IC) slot for `Op::GetKw` in Value-Register Tier-1 x86_64 JIT.
-#[repr(C)]
+/// Packed into a single `AtomicU64` (`low32 = shape_id`, `high32 = slot_off`) so concurrent
+/// worker threads always read a tear-free `(shape_id, slot_off)` pair in one 64-bit load!
+#[repr(C, align(8))]
 pub struct GetKwIcSlot {
-    pub shape_id: u32,
-    pub slot_off: u32,
+    pub packed: std::sync::atomic::AtomicU64,
 }
 
 pub struct AutoTierJitCode {
@@ -3071,6 +3072,7 @@ pub struct AutoTierJitCode {
     pub returns_bool: bool,
     pub is_value_mode: bool,
     pub uses_scratch: bool,
+    pub has_side_effect: bool,
     pub code_bytes: usize,
     pub compile_us: f64,
 }
@@ -3565,6 +3567,7 @@ pub fn compile_bc_arity_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
         returns_bool,
         is_value_mode: false,
         uses_scratch: false,
+        has_side_effect: false,
         code_bytes,
         compile_us,
     }))
@@ -3803,7 +3806,7 @@ extern "C" fn ec_jit_is_integer_borrowed(bits: u64) -> u64 {
 #[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_is_vec_borrowed(bits: u64) -> u64 {
     let v = unsafe { crate::value::Value::from_raw_bits_borrowed(bits) };
-    if matches!(v.as_heap().map(|h| &h.payload), Some(crate::value::HeapPayload::Vec(_))) {
+    if matches!(v.payload_ref(), Some(crate::value::HeapPayload::Vec(_))) {
         VJIT_TRUE
     } else {
         VJIT_FALSE
@@ -3813,10 +3816,7 @@ extern "C" fn ec_jit_is_vec_borrowed(bits: u64) -> u64 {
 #[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_is_map_borrowed(bits: u64) -> u64 {
     let v = unsafe { crate::value::Value::from_raw_bits_borrowed(bits) };
-    if matches!(
-        v.as_heap().map(|h| &h.payload),
-        Some(crate::value::HeapPayload::ChampMap(_) | crate::value::HeapPayload::ShapeMap { .. })
-    ) {
+    if v.is_map_like() {
         VJIT_TRUE
     } else {
         VJIT_FALSE
@@ -3827,7 +3827,7 @@ extern "C" fn ec_jit_is_map_borrowed(bits: u64) -> u64 {
 extern "C" fn ec_jit_is_string_borrowed(bits: u64) -> u64 {
     let v = unsafe { crate::value::Value::from_raw_bits_borrowed(bits) };
     if v.is_short_str()
-        || matches!(v.as_heap().map(|h| &h.payload), Some(crate::value::HeapPayload::Str { .. }))
+        || matches!(v.payload_ref(), Some(crate::value::HeapPayload::Str { .. }))
     {
         VJIT_TRUE
     } else {
@@ -3839,8 +3839,8 @@ extern "C" fn ec_jit_is_string_borrowed(bits: u64) -> u64 {
 extern "C" fn ec_jit_get_kw_default_borrowed(map_bits: u64, atom_id: u32, def_bits: u64) -> u64 {
     let m = unsafe { crate::value::Value::from_raw_bits_borrowed(map_bits) };
     let ka = crate::value::AtomId(atom_id);
-    if let Some(h) = m.as_heap() {
-        match &h.payload {
+    if let Some(payload) = m.payload_ref() {
+        match payload {
             crate::value::HeapPayload::ShapeMap { shape, values } => {
                 if let Some(slot) = crate::value::shape_slot(*shape, ka) {
                     return values[slot].raw_bits();
@@ -3849,6 +3849,12 @@ extern "C" fn ec_jit_get_kw_default_borrowed(map_bits: u64, atom_id: u32, def_bi
             crate::value::HeapPayload::ChampMap(node) => {
                 let k = crate::value::Value::atom(ka);
                 if let Some(v) = node.get(&k) {
+                    return v.raw_bits();
+                }
+            }
+            crate::value::HeapPayload::SortedMap { entries, .. } => {
+                let k = crate::value::Value::atom(ka);
+                if let Some((_, v)) = entries.iter().find(|(ek, _)| *ek == k) {
                     return v.raw_bits();
                 }
             }
@@ -3862,8 +3868,8 @@ extern "C" fn ec_jit_get_kw_default_borrowed(map_bits: u64, atom_id: u32, def_bi
 extern "C" fn ec_jit_map_get_default_borrowed(m_bits: u64, k_bits: u64, def_bits: u64) -> u64 {
     let m = unsafe { crate::value::Value::from_raw_bits_borrowed(m_bits) };
     let k = unsafe { crate::value::Value::from_raw_bits_borrowed(k_bits) };
-    if let Some(h) = m.as_heap() {
-        match &h.payload {
+    if let Some(payload) = m.payload_ref() {
+        match payload {
             crate::value::HeapPayload::ShapeMap { shape, values } => {
                 if let Some(ka) = k.as_atom() {
                     if let Some(slot) = crate::value::shape_slot(*shape, ka) {
@@ -3874,6 +3880,11 @@ extern "C" fn ec_jit_map_get_default_borrowed(m_bits: u64, k_bits: u64, def_bits
             crate::value::HeapPayload::ChampMap(node) => {
                 let ck = k.canonical_key();
                 if let Some(v) = node.get(&ck) {
+                    return v.raw_bits();
+                }
+            }
+            crate::value::HeapPayload::SortedMap { entries, .. } => {
+                if let Some((_, v)) = entries.iter().find(|(ek, _)| *ek == *k) {
                     return v.raw_bits();
                 }
             }
@@ -3895,7 +3906,7 @@ extern "C" fn ec_jit_map_get_default_borrowed(m_bits: u64, k_bits: u64, def_bits
                     }
                 }
             }
-            crate::value::HeapPayload::Set(_) => {
+            crate::value::HeapPayload::Set(_) | crate::value::HeapPayload::SortedSet { .. } => {
                 if m.set_contains(&k) {
                     return k_bits;
                 }
@@ -3917,8 +3928,8 @@ extern "C" fn ec_jit_contains_borrowed(m_bits: u64, k_bits: u64) -> u64 {
     let k = unsafe { crate::value::Value::from_raw_bits_borrowed(k_bits) };
     let has = if let Some(s) = m.as_str(&mut [0; 5]) {
         k.as_int().is_some_and(|i| i >= 0 && (i as usize) < s.chars().count())
-    } else if let Some(h) = m.as_heap() {
-        match &h.payload {
+    } else if let Some(payload) = m.payload_ref() {
+        match payload {
             crate::value::HeapPayload::ShapeMap { shape, .. } => {
                 k.as_atom().and_then(|ka| crate::value::shape_slot(*shape, ka)).is_some()
             }
@@ -3926,7 +3937,10 @@ extern "C" fn ec_jit_contains_borrowed(m_bits: u64, k_bits: u64) -> u64 {
                 let ck = k.canonical_key();
                 node.get(&ck).is_some()
             }
-            crate::value::HeapPayload::Set(_) => m.set_contains(&k),
+            crate::value::HeapPayload::SortedMap { entries, .. } => {
+                entries.iter().any(|(ek, _)| *ek == *k)
+            }
+            crate::value::HeapPayload::Set(_) | crate::value::HeapPayload::SortedSet { .. } => m.set_contains(&k),
             crate::value::HeapPayload::Vec(xs) => {
                 k.as_int().map(|i| i >= 0 && (i as usize) < xs.len()).unwrap_or(false)
             }
@@ -4099,6 +4113,19 @@ extern "C" fn ec_jit_deref_scratch(atom_bits: u64) -> u64 {
 }
 
 #[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_reset_atom(atom_bits: u64, val_bits: u64) -> u64 {
+    let av = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(atom_bits) });
+    if !av.is_atom_ref() || av.is_special_deref() {
+        return VJIT_DEOPT;
+    }
+    let vv = std::mem::ManuallyDrop::new(unsafe { std::mem::transmute::<u64, crate::value::Value>(val_bits) });
+    match crate::value::atom_reset(&av, (*vv).clone()) {
+        Ok(_) => val_bits,
+        Err(_) => VJIT_DEOPT,
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_make_vec_scratch(raw_ptr: *const u64, len: usize) -> u64 {
     let mut items = crate::value::take_pooled_vec(len);
     for i in 0..len {
@@ -4217,10 +4244,9 @@ extern "C" fn ec_jit_get_kw_ic_miss(map_bits: u64, atom_id: u32, ic_ptr: *mut Ge
     if let Some(h) = v.as_heap() {
         if let crate::value::HeapPayload::ShapeMap { shape, values } = &h.payload {
             if let Some(slot) = crate::value::shape_slot(*shape, crate::value::AtomId(atom_id)) {
+                let packed = (((slot * 8) as u64) << 32) | (shape.0 as u64);
                 unsafe {
-                    (*ic_ptr).slot_off = (slot * 8) as u32;
-                    std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
-                    (*ic_ptr).shape_id = shape.0;
+                    (*ic_ptr).packed.store(packed, std::sync::atomic::Ordering::Release);
                 }
                 return values[slot].raw_bits();
             }
@@ -4292,26 +4318,56 @@ pub fn compile_bc_value_x64_with_peers(
     let rest_atom = crate::value::intern_atom("rest").0;
     let fast_rest_id = crate::macro_eval::FastOp::Rest as u16;
     let cons_atom = crate::value::intern_atom("cons").0;
-    // Keep FBIP-mutating loops (which update a unique map/vec in place across loop iterations)
-    // on Tier-0 so `rc == 1` in-place mutation isn't defeated by scratch-arena retention.
-    let has_back_edge = chunk.code.iter().any(|op| matches!(
-        *op,
-        Op::Jump(off) | Op::JumpIfFalse(_, off) | Op::JumpIfTrue(_, off) if off < 0
-    ));
-    let has_fbip_mut_in_loop = has_back_edge
-        && chunk.code.iter().any(|op| matches!(
-            *op,
-            Op::AssocMove(..) | Op::ConjMove(..) | Op::DissocMove(..)
-        ));
-    let allow_scratch_alloc = !has_buf_mut && !has_fbip_mut_in_loop;
-    let mut has_native_call = false;
-    let mut has_make_vec = false;
-    let mut uses_scratch = false;
-    let mut kept_peers: Vec<std::sync::Arc<AutoTierJitCode>> = Vec::new();
-    let find_peer = |fid: u32, argc: u8| -> Option<(usize, bool)> {
+    let allow_scratch_alloc = !has_buf_mut;
+    let find_peer = |fid: u32, argc: u8| -> Option<(usize, bool, bool)> {
         peers.iter().find(|(pf, pa, pj)| *pf == fid && *pa == argc && pj.is_value_mode)
-            .map(|(_, _, pj)| (pj.fn_ptr as usize, pj.uses_scratch))
+            .map(|(_, _, pj)| (pj.fn_ptr as usize, pj.uses_scratch, pj.has_side_effect))
     };
+    // Verify that every instruction reachable from `start_pc` is 100% deopt-free,
+    // throw-free, and side-effect-free so a preceding `ResetAtom` (or side-effecting
+    // peer call) can NEVER be re-executed by a later Tier-0 deopt/slow-exit.
+    let is_tail_pure_after = |start_pc: usize| -> bool {
+        let mut seen = vec![false; chunk.code.len()];
+        let mut wl = vec![start_pc];
+        while let Some(p) = wl.pop() {
+            if p >= chunk.code.len() {
+                return false;
+            }
+            if seen[p] {
+                continue;
+            }
+            seen[p] = true;
+            if cold_throw[p] {
+                return false;
+            }
+            match chunk.code[p] {
+                Op::LoadConst(_, ci) if (ci as usize) < chunk.consts.len() => wl.push(p + 1),
+                Op::Move(..) | Op::MoveConsume(..)
+                | Op::Identical(..) | Op::IsNil(..) | Op::IsSome(..)
+                | Op::IsKeyword(..) | Op::IsSymbol(..) | Op::Not(..) | Op::ToBool(..) => {
+                    wl.push(p + 1);
+                }
+                Op::Return(_) => {}
+                Op::Jump(off) => {
+                    let tgt = (p as isize + off as isize) as usize;
+                    wl.push(tgt);
+                }
+                Op::JumpIfFalse(_, off) | Op::JumpIfTrue(_, off) => {
+                    wl.push(p + 1);
+                    let tgt = (p as isize + off as isize) as usize;
+                    wl.push(tgt);
+                }
+                _ => return false,
+            }
+        }
+        true
+    };
+    // Pass 1: Classify every opcode as native-supported, cold_throw (deopt=1), or
+    // slow_exit (speculative fast-path side-exit, deopt=2). Note: FBIP-mutating ops
+    // (`AssocMove`/`ConjMove`/`DissocMove`) fall into `slow_exit` so loops that rely
+    // on unique `rc == 1` in-place mutation stay on Tier-0 (0 clones!), while functions
+    // with pure fast paths (`whnf`, `in-scope`) still compile their fast paths to native x86-64.
+    let mut slow_exit = vec![false; chunk.code.len()];
     for (pc, op) in chunk.code.iter().enumerate() {
         if cold_throw[pc] {
             continue;
@@ -4321,42 +4377,28 @@ pub fn compile_bc_value_x64_with_peers(
                 if (ci as usize) >= chunk.consts.len() { return None; }
             }
             Op::CallUserFn(fid, _, _, argc)
-                if !has_buf_mut && self_func_id == Some(fid) && argc == chunk.arity =>
-            {
-                has_native_call = true;
-            }
+                if !has_buf_mut && self_func_id == Some(fid) && argc == chunk.arity => {}
             Op::CallUserFn(fid, _, _, argc)
                 if !has_buf_mut && argc <= 8 && find_peer(fid, argc).is_some() =>
             {
-                has_native_call = true;
-                if let Some((_, _, pj)) = peers.iter().find(|(pf, pa, pj)| *pf == fid && *pa == argc && pj.is_value_mode) {
-                    if pj.uses_scratch {
-                        uses_scratch = true;
-                    }
-                    if !kept_peers.iter().any(|k| std::sync::Arc::ptr_eq(k, pj)) {
-                        kept_peers.push(std::sync::Arc::clone(pj));
+                let (_, _, peer_se) = find_peer(fid, argc).unwrap();
+                if peer_se && !is_tail_pure_after(pc + 1) {
+                    if allow_scratch_alloc && pc > 0 {
+                        slow_exit[pc] = true;
+                    } else {
+                        return None;
                     }
                 }
             }
+            Op::ResetAtom(..) if allow_scratch_alloc && is_tail_pure_after(pc + 1) => {}
             Op::CallBuiltin(aid, _, _, 2) if aid == nth_atom => {}
             Op::CallPrim(pid, _, _, 2) if pid == fast_nth_id => {}
             Op::CallBuiltin(aid, _, _, 1) if aid == rest_atom => {}
             Op::CallPrim(pid, _, _, 1) if pid == fast_rest_id => {}
-            Op::CallBuiltin(aid, _, _, 2) if allow_scratch_alloc && aid == cons_atom => {
-                uses_scratch = true;
-            }
-            Op::Deref(..) if allow_scratch_alloc => {
-                uses_scratch = true;
-            }
-            Op::MakeVec(_, _, len) if allow_scratch_alloc && len <= 8 => {
-                has_make_vec = true;
-                uses_scratch = true;
-            }
-            Op::Assoc(..) | Op::AssocMove(..) | Op::Conj(..) | Op::ConjMove(..) | Op::ToVec(..)
-                if allow_scratch_alloc =>
-            {
-                uses_scratch = true;
-            }
+            Op::CallBuiltin(aid, _, _, 2) if allow_scratch_alloc && aid == cons_atom => {}
+            Op::Deref(..) if allow_scratch_alloc => {}
+            Op::MakeVec(_, _, len) if allow_scratch_alloc && len <= 8 => {}
+            Op::Assoc(..) | Op::Conj(..) | Op::ToVec(..) if allow_scratch_alloc => {}
             Op::Seq(..) | Op::NotEmpty(..)
             | Op::Move(..) | Op::MoveConsume(..)
             | Op::GetKw(..) | Op::GetKwDefault(..)
@@ -4375,8 +4417,143 @@ pub fn compile_bc_value_x64_with_peers(
             | Op::Inc(..) | Op::Dec(..) | Op::IsPos(..)
             | Op::Jump(..) | Op::JumpIfFalse(..) | Op::JumpIfTrue(..)
             | Op::Return(..) => {}
-            _ => return None,
+            _ => {
+                if allow_scratch_alloc && pc > 0 {
+                    slow_exit[pc] = true;
+                } else {
+                    return None;
+                }
+            }
         }
+    }
+    // Pass 1b: If any op uses speculative `slow_exit`, verify at least one `Op::Return`
+    // is reachable from `pc = 0` purely via native ops (never compile a guaranteed-trap fn!).
+    let has_slow_exit = slow_exit.iter().any(|&x| x);
+    let mut fast_reachable = vec![true; chunk.code.len()];
+    if has_slow_exit {
+        fast_reachable.fill(false);
+        let mut wl = vec![0usize];
+        let mut reaches_return = false;
+        while let Some(pc) = wl.pop() {
+            if pc >= chunk.code.len() || fast_reachable[pc] || cold_throw[pc] || slow_exit[pc] {
+                continue;
+            }
+            fast_reachable[pc] = true;
+            match chunk.code[pc] {
+                Op::Return(_) => {
+                    reaches_return = true;
+                }
+                Op::Jump(off) => {
+                    let tgt = (pc as isize + off as isize) as usize;
+                    wl.push(tgt);
+                }
+                Op::JumpIfFalse(_, off) | Op::JumpIfTrue(_, off) => {
+                    wl.push(pc + 1);
+                    let tgt = (pc as isize + off as isize) as usize;
+                    wl.push(tgt);
+                }
+                _ => {
+                    wl.push(pc + 1);
+                }
+            }
+        }
+        if !reaches_return {
+            return None;
+        }
+        // Any unreachable non-cold PC simply emits a 5-byte slow_exit jump if jumped to.
+        for pc in 0..chunk.code.len() {
+            if !fast_reachable[pc] && !cold_throw[pc] {
+                slow_exit[pc] = true;
+            }
+        }
+        // Anti-rollback guard: if any reachable loop back-edge can later reach a `slow_exit`,
+        // hitting that side-exit would discard all loop iterations and re-run them on Tier-0.
+        for pc in 0..chunk.code.len() {
+            if !fast_reachable[pc] || cold_throw[pc] || slow_exit[pc] {
+                continue;
+            }
+            let back_target = match chunk.code[pc] {
+                Op::Jump(off) | Op::JumpIfFalse(_, off) | Op::JumpIfTrue(_, off) if off < 0 => {
+                    Some((pc as isize + off as isize) as usize)
+                }
+                _ => None,
+            };
+            if let Some(loop_hdr) = back_target {
+                let mut seen = vec![false; chunk.code.len()];
+                let mut lwl = vec![loop_hdr];
+                while let Some(p) = lwl.pop() {
+                    if p >= chunk.code.len() || seen[p] || cold_throw[p] {
+                        continue;
+                    }
+                    if slow_exit[p] {
+                        return None;
+                    }
+                    seen[p] = true;
+                    match chunk.code[p] {
+                        Op::Return(_) => {}
+                        Op::Jump(off) => lwl.push((p as isize + off as isize) as usize),
+                        Op::JumpIfFalse(_, off) | Op::JumpIfTrue(_, off) => {
+                            lwl.push(p + 1);
+                            lwl.push((p as isize + off as isize) as usize);
+                        }
+                        _ => lwl.push(p + 1),
+                    }
+                }
+            }
+        }
+    }
+    // Pass 1c: Compute exact scratch/call/side-effect flags ONLY over reachable fast-path PCs
+    // (so pure fast paths like `whnf` skip scratch-arena mark/truncate completely!).
+    let mut has_native_call = false;
+    let mut has_self_call = false;
+    let mut has_make_vec = false;
+    let mut uses_scratch = false;
+    let mut has_side_effect = false;
+    let mut kept_peers: Vec<std::sync::Arc<AutoTierJitCode>> = Vec::new();
+    for (pc, op) in chunk.code.iter().enumerate() {
+        if cold_throw[pc] || slow_exit[pc] {
+            continue;
+        }
+        match *op {
+            Op::CallUserFn(fid, _, _, argc) if self_func_id == Some(fid) && argc == chunk.arity => {
+                has_native_call = true;
+                has_self_call = true;
+            }
+            Op::CallUserFn(fid, _, _, argc) => {
+                has_native_call = true;
+                if let Some((_, _, pj)) = peers.iter().find(|(pf, pa, pj)| *pf == fid && *pa == argc && pj.is_value_mode) {
+                    if pj.uses_scratch {
+                        uses_scratch = true;
+                    }
+                    if pj.has_side_effect {
+                        has_side_effect = true;
+                    }
+                    if !kept_peers.iter().any(|k| std::sync::Arc::ptr_eq(k, pj)) {
+                        kept_peers.push(std::sync::Arc::clone(pj));
+                    }
+                }
+            }
+            Op::ResetAtom(..) => {
+                has_side_effect = true;
+            }
+            Op::MakeVec(..) => {
+                has_make_vec = true;
+                uses_scratch = true;
+            }
+            Op::Deref(..) | Op::Assoc(..) | Op::Conj(..) | Op::ToVec(..) => {
+                uses_scratch = true;
+            }
+            Op::CallBuiltin(aid, _, _, 2) if aid == cons_atom => {
+                uses_scratch = true;
+            }
+            _ => {}
+        }
+    }
+    // Self-recursive functions must not perform ResetAtom side-effects (a nested call could
+    // mutate before an outer frame deopts) nor speculative slow_exits (a leaf side-exit would
+    // unwind the entire recursion tree and re-run it from scratch on Tier-0).
+    if (has_side_effect || has_slow_exit) && has_self_call {
+        return None;
     }
 
     let t0 = Instant::now();
@@ -4394,7 +4571,7 @@ pub fn compile_bc_value_x64_with_peers(
         }
     };
     for (pc, op) in chunk.code.iter().enumerate() {
-        if cold_throw[pc] {
+        if cold_throw[pc] || slow_exit[pc] {
             continue;
         }
         match *op {
@@ -4443,6 +4620,9 @@ pub fn compile_bc_value_x64_with_peers(
             }
             Op::Seq(d, s) | Op::NotEmpty(d, s) | Op::Deref(d, s) | Op::ToVec(d, s) => {
                 bump(d); bump(s);
+            }
+            Op::ResetAtom(d, a, v) => {
+                bump(d); bump(a); bump(v);
             }
             Op::MakeVec(d, base, len) => {
                 bump(d);
@@ -4597,6 +4777,8 @@ pub fn compile_bc_value_x64_with_peers(
     let mut op_offsets: Vec<usize> = Vec::with_capacity(chunk.code.len() + 1);
     let mut jump_patches: Vec<(usize, usize)> = Vec::new();
     let mut deopt_patches: Vec<usize> = Vec::new();
+    let mut slow_exit_patches: Vec<usize> = Vec::new();
+    let mut propagate_exit_patches: Vec<usize> = Vec::new();
 
     if expected_epoch != 0 {
         b.code.extend_from_slice(&[0x48, 0xB8]);
@@ -4607,6 +4789,18 @@ pub fn compile_bc_value_x64_with_peers(
         b.code.extend_from_slice(&0i32.to_le_bytes());
     }
 
+    let mut is_jump_target = vec![false; chunk.code.len() + 1];
+    for (pc, op) in chunk.code.iter().enumerate() {
+        match *op {
+            Op::Jump(off) | Op::JumpIfFalse(_, off) | Op::JumpIfTrue(_, off) => {
+                let tgt = (pc as isize + off as isize) as usize;
+                if tgt < is_jump_target.len() {
+                    is_jump_target[tgt] = true;
+                }
+            }
+            _ => {}
+        }
+    }
     let mut skip_next = false;
     for (pc, op) in chunk.code.iter().enumerate() {
         if skip_next {
@@ -4616,9 +4810,18 @@ pub fn compile_bc_value_x64_with_peers(
         }
         op_offsets.push(b.code.len());
         if cold_throw[pc] {
-            // Uncommon trap: jump directly to deopt_label so Tier-0 constructs and throws.
+            // Uncommon trap: jump directly to slow_exit_label so Tier-0 constructs and throws
+            // without counting expected exception throws as JIT guard failures.
             b.code.push(0xE9);
-            deopt_patches.push(b.code.len());
+            slow_exit_patches.push(b.code.len());
+            b.code.extend_from_slice(&0i32.to_le_bytes());
+            continue;
+        }
+        if slow_exit[pc] {
+            // Speculative fast-path side-exit (`[rbx] = 2`): fall back to Tier-0 cleanly
+            // without counting as a guard failure or blacklisting the fast-path JIT.
+            b.code.push(0xE9);
+            slow_exit_patches.push(b.code.len());
             b.code.extend_from_slice(&0i32.to_le_bytes());
             continue;
         }
@@ -4636,7 +4839,9 @@ pub fn compile_bc_value_x64_with_peers(
             Op::GetKw(dst, mr, aid) => {
                 emit_load(&mut b.code, mr, 7);                         // mov rdi, [rsp + mr*8]
                 if let Some(ly) = heap_layout {
-                    let mut ic_box = Box::new(GetKwIcSlot { shape_id: u32::MAX, slot_off: 0 });
+                    let mut ic_box = Box::new(GetKwIcSlot {
+                        packed: std::sync::atomic::AtomicU64::new(u32::MAX as u64),
+                    });
                     let ic_addr = (&mut *ic_box as *mut GetKwIcSlot) as usize;
                     ic_slots.push(ic_box);
                     // Check heap tag (0xFFF8 TAG_PTR or 0xFFF9 TAG_IMMORTAL)
@@ -4657,19 +4862,19 @@ pub fn compile_bc_value_x64_with_peers(
                     b.code.extend_from_slice(&[0x0F, 0x85]);
                     let j2 = b.code.len();
                     b.code.extend_from_slice(&0i32.to_le_bytes());
-                    // Check IC cached shape_id
+                    // Atomic 64-bit load of packed (slot_off << 32 | shape_id) — tear-free across threads!
                     b.code.extend_from_slice(&[0x49, 0xB8]);           // movabs r8, ic_addr
                     b.code.extend_from_slice(&(ic_addr as u64).to_le_bytes());
-                    b.code.extend_from_slice(&[0x41, 0x8B, 0x08]);     // mov ecx, [r8]
+                    b.code.extend_from_slice(&[0x49, 0x8B, 0x08]);     // mov rcx, [r8]
                     b.code.extend_from_slice(&[0x39, 0x8A]);           // cmp [rdx + shape_off], ecx
                     b.code.extend_from_slice(&(ly.payload_shape_off as i32).to_le_bytes());
                     b.code.extend_from_slice(&[0x0F, 0x85]);
                     let j3 = b.code.len();
                     b.code.extend_from_slice(&0i32.to_le_bytes());
-                    // FAST HIT: load [values_ptr + slot_off] directly!
+                    // FAST HIT: extract matching slot_off from same atomic load & read [values_ptr + slot_off]!
                     b.code.extend_from_slice(&[0x48, 0x8B, 0xB2]);     // mov rsi, [rdx + vals_ptr_off]
                     b.code.extend_from_slice(&(ly.payload_values_ptr_off as i32).to_le_bytes());
-                    b.code.extend_from_slice(&[0x41, 0x8B, 0x48, 0x04]); // mov ecx, [r8 + 4]
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE9, 32]); // shr rcx, 32
                     b.code.extend_from_slice(&[0x48, 0x8B, 0x04, 0x0E]); // mov rax, [rsi + rcx]
                     b.code.push(0xE9);
                     let jdone = b.code.len();
@@ -5130,24 +5335,27 @@ pub fn compile_bc_value_x64_with_peers(
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Inc(dst, sr) | Op::Dec(dst, sr) => {
+                // Exact 48-bit signed inc/dec via shl 16 + add/sub (1<<16) + hardware JO + shr 16 + or r11
+                // (avoids borrow/carry into the 0x7FF9 NaN-box tag on 0 -> -1 and -1 -> 0!).
                 emit_load(&mut b.code, sr, 0);
                 b.code.extend_from_slice(&[0x48, 0x89, 0xC2, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
                 b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
                 b.code.extend_from_slice(&[0x0F, 0x85]);
                 deopt_patches.push(b.code.len());
                 b.code.extend_from_slice(&0i32.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0xC1, 0xE0, 16]); // shl rax, 16
                 if matches!(op, Op::Inc(..)) {
-                    b.code.extend_from_slice(&[0x48, 0x83, 0xC0, 0x01]);
+                    b.code.extend_from_slice(&[0x48, 0x05, 0x00, 0x00, 0x01, 0x00]); // add rax, 0x10000
                 } else {
-                    b.code.extend_from_slice(&[0x48, 0x83, 0xE8, 0x01]);
+                    b.code.extend_from_slice(&[0x48, 0x2D, 0x00, 0x00, 0x01, 0x00]); // sub rax, 0x10000
                 }
                 if !proof_no_overflow_i48 {
-                    b.code.extend_from_slice(&[0x48, 0x89, 0xC2, 0x48, 0xC1, 0xEA, 48, 0x81, 0xFA]);
-                    b.code.extend_from_slice(&0x7FF9u32.to_le_bytes());
-                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    b.code.extend_from_slice(&[0x0F, 0x80]); // jo deopt
                     deopt_patches.push(b.code.len());
                     b.code.extend_from_slice(&0i32.to_le_bytes());
                 }
+                b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 16]); // shr rax, 16
+                b.code.extend_from_slice(&[0x4C, 0x09, 0xD8]);     // or rax, r11
                 emit_store_rax(&mut b.code, dst);
             }
             Op::Add(dst, a, c) | Op::Sub(dst, a, c) => {
@@ -5287,9 +5495,11 @@ pub fn compile_bc_value_x64_with_peers(
                 b.code.extend_from_slice(&0i32.to_le_bytes());
                 b.code.extend_from_slice(&[0x48, 0xC1, 0xE0, 16, 0x48, 0xC1, 0xE1, 16]);
                 b.code.extend_from_slice(&[0x48, 0x39, 0xC8]);
-                // Super-instruction fusion: if next op is JumpIfFalse/JumpIfTrue on `d`,
+                // Super-instruction fusion: if next op is JumpIfFalse/JumpIfTrue on `d`
+                // AND `pc + 1` is NOT a jump target (e.g. from the other branch of `(if fwd? (< a b) (>= a 0))`),
                 // branch directly on CPU flags (zero bool boxing, zero VJIT_FALSE movabs!).
-                match chunk.code.get(pc + 1) {
+                let next_is_target = pc + 1 < is_jump_target.len() && is_jump_target[pc + 1];
+                match if next_is_target { None } else { chunk.code.get(pc + 1) } {
                     Some(Op::JumpIfFalse(jr, off)) if *jr == d => {
                         let target = ((pc + 1) as isize + *off as isize) as usize;
                         let jcc = match op {
@@ -5396,6 +5606,16 @@ pub fn compile_bc_value_x64_with_peers(
                 b.code.extend_from_slice(&0i32.to_le_bytes());
                 emit_store_rax(&mut b.code, dst);
             }
+            Op::ResetAtom(dst, ar, vr) => {
+                emit_load(&mut b.code, ar, 7); // rdi = atom
+                emit_load(&mut b.code, vr, 6); // rsi = new_val
+                emit_call_abs(&mut b.code, ec_jit_reset_atom as *const () as usize);
+                b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
             Op::MakeVec(dst, base, len) => {
                 for i in 0..(len as u16) {
                     emit_load(&mut b.code, base + i, 0);
@@ -5461,7 +5681,7 @@ pub fn compile_bc_value_x64_with_peers(
                 let peer_addr = if self_func_id == Some(fid) && argc == chunk.arity {
                     None
                 } else {
-                    find_peer(fid, argc).map(|(addr, _)| addr)
+                    find_peer(fid, argc).map(|(addr, _, _)| addr)
                 };
                 // Native x86-64 self/peer call with O(1) recursion budget guard in [rbx + 8]
                 b.code.extend_from_slice(&[0x48, 0x83, 0x7B, 0x08, 0x00]);
@@ -5492,7 +5712,7 @@ pub fn compile_bc_value_x64_with_peers(
                 b.code.extend_from_slice(&[0x48, 0xFF, 0x43, 0x08]);
                 b.code.extend_from_slice(&[0x48, 0x83, 0x3B, 0x00]);
                 b.code.extend_from_slice(&[0x0F, 0x85]);
-                deopt_patches.push(b.code.len());
+                propagate_exit_patches.push(b.code.len());
                 b.code.extend_from_slice(&0i32.to_le_bytes());
                 b.code.extend_from_slice(&[0x49, 0xBA]);
                 b.code.extend_from_slice(&VJIT_PAYLOAD_MASK.to_le_bytes());
@@ -5511,8 +5731,15 @@ pub fn compile_bc_value_x64_with_peers(
     }
     op_offsets.push(b.code.len());
 
+    let slow_exit_label = b.code.len();
+    b.code.extend_from_slice(&[0x48, 0xC7, 0x03, 0x02, 0x00, 0x00, 0x00]); // mov qword [rbx], 2
+    let propagate_exit_label_jump_off = b.code.len();
+    b.code.extend_from_slice(&[0xEB, 0x07]);                               // jmp short +7 (skip mov [rbx], 1)
+
     let deopt_label = b.code.len();
-    b.code.extend_from_slice(&[0x48, 0xC7, 0x03, 0x01, 0x00, 0x00, 0x00]); // mov qword [rbx], 1
+    b.code.extend_from_slice(&[0x48, 0xC7, 0x03, 0x01, 0x00, 0x00, 0x00]); // mov qword [rbx], 1 (7 bytes)
+    let propagate_exit_label = b.code.len();
+    debug_assert_eq!(propagate_exit_label - (propagate_exit_label_jump_off + 2), 7);
     b.code.extend_from_slice(&[0x48, 0x31, 0xC0]);                         // xor rax, rax
     b.code.extend_from_slice(&[0x48, 0x81, 0xC4]);
     b.code.extend_from_slice(&frame_bytes.to_le_bytes());
@@ -5525,6 +5752,14 @@ pub fn compile_bc_value_x64_with_peers(
     }
     for pos in deopt_patches {
         let rel = (deopt_label as isize - (pos as isize + 4)) as i32;
+        b.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+    for pos in slow_exit_patches {
+        let rel = (slow_exit_label as isize - (pos as isize + 4)) as i32;
+        b.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
+    }
+    for pos in propagate_exit_patches {
+        let rel = (propagate_exit_label as isize - (pos as isize + 4)) as i32;
         b.code[pos..pos + 4].copy_from_slice(&rel.to_le_bytes());
     }
 
@@ -5546,6 +5781,7 @@ pub fn compile_bc_value_x64_with_peers(
         returns_bool: false,
         is_value_mode: true,
         uses_scratch,
+        has_side_effect,
         code_bytes,
         compile_us,
     }))
