@@ -34,6 +34,10 @@
     :title "Review a structural edit"
     :text  "Use `ec review commands FILE CELL` to inspect an addressed notebook cell. A model can choose from this menu with `gen.harness.review/propose!`. Keep decisions and writes in `dev.review`. Inspect `ec review show ID --json` and preview the answer at its exact token. Only record approval when authorized. A separate `ec review run ID` applies the approved edit."}
 
+   {:id    "moldable-mesh"
+    :title "Inspect Datom Next and mesh stores via datafy/nav and ec mesh"
+    :text  "Use `clojure.datafy` (`datafy`/`nav`), `enchant_repl_inspect` (which walks 4-axis structural/causal/epistemic/bitemporal `nav` paths), and `ec mesh status|outbox|inspect|views|act|backup|restore|scrub [--dir DIR] [--json]` to inspect live stores, Epistemic DBSP views, Datom-stored living `:mesh.view/*` queries, and durable outbox queues."}
+
    {:id    "architecture"
     :title "Check architecture and migration coverage"
     :text  "Run ec smell --json from the project root. Preview safe repairs with ec smell --fix. Add --apply to write an undoable batch. Review remaining advisories. Compare public APIs with ec smell --git REV. Keep CLI help, the man page and agent guidance in sync. For declarative blueprint reconciliation, Datom-backed state and managed OS process trees, use the `rig` package (`ec ask modules rig --tree`, `packages/rig/README.ec.org`)."}
@@ -51,6 +55,20 @@
       "\n"
       (mapv (fn [s] (str "- " (:title s) ": " (:text s)))
             protocol-steps))))
+
+(defn render-workbench-instructions
+  "Instructions injected in MCP `initialize` result when `--workbench` is active."
+  []
+  (str
+    "# Enchant Polyglot Workbench (`ec mcp --workbench`)\n\n"
+    "You have a zero-config flight recorder, safety net, and living workspace attached to this repository. "
+    "Use these 7 domain-first tools across any language (TypeScript, Python, Rust, Go, JSON, Enchant) or non-coding task:\n\n"
+    "- **`inspect`** — Tree-sitter-powered understanding of ANY language (25+ built-in + 100+ via zero-link Nix). Incrementally index symbols + call/import graphs (`scope: \"repo\"`), traverse `query: \"callers\"|\"callees\"|\"imports\"|\"importers\"`, run live S-expression Tree-sitter queries (`query: \"ts_query\"`, `ts_query: \"(...)\"`), grep with enclosing symbols (`search`), or slice any symbol (`node` supports `Class.method`, `impl:Type`, `name:line`) with automatic institutional `whispers` (human pins & past blocked lessons).\n"
+    "- **`change`** — Propose (`dry_run: true`), replace/insert structurally (`position: \"replace\"|\"before\"|\"after\"|\"append_inside\"`), create files (`create: true`), race competing fixes (`candidates` + `promote: \"best\"`), or gate risky edits for human review (`require_approval: true`, `approve`, `reject`). Pre-validates syntax with Tree-sitter before touching disk, runs `verify: \"auto\"` (persistent Nix-cached) / `verify_lsp` inside a zero-pollution WAL transaction, auto-rolls back & distills lessons on failure, and supports one-click `undo`.\n"
+    "- **`remember`** & **`recall`** — Durable ECR2 bitemporal memory for facts, owners, pricing rules, and decisions with human ISO dates (`valid_from: \"2025-01-01\"`, `on: \"2025-06-15\"`), step time-travel (`as_of`), plain filters across `facts`/`symbols`/`diagnostics`/`changes`/`transcript`, and raw `datalog` joins.\n"
+    "- **`verify`** — Certified policy/logic proofs (`mode: \"prove\"`), exact integer/Ratio partitioning (`mode: \"optimize\"`), uKanren search (`mode: \"search\"`), and capability-sealed zero-side-effect what-if runs (`mode: \"sandbox\"`).\n"
+    "- **`scratchpad`** — Fast ~12 ms living REPL with captured stdout, recoverable errors (`debug_id`), exact BigInt/Decimal/Ratio math, polyglot helpers (`slurp`, `read-json`, `sh`, `wb-db`, `wb-q`, `#json|...|`, `#time\"...\"`, `#d[...]`), and automatic recording to the replayable audit log.\n"
+    "- **`board`** — Launch or stop the live interactive browser Workbench UI so a human can watch Codebase, Changes (with diffs & Undo), Knowledge (with 2D time-travel), and Audit Log in real time."))
 
 (defn render-markdown-section
   "Markdown section for AGENTS.md and SKILL.md (rendered from the same corpus)."

@@ -58,3 +58,5 @@
   (assert (not (affine/matches-machine? (vec (reverse bindings)) (graph 1) columns)))
   (doseq [form '[(<= (- a a) -5) (<= (+ a b) -5) (<= (+ a a) -4) (<= (+ a a) 4)]]
     (assert (not (affine/matches-machine? (assoc-in bindings [1 :form] form) (graph 1) columns)))))
+
+(assert (= :shadowed-primitive (:reason (affine/check-polynomial "test.ec.compiler.live-affine" "goal"))))

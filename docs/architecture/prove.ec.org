@@ -1,0 +1,101 @@
+#+title: Checking ordinary functions with ec prove
+
+Run the checkout's =bin/ec= from a trusted project with =src= on its
+=env.ec= paths. Loading the target namespace runs its top-level forms.
+For example, put these definitions in =src/laws.ec=.
+
+#+begin_src enchant
+(ns laws)
+(defn flip [xs] (reverse xs))
+(defn restore [xs] (flip (flip xs)))
+(defn restore-law [xs] (= (flip (flip xs)) xs))
+(defn twice [x] (+ x x))
+(defn strength-reduction [x] (= (twice x) (* 2 x)))
+(defn my-abs [x] (if (<= 0 x) x (- x)))
+(defn abs-nonneg [x] (<= 0 (my-abs x)))
+(defn reflect [width x] (- (dec width) x))
+(defn involution [width x] (= (reflect width (reflect width x)) x))
+(defn rot90-coord [h w r c] [c (- (dec h) r)])
+(defn rect-rot90-4 [h w r c]
+  (let [[r1 c1] (rot90-coord h w r c)
+        [r2 c2] (rot90-coord w h r1 c1)
+        [r3 c3] (rot90-coord h w r2 c2)
+        [r4 c4] (rot90-coord w h r3 c3)]
+    (= [r4 c4] [r c])))
+(defn bound [x y] (<= x y))
+(defn scaled [x y] (<= (* 2 x) (* 2 y)))
+(defn mirror [grid] (mapv (fn [row] (vec (reverse row))) grid))
+(defn transpose [grid] (apply mapv vector grid))
+(defn rot90 [grid] (mirror (transpose grid)))
+(defn grid-law [grid] (= (mirror (mirror grid)) grid))
+(defn rot90-order-4 [grid] (= (rot90 (rot90 (rot90 (rot90 grid)))) grid))
+#+end_src
+
+#+begin_src sh
+ec prove laws/restore --json
+ec prove laws/restore-law
+ec prove laws/flip
+ec prove laws/strength-reduction
+ec prove laws/abs-nonneg
+ec prove laws/involution
+ec prove laws/rect-rot90-4
+ec prove laws/grid-law
+ec prove laws/rot90-order-4
+ec prove laws/scaled --assume bound
+ec prove laws/scaled --assume bound --machine --policy quot
+ec prove laws/fold-pass --pass optimize
+ec prove laws/grid-law --cases '[[[[1,2],[3,4]]],[[[0]]]]'
+#+end_src
+
+=flip= fails on =(1 2)= and lists =restore= among affected callers and cached
+dependents. The impact index uses static call sites, so dynamic calls can be
+missing and shared short names can produce extra matches. =--cases= explicitly
+executes a predicate on each supplied argument vector. A finite =holds=
+covers only those vectors. =--policy= selects an explicit kernel axiom policy
+(=none=, =propext=, =quot=, or =classical=); unknown names fail closed. A
+refutation or unknown result exits nonzero.
+
+* Evidence
+- A unary integer-list identity (or equality predicate =(= (f xs) xs)=) may
+  compose reverse and closed unary helpers across the same or required
+  namespaces (full or =:as=-aliased names). The kernel checks the expanded
+  program against the pinned list model. Agreement with the evaluator remains
+  an assumption.
+- Integer equality, inequality (===, =<=, =>==, =<=, =>=), coordinate-vector
+  laws, =let= bindings, =do=, =and=, and piecewise =if= branches use bounded
+  polynomial normalization over integer arithmetic (=+=, =-=, =*=, =inc=,
+  =dec=) and closed helpers across namespaces. Piecewise linear branch
+  obligations are reconstructed into =Enchant.Linear= terms and replayed in one
+  batch inside =logic.kernel= under the caller's axiom policy (K08, default
+  =propext=). Nonnegative even-power sums and nonnegative univariate quadratics
+  discharge polynomial inequalities. Samples can refute an unresolved comparison.
+- 2D grid symmetry and dimension-invariance laws compose horizontal mirror,
+  vertical flip, transpose, =let=, =and=, and =count= / =(count (first g))=
+  over closed unary helpers across namespaces. They are decided by exact
+  dihedral group =D4= normalization, with a 2x3 asymmetric grid witnessing any
+  refutation.
+- Repeat =--assume= for same-namespace affine predicates with matching arity.
+  Arguments correspond by position. The default checker reconstructs a proof in
+  the pinned transfer model (=propext=). Add =--machine= to check against the
+  signed 64-bit word and BigInt overflow model (=quot=) with live syntax
+  read-back (=matches-machine?=).
+- Pass =--pass optimize= to translation-validate =compiler.optimize/optimize-form-in=
+  on a pure V01 integer function, proving =(= raw opt)= across all integer inputs
+  (with K08 kernel branch replay on piecewise forms) and refuting faulty passes
+  with a concrete counterexample.
+- The checkout supplies the model exports under =tests/fixtures/lean=.
+  No Node.js process is involved. No result authorizes a compiler rewrite.
+
+* K10 cache boundary
+The Datom ledger under =.enchant-cache/laws= covers list-law, =--assume=
+(mathematical and =--machine=), polynomial, piecewise-kernel, grid-symmetry,
+and =--pass optimize= verdicts. Each entry records the resolved source target,
+transitive helper definitions, =:law/depends-on= edges, library bytes, kernel
+and verifier sources, axiom declarations, reduction limit, theorem/method tag,
+and proof digest. Content, helper, or policy changes select a different entry,
+and =cached-dependents= lists recorded proofs that depend on the inspected
+target. The checker compares every stored field (including =:law/depends-on=)
+before reuse. A tampered or missing row always re-runs verification and repairs
+atomically only on success. A fresh process always replays. Within a process
+only previously verified entries in the same binding generation with identical
+records, policy, key, and proof digest skip reduction (=:memory=).

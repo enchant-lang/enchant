@@ -1,0 +1,42 @@
+#+title: Enchant Polyglot Workbench (`ec mcp --workbench`)
+
+=ec mcp --workbench= attaches a flight recorder, safety net, and living brain
+to *any* repository (TypeScript, Python, Rust, Go, JSON, Enchant) or non-coding
+workflow — zero =env.ec= required.
+
+* Start the Workbench
+
+#+begin_src sh
+ec mcp --workbench
+ec mcp --workbench --dir ~/.cache/enchant/my-workbench
+ec mcp --workbench --self-test
+#+end_src
+
+* The 7 Domain-First MCP Tools
+
+| Tool | Purpose |
+| --- | --- |
+| =inspect= | Pure-Enchant S-expression Tree-sitter engine over a minimal =dlopen= C-ABI (100+ languages, live =ts/register-query!=, automatic =queries/tags.scm=): incremental repo symbol + call/import graph (=scope: "repo"=), =query: "callers"|"callees"|"imports"|"ts_query"|"ast"=, symbol-enriched =search=, exact slices with automatic institutional =whispers= (human pins & lessons), plus warm LSP |
+| =change= | Tree-sitter pre-write syntax gate, structural =position: "replace"|"before"|"after"|"append_inside"=, transactional =create: true=, speculative =candidates= (+ =promote: "best"=), durable =dev.review= human approval gate (=require_approval=, =approve=/=reject= with cryptographic token/digest), persistent Nix-cached =verify: "auto"=, auto-rollback + lesson distillation, and =undo= |
+| =remember= | Persist facts, decisions, owners, or pricing rules into durable ECR2 (=:paged-ranges=) bitemporal memory with human ISO effective dates (=valid_from= / =valid_to=) |
+| =recall= | Filter or Datalog-join across =facts=, =symbols=, =diagnostics=, =changes=, and =transcript= with human date slicing (=on=) and step time-travel (=as_of=) |
+| =verify= | Certified =logic.proof= theorems (=prove=), exact integer/Ratio partitioning (=optimize=), uKanren search (=search=), and kernel-sealed =TenantCaps= what-if runs (=sandbox=) |
+| =scratchpad= | Persistent ~12 ms living REPL (captured stdout, recoverable =debug_id= restarts, exact math, =#json|...|=/=#time"..."=/=#d[...]=, auto-recorded audit log) |
+| =board= | Launch or stop the human-first live browser Workbench UI (Codebase, Changes with diffs & Undo, Knowledge with 2D time-travel, result-first Audit Log) |
+
+* Quick Verification Example
+
+#+begin_src enchant
+(require '[dev.mcp.server :as mcp])
+
+(let [srv (mcp/new-server "." {:workbench? true :memory-only? true})]
+  (try
+    (mcp/handle-jsonrpc!
+      srv
+      (ec.data.json/encode
+        {"jsonrpc" "2.0" "id" 1 "method" "tools/call"
+         "params" {"name" "verify"
+                   "arguments" {"mode" "optimize" "bins" 2 "weights" [3 3 2 2 2]}}}))
+    (finally
+      (mcp/close-server! srv))))
+#+end_src

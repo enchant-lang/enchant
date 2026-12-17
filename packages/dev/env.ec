@@ -8,6 +8,7 @@
         compiler {:local/root "../compiler"}
         datom {:local/root "../datom"}
         logic {:local/root "../logic"}
+        rig {:local/root "../rig"}
         ui {:local/root "../ui"}}
  :install {:standard ["lib/bl/ask.ec.org"
                       "lib/bl/oracle.ec.org"

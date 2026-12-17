@@ -8,7 +8,8 @@
 ;;   - wl_pointer (motion, button press/release, scroll axis)
 ;;   - wl_keyboard (evdev keycode + Shift/Ctrl modifiers -> portable key events)
 (ns ^:native ui.render.desktop.wayland
-  (:require [clojure.string :as str]))
+  (:require [clojure.string :as str]
+            [ui.render.delta :as delta]))
 
 ;; ── Minimal US Evdev Keycode -> Key Event Table ─────────────────────────────
 
@@ -678,54 +679,33 @@
          (swap! c assoc :buf-slot (- 1 slot))
          true)))))
 
-(defn- bound-rects
-  "Keep a damage list short: past 32 rectangles, their bounding box."
-  [rects]
-  (if (<= (count rects) 32)
-    (vec rects)
-    (let [x0 (apply min (map first rects)) y0 (apply min (map second rects))
-          x1 (apply max (map (fn [[x _ w _]] (+ x w)) rects))
-          y1 (apply max (map (fn [[_ y _ h]] (+ y h)) rects))]
-      [[x0 y0 (- x1 x0) (- y1 y0)]])))
-
 (defn present-fb-damage!
   "Present only `rects` ([[x y w h] ...], buffer pixels) of `fb-id`, or the
-   whole frame when `rects` is :all. Each of the two shm slots remembers what
-   it missed while the other was on screen, so a slot is always made whole
-   before it is attached, and damage_buffer tells the compositor (and waypipe,
-   which then ships only those pixels) exactly what changed."
+   whole frame when `rects` is :all. Delegates 2-slot missed-damage tracking and
+   rect bounding to the unified `ui.render.delta` surface engine."
   [c fb-id phys-w phys-h rects]
   (let [st (ensure-shm-buffer! c phys-w phys-h)]
     (when (and (:wl-surface st) (:wl-buffer-0 st) (:wl-buffer-1 st) (:pool-id st))
-      (let [slot (or (:buf-slot st) 0)
-            other (- 1 slot)
+      (let [dstate (or (:delta-state st)
+                       (delta/make-slot-state {:slots 2 :max-rects 32}))
+            plan (delta/plan-slot-present dstate phys-w phys-h rects false)
+            slot (:slot plan)
             off (if (zero? slot) 0 (:frame-sz st))
             wl-buf (if (zero? slot) (:wl-buffer-0 st) (:wl-buffer-1 st))
             full [[0 0 phys-w phys-h]]
-            fresh? (not= [phys-w phys-h] (:missed-size st))
-            missed (if fresh? full (get-in st [:missed slot] full))
-            now-rects (if (= rects :all) full (vec rects))
-            to-copy (if (or (= rects :all) (= missed full)) full (into missed now-rects))
             cver (or (:compositor-ver st) 1)]
-        (if (= to-copy full)
+        (if (= (:copy-rects plan) :all)
           (ec.wl/copy-fb-to-shm fb-id (:pool-id st) off)
-          (ec.wl/copy-fb-rects-to-shm fb-id (:pool-id st) off (vec (apply concat to-copy))))
+          (ec.wl/copy-fb-rects-to-shm fb-id (:pool-id st) off (vec (apply concat (:copy-rects plan)))))
         (when (>= cver 3) (wl-send! c (:wl-surface st) 8 [1]))
         (when-let [vp (:wp-viewport st)] (wl-send! c vp 2 [phys-w phys-h]))
         (wl-send! c (:wl-surface st) 1 [wl-buf 0 0])
-        (doseq [[x y w h] now-rects]
+        (doseq [[x y w h] (if (= (:damage-rects plan) :all) full (:damage-rects plan))]
           (if (>= cver 4)
             (wl-send! c (:wl-surface st) 9 [x y w h])
             (wl-send! c (:wl-surface st) 2 [x y w h])))
         (wl-send! c (:wl-surface st) 6 [])
-        (swap! c (fn [m]
-                   (-> m
-                       (assoc :buf-slot other :missed-size [phys-w phys-h])
-                       (assoc-in [:missed slot] [])
-                       (assoc-in [:missed other]
-                                 (let [prev (if fresh? full (get-in m [:missed other] full))]
-                                   (if (or (= prev full) (= now-rects full)) full
-                                       (bound-rects (into prev now-rects))))))))
+        (swap! c assoc :delta-state (:state plan) :buf-slot (:slot (:state plan)))
         true))))
 
 (defn rebind-globals!

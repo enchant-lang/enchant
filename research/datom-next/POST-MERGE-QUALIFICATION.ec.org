@@ -1,0 +1,95 @@
+#+title: Datom Next — Post-Merge Heavy & External-World Qualification Playbook
+#+date: 2026-12-16
+#+subtitle: Heavy, multi-host, soak, and live-sandbox suites to run on `build` and dedicated hosts after merge
+
+* Purpose
+
+All unit, differential, DST chaos, loopback multi-socket TCP Raft, segmented
+compaction, PITR restore, crypto-shredding, OAuth vault, webhook, and CRM
+pressure tests for Milestones 1–24 are verified inside this branch checkout.
+
+The four qualification tracks below exceed a single workstation session
+(requiring physically independent hosts, multi-day wall-clock soak time,
+multi-GiB disk capacity, or live third-party OAuth credentials). Run them on
+=build= and dedicated staging hosts after merging =feat/datom-retraction-leases=.
+
+* Track 1 — Three Independent Physical Failure Domains (3-VPS Raft + =rig.mesh=)
+
+- *Goal:* Certify zero lost acknowledged writes, zero split-brain fenced
+  commits, and bounded failover latency across 3 physically separate hosts
+  (independent power, storage, and network).
+- *Setup:* Provision 3 NixOS/Linux hosts (=vps-a=, =vps-b=, =vps-c=) with
+  pinned mTLS/WireGuard tunnels and shared cluster HMAC secret via
+  =datom.replica.raft.net/start-node!=.
+- *Execution checklist:*
+  1. Run continuous client write loop (fenced =rig.mesh.process/step!= +
+     =raft.net/propose!=) while recording every client-visible event to a trace.
+  2. Inject asymmetric & symmetric WAN partitions via =iptables= / =tc netem=
+     (50 ms latency + 5% packet loss), then hard power-off (=sysrq-b= / VM
+     destroy) of the active leader mid-commit.
+  3. Verify surviving majority elects a replacement, continues committing, and
+     rejects stale writes from the isolated former leader.
+  4. Rejoin the crashed node, compact leader log, add a 4th replacement VPS via
+     =raft.net/add-member!=, and verify =:install-snapshot= catch-up.
+  5. Feed the full multi-host trace into =datom.replica.evidence/validate-trace=
+     and assert =0= violations, =0= lost acknowledged writes, and =0= duplicate
+     outbox effects.
+  6. Run mixed-version rolling upgrade (=previous-release → current-main →
+     previous-release=) following the Nix =.#datom-rolling= gate on =build=:
+
+#+begin_src sh
+# On build host after merge:
+nix build -j0 -L --no-link .#datom-qualification
+nix build -j0 -L --no-link .#datom-peers
+nix build -j0 -L --no-link .#datom-rolling
+#+end_src
+
+* Track 2 — Sustained Multi-GiB Storage Soak, Compaction & Disk-Full Chaos
+
+- *Goal:* Certify sustained foreground read/write tails, zero FD/RSS leaks,
+  bitrot scrubbing, and =ENOSPC= recovery over multi-GiB working sets larger
+  than cgroup RAM.
+- *Execution on =build=:*
+  1. Mount a dedicated 20 GiB ext4/btrfs scratch volume under a systemd cgroup
+     with =MemoryMax=512M=, =MemorySwapMax=0=, and =CPUQuota=100%=.
+  2. Run a 24–72 hour mixed foreground workload (uniform + Zipfian 80/20 hot
+     keys + periodic 50 MiB =datom.store.staging= bulk imports) while running
+     periodic =datom.store.segments/compact-level!=, =reclaim-retired!=,
+     =scrub!=, and =datom.store.backup/backup-incremental!=.
+  3. Sample =rig.mesh.ops/prometheus-text= every 60s; assert RSS stays bounded
+     under =MemoryMax=, open FDs stay flat, =scrub!= reports 0 unrecovered
+     blocks, and a cold =backup/restore-at-tx!= verifies 100% row equality on a
+     clean host.
+  4. Fill a disposable 2 GiB loopback filesystem to 100% (=ENOSPC=), verify
+     transactions fail closed with zero partial commits and clean recovery once
+     space is freed.
+
+* Track 3 — Live Authorized Provider Sandboxes (HighLevel CRM Dogfooding)
+
+- *Goal:* Certify =integrations.sync.production= + =integrations.sync.coverage=
+  + =datom.change.dbsp.epistemic= against real external APIs.
+- *Providers to exercise in staging sandbox accounts:*
+  - Google Calendar + Gmail (OAuth2 token refresh races, 429 =Retry-After=,
+    partial pagination, real grant revocation in Google Account settings).
+  - Microsoft Graph (delta token expiration / 410 Gone reseed via
+    =datom.store.staging=).
+  - Twilio / Stripe test-mode webhooks (real HMAC signatures, deliberate
+    duplicate webhook replay, deliberate timeout → =:uncertain= →
+    =proc/reconcile-uncertain!= confirmation by provider lookup).
+- *Acceptance gate:* Zero plaintext tokens on disk or in Datom dumps; zero
+  false reminders sent when a tenant's calendar token is revoked or expires
+  mid-flight; per-tenant isolation verified so revoking Tenant A leaves Tenant
+  B's CRM dashboard =:present=.
+
+* Track 4 — Adversarial Wire, Crypto & EDN Fuzzing
+
+- *Goal:* Fuzz every untrusted boundary for crashes, panics, OOMs, or auth
+  bypasses across >= 1,000,000 mutated inputs on =build=:
+  - =datom.codec.safe-edn/decode= (deep nesting, reader macros, invalid UTF-8,
+    multi-MiB bombs).
+  - =datom.replica.raft.net/decode-frame= (truncated frames, bit-flipped MACs,
+    replayed frames).
+  - =datom.store.tenant/unseal-pii!= & =integrations.sync.production/get-token=
+    (bit-flipped IV/tag/ciphertext, cross-tenant AAD swaps).
+  - =datom.change.dbsp.certified/verify-certificate= (tampered answers,
+    forged support datoms, stale lease epochs, clock boundary off-by-one).

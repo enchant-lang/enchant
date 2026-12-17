@@ -1,0 +1,49 @@
+#+title: 142. Lost lookup replies on a physical Vulkan device
+#+date: 2026-12-15
+
+* Retry boundary
+
+The REPL on Build could perform a one-row GPU lookup but rejected
+=:auto= in =datom.change.dbsp.totals/with-lookup=. Retrying a whole
+callback risks repeating publication of earlier batches. Now a wide,
+dispersed batch can lazily install a reusable mapping on the device.
+The immutable initial totals and packed signed edits stay on the host.
+If allocation or dispatch fails, retire the handle once, fold the same
+batch on CPU and use the CPU for the rest of this scope. Validate edits
+and the arithmetic bound before either path. A short readback fails
+the device step. Explicit GPU requests still propagate device errors.
+A device destructor failure in automatic mode cannot replay user code.
+A failed free can leave device memory allocated until runtime teardown.
+
+* Experiment
+
+#+begin_src sh
+ec run examples/datom-live/device-recovery.ec
+DATOM_DEVICE=extended ec run examples/datom-live/device-recovery.ec
+#+end_src
+
+The first design issued 8192 changes to 4096 groups. Placement correctly
+kept it on CPU. Extended mode refused to count that as a GPU pass. The
+final workload uses two people per team and alternates who contributes
+and who offsets the contribution. Each batch has 4096 signed changes.
+The host compares every group's total to a closed-form expectation at
+every step. A test wrapper discards readback number 64 after Vulkan has
+performed the work. Only the wrapper throws. No hardware reset occurs.
+
+On Build, EC 0.74.0 with the NVIDIA GeForce GT 635 ICD, 128 batches
+completed with 64 GPU reads and one callback. This includes 524288
+changes. Median successful GPU batch 186767 µs, lost reply plus CPU retry
+221307 µs, median subsequent CPU batch 235270 µs. The two phases run
+in fixed order. This measures observed interruption for a returning
+error, without estimating a speedup or bounding a hung driver. With
+no Vulkan ICD the short example verified eight batches on CPU.
+
+The unit cases inject allocation, readback and destructor failures.
+They check publication order, cleanup before the retried result, no
+further allocation attempts, validation before device use and expiry
+of the reducer after the callback. The preexisting transducer packs
+edits once for either execution path. No separate timing isolates it.
+
+The direct runner initially lacked Node and then Chromium on PATH.
+With Node 24.21.0 and Chromium 155.0.8059.39 available, the complete
+=ec test tests/ec/datom/*.ec= passed 81/81 in 44.74 s, peak 170.7 MB.

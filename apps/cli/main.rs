@@ -25,6 +25,8 @@ mod boot_rt;
 mod cli;
 #[path = "../../packages/dev/native/daemon.rs"]
 mod daemon;
+#[path = "../../packages/dev/native/treesitter_ec.rs"]
+mod treesitter_ec;
 #[path = "../../runtime/src/dispatch.rs"]
 mod dispatch;
 #[path = "../../packages/dev/native/ecidx.rs"]
@@ -83,6 +85,8 @@ mod kvm_ec;
 mod struct_pack;
 #[path = "../../packages/ui/native/ft_font.rs"]
 mod ft_font;
+#[path = "../../packages/ui/native/ttf_font.rs"]
+mod ttf_font;
 #[path = "../../packages/ui/native/wl_ec.rs"]
 mod wl_ec;
 #[path = "../../packages/ui/native/wl_font8x8.rs"]
@@ -1733,6 +1737,37 @@ fn main() {
                 tools::cmd_lint(&sub_args)
             }
         }
+        // Native rationale: refresh the same native call index used by ask
+        // and bootstrap the Enchant checker with the current project's paths.
+        "prove" => {
+            let core = discover_core_bl(core_override.as_deref());
+            let root = core.ancestors().nth(3).unwrap_or(Path::new("."));
+            let entry = root.join("packages/dev/src/verify/internal/main.ec");
+            let index = Path::new(".enchant-cache/prove.ecidx");
+            let fixtures = env::var_os("ENCHANT_PROOF_FIXTURES")
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .or_else(|| {
+                    let packaged = root.join("packages/logic/assets/lean");
+                    packaged.is_dir().then_some(packaged)
+                })
+                .or_else(|| {
+                    let repo = root.join("tests/fixtures/lean");
+                    repo.is_dir().then_some(repo)
+                })
+                .or_else(|| {
+                    let cwd = PathBuf::from("tests/fixtures/lean");
+                    cwd.is_dir().then_some(cwd)
+                })
+                .unwrap_or_else(|| root.join("packages/logic/assets/lean"));
+            let mut argv = vec![fixtures.display().to_string()];
+            match ecidx::load_or_update(index, &[".".to_owned()], Path::new("."), true) {
+                Ok(_) => argv.push(index.display().to_string()),
+                Err(e) => { eprintln!("Caller index unavailable: {e}"); argv.push(String::new()); }
+            }
+            argv.extend_from_slice(&sub_args);
+            cmd_run_source(&entry, &extra_paths, &extra_aliases, core_override.as_deref(), argv)
+        }
         "verify" => analysis::verify::cmd_verify(&sub_args),
         "smell" if sub_args.iter().any(|s| matches!(s.as_str(), "--fix" | "--undo")) => {
             let args: Vec<_> = sub_args.iter().filter(|s| *s != "--fix").cloned().collect();
@@ -1925,6 +1960,7 @@ fn main() {
             cmd_builtin(&discover_core_bl(core_override.as_deref()), raw_sub_args, entry)
         }
         "review" => cmd_builtin(&discover_core_bl(core_override.as_deref()), &sub_args, "dev/src/review/internal/main.ec"),
+        "mesh" => cmd_builtin(&discover_core_bl(core_override.as_deref()), &sub_args, "dev/src/mesh/main.ec"),
         "bench" => cmd_bench(&cli_name, raw_sub_args),
         "dev" => cmd_dev(&cli_name, raw_sub_args, core_override.as_deref()),
         // Backwards-compatible legacy top-level aliases
@@ -1991,6 +2027,7 @@ fn main() {
             | "probe"
             | "check"
             | "lint"
+            | "prove"
             | "verify"
             | "fix"
             | "migrate"

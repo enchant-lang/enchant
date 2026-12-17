@@ -46,4 +46,5 @@
     (vec (concat ["runtime/bootstrap"] entries
                  (when (not= profile :minimal)
                    ["apps/editor/src" "apps/editor/assets" "apps/editor/examples"
-                    "apps/editor/env.ec" "packages/ui/assets"])))))
+                    "apps/editor/env.ec" "packages/ui/assets"
+                    "packages/logic/assets/lean"])))))

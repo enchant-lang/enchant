@@ -2537,7 +2537,14 @@ impl EvalRuntime {
                 .get(start..end)
                 .and_then(|b| std::str::from_utf8(b).ok())
                 .map(|s| s.to_string());
-            let v = Self::form_to_value(src, &arena, fid);
+            let v = match self.form_to_value_rt(src, &arena, fid) {
+                Ok(val) => val,
+                Err(e) => {
+                    self.current_source_line = saved_line;
+                    self.current_form_source = saved_form_src;
+                    return Err(e);
+                }
+            };
             let res = if is_list_head(&v, "defmacro") {
                 self.eval_val(&v, &env)
             } else {
@@ -5930,6 +5937,15 @@ impl EvalRuntime {
                 let a = val_to_i128(&args[0]);
                 let sh = val_to_i128(&args[1]);
                 Ok(i128_to_val(if sh >= 0 { a >> (sh as u32) } else { a.wrapping_shl((-sh) as u32) }))
+            }
+            "unsigned-bit-shift-right" => {
+                if args.len() < 2 { return Err("unsigned-bit-shift-right requires 2 args".into()); }
+                if let (Some(a), Some(sh)) = (args[0].as_int(), args[1].as_int()) {
+                    return Ok(Value::int(((a as u64).wrapping_shr(sh as u32)) as i64));
+                }
+                let a = val_to_i128(&args[0]) as u64;
+                let sh = val_to_i128(&args[1]) as u32;
+                Ok(Value::int((a.wrapping_shr(sh)) as i64))
             }
             "inc" => {
                 if args.is_empty() { return Err("inc requires 1 arg".into()); }
@@ -9407,7 +9423,31 @@ impl EvalRuntime {
             "ec.math/exp" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).exp())),
             "ec.math/expm1" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).exp_m1())),
             "ec.math/log" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).ln())),
+            "ec.math/log2" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).log2())),
             "ec.math/log10" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).log10())),
+            "ec.math/clamp" => {
+                if args.len() < 3 { return Err("ec.math/clamp requires 3 args (x lo hi)".into()); }
+                let x = numeric_as_f64(&args[0]).unwrap_or(f64::NAN);
+                let lo = numeric_as_f64(&args[1]).unwrap_or(f64::NAN);
+                let hi = numeric_as_f64(&args[2]).unwrap_or(f64::NAN);
+                Ok(Value::float(x.max(lo).min(hi)))
+            }
+            "ec.math/lerp" => {
+                if args.len() < 3 { return Err("ec.math/lerp requires 3 args (a b t)".into()); }
+                let a = numeric_as_f64(&args[0]).unwrap_or(f64::NAN);
+                let b = numeric_as_f64(&args[1]).unwrap_or(f64::NAN);
+                let t = numeric_as_f64(&args[2]).unwrap_or(f64::NAN);
+                Ok(Value::float(a + (b - a) * t))
+            }
+            "ec.math/smoothstep" => {
+                if args.len() < 3 { return Err("ec.math/smoothstep requires 3 args (edge0 edge1 x)".into()); }
+                let e0 = numeric_as_f64(&args[0]).unwrap_or(f64::NAN);
+                let e1 = numeric_as_f64(&args[1]).unwrap_or(f64::NAN);
+                let x = numeric_as_f64(&args[2]).unwrap_or(f64::NAN);
+                let denom = e1 - e0;
+                let t = if denom == 0.0 { 0.0 } else { ((x - e0) / denom).max(0.0).min(1.0) };
+                Ok(Value::float(t * t * (3.0 - 2.0 * t)))
+            }
             "ec.math/log1p" => Ok(Value::float(numeric_as_f64(&args[0]).unwrap_or(f64::NAN).ln_1p())),
             "ec.math/pow" => Ok(Value::float(
                 numeric_as_f64(&args[0]).unwrap_or(f64::NAN)
@@ -9755,6 +9795,10 @@ impl EvalRuntime {
                 }
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(val) = crate::fd_ec::dispatch(self, name, args)? {
+                    return Ok(val);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(val) = crate::treesitter_ec::dispatch(name, args)? {
                     return Ok(val);
                 }
                 if let Some(val) = crate::web_ec::dispatch_ec_web(self, name, args)? {
@@ -10843,6 +10887,8 @@ mod fast_op_ext_tests {
         assert_eq!(rt.eval_source(b"(bit-xor 6 3)").unwrap().as_int(), Some(5));
         assert_eq!(rt.eval_source(b"(bit-shift-left 1 8)").unwrap().as_int(), Some(256));
         assert_eq!(rt.eval_source(b"(bit-shift-right 256 4)").unwrap().as_int(), Some(16));
+        assert_eq!(rt.eval_source(b"(unsigned-bit-shift-right -1 60)").unwrap().as_int(), Some(15));
+        assert_eq!(rt.eval_source(b"(unsigned-bit-shift-right 256 4)").unwrap().as_int(), Some(16));
         assert_eq!(rt.eval_source(b"(compare 10 2)").unwrap().as_int(), Some(1));
         assert_eq!(rt.eval_source(b"(ec.str/length \"hi\")").unwrap().as_int(), Some(2));
         assert_eq!(rt.eval_source(b"(ec.str/length \"hello world\")").unwrap().as_int(), Some(11));

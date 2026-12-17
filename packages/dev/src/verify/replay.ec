@@ -113,6 +113,13 @@
       {:added (set (remove retained added)) :removed (set (remove retained removed))
        :changed (into changed retained)})))
 
+(defn profile-id
+  "Address a checker by its build, exact axiom declarations and fuel budget."
+  [revision policy limit]
+  (when-not (and (string? revision) (seq revision))
+    (throw "Supply the kernel build revision"))
+  (identity/hash [content/catalog-schema revision policy limit]))
+
 (defn checker
   "Bind a live checker to an immutable build revision, policy and limit.
    Pass the complete ordered paths on every call. After restart, validate
@@ -120,9 +127,7 @@
    Worker count only affects scheduling. It leaves the profile unchanged."
   ([conn revision policy limit] (checker conn revision policy limit 1))
   ([conn revision policy limit workers]
-   (when-not (and (string? revision) (seq revision))
-     (throw "Supply the kernel build revision"))
-   (let [profile (identity/hash [content/catalog-schema revision policy limit])
+   (let [profile (profile-id revision policy limit)
          run (kernel/incremental policy limit workers)]
      (fn [paths]
        (let [rows (atom {})

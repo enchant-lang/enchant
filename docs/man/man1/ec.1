@@ -1,4 +1,4 @@
-.TH "EC" "1" "" "Enchant 0.77.0" "Enchant User Manual"
+.TH "EC" "1" "" "Enchant 0.79.0" "Enchant User Manual"
 .SH NAME
 ec \- Enchant native runtime, verifier, and code\-intelligence CLI
 .SH SYNOPSIS
@@ -651,6 +651,39 @@ Examples:
 .fi
 .RE
 .TP
+.B ec prove <ns/fn> [OPTIONS]
+Loads the project namespace. Checks integer\-list identity, polynomial/coordinate/piecewise integer laws, affine implications, or 2D dihedral grid symmetry and invariance laws. Use \-\-cases for explicit finite predicate tests. Conditional results state assumptions. Refutations and unknown results exit nonzero.
+.RS
+.TP
+.B \-\-assume <NAME>
+Assume a same\-namespace integer inequality (repeatable)
+.TP
+.B \-\-machine
+Check \-\-assume against the signed 64\-bit word and BigInt overflow model
+.TP
+.B \-\-pass <NAME>
+Translation\-validate a compiler pass on the target function (optimize)
+.TP
+.B \-\-policy <NAME>
+Explicit kernel axiom policy: none, propext, quot, or classical
+.TP
+.B \-\-cases <JSON>
+Execute a predicate on a nonempty JSON array of argument arrays
+.TP
+.B \-\-json
+Emit the result, evidence and affected callers as JSON
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec prove my.app/restore
+  ec prove my.app/grid\-law
+  ec prove my.app/fold\-me \-\-pass optimize
+  ec prove my.app/bound \-\-assume limit \-\-machine \-\-policy quot
+.fi
+.RE
+.TP
 .B ec verify [OPTIONS] <paths...>
 Verifies purity, borrow eligibility, and (with `\-\-deep`) kernel\-checked loop invariants (IC3/PDR), heap bounds (AARA), QTT linearity, and concolic hazard witnesses.
 .RS
@@ -801,6 +834,83 @@ Examples:
 .fi
 .RE
 .TP
+.B ec mesh status | outbox | inspect | views | act | backup | restore | scrub [OPTIONS]
+Operational and Moldable Development CLI for Datom Next stores and rig.mesh nodes. Powered by Clojure\-conformant datafy/nav and portable Loom views: inspect node health, durable outbox queues, 4\-axis causal/epistemic/bitemporal nav paths, Datom\-stored living Datalog views, declarative actions, content\-addressed PITR backups, and cold segment scrubbing.
+.RS
+.TP
+.B status
+
+.TP
+.B outbox
+
+.TP
+.B inspect
+
+.TP
+.B views
+
+.TP
+.B act
+
+.TP
+.B backup
+
+.TP
+.B restore
+
+.TP
+.B scrub
+
+.RE
+.RS
+.TP
+.B \-\-dir <DIR>
+Durable Datom store directory (default .enchant/mesh)
+.TP
+.B \-\-node <NAME>
+Node label for health/telemetry reports (default local)
+.TP
+.B \-\-view <VIEW>
+Moldable view tab to render (e.g. summary, health, outbox, stored/id)
+.TP
+.B \-\-path <EDN>
+4\-axis datafy/nav path vector (e.g. '[:db [:entity 1]]')
+.TP
+.B \-\-as\-of <TX>
+Bitemporal basis\-t to scrub inspection to
+.TP
+.B \-\-out <DIR>
+Output directory for backup or restore
+.TP
+.B \-\-from <DIR>
+Source backup directory for restore
+.TP
+.B \-\-tx <TX>
+Target transaction basis for point\-in\-time restore
+.TP
+.B \-\-incremental
+Take an incremental backup after the latest snapshot
+.TP
+.B \-\-segments\-dir <DIR>
+Leveled segment directory to inspect or scrub
+.TP
+.B \-\-json
+Emit canonical datafy JSON output for agents and scripts
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec mesh status \-\-dir .enchant/mesh
+  ec mesh outbox \-\-dir .enchant/mesh \-\-json
+  ec mesh inspect \-\-dir .enchant/mesh \-\-path '[:db [:entity 1]]' \-\-as\-of 1000001
+  ec mesh views \-\-dir .enchant/mesh \-\-define vip \-\-query '[:find ?n :where [?e :cust/name ?n]]'
+  ec mesh backup \-\-dir .enchant/mesh \-\-out /tmp/mesh\-bak
+  ec mesh restore \-\-from /tmp/mesh\-bak \-\-out /tmp/mesh\-restored \-\-tx 1000005
+  ec mesh scrub \-\-dir .enchant/mesh \-\-segments\-dir /tmp/segs
+.fi
+.RE
+.TP
 .B ec bench <reader|corpus|kernels|memory> [ARGS...]
 Grouped benchmark suite for reader throughput, full corpus compilation, Tier\-0/Tier\-1 JIT kernels, and FBIP/actor memory behavior. Legacy top\-level `bench\-*` names remain supported as aliases.
 .RS
@@ -925,17 +1035,26 @@ Examples:
 .RE
 .TP
 .B ec update [OPTIONS]
-Checks GitHub Releases for a newer Enchant release, verifies SHA\-256 checksums against SHA256SUMS, smoke\-tests the downloaded binary, and atomically updates `ec`, its runtime libraries, and the ec(1) manual page. Pass `\-\-check` to inspect available updates without modifying the installation. Both humans and AI agents are notified automatically when a new version is available (via MCP `initialize.instructions`, `enchant_repl_status`, `ec \-\-version \-\-json`, `ec help \-\-json`, and CLI stderr notices; disable with ENCHANT_NO_UPDATE_CHECK=1).
+Checks Git for a newer Enchant revision (no CI or prebuilt release dependency), updates a persistent source cache in `$XDG_CACHE_HOME/enchant/src`, compiles `enchant\-native` locally via `cargo` (or `nix develop` when `cargo` is not on PATH), smoke\-tests `\-\-version`, and atomically swaps `ec`, its runtime libraries, and the ec(1) manual page. Pass `\-\-check` to inspect available updates without compiling, `\-\-ref` to pin a branch/tag/commit, `\-\-source DIR` to compile from a local checkout, or `\-\-binary` to download a prebuilt GitHub Release archive instead. Both humans and AI agents are notified automatically when a new revision is available (disable with ENCHANT_NO_UPDATE_CHECK=1).
 .RS
 .TP
 .B \-\-check
-Check for a newer version without installing
+Check for a newer revision without compiling or installing
+.TP
+.B \-\-ref <REF>
+Git branch, tag, or commit SHA to build (default: main)
+.TP
+.B \-\-source <DIR>
+Compile and install from an existing local Enchant checkout
 .TP
 .B \-\-version <TAG>
-Install a specific release tag (e.g. v2026.14 or latest)
+Pin a specific tag/ref (or GitHub Release tag with \-\-binary)
+.TP
+.B \-\-binary
+Download a prebuilt GitHub Release archive instead of compiling locally
 .TP
 .B \-\-channel <CHANNEL>
-Release channel: stable (default) or nightly
+Update channel: main (default), stable, or nightly
 .TP
 .B \-\-prefix <DIR>
 Update or install into prefix (<DIR>/bin, <DIR>/share)
@@ -944,10 +1063,10 @@ Update or install into prefix (<DIR>/bin, <DIR>/share)
 Update or install binary into <DIR> (sibling share if ending in /bin)
 .TP
 .B \-\-repo <REPO>
-Override GitHub repository (default: enchant\-lang/enchant)
+Override Git repository (OWNER/REPO, git URL, or local path)
 .TP
 .B \-\-force
-Reinstall even when already on the latest version
+Rebuild and reinstall even when already on the target revision
 .TP
 .B \-\-no\-man
 Skip updating the ec(1) manual page
@@ -962,8 +1081,9 @@ Examples:
   ec update
   ec update \-\-check
   ec update \-\-check \-\-json
-  ec update \-\-channel nightly
-  ec update \-\-version v2026.14
+  ec update \-\-ref main
+  ec update \-\-source ~/src/enchant
+  ec update \-\-binary \-\-version v2026.14
 .fi
 .RE
 .SS CONNECT • editors, agents and shared sessions
@@ -1108,8 +1228,14 @@ Examples:
 .RE
 .TP
 .B ec mcp [OPTIONS]
-The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass \-\-legacy for the standalone server with a single persistent `repl` tool. That tool pre\-loads the `ec` helper namespace (`(ec/help)`, `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/radar file)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/probe file)`, `(ec/load path)`, `(ec/vars [ns])`, `(ec/trace)`, `(ec/remote port expr)`) and supports `port` for evaluating directly inside a running app's `\-\-repl\-port` (e.g. `(gui/reload!)`).
+The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass \-\-workbench for the zero\-env.ec polyglot living workbench over the same realm server (auto\-recorded .ec.org session transcript, durable ECR2 bitemporal Datom memory & code graph, lossless polyglot CST + external LSP indexing, atomic gate\-verified multi\-file transactions with auto\-rollback, and certified reasoning). Pass \-\-legacy for the standalone server with a single persistent `repl` tool.
 .RS
+.TP
+.B \-\-workbench
+Run the polyglot living workbench (works in any repo or non\-coding task, no env.ec required)
+.TP
+.B \-\-dir <DIR>
+State directory for \-\-workbench durable ECR2 Datom memory and .ec.org transcript
 .TP
 .B \-\-legacy
 Use the standalone persistent repl tool
@@ -1128,6 +1254,8 @@ Run built\-in MCP stdio self\-test and exit
 Examples:
 .nf
   ec mcp \-\-root .
+  ec mcp \-\-workbench
+  ec mcp \-\-workbench \-\-self\-test
   ec mcp \-\-self\-test
 .fi
 .RE
@@ -1226,7 +1354,7 @@ Examples:
 .SH AGENT AND AUTOMATION INTERFACE
 Run \fBec help \-\-json\fR for a complete machine\-readable schema of every command, group, flag, subcommand, example, and exit code, or \fBec <command> \-\-help \-\-json\fR for a single command.
 .PP
-Structured JSON output (\fB\-\-json\fR) is supported on \fBcheck\fR, \fBlint\fR, \fBverify\fR, \fBgate\fR, \fBtest\fR, \fBprobe\fR, \fBask\fR, \fBsearch\fR, \fBsimilar\fR, \fBclones\fR, \fBindex\fR, \fBradar\fR, and \fBdrift\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \fB\-\-json\fR is active). For persistent tool access, run \fBec mcp\fR (MCP JSON\-RPC 2.0 over stdio) or \fBec daemon\fR (HTTP + MCP).
+Structured JSON output (\fB\-\-json\fR) is supported on \fBcheck\fR, \fBlint\fR, \fBverify\fR, \fBprove\fR, \fBgate\fR, \fBtest\fR, \fBprobe\fR, \fBask\fR, \fBsearch\fR, \fBsimilar\fR, \fBclones\fR, \fBindex\fR, \fBradar\fR, and \fBdrift\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \fB\-\-json\fR is active). For persistent tool access, run \fBec mcp\fR (MCP JSON\-RPC 2.0 over stdio) or \fBec daemon\fR (HTTP + MCP).
 .SH ENVIRONMENT
 .TP
 .B ENCHANT_CORE
@@ -1245,7 +1373,13 @@ Override path to the compiled enchant\-native binary used by bin/ec.
 Default target directory for `ec install` (overrides $XDG_BIN_HOME and ~/.local/bin).
 .TP
 .B ENCHANT_CHANNEL
-Default release channel for `ec update` (`stable` or `nightly`).
+Default update channel for `ec update` (`main`, `stable`, or `nightly`).
+.TP
+.B ENCHANT_REF
+Default Git branch, tag, or commit for local source builds in `ec update`.
+.TP
+.B ENCHANT_UPDATE_CACHE_DIR
+Override persistent Git source cache directory for `ec update` (default: `$XDG_CACHE_HOME/enchant/src`).
 .TP
 .B ENCHANT_NO_UPDATE_CHECK
 When set to 1/true, disables automatic background update checks and notices.

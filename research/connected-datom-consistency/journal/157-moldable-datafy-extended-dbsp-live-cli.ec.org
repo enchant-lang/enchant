@@ -1,0 +1,40 @@
+#+title: Journal 157 — Sublimated Datafy/Nav, Extended Datalog→DBSP, Opt-Out Moldable LiveView, and `ec mesh` CLI
+#+date: 2026-12-16
+#+subtitle: Milestone 25: Unifying query completeness, browser reactivity, REPL/MCP inspection, and CLI operations under one Clojure-conformant Datafiable/Navigable/Moldable spine
+
+* Goal
+
+Close Wave 5 Section 3 (Richer Datalog→DBSP, LiveView Epistemic wiring, =ec mesh= CLI, and CI test stability) not as three disconnected adapters, but as *one unified Datafiable / Navigable / Moldable Development architecture* spanning REPL, MCP, Browser LiveView, Dev Pin, and Terminal CLI.
+
+* What Was Built
+
+** 1. Clojure 1.10+ Conformant =clojure.datafy=
+- Enabled =:extend-via-metadata true= on =Datafiable= and =Navigable= in [[file:../../../packages/ec/lib/clojure/core/protocols.ec][packages/ec/lib/clojure/core/protocols.ec]].
+- Implemented [[file:../../../packages/ec/lib/clojure/datafy.ec][packages/ec/lib/clojure/datafy.ec]] with exact Clojure semantics (=datafy=, =nav=, metadata dispatch, =::datafy/obj= & =::datafy/class=, built-in atom =IDeref= -> =[val]= and =ex-info= -> =Throwable->map=).
+- Verified with [[file:../../../tests/ec/core/datafy_test.ec][tests/ec/core/datafy_test.ec]] (18.68 ms).
+
+** 2. Richer Datalog → DBSP Compiler + Epistemic Propagation
+- Added [[file:../../../packages/datom/src/change/dbsp/extended.ec][packages/datom/src/change/dbsp/extended.ec]] and extended [[file:../../../packages/datom/src/change/dbsp/compiler.ec][packages/datom/src/change/dbsp/compiler.ec]] & [[file:../../../packages/datom/src/change/dbsp/epistemic.ec][packages/datom/src/change/dbsp/epistemic.ec]]:
+  - Disjunctive =or= / =or-join= (both list and vector spellings) with =(and ...)= branches, branch-local variable hygiene, exact set-dedup aggregates across overlapping branches, per-branch provenance, and union checkpoints.
+  - Multi-clause existential anti-joins =(not-join [?v ...] ...)= / =[:not-join ...]= via incremental sub-views feeding zero-crossing support counts, =advance-time= expiry unblocking, and Epistemic DBSP uncertainty propagation.
+  - Stratified recursive rules (=%=/=:rules=) with semi-naive incremental insertion, DRed (Delete & Rederive) incremental retraction across diamonds & cycles, unstratified negative-recursion rejection (=:unstratified-recursion=), and cycle-safe derivation-chain provenance in =explain=.
+  - Incremental hybrid search: trigram/substring =text-match= and top-k L2-normalized cosine =similar-to= as virtual positive DBSP relations with exact =+1/-1= top-k eviction/promotion and Epistemic propagation.
+- Verified with [[file:../../../tests/ec/datom/dbsp_extended_test.ec][tests/ec/datom/dbsp_extended_test.ec]] + existing DBSP/Epistemic suites (3/3 passed in 735 ms).
+
+** 3. Sublimated 4-Axis =datafy=/=nav= + Moldable Spine
+- Implemented [[file:../../../packages/datom/src/inspect.ec][packages/datom/src/inspect.ec]] and [[file:../../../packages/rig/src/mesh/inspect.ec][packages/rig/src/mesh/inspect.ec]], and wired [[file:../../../packages/dev/src/repl/inspector.ec][packages/dev/src/repl/inspector.ec]]:
+  - *4-axis =nav=*: Structural (ref-following, =:entity=, =:plan=), Causal (=[:present row]= -> =dbsp/explain= -> base datom -> Entity, plus forward blast-radius =:affects=), Epistemic (=[:unknown row]= -> degraded coverage + honest badge), and Bitemporal (=[:as-of tx]= on DB/entity/streams).
+  - *Datom-Stored Living Moldable Views (=:mesh.view/*=)*: transact a Datalog view definition into Datom and it immediately appears as a live =:stored/<id>= tab across REPL, LiveView, and =ec mesh=.
+  - *Live Reactive =stream-datafy=*: Miller-column breadcrumb trail updating live on commits and scrubbing cleanly across historical =as-of= bases.
+  - *Declarative Closed-Vocabulary =:mesh/actions=*: =[:reconcile-outbox! ...]=, =[:scrub!]=, =[:backup! ...]=, =[:define-view! ...]= executable uniformly from Browser LiveView, =ec mesh act=, and REPL/MCP.
+- Verified with [[file:../../../tests/ec/datom/moldable_inspect_test.ec][tests/ec/datom/moldable_inspect_test.ec]] (430 ms).
+
+** 4. Opt-Out Dev Tools + Epistemic Moldable LiveView Bridge
+- Flipped [[file:../../../packages/ui/lib/live/inspector.ec][packages/ui/lib/live/inspector.ec]] and [[file:../../../packages/ui/lib/live/dev_pin.ec][packages/ui/lib/live/dev_pin.ec]] to *opt-out in development* (enabled by default unless release image, =EC_ENV=/=BL_ENV= = =production=/=prod=, =EC_DEVTOOLS=0=, =EC_DEV_PIN=0=, =BL_DEV_PIN=0=, or explicit =:devtools false= / =:dev-pin false=).
+- Implemented [[file:../../../packages/ui/lib/live/epistemic.ec][packages/ui/lib/live/epistemic.ec]] connecting =datom.change.dbsp.epistemic= + =datom.inspect= into =live.reactive-view= (O(Δ) keyed row patching) and =ui.render.web/compile-tree= with Dev Pin causal DOM attributes (=data-ec-view=, =data-ec-row=, =data-ec-basis=, =data-ec-epistemic=), reconnect session-floor catch-up, an opt-out Moldable Causal Inspector Drawer, and one-click =Pin Causal Bundle= export.
+- Verified with [[file:../../../tests/ec/reactive/epistemic_live_test.ec][tests/ec/reactive/epistemic_live_test.ec]] (661 ms).
+
+** 5. First-Class Native =ec mesh= CLI + Man Page + CI Stability
+- Added [[file:../../../packages/dev/src/mesh.ec][packages/dev/src/mesh.ec]] & [[file:../../../packages/dev/src/mesh/main.ec][packages/dev/src/mesh/main.ec]] supporting =status=, =outbox=, =inspect= (with =--path=, =--view=, =--as-of=), =views= (list/define/run), =act=, =backup=, =restore=, and =scrub=, rendering portable Loom TUI views or canonical =--json= =datafy= output.
+- Registered =mesh= in [[file:../../../apps/cli/main.rs][apps/cli/main.rs]], [[file:../../../packages/dev/src/cli.ec][packages/dev/src/cli.ec]], and regenerated [[file:../../../docs/man/man1/ec.1][docs/man/man1/ec.1]].
+- Marked [[file:../../../tests/ec/compiler/kernel_replay_test.ec][tests/ec/compiler/kernel_replay_test.ec]] =;; @serial= to eliminate the 120s parallel-pool worker contention flake.

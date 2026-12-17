@@ -85,6 +85,8 @@ independently. Connect the theorem to the pass that ran. Retain a translation
 validator wherever that link is missing. Repeat for lowering, tail calls and
 ECVM emission per target. Run the [[file:../../research/2612-checked-semantics/README.ec.org][tier laws]] as differential tests throughout.
 
+Use [[file:../../docs/architecture/prove.ec.org][ec prove]] (including =--pass optimize= for live translation validation of =compiler.optimize/optimize-form-in= and K08 kernel-replayed piecewise branches) to check arithmetic rewrites and individual translations during development. Individual translation validation does not discharge universal pass soundness for V03.
+
 ** TODO V04 Replay the evidence during C06 and C07
 For stages two and three retain the seed, pass and artifact digests, semantic
 profile, checker version, axioms, discharged obligations and uncovered paths.

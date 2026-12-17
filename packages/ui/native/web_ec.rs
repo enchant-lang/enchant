@@ -24,8 +24,19 @@ struct WebUCred {
     gid: u32,
 }
 
+#[repr(C)]
+struct WsPollFd {
+    fd: i32,
+    events: i16,
+    revents: i16,
+}
+
+const WS_POLLOUT: i16 = 0x0004;
+const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
 extern "C" {
     fn geteuid() -> u32;
+    fn poll(fds: *mut WsPollFd, nfds: std::ffi::c_ulong, timeout: std::ffi::c_int) -> std::ffi::c_int;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn getsockopt(sockfd: i32, level: i32, optname: i32, optval: *mut std::ffi::c_void, optlen: *mut u32) -> i32;
     #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd", target_os = "openbsd", target_os = "netbsd", target_os = "dragonfly"))]
@@ -163,10 +174,9 @@ pub enum WsFrame {
     Close,
 }
 
-pub fn write_ws_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+fn build_ws_header(opcode: u8, len: usize) -> Vec<u8> {
     let mut hdr = Vec::with_capacity(10);
     hdr.push(0x80 | (opcode & 0x0f)); // FIN=1
-    let len = payload.len();
     if len < 126 {
         hdr.push(len as u8);
     } else if len <= 65535 {
@@ -176,9 +186,107 @@ pub fn write_ws_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> std::i
         hdr.push(127);
         hdr.extend_from_slice(&(len as u64).to_be_bytes());
     }
-    w.write_all(&hdr)?;
-    w.write_all(payload)?;
+    hdr
+}
+
+fn write_all_retry<W: Write>(w: &mut W, mut data: &[u8]) -> std::io::Result<()> {
+    let deadline = Instant::now() + WS_WRITE_TIMEOUT;
+    while !data.is_empty() {
+        match w.write(data) {
+            Ok(0) => {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "ws write zero",
+                ));
+            }
+            Ok(n) => data = &data[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "ws write timed out",
+                    ));
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+/// Write all bytes to a `TcpStream` that may share `O_NONBLOCK` with the
+/// epoll `WsReactor` reader fd (Linux `try_clone()`/`dup()` shares `O_NONBLOCK`
+/// on the open file description). Uses `poll(POLLOUT)` on `WouldBlock` and
+/// shuts down the socket on hard write failure so a half-written frame can
+/// never corrupt subsequent frames on the wire.
+fn write_all_tcp(stream: &mut TcpStream, mut data: &[u8]) -> std::io::Result<()> {
+    let deadline = Instant::now() + WS_WRITE_TIMEOUT;
+    let fd = stream.as_raw_fd();
+    while !data.is_empty() {
+        match stream.write(data) {
+            Ok(0) => {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::WriteZero,
+                    "ws tcp write zero",
+                ));
+            }
+            Ok(n) => data = &data[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let now = Instant::now();
+                if now >= deadline {
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "ws tcp write timed out",
+                    ));
+                }
+                let rem_ms = deadline.duration_since(now).as_millis().min(250) as i32;
+                let mut pfd = WsPollFd {
+                    fd,
+                    events: WS_POLLOUT,
+                    revents: 0,
+                };
+                let rc = unsafe { poll(&mut pfd as *mut WsPollFd, 1, rem_ms.max(1)) };
+                if rc < 0 {
+                    let err = std::io::Error::last_os_error();
+                    if err.kind() == std::io::ErrorKind::Interrupted {
+                        continue;
+                    }
+                    let _ = stream.shutdown(std::net::Shutdown::Both);
+                    return Err(err);
+                }
+            }
+            Err(e) => {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+                return Err(e);
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn write_ws_frame<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+    let hdr = build_ws_header(opcode, payload.len());
+    write_all_retry(w, &hdr)?;
+    write_all_retry(w, payload)?;
     w.flush()
+}
+
+fn write_ws_frame_tcp(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> std::io::Result<()> {
+    let hdr = build_ws_header(opcode, payload.len());
+    let mut frame = Vec::with_capacity(hdr.len() + payload.len());
+    frame.extend_from_slice(&hdr);
+    frame.extend_from_slice(payload);
+    write_all_tcp(stream, &frame)?;
+    match stream.flush() {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 pub fn read_ws_frame<R: Read>(r: &mut R) -> std::io::Result<Option<WsFrame>> {
@@ -665,7 +773,7 @@ fn write_http_response(stream: &mut TcpStream, resp: &Value) -> std::io::Result<
     stream.flush()
 }
 
-fn send_ws_frames_list(frames: &Value, w: &Arc<Mutex<TcpStream>>) -> bool {
+fn send_ws_frames_list(frames: &Value, w: &Arc<Mutex<TcpStream>>) -> (bool, bool) {
     if let Some(h) = frames.as_heap() {
         if let crate::value::HeapPayload::Vec(items) = &h.payload {
             let mut sent_any = false;
@@ -676,18 +784,20 @@ fn send_ws_frames_list(frames: &Value, w: &Arc<Mutex<TcpStream>>) -> bool {
                             let op_name = pair[0].as_atom().map(atom_name).unwrap_or_else(|| "text".into());
                             let op = if op_name == "binary" { 0x2 } else { 0x1 };
                             let bytes = value_bytes(&pair[1]);
-                            let _ = write_ws_frame(&mut *w.lock().unwrap(), op, &bytes);
+                            if write_ws_frame_tcp(&mut *w.lock().unwrap(), op, &bytes).is_err() {
+                                return (true, true);
+                            }
                             sent_any = true;
                         }
                     }
                 }
             }
             if sent_any || items.is_empty() {
-                return true;
+                return (true, false);
             }
         }
     }
-    false
+    (false, false)
 }
 
 fn try_parse_ws_frame(buf: &mut Vec<u8>) -> Result<Option<WsFrame>, String> {
@@ -752,12 +862,12 @@ fn write_ws_frame_masked<W: Write>(w: &mut W, opcode: u8, payload: &[u8]) -> std
     }
     let mask: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d];
     hdr.extend_from_slice(&mask);
-    w.write_all(&hdr)?;
+    write_all_retry(w, &hdr)?;
     let mut masked_body = payload.to_vec();
     for (i, b) in masked_body.iter_mut().enumerate() {
         *b ^= mask[i & 3];
     }
-    w.write_all(&masked_body)?;
+    write_all_retry(w, &masked_body)?;
     w.flush()
 }
 
@@ -957,21 +1067,23 @@ fn apply_ws_reply(res: Value, st: Value, w: &Arc<Mutex<TcpStream>>) -> (Value, b
                     let op_name = xs[1].as_atom().map(atom_name).unwrap_or_else(|| "text".into());
                     let op = if op_name == "binary" { 0x2 } else { 0x1 };
                     let bytes = value_bytes(&xs[2]);
-                    let _ = write_ws_frame(&mut *w.lock().unwrap(), op, &bytes);
-                    return (xs[3].clone(), false);
+                    let failed = write_ws_frame_tcp(&mut *w.lock().unwrap(), op, &bytes).is_err();
+                    return (xs[3].clone(), failed);
                 }
                 if tn == "push" && xs.len() == 3 {
-                    if !send_ws_frames_list(&xs[1], w) {
-                        let bytes = value_bytes(&xs[1]);
-                        let _ = write_ws_frame(&mut *w.lock().unwrap(), 0x1, &bytes);
+                    let (handled_list, failed_list) = send_ws_frames_list(&xs[1], w);
+                    if handled_list {
+                        return (xs[2].clone(), failed_list);
                     }
-                    return (xs[2].clone(), false);
+                    let bytes = value_bytes(&xs[1]);
+                    let failed = write_ws_frame_tcp(&mut *w.lock().unwrap(), 0x1, &bytes).is_err();
+                    return (xs[2].clone(), failed);
                 }
                 if tn == "ok" && xs.len() >= 2 {
                     return (xs[1].clone(), false);
                 }
                 if tn == "stop" {
-                    let _ = write_ws_frame(&mut *w.lock().unwrap(), 0x8, &[]);
+                    let _ = write_ws_frame_tcp(&mut *w.lock().unwrap(), 0x8, &[]);
                     return (xs.get(1).cloned().unwrap_or(st), true);
                 }
             }
@@ -1039,14 +1151,18 @@ fn attach_stackless_websocket_session(
                             }
                             "ec.ws/ping" => {
                                 let p = xs.get(1).map(value_bytes).unwrap_or_default();
-                                let _ = write_ws_frame(&mut *writer_c.lock().unwrap(), 0xA, &p);
+                                if write_ws_frame_tcp(&mut *writer_c.lock().unwrap(), 0xA, &p).is_err() {
+                                    should_stop = true;
+                                }
                                 handled = true;
                             }
                             "ec.ws/send" => {
                                 let op = xs.get(1).and_then(|v| v.as_atom()).map(atom_name).unwrap_or_else(|| "text".into());
                                 let code = if op == "binary" { 0x2 } else { 0x1 };
                                 let data = xs.get(2).map(value_bytes).unwrap_or_default();
-                                let _ = write_ws_frame(&mut *writer_c.lock().unwrap(), code, &data);
+                                if write_ws_frame_tcp(&mut *writer_c.lock().unwrap(), code, &data).is_err() {
+                                    should_stop = true;
+                                }
                                 handled = true;
                             }
                             "ec.ws/in" if xs.len() >= 3 => {
@@ -1868,7 +1984,7 @@ pub fn dispatch_ec_web(
                     } else {
                         0x1
                     };
-                    let ok = write_ws_frame(&mut *w_arc.lock().unwrap(), op, &value_bytes(payload)).is_ok();
+                    let ok = write_ws_frame_tcp(&mut *w_arc.lock().unwrap(), op, &value_bytes(payload)).is_ok();
                     return Ok(Some(Value::bool(ok)));
                 }
             }
@@ -2200,4 +2316,70 @@ pub fn cmd_realm(args: &[String], core_path: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_ws_frame_tcp_handles_nonblocking_large_utf8_payload() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let client_handle = std::thread::spawn(move || {
+            let mut client = TcpStream::connect(addr).expect("connect");
+            let mut received = Vec::new();
+            for _ in 0..2 {
+                // Deliberately read in small slow chunks so the server hits EAGAIN/WouldBlock
+                let mut hdr2 = [0u8; 2];
+                client.read_exact(&mut hdr2).expect("read hdr2");
+                let op = hdr2[0] & 0x0f;
+                assert_eq!(op, 0x1, "expected text opcode");
+                let b1 = hdr2[1] & 0x7f;
+                let len = if b1 == 126 {
+                    let mut ext = [0u8; 2];
+                    client.read_exact(&mut ext).unwrap();
+                    u16::from_be_bytes(ext) as usize
+                } else if b1 == 127 {
+                    let mut ext = [0u8; 8];
+                    client.read_exact(&mut ext).unwrap();
+                    u64::from_be_bytes(ext) as usize
+                } else {
+                    b1 as usize
+                };
+                let mut payload = vec![0u8; len];
+                let mut off = 0;
+                while off < len {
+                    let take = (len - off).min(4096);
+                    let n = client.read(&mut payload[off..off + take]).expect("read chunk");
+                    assert!(n > 0, "unexpected eof at {}/{}", off, len);
+                    off += n;
+                    if off % 32768 == 0 {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                let text = String::from_utf8(payload).expect("frame must be valid UTF-8");
+                received.push(text);
+            }
+            received
+        });
+
+        let (reader_stream, _) = listener.accept().expect("accept");
+        let mut writer_stream = reader_stream.try_clone().expect("try_clone");
+        // Reproduce WsReactor::register setting O_NONBLOCK on the shared open file description
+        reader_stream.set_nonblocking(true).expect("set_nonblocking");
+
+        let big_payload = "✦ Workbench · ◀ Earlier · Later ▶ · ".repeat(16_000); // > 600 KB UTF-8
+        assert!(big_payload.len() > 512 * 1024);
+        write_ws_frame_tcp(&mut writer_stream, 0x1, big_payload.as_bytes())
+            .expect("large nonblocking frame 1");
+        let second_payload = "{\"rev\":42,\"ok\":true,\"badge\":\"✦\"}";
+        write_ws_frame_tcp(&mut writer_stream, 0x1, second_payload.as_bytes())
+            .expect("frame 2 after large frame");
+
+        let got = client_handle.join().expect("client thread");
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0], big_payload);
+        assert_eq!(got[1], second_payload);
+    }
 }

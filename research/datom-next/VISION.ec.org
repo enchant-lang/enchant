@@ -1,0 +1,101 @@
+#+title: Datom Next — Distributed, Verifiable, Explainable Relational Computation
+#+date: 2026-12-16
+#+subtitle: Consolidated research vision, architectural synthesis, and qualification boundaries
+
+* 1. Thesis
+
+A developer should declare facts, relationships, invariants, and authority rules
+once. Datom Next maintains derived answers incrementally, explains why every
+answer exists or disappeared, enforces who may mutate or see it at every
+boundary, moves computation across CPU, GPU, browser, and nodes without losing
+state, and lets application processes outlive their PIDs.
+
+Four questions unify the entire architecture over a single fact/cut model:
+
+1. *Truth & time:* Which facts were observed, at which basis/cut, with what
+   coverage, and until what expiry?
+2. *Incremental computation & provenance:* What is the current answer, what
+   minimal delta updates it, and which base facts justify it?
+3. *Authority & coordination:* Who owns this write, who may disclose this read,
+   and what coordination does this invariant actually require?
+4. *Process continuity:* How do durable actors, workflows, views, leases, and
+   external API connectors survive crashes, restarts, and host moves under one
+   ergonomic developer API?
+
+* 2. Consolidated Research Lineage
+
+This directory consolidates the public Datom Next vision and roadmap on top of
+the unbroken 145+ experiment journal archive:
+
+- Foundational monograph: [[file:../connected-datom-consistency/README.ec.org][When may Enchant publish an answer?]]
+- Durable process design: [[file:../connected-datom-consistency/processes.ec.org][A Datom process can outlive its PID]]
+- Wave 1 plan (Milestones 1–6, RC1): [[file:../connected-datom-consistency/journal/13-six-milestones.ec.org][Six milestones for continuously available Datom]]
+  and [[file:../connected-datom-consistency/journal/135-datom-verification.ec.org][135. Verifying the installed Datom package on main]]
+- Wave 2 operational hardening (Milestones 7–12): [[file:../connected-datom-consistency/journal/139-operational-goal.ec.org][139. Operational goal]],
+  [[file:../connected-datom-consistency/journal/140-remote-qualification.ec.org][140. Remote qualification]], [[file:../connected-datom-consistency/journal/141-cross-desk-and-compaction.ec.org][141. Cross-desk & compaction]],
+  [[file:../connected-datom-consistency/journal/142-device-recovery.ec.org][142. Device recovery]], [[file:../connected-datom-consistency/journal/143-stalled-device.ec.org][143. Stalled GPU]], and
+  [[file:../connected-datom-consistency/journal/144-provider-overlap.ec.org][144. Provider overlap]]
+- Datom Next Wave 3 foundation: [[file:../connected-datom-consistency/journal/145-retraction-leases-staging-mesh.ec.org][145. Causal provenance retraction, native fenced leases, >16 MiB disk staging, and rig.mesh]]
+- Active execution tracker: [[file:ROADMAP.ec.org][Datom Next Roadmap (Milestones 13–18)]]
+
+* 3. Architectural Pillars
+
+** Truth, Time, and Bounded Storage
+- Native durable store (=ec.data.durable= / =datom.store.durable=) with CRC-32
+  WAL frames, sparse index, pinned generations, online compaction overlap, and
+  disk-backed >16 MiB atomic staging (=datom.store.staging=) with crash
+  rollback (=undo.bin=) and bounded RAM.
+- First-class time and expiry facts (=:db/expires-at=, =:db/expired?=) queryable
+  over AVET and actionable without external cron glue.
+- Three-valued provider coverage (=:present=, =:absent-complete=, =:unknown=) so
+  failed or stale upstream APIs never impersonate empty relations.
+
+** General Incremental Computation and Causal Provenance
+- Pure signed-multiplicity Z-set algebra (DBSP) verifying
+  =Q(S + d) = Q(S) + incremental_Q(S, d)= against fresh Datalog evaluation as
+  the ground-truth oracle.
+- General Datalog → DBSP lowering: multi-way joins with simultaneous cross-term
+  (=ΔL⋈R_old + L_new⋈ΔR=), filters, negation via zero-crossing support counts,
+  grouping/aggregates, projections, stratified reachability, and time-driven
+  expiry retractions.
+- Universal causal provenance (=datom.change.dbsp.provenance=): every derived
+  tuple and =logic.discover= quotient entry carries supporting lineage so
+  counterexamples and retractions invalidate only the O(|affected-subgraph|)
+  dependents while leaving unrelated derivations and historical =as-of= intact.
+- Adaptive cost selection: fingerprint query + schema + batch fanout to pick
+  between incremental delta update, partial regroup, or bounded fresh rebuild,
+  and move qualified kernels across CPU, Vulkan GPU, and browser WASM.
+
+** Consistency Following the Invariant
+- Coordination-free CALM domains (=datom.replica.attributes=,
+  =datom.replica.concurrent=, =datom.replica.repair=): multi-value registers,
+  observed-remove sets, additive counters, and bounded escrow quotas
+  (=unspent + in-transit + consumed = issued=).
+- Coordinated ordered domains: native monotonic fenced leases (=datom.lease= +
+  =[:db/fence resource owner epoch]= in =datom.tx=), replicated ordered logs
+  (=datom.replica.raft= behind =datom.replica.apply=), and quorum ballots
+  (=datom.replica.ballot=) for exclusive ownership, slot booking, and leader
+  fencing.
+- Disclosure boundary: per-delivery authorization checks, immediate grant
+  withdrawal, and transactional outboxes for idempotent external effects.
+
+** Unified Developer Surface (=rig.mesh=)
+- Applications declare nodes, schemas, durability, leases, durable processes,
+  views, and sync rules once via =rig.mesh= on top of =rig= supervision.
+- Same application code executes across three pluggable transports:
+  1. In-process local topology (instant REPL development)
+  2. Deterministic Simulation Testing (DST) with seeded partitions, drops,
+     reorders, duplicates, crashes, and clock skew
+  3. Live pinned-TLS network peers across hosts
+
+* 4. Honest Qualification Rules (No Theater)
+
+Every claim in Datom Next carries its exact evidence scope:
+- Single-host tests and deterministic simulation prove *protocol logic and
+  state-machine safety under the modeled fault classes*, never physical disk
+  throughput or independent-power failure domains.
+- Multi-host availability and failover claims require independent physical
+  failure domains, explicit counts of lost acknowledged edits, duplicate
+  effects, rejected stale writes, and measured interruption intervals.
+- Every incremental operator and optimization keeps full Datalog evaluation as
+  its executable differential oracle.

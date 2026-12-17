@@ -1,0 +1,49 @@
+#+title: 149. Bounded retention backpressure, three-valued coverage, trace validation, and self-invalidating evidence
+#+date: 2026-12-16
+#+subtitle: Milestones 16–18 execution record
+
+* Summary
+
+Milestones 16–18 close the loop across storage bounds, epistemic provider
+coverage, and verifiable evidence:
+
+- *Milestone 16 (=datom.store.retention=):* Tracks independent reader pins
+  (bounded TTLs), replay subscriber cursors (=:max-lag-tx=, =:max-idle-ms=),
+  explicit slow-consumer expiry (=sweep-stalled= raising =:resnapshot-required=
+  on stale acks so log reclamation never stalls indefinitely), and fail-closed
+  per-category & total byte-budget admission (=admit-bytes= / =release-bytes=).
+- *Milestone 17 (=integrations.sync.coverage=):* Implements three-valued
+  epistemic coverage (=:present=, =:absent-complete=, =:unknown= with exact
+  causes =:stale-expired=, =:incomplete-coverage=, =:provider-error=,
+  =:revoked=, =:unobserved=) with Kleene =negate=, =join-all=, =union-all=, and
+  fail-closed =authorize-action= (=:allow=, =:skip-absent=, =:defer-unknown=,
+  =:deny-revoked=). A stale or partially paginated calendar now yields
+  =:defer-unknown= instead of falsely firing an absence-triggered follow-up.
+- *Milestone 18 (=datom.replica.evidence=):*
+  - =validate-trace=: Independent trace-vs-spec checker validating six core
+    Datom Next safety laws (=:fence-monotonicity=, =:raft-election-safety=,
+    =:raft-state-machine-safety=, =:dbsp-oracle-equivalence=,
+    =:escrow-conservation=, =:disclosure-after-revocation=).
+  - Self-invalidating Datom evidence ledger (=record-artifact!=,
+    =record-change!=, =ledger-status=) propagating module/schema/policy changes
+    in O(|affected-subgraph|) over reverse =:evidence/depends-on= edges to mark
+    only affected artifacts =:stale= while preserving unaffected evidence.
+
+* Measurements
+
+Run:
+#+begin_src sh
+./bin/ec test tests/ec/datom/retention_coverage_evidence_test.ec --json
+./bin/ec run examples/datom-live/datom-next-full.ec
+#+end_src
+
+- =tests/ec/datom/retention_coverage_evidence_test.ec=: PASS (=228.68 ms=,
+  =50.42 MB= peak RSS) — covers all M16 retention/backpressure bounds, all 5
+  M17 CRM coverage/grant cases, all 6 M18 seeded safety-law violation traps,
+  and transitive evidence invalidation + refresh.
+- =examples/datom-live/datom-next-full.ec=: PASS
+  - M16 uniform (100 durable synced writes): =985.89 ms=, p50 =8,925 µs=, p99 =26,312 µs=.
+  - M16 Zipfian hot-key (80% 4 hot keys, 100 durable synced writes): =678.79 ms=, p50 =5,944 µs=, p99 =11,771 µs= (31% faster on hot keys).
+  - M16 retention sweep: expired =stalled=, reclaim floor advanced to =95=.
+  - M17 CRM: fresh complete calendar → =:allow=; stale expired calendar → =:defer-unknown [:stale-expired]=.
+  - M18 trace validation: 6/6 laws ok; evidence change on =mod/raft= invalidated =["qual/release" "test/raft"]= while keeping =["test/dbsp"]= valid.

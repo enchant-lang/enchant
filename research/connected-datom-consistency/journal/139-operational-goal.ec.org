@@ -1,0 +1,108 @@
+#+title: 139. Datom operational goal and qualification record
+#+date: 2026-12-15
+
+* Goal
+
+Preserve acknowledged independent edits and converge after repair. A
+replacement must resume the correct computation, publish only complete
+results and respect current authorization. Bound memory, IO, work and
+recovery across storage, provider observation, computation and handoff.
+Measure performance against Fjall as a secondary diagnostic. A win is
+optional. Never drop a durability barrier to win a benchmark.
+
+* Evidence required before production claims
+
+| Milestone | Evidence obtained | Missing evidence |
+|-----------+-------------------+------------------|
+| 7 Storage | Reopened and checked a 96 MiB payload under a 64 MiB cap | Long foreground load during compaction with multiple distributions and cache pressure |
+| 8 Distribution | Independent stores and three guest protocols in earlier journals | Three independent physical failure domains, partition, power loss and version skew with live traffic |
+| 9 Planning | Incremental tracked sums and entity counts, including missed labels | Broader query families, plan selection costs and skew |
+| 10 Placement | Hardware GPU, CPU and browser handoff, reusable lookup index | Sustained device pressure and measured fallback latency |
+| 11 Providers | Google and Microsoft adapter fixtures, failed pagination checks | Authorized live sandbox, quota and expiry across refresh and revocation |
+| 12 Evidence | Runtime differential tests and explicit arithmetic certificates | Longer failure histories and supported-version qualification |
+
+A single host with three stores or guests cannot establish the failure
+independence claim. Keep separate counts of lost acknowledged edits,
+duplicate effects, rejected stale publications and interruption duration.
+Validate the final source IDs and query answers against independent
+reference computations. Restrict end-to-end claims to exercised versions
+and workload profiles. Keep the no-terabyte bound.
+
+* Bounded storage experiment at ff59c61b6
+
+#+begin_src sh
+ec run examples/datom-live/paged-working-set.ec
+#+end_src
+
+The default is 64 records. The larger run used =DATOM_LARGE_PAGES= set
+to 1 with a fresh private disk directory under /home on Btrfs. I used
+a 50% CPU cap, 64 MiB MemoryMax, zero swap for this unit, low IO weight
+and 4,000,000 bytes per second per direction on the home disk. The
+process wrote 3,072 rows of 32,768 bytes with a 2 MiB log budget. It
+checkpointed 3,072 pages, synced a replacement, reopened the store,
+verified the underlying snapshot and compared every retrieved value with
+the exact expected bytes in steps of 37 modulo 3,072. It then completed
+another checkpoint. Elapsed 330.48 seconds including cleanup. Process
+peak 23,028 KiB. The cgroup reached 67,108,864 bytes including file
+cache, with zero OOM kills during inspection. Reclaim was active.
+
+This directly exercises ec.data.durable, Datom's storage engine. It
+does not exercise every Datalog index, provider data or an entire
+out-of-memory application. The host has more RAM than the test. Repeated
+payload bytes simplify exact comparison. No inference about physical
+disk throughput follows from this throttled run.
+
+* Provider behavior at bc52a7251 and 3bfef575f
+
+The common change walker rejects false, empty, cyclic and ambiguous
+continuations before applying the offending page. The regression checks
+both database basis and cursor. Previous committed pages may still be
+present and replay from the old cursor as before.
+
+A Graph full enumeration used to interpret an absent value collection
+as empty. During reseeding this could mark valid mirrored files gone.
+Both incremental and full Graph delta reads now require a collection of
+identified entries and a single continuation or final cursor. Enumeration
+detects repeated URLs and keeps the last observation of each ID. A delete
+on the second page cancels a file from the first page. Valid empty pages
+still work. Tests use synthetic provider responses. Enumeration still
+retains a map proportional to the number of live items.
+
+* Computation at 4c171ebee
+
+#+begin_src sh
+DATOM_LOOKUP_TIMINGS=1 ec run examples/datom-live/workers.ec
+DATOM_MOVE_GPU=1 ec run examples/datom-live/browser-move.ec
+#+end_src
+
+For a stable dimension, prepare the key index once beside the GPU mapping.
+A local callback can pack each signed row directly. It needs no worker
+token or repeated hashing of the full dimension. A map transducer writes
+each packed row into the destination vector. In the distributed path
+it avoids the temporary second vector when appending additions after
+retractions. Jobs with an unexpected partition number or mismatched
+token now fail validation before either backend runs. Workers are still
+trusted. This cannot authenticate an arbitrary computation.
+
+The same EC 0.74 REPL trial used 1,024 keys, eight groups, one warm-up
+and 64 batches of 16 edits. It took 3,518,509 µs before and 107,196 µs
+after. Both returned 128 in group zero. The standalone run checked all
+eight groups and took 27,630 µs after warm-up. This is a small trial
+on a contended host. No separate speedup is attributed to transducers.
+
+Intel UHD 630 Vulkan agreed with the three CPU workers after a move
+and with the indexed join for both batches. GPU → Chromium WASM → GPU
+also passed. Five focused test files passed. Deep verification of the
+eight implementation, fixture and example files reported 23 heap bounds
+and a division witness in wide-cpu. The prior revision produced the same
+witness. Its denominator is max(1, edit count). An empty-batch test and
+a checked integer certificate for this expression both passed. The
+certificate verifies the stated arithmetic, independent of source lowering.
+
+* Full native suite
+
+At =4c171ebee= all 211 test files passed in one run, 619.30 s.
+The fixture used a git archive of that commit, EC 0.74.0, an isolated
+temporary checkout with a private tmpfs at /tmp, software Vulkan,
+95% CPU quota and 1,480 MiB memory cap. The hardware checks above were
+separate runs. No production accounts, remote release or tags were used.

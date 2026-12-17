@@ -313,51 +313,75 @@
 (def datom-schema
   "Plain Datom schema for tiered discovery memory:
    `:observation` (Tier 1), `:quotient` (Tier 2), and `:strategy` (Tier 3),
-   enabling selective Wipe Tests that retract Tier 1-2 facts while retaining Tier 3."
+   with `:discover/derived-from` causal provenance links from derived quotient
+   entries to their supporting observation entities, enabling both incremental
+   counterexample retraction and selective Wipe Tests that retract Tier 1-2
+   facts while retaining Tier 3."
   [{:db/ident :discover/run            :db/valueType :db.type/string  :db/index true}
    {:db/ident :discover/tier           :db/valueType :db.type/keyword :db/index true}
    {:db/ident :discover/kind           :db/valueType :db.type/keyword :db/index true}
    {:db/ident :discover/vocab          :db/valueType :db.type/string}
-   {:db/ident :discover/sig            :db/valueType :db.type/string}
+   {:db/ident :discover/sig            :db/valueType :db.type/string  :db/index true}
    {:db/ident :discover/input          :db/valueType :db.type/string}
    {:db/ident :discover/answer         :db/valueType :db.type/string}
    {:db/ident :discover/mode           :db/valueType :db.type/keyword}
    {:db/ident :discover/support        :db/valueType :db.type/long}
    {:db/ident :discover/status         :db/valueType :db.type/keyword}
    {:db/ident :discover/goal           :db/valueType :db.type/string}
-   {:db/ident :discover/counterexample :db/valueType :db.type/string}])
+   {:db/ident :discover/counterexample :db/valueType :db.type/string}
+   {:db/ident :discover/derived-from   :db/valueType :db.type/ref     :db/cardinality :db.cardinality/many :db/index true}])
 
 (defn state->tx
   "Project a discovery state `{:vocab :observations :router :strategies}` into
    plain Datom assertion maps tagged by `:discover/tier` (`:observation`,
-   `:quotient`, `:strategy`) for queryable, time-travelable persistence."
+   `:quotient`, `:strategy`) for queryable, time-travelable persistence.
+   Each `:quotient` router entry carries `:discover/derived-from` causal
+   provenance refs to the `:observation` entities that support its signature."
   [run-id state]
-  (let [vocab-str (pr-str (mapv first (:vocab state)))
+  (let [vocab (:vocab state)
+        has-vocab? (boolean (seq vocab))
+        vocab-str (pr-str (mapv first vocab))
         router (or (:router state)
-                   (when (and (seq (:vocab state)) (seq (:observations state)))
-                     (compile-router (:vocab state) (:observations state)))
+                   (when (and has-vocab? (seq (:observations state)))
+                     (compile-router vocab (:observations state)))
                    {})
-        obs-tx (map-indexed (fn [idx [x y]]
-                              {:db/id (- -1 idx)
-                               :discover/run run-id
-                               :discover/tier :observation
-                               :discover/kind :observation
-                               :discover/vocab vocab-str
-                               :discover/input (pr-str x)
-                               :discover/answer (pr-str y)})
-                            (:observations state))
+        obs-built (reduce
+                    (fn [[rows by-sig idx] [x y]]
+                      (let [tid (- -1 idx)
+                            sig-str (when has-vocab? (pr-str (signature vocab x)))
+                            row (cond-> {:db/id tid
+                                         :discover/run run-id
+                                         :discover/tier :observation
+                                         :discover/kind :observation
+                                         :discover/vocab vocab-str
+                                         :discover/input (pr-str x)
+                                         :discover/answer (pr-str y)}
+                                  sig-str (assoc :discover/sig sig-str))]
+                        [(conj rows row)
+                         (if sig-str
+                           (update by-sig sig-str (fn [xs] (conj (or xs []) tid)))
+                           by-sig)
+                         (inc idx)]))
+                    [[] {} 0]
+                    (:observations state))
+        obs-tx (nth obs-built 0)
+        sig->tids (nth obs-built 1)
         obs-n (count obs-tx)
         quot-tx (map-indexed (fn [idx [sig entry]]
-                               (cond-> {:db/id (- -1 (+ obs-n idx))
-                                        :discover/run run-id
-                                        :discover/tier :quotient
-                                        :discover/kind :router-entry
-                                        :discover/vocab vocab-str
-                                        :discover/sig (pr-str sig)
-                                        :discover/mode (:mode entry)
-                                        :discover/support (:support entry)}
-                                 (contains? entry :answer)
-                                 (assoc :discover/answer (pr-str (:answer entry)))))
+                               (let [sig-str (pr-str sig)
+                                     sources (get sig->tids sig-str)]
+                                 (cond-> {:db/id (- -1 (+ obs-n idx))
+                                          :discover/run run-id
+                                          :discover/tier :quotient
+                                          :discover/kind :router-entry
+                                          :discover/vocab vocab-str
+                                          :discover/sig sig-str
+                                          :discover/mode (:mode entry)
+                                          :discover/support (:support entry)}
+                                   (contains? entry :answer)
+                                   (assoc :discover/answer (pr-str (:answer entry)))
+                                   (seq sources)
+                                   (assoc :discover/derived-from sources))))
                              router)
         quot-n (count quot-tx)
         strat-tx (map-indexed (fn [idx s]

@@ -1,0 +1,40 @@
+#+title: 152. Live HMAC-authenticated TCP Raft, snapshot streaming, and dynamic membership
+#+date: 2026-12-16
+#+subtitle: Milestone 20 execution record
+
+* Summary
+
+Milestone 20 closes Production Gap 1.1:
+
+- =datom.replica.raft= extensions:
+  - =:install-snapshot= and =:install-snapshot-reply= RPCs triggered
+    automatically when a lagging or newly joined peer's =:next-index= falls at
+    or below =:snapshot-index=.
+  - Safe Raft §6 single-server dynamic membership reconfiguration
+    (=propose-membership= for =:add-member= / =:remove-member= with at-most-one
+    uncommitted config change in flight and automatic leader self-removal
+    step-down).
+  - Hardened =load-state= using =datom.codec.safe-edn/decode=.
+- =datom.replica.raft.net=: Live networked Raft node over real TCP and Unix
+  domain sockets (=ec.io.net/listen-tcp=, =connect-tcp=, =listen-unix=,
+  =connect-unix=). Every wire frame is base64 canonical EDN signed with
+  HMAC-SHA256 (=ec.io.crypto/hmac-sha256=, verified via =ec.io.crypto/ct-eq=)
+  and decoded strictly via =datom.codec.safe-edn/decode=.
+
+* Verification
+
+- =tests/ec/datom/m20_raft_net_test.ec=: PASS — verified HMAC forgery/tamper
+  rejection, pure snapshot install, and a live 3-node durable TCP loopback
+  cluster executing leader election, 3 committed KV writes, real leader server
+  shutdown/crash failover to =:n2=, 2 post-failover commits, log compaction,
+  and dynamic =:add-member :n4= catching up over real TCP via
+  =:install-snapshot= + tail replication.
+- =tests/ec/datom/raft_and_escrow_test.ec=: PASS (15/15 3-node + 10/10 5-node
+  DST chaos + durable escrow conservation).
+
+* Scope boundary
+
+Multi-socket loopback verifies the real framed network transport, HMAC
+authentication, crash failover, snapshot install, and membership change.
+Independent 3-VPS physical failure domains remain in
+[[file:../../datom-next/POST-MERGE-QUALIFICATION.ec.org][POST-MERGE-QUALIFICATION.ec.org]].

@@ -31,6 +31,8 @@ pub mod ed25519_ec;
 pub mod facts;
 #[path = "../../packages/dev/native/frontiers.rs"]
 pub mod frontiers;
+#[path = "../../packages/dev/native/treesitter_ec.rs"]
+pub mod treesitter_ec;
 #[path = "../../runtime/src/host_ec.rs"]
 pub mod host_ec;
 #[path = "../../packages/compute/native/npu_xdna.rs"]
@@ -49,6 +51,8 @@ pub mod kvm_ec;
 pub mod struct_pack;
 #[path = "../../packages/ui/native/ft_font.rs"]
 pub mod ft_font;
+#[path = "../../packages/ui/native/ttf_font.rs"]
+pub mod ttf_font;
 #[path = "../../packages/ui/native/wl_ec.rs"]
 pub mod wl_ec;
 #[path = "../../packages/ui/native/wl_font8x8.rs"]

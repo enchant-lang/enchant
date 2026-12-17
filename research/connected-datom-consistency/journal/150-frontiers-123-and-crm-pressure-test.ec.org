@@ -1,0 +1,55 @@
+#+title: 150. Wave 4A Frontiers 1–3 and the HighLevel CRM end-to-end pressure test
+#+date: 2026-12-16
+#+subtitle: Zero-write time stream, Epistemic DBSP (120.9x), proof-carrying self-correcting agents, and unapproved backlog 4–5
+
+* Summary
+
+Implemented Wave 4A Frontiers 1–3 and parked Frontiers 4–5 as unapproved
+backlog in [[file:../../../packages/datom/BACKLOG.ec.org][packages/datom/BACKLOG.ec.org]]:
+
+1. *Frontier 1 — Time as a First-Class Zero-Write Delta Stream (=datom.time.stream=):*
+   Unifies compiled DBSP views, Epistemic DBSP views, observation freshness
+   windows, active fenced leases (=datom.lease/expired-leases=), and parked
+   deadlines under one deterministic clock stream (=next-deadline=, =tick=,
+   =step-next=) with zero Datom tombstone writes and zero polling loops.
+2. *Frontier 2 — Epistemic DBSP (=datom.change.dbsp.epistemic=):*
+   Lifts three-valued coverage (=:present=, =:absent-complete=, =:unknown= with
+   structured reasons =:stale-expired=, =:incomplete-coverage=,
+   =:provider-error=, =:revoked=, =:unobserved=) directly onto
+   =datom.change.dbsp.compiler= with an O(Δ) healthy fast-path and exact
+   differential oracle (=eval-epistemic-oracle=).
+3. *Frontier 3 — Proof-Carrying Reactive Answers & Self-Correcting Agents
+   (=datom.change.dbsp.certified= + =rig.mesh.agent=):*
+   - Every certified answer binds canonical SHA-256 =:cert-digest= over a fixed
+     ordered vector (immune to map key ordering across EDN round-trips),
+     =:support-datoms=, =:absent-guards= (catching pure negation violations such
+     as opt-out or newly booked appointments without retracting positive facts),
+     exact =:valid-until= (minimum expiry across supporting entities, coverages,
+     and lease), and optional =:lease-fence=.
+   - =rig.mesh.agent= enforces TOCTOU belief verification both at durable plan
+     commit (=commit-belief-step!=) and immediately before external outbox
+     execution (=dispatch-verified-actions!=), automatically transitioning
+     causally invalidated plans to =:needs-replan= and cancelling their pending
+     obligations while leaving unaffected plans and Tier-3 strategies intact.
+
+* Profiled Optimization
+
+Initial CRM profiling showed =dbsp/advance= took =2.0 ms= while
+=epistemic/recompute-epistemic= took =88.1 ms= per mutation due to redundant
+O(|R|) set differences on healthy transactions. Adding the O(Δ) fast-path
+(reusing =:added= / =:removed= directly when healthy before and after) reduced
+15 live CRM mutations from *1,352.99 ms* to *16.48 ms* (*82x faster* epistemic
+maintenance; *120.91x* over full =datom/q=).
+
+* Measurements
+
+Run:
+#+begin_src sh
+./bin/ec test tests/ec/datom/frontiers_123_test.ec --json
+./bin/ec run examples/datom-live/crm-pressure-test.ec
+#+end_src
+
+| Check | Result | Measured Details |
+|-------+--------+------------------|
+| =tests/ec/datom/frontiers_123_test.ec= | PASS (726.17 ms, 56.27 MB) | Zero-write time stream across view + obs + SLA deadline + lease + advisor expiry; Epistemic DBSP oracle match; tampered/expired/retracted/negation-violated certs; counterexample auto-replan + Tier-3 preservation |
+| =examples/datom-live/crm-pressure-test.ec= (300 customers, 30 advisors, durable disk, 10-clause dual-negation join) | *120.91x speedup* | 15 live mutations: Epistemic DBSP *16.48 ms* (1.10 ms/edit) vs full =datom/q= *1,992.20 ms* (132.81 ms/edit), 15/15 exact oracle match; cert mint+verify *4.99 ms*; pure opt-out auto-cancelled with *0 false reminders*; zero-write Calendar expiry flipped 160 rows =:present → :unknown= with 0 Datom writes |

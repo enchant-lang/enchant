@@ -124,6 +124,10 @@ Use `ec.sim` to fuzz actor protocols across hundreds of adversarial interleaving
 
 ## 3. Automatic Formal Guarantees, Auto-Repro Witnesses & Custom Rules
 
+### Function laws
+
+Use `ec prove ns/fn --json` for a list identity, integer/piecewise predicate (with K08 kernel branch replay), or 2D grid symmetry across same- or cross-namespace helpers. Repeat `--assume NAME` for affine premises (add `--machine` for signed 64-bit/BigInt semantics), use `--policy none|propext|quot|classical` for explicit axiom control, `--pass optimize` for live translation validation of `compiler.optimize/optimize-form-in`, and `--cases JSON` for explicit finite execution. Check scope, assumptions, affected callers, and cached dependents before reporting results.
+
 ### Fast Static Check (`ec verify`), Deep Proofs (`ec verify --deep`), & Auto-Repro (`--emit-repro`)
 ```sh
 # Fast (<1 ms) static check: purity, borrows, dynamic-atom DoS, monotone-leak, lock-reentry:

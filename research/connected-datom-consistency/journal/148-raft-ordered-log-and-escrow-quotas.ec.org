@@ -1,0 +1,47 @@
+#+title: 148. Pluggable Raft ordered log and partitioned escrow quotas
+#+date: 2026-12-16
+#+subtitle: Milestone 15 execution record
+
+* Summary
+
+Milestone 15 delivers both sides of Datom Next's coordination spectrum:
+
+- =datom.replica.raft=: Pure-core Raft consensus engine (=init-node=,
+  =start-election=, =heartbeat=, =propose=, =step=, =compact-log=) paired with
+  durable Datom persistence (=save-state!=, =load-state=, =apply-committed!=).
+  Enforces Election Safety, Log Matching, Section 5.4.1 election restriction,
+  Section 5.4.2 current-term commit rule, and idempotent state-machine apply.
+- =datom.replica.escrow=: Partitioned bounded-counter quotas for offline edge
+  nodes enforcing =Σ unspent + Σ in-transit + Σ consumed == issued= without
+  global write locks. Uses idempotent =spend-id= receipts and SHA-256-signed
+  immutable transfer envelopes (=begin-transfer!= / =credit-transfer!=) that
+  debit before sending and credit at most once.
+
+* DST finding caught during qualification
+
+During 5-node Raft DST fuzzing (=drop-mod 8=), seed 6 dropped an
+=:append-entries= RPC to =:n2= before =:n1= was partitioned. When =:n2= later
+campaigned, =:n3= and =:n5= correctly denied votes under Raft §5.4.1 because
+=:n2= lacked committed entry =c2=. Rotating election timers across all
+non-isolated followers allowed an up-to-date node to win and replicate =c2= to
+=:n2= and =:n4= — proving election restriction worked as designed.
+
+* Measurements
+
+Run:
+#+begin_src sh
+./bin/ec test tests/ec/datom/raft_and_escrow_test.ec --json
+./bin/ec run examples/datom-live/raft-mesh.ec
+#+end_src
+
+| Check | Result | Measured Details |
+|-------+--------+------------------|
+| =tests/ec/datom/raft_and_escrow_test.ec= | PASS (1.62 s, 53.79 MB) | 15/15 3-node + 10/10 5-node Raft chaos seeds, durable reopen & log compaction, 3-office durable escrow conservation across offline spends, retries, duplicates, tampering, and reopen |
+| =examples/datom-live/raft-mesh.ec= (30-seed 3-node Raft DST + Escrow) | PASS (127.50 ms) | 30/30 passed, 2,592 simulated steps, *0 stale-leader commits*, *0 safety violations*, exact escrow conservation mid-transfer & post-credit |
+
+* Scope boundary
+
+These checks qualify the Raft protocol, durable persistence, and escrow algebra
+under deterministic fault simulation and local disk reopen. Independent physical
+multi-host failure domains and WAN latency remain separate deployment
+qualification.

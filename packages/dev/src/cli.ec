@@ -277,6 +277,40 @@
                "{cli} review preview fare revise ticket thread-last --at TOKEN"
                "{cli} review answer fare approve --at TOKEN --by me" "{cli} review run fare"]
     :aliases []}
+
+   {:name "mesh"
+    :group :inspect
+    :summary "Inspect, operate, backup, restore, and scrub a Datom Next mesh store"
+    :description "Operational and Moldable Development CLI for Datom Next stores and rig.mesh nodes. Powered by Clojure-conformant datafy/nav and portable Loom views: inspect node health, durable outbox queues, 4-axis causal/epistemic/bitemporal nav paths, Datom-stored living Datalog views, declarative actions, content-addressed PITR backups, and cold segment scrubbing."
+    :usage "{cli} mesh status | outbox | inspect | views | act | backup | restore | scrub [OPTIONS]"
+    :supports-json true
+    :options [{:short nil :long "--dir" :arg "DIR" :description "Durable Datom store directory (default .enchant/mesh)"}
+              {:short nil :long "--node" :arg "NAME" :description "Node label for health/telemetry reports (default local)"}
+              {:short nil :long "--view" :arg "VIEW" :description "Moldable view tab to render (e.g. summary, health, outbox, stored/id)"}
+              {:short nil :long "--path" :arg "EDN" :description "4-axis datafy/nav path vector (e.g. '[:db [:entity 1]]')"}
+              {:short nil :long "--as-of" :arg "TX" :description "Bitemporal basis-t to scrub inspection to"}
+              {:short nil :long "--out" :arg "DIR" :description "Output directory for backup or restore"}
+              {:short nil :long "--from" :arg "DIR" :description "Source backup directory for restore"}
+              {:short nil :long "--tx" :arg "TX" :description "Target transaction basis for point-in-time restore"}
+              {:short nil :long "--incremental" :arg nil :description "Take an incremental backup after the latest snapshot"}
+              {:short nil :long "--segments-dir" :arg "DIR" :description "Leveled segment directory to inspect or scrub"}
+              {:short nil :long "--json" :arg nil :description "Emit canonical datafy JSON output for agents and scripts"}]
+    :subcommands [{:name "status" :description "Show node health, basis-t, WAL stats, outbox depth, and views"}
+                  {:name "outbox" :description "Inspect durable outbox obligations (:uncertain, :failed, :pending)"}
+                  {:name "inspect" :description "Navigate live Datom/mesh objects via 4-axis datafy/nav and moldable views"}
+                  {:name "views" :description "List, define, or evaluate Datom-stored living Moldable Datalog views"}
+                  {:name "act" :description "Execute a closed-vocabulary declarative :mesh/action"}
+                  {:name "backup" :description "Create and SHA-256 verify a content-addressed full or incremental PITR backup"}
+                  {:name "restore" :description "Restore a durable Datom store at latest or historical --tx"}
+                  {:name "scrub" :description "Verify durable store and leveled segment block checksums"}]
+    :examples ["{cli} mesh status --dir .enchant/mesh"
+               "{cli} mesh outbox --dir .enchant/mesh --json"
+               "{cli} mesh inspect --dir .enchant/mesh --path '[:db [:entity 1]]' --as-of 1000001"
+               "{cli} mesh views --dir .enchant/mesh --define vip --query '[:find ?n :where [?e :cust/name ?n]]'"
+               "{cli} mesh backup --dir .enchant/mesh --out /tmp/mesh-bak"
+               "{cli} mesh restore --from /tmp/mesh-bak --out /tmp/mesh-restored --tx 1000005"
+               "{cli} mesh scrub --dir .enchant/mesh --segments-dir /tmp/segs"]
+    :aliases []}
    {:name "nix"
     :group :build
     :summary "Compile declarative Enchant into Nix or build a Nix target"
@@ -299,6 +333,22 @@
               {:short nil :long "--json" :arg nil :description "Emit edits and file paths as JSON"}]
     :subcommands []
     :examples ["{cli} migrate src/" "{cli} migrate --check --json src/"]
+    :aliases []}
+
+   {:name "prove"
+    :group :check
+    :summary "Check a function law and show affected callers"
+    :description "Loads the project namespace. Checks integer-list identity, polynomial/coordinate/piecewise integer laws, affine implications, or 2D dihedral grid symmetry and invariance laws. Use --cases for explicit finite predicate tests. Conditional results state assumptions. Refutations and unknown results exit nonzero."
+    :usage "{cli} prove <ns/fn> [OPTIONS]"
+    :supports-json true
+    :options [{:short nil :long "--assume" :arg "NAME" :description "Assume a same-namespace integer inequality (repeatable)"}
+              {:short nil :long "--machine" :arg nil :description "Check --assume against the signed 64-bit word and BigInt overflow model"}
+              {:short nil :long "--pass" :arg "NAME" :description "Translation-validate a compiler pass on the target function (optimize)"}
+              {:short nil :long "--policy" :arg "NAME" :description "Explicit kernel axiom policy: none, propext, quot, or classical"}
+              {:short nil :long "--cases" :arg "JSON" :description "Execute a predicate on a nonempty JSON array of argument arrays"}
+              {:short nil :long "--json" :arg nil :description "Emit the result, evidence and affected callers as JSON"}]
+    :subcommands []
+    :examples ["{cli} prove my.app/restore" "{cli} prove my.app/grid-law" "{cli} prove my.app/fold-me --pass optimize" "{cli} prove my.app/bound --assume limit --machine --policy quot"]
     :aliases []}
 
    {:name "verify"
@@ -503,25 +553,29 @@
 
    {:name "update"
     :group :images
-    :summary "Check for new Enchant releases and self-update in place"
-    :description "Checks GitHub Releases for a newer Enchant release, verifies SHA-256 checksums against SHA256SUMS, smoke-tests the downloaded binary, and atomically updates `ec`, its runtime libraries, and the ec(1) manual page. Pass `--check` to inspect available updates without modifying the installation. Both humans and AI agents are notified automatically when a new version is available (via MCP `initialize.instructions`, `enchant_repl_status`, `ec --version --json`, `ec help --json`, and CLI stderr notices; disable with ENCHANT_NO_UPDATE_CHECK=1)."
+    :summary "Check for newer Enchant commits and self-update by compiling locally"
+    :description "Checks Git for a newer Enchant revision (no CI or prebuilt release dependency), updates a persistent source cache in `$XDG_CACHE_HOME/enchant/src`, compiles `enchant-native` locally via `cargo` (or `nix develop` when `cargo` is not on PATH), smoke-tests `--version`, and atomically swaps `ec`, its runtime libraries, and the ec(1) manual page. Pass `--check` to inspect available updates without compiling, `--ref` to pin a branch/tag/commit, `--source DIR` to compile from a local checkout, or `--binary` to download a prebuilt GitHub Release archive instead. Both humans and AI agents are notified automatically when a new revision is available (disable with ENCHANT_NO_UPDATE_CHECK=1)."
     :usage "{cli} update [OPTIONS]"
     :supports-json true
-    :options [{:short nil :long "--check"   :arg nil       :description "Check for a newer version without installing"}
-              {:short nil :long "--version" :arg "TAG"     :description "Install a specific release tag (e.g. v2026.14 or latest)"}
-              {:short nil :long "--channel" :arg "CHANNEL" :description "Release channel: stable (default) or nightly"}
+    :options [{:short nil :long "--check"   :arg nil       :description "Check for a newer revision without compiling or installing"}
+              {:short nil :long "--ref"     :arg "REF"     :description "Git branch, tag, or commit SHA to build (default: main)"}
+              {:short nil :long "--source"  :arg "DIR"     :description "Compile and install from an existing local Enchant checkout"}
+              {:short nil :long "--version" :arg "TAG"     :description "Pin a specific tag/ref (or GitHub Release tag with --binary)"}
+              {:short nil :long "--binary"  :arg nil       :description "Download a prebuilt GitHub Release archive instead of compiling locally"}
+              {:short nil :long "--channel" :arg "CHANNEL" :description "Update channel: main (default), stable, or nightly"}
               {:short nil :long "--prefix"  :arg "DIR"     :description "Update or install into prefix (<DIR>/bin, <DIR>/share)"}
               {:short nil :long "--dir"     :arg "DIR"     :description "Update or install binary into <DIR> (sibling share if ending in /bin)"}
-              {:short nil :long "--repo"    :arg "REPO"    :description "Override GitHub repository (default: enchant-lang/enchant)"}
-              {:short nil :long "--force"   :arg nil       :description "Reinstall even when already on the latest version"}
+              {:short nil :long "--repo"    :arg "REPO"    :description "Override Git repository (OWNER/REPO, git URL, or local path)"}
+              {:short nil :long "--force"   :arg nil       :description "Rebuild and reinstall even when already on the target revision"}
               {:short nil :long "--no-man"  :arg nil       :description "Skip updating the ec(1) manual page"}
               {:short nil :long "--json"    :arg nil       :description "Emit structured JSON check or update report"}]
     :subcommands []
     :examples ["{cli} update"
                "{cli} update --check"
                "{cli} update --check --json"
-               "{cli} update --channel nightly"
-               "{cli} update --version v2026.14"]
+               "{cli} update --ref main"
+               "{cli} update --source ~/src/enchant"
+               "{cli} update --binary --version v2026.14"]
     :aliases ["self-update"]}
 
    ;; ── SERVERS & AGENTS ───────────────────────────────────────────────────
@@ -603,15 +657,19 @@
    {:name "mcp"
     :group :servers
     :summary "Run Model Context Protocol (MCP) JSON-RPC server over stdio"
-    :description "The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass --legacy for the standalone server with a single persistent `repl` tool. That tool pre-loads the `ec` helper namespace (`(ec/help)`, `(ec/check file)`, `(ec/verify file [deep?])`, `(ec/ask query)`, `(ec/impact sym)`, `(ec/radar file)`, `(ec/hover file line col)`, `(ec/edit ...)`, `(ec/probe file)`, `(ec/load path)`, `(ec/vars [ns])`, `(ec/trace)`, `(ec/remote port expr)`) and supports `port` for evaluating directly inside a running app's `--repl-port` (e.g. `(gui/reload!)`)."
+    :description "The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass --workbench for the zero-env.ec polyglot living workbench over the same realm server (auto-recorded .ec.org session transcript, durable ECR2 bitemporal Datom memory & code graph, lossless polyglot CST + external LSP indexing, atomic gate-verified multi-file transactions with auto-rollback, and certified reasoning). Pass --legacy for the standalone server with a single persistent `repl` tool."
     :usage "{cli} mcp [OPTIONS]"
     :supports-json false
-    :options [{:short nil :long "--legacy" :arg nil :description "Use the standalone persistent repl tool"}
+    :options [{:short nil :long "--workbench" :arg nil    :description "Run the polyglot living workbench (works in any repo or non-coding task, no env.ec required)"}
+              {:short nil :long "--dir"       :arg "DIR"  :description "State directory for --workbench durable ECR2 Datom memory and .ec.org transcript"}
+              {:short nil :long "--legacy"    :arg nil    :description "Use the standalone persistent repl tool"}
               {:short nil :long "--index"     :arg "FILE" :description "Path to .ecidx code index"}
               {:short nil :long "--root"      :arg "DIR"  :description "Workspace root directory"}
               {:short nil :long "--self-test" :arg nil    :description "Run built-in MCP stdio self-test and exit"}]
     :subcommands []
     :examples ["{cli} mcp --root ."
+               "{cli} mcp --workbench"
+               "{cli} mcp --workbench --self-test"
                "{cli} mcp --self-test"]
     :aliases []}
 
@@ -688,7 +746,9 @@
    ["ENCHANT_CLI_NAME"   "Display name shown in help and usage output (set to `ec` by bin/ec)."]
    ["ENCHANT_NATIVE_BIN"  "Override path to the compiled enchant-native binary used by bin/ec."]
    ["ENCHANT_INSTALL_DIR" "Default target directory for `ec install` (overrides $XDG_BIN_HOME and ~/.local/bin)."]
-   ["ENCHANT_CHANNEL"     "Default release channel for `ec update` (`stable` or `nightly`)."]
+   ["ENCHANT_CHANNEL"     "Default update channel for `ec update` (`main`, `stable`, or `nightly`)."]
+   ["ENCHANT_REF"         "Default Git branch, tag, or commit for local source builds in `ec update`."]
+   ["ENCHANT_UPDATE_CACHE_DIR" "Override persistent Git source cache directory for `ec update` (default: `$XDG_CACHE_HOME/enchant/src`)."]
    ["ENCHANT_NO_UPDATE_CHECK" "When set to 1/true, disables automatic background update checks and notices."]
    ["ENCHANT_BUILD_IMAGE" "Set to `1` during `ec image build` and `ec install` so scripts can skip top-level `(main)`."]
    ["NO_COLOR"            "When set, disables ANSI colors in terminal help output."]
@@ -1055,7 +1115,7 @@
     (add! ".SH AGENT AND AUTOMATION INTERFACE")
     (add! (str "Run \\fB" cli-r " help \\-\\-json\\fR for a complete machine\\-readable schema of every command, group, flag, subcommand, example, and exit code, or \\fB" cli-r " <command> \\-\\-help \\-\\-json\\fR for a single command."))
     (add! ".PP")
-    (add! (str "Structured JSON output (\\fB\\-\\-json\\fR) is supported on \\fBcheck\\fR, \\fBlint\\fR, \\fBverify\\fR, \\fBgate\\fR, \\fBtest\\fR, \\fBprobe\\fR, \\fBask\\fR, \\fBsearch\\fR, \\fBsimilar\\fR, \\fBclones\\fR, \\fBindex\\fR, \\fBradar\\fR, and \\fBdrift\\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \\fB\\-\\-json\\fR is active). For persistent tool access, run \\fB" cli-r " mcp\\fR (MCP JSON\\-RPC 2.0 over stdio) or \\fB" cli-r " daemon\\fR (HTTP + MCP)."))
+    (add! (str "Structured JSON output (\\fB\\-\\-json\\fR) is supported on \\fBcheck\\fR, \\fBlint\\fR, \\fBverify\\fR, \\fBprove\\fR, \\fBgate\\fR, \\fBtest\\fR, \\fBprobe\\fR, \\fBask\\fR, \\fBsearch\\fR, \\fBsimilar\\fR, \\fBclones\\fR, \\fBindex\\fR, \\fBradar\\fR, and \\fBdrift\\fR. Help and command data are written to stdout; diagnostics and CLI errors are written to stderr (as JSON when \\fB\\-\\-json\\fR is active). For persistent tool access, run \\fB" cli-r " mcp\\fR (MCP JSON\\-RPC 2.0 over stdio) or \\fB" cli-r " daemon\\fR (HTTP + MCP)."))
 
     (add! ".SH ENVIRONMENT")
     (doseq [[k desc] env-vars]

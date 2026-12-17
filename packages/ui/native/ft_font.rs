@@ -43,14 +43,20 @@ pub enum FontKind {
     SansBold,
     Mono,
     MonoBold,
+    Serif,
+    SerifBold,
+    SerifItalic,
 }
 
 impl FontKind {
     pub fn parse(s: &str) -> Self {
-        match s {
+        match s.trim_start_matches(':') {
             "sans-bold" | "bold" | "heading" | "title" | "display" => FontKind::SansBold,
             "mono" | "code" => FontKind::Mono,
             "mono-bold" | "mono-label" => FontKind::MonoBold,
+            "serif" | "book" | "prose" => FontKind::Serif,
+            "serif-bold" | "book-bold" => FontKind::SerifBold,
+            "serif-italic" | "italic" | "book-italic" => FontKind::SerifItalic,
             _ => FontKind::Sans,
         }
     }
@@ -80,6 +86,7 @@ struct FtEngine {
     fn_set_px: Option<FnSetPixelSizes>,
     fn_load_char: Option<FnLoadChar>,
     faces: HashMap<FontKind, (*mut c_void, String)>,
+    ttf_faces: HashMap<FontKind, (crate::ttf_font::TtfFont, String)>,
     cur_px: HashMap<FontKind, u32>,
     metrics: HashMap<(FontKind, u32), FaceMetrics>,
     glyphs: HashMap<(FontKind, u32, char), CachedGlyph>,
@@ -119,6 +126,9 @@ fn find_first_existing(env_var: &str, candidates: &[&str]) -> Option<String> {
         "ENCHANT_FONT_SANS_BOLD" => Some("sans-serif:style=Bold"),
         "ENCHANT_FONT_MONO" => Some("monospace:style=Regular"),
         "ENCHANT_FONT_MONO_BOLD" => Some("monospace:style=Bold"),
+        "ENCHANT_FONT_SERIF" => Some("serif:style=Regular"),
+        "ENCHANT_FONT_SERIF_BOLD" => Some("serif:style=Bold"),
+        "ENCHANT_FONT_SERIF_ITALIC" => Some("serif:style=Italic"),
         _ => None,
     };
     fc_pat.and_then(fc_match_font)
@@ -174,7 +184,6 @@ fn open_freetype_lib() -> *mut c_void {
 
 impl FtEngine {
     fn init() -> Self {
-        #[cfg_attr(not(all(target_os = "linux", target_pointer_width = "64")), allow(unused_mut))]
         let mut eng = FtEngine {
             available: false,
             lib: std::ptr::null_mut(),
@@ -182,115 +191,88 @@ impl FtEngine {
             fn_set_px: None,
             fn_load_char: None,
             faces: HashMap::new(),
+            ttf_faces: HashMap::new(),
             cur_px: HashMap::new(),
             metrics: HashMap::new(),
             glyphs: HashMap::new(),
         };
-        #[cfg(not(all(target_os = "linux", target_pointer_width = "64")))]
-        {
-            return eng;
-        }
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         unsafe {
             let handle = open_freetype_lib();
-            if handle.is_null() {
-                return eng;
-            }
-            let fn_init: Option<FnInitFreeType> = load_ft_sym(handle, "FT_Init_FreeType");
-            let fn_new_face: Option<FnNewFace> = load_ft_sym(handle, "FT_New_Face");
-            let fn_set_px: Option<FnSetPixelSizes> = load_ft_sym(handle, "FT_Set_Pixel_Sizes");
-            let fn_load_char: Option<FnLoadChar> = load_ft_sym(handle, "FT_Load_Char");
-            let (Some(f_init), Some(f_face), Some(f_px), Some(f_load)) =
-                (fn_init, fn_new_face, fn_set_px, fn_load_char)
-            else {
-                return eng;
-            };
-            let mut ft_lib: *mut c_void = std::ptr::null_mut();
-            if f_init(&mut ft_lib) != 0 || ft_lib.is_null() {
-                return eng;
-            }
-            eng.lib = ft_lib;
-            eng.fn_new_face = Some(f_face);
-            eng.fn_set_px = Some(f_px);
-            eng.fn_load_char = Some(f_load);
-
-            let sans_p = find_first_existing(
-                "ENCHANT_FONT_SANS",
-                &[
-                    "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
-                    "/usr/share/fonts/TTF/OpenSans-Regular.ttf",
-                    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-                    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-                    "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-                    "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-                    "/usr/share/fonts/TTF/DejaVuSans.ttf",
-                    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-                ],
-            );
-            let sans_b_p = find_first_existing(
-                "ENCHANT_FONT_SANS_BOLD",
-                &[
-                    "/usr/share/fonts/TTF/OpenSans-SemiBold.ttf",
-                    "/usr/share/fonts/TTF/OpenSans-Bold.ttf",
-                    "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-                    "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-                    "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
-                    "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-                    "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-                    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-                ],
-            )
-            .or_else(|| sans_p.clone());
-
-            let mono_p = find_first_existing(
-                "ENCHANT_FONT_MONO",
-                &[
-                    "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFont-Regular.ttf",
-                    "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
-                    "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
-                    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
-                    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
-                    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
-                ],
-            )
-            .or_else(|| sans_p.clone());
-
-            let mono_b_p = find_first_existing(
-                "ENCHANT_FONT_MONO_BOLD",
-                &[
-                    "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFont-Bold.ttf",
-                    "/usr/share/fonts/Adwaita/AdwaitaMono-Bold.ttf",
-                    "/usr/share/fonts/liberation/LiberationMono-Bold.ttf",
-                    "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
-                    "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
-                    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
-                ],
-            )
-            .or_else(|| mono_p.clone());
-
-            for (kind, path_opt) in [
-                (FontKind::Sans, sans_p),
-                (FontKind::SansBold, sans_b_p),
-                (FontKind::Mono, mono_p),
-                (FontKind::MonoBold, mono_b_p),
-            ] {
-                if let Some(p) = path_opt {
-                    if let Ok(cs) = CString::new(p.as_str()) {
-                        let mut face: *mut c_void = std::ptr::null_mut();
-                        if f_face(ft_lib, cs.as_ptr(), 0, &mut face) == 0 && !face.is_null() {
-                            eng.faces.insert(kind, (face, p));
+            if !handle.is_null() {
+                let fn_init: Option<FnInitFreeType> = load_ft_sym(handle, "FT_Init_FreeType");
+                let fn_new_face: Option<FnNewFace> = load_ft_sym(handle, "FT_New_Face");
+                let fn_set_px: Option<FnSetPixelSizes> = load_ft_sym(handle, "FT_Set_Pixel_Sizes");
+                let fn_load_char: Option<FnLoadChar> = load_ft_sym(handle, "FT_Load_Char");
+                if let (Some(f_init), Some(f_face), Some(f_px), Some(f_load)) =
+                    (fn_init, fn_new_face, fn_set_px, fn_load_char)
+                {
+                    let mut ft_lib: *mut c_void = std::ptr::null_mut();
+                    if f_init(&mut ft_lib) == 0 && !ft_lib.is_null() {
+                        eng.lib = ft_lib;
+                        eng.fn_new_face = Some(f_face);
+                        eng.fn_set_px = Some(f_px);
+                        eng.fn_load_char = Some(f_load);
+                        for (kind, path_opt) in default_font_candidates() {
+                            if let Some(p) = path_opt {
+                                if let Ok(cs) = CString::new(p.as_str()) {
+                                    let mut face: *mut c_void = std::ptr::null_mut();
+                                    if f_face(ft_lib, cs.as_ptr(), 0, &mut face) == 0
+                                        && !face.is_null()
+                                    {
+                                        eng.faces.insert(kind, (face, p));
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            eng.available = !eng.faces.is_empty();
-            eng
         }
+        // Pure-Rust TrueType fallback (works on static musl, 32-bit armv7, aarch64,
+        // macOS, and anywhere libfreetype dlopen is unavailable).
+        if eng.faces.is_empty() {
+            for (kind, path_opt) in default_font_candidates() {
+                if let Some(p) = path_opt {
+                    if let Some(ttf) = crate::ttf_font::TtfFont::from_file(&p) {
+                        eng.ttf_faces.insert(kind, (ttf, p));
+                    }
+                }
+            }
+        }
+        eng.available = !eng.faces.is_empty() || !eng.ttf_faces.is_empty();
+        eng
+    }
+
+    fn ttf_for(&self, kind: FontKind) -> Option<&crate::ttf_font::TtfFont> {
+        self.ttf_faces
+            .get(&kind)
+            .or_else(|| match kind {
+                FontKind::SerifBold | FontKind::SerifItalic => self.ttf_faces.get(&FontKind::Serif),
+                FontKind::SansBold => self.ttf_faces.get(&FontKind::Sans),
+                FontKind::MonoBold => self.ttf_faces.get(&FontKind::Mono),
+                _ => None,
+            })
+            .or_else(|| self.ttf_faces.get(&FontKind::Serif))
+            .or_else(|| self.ttf_faces.get(&FontKind::Sans))
+            .or_else(|| self.ttf_faces.values().next())
+            .map(|(f, _)| f)
     }
 
     fn ensure_size(&mut self, kind: FontKind, px: u32) -> Option<(*mut c_void, FaceMetrics)> {
-        let px = px.clamp(8, 96);
-        let face = self.faces.get(&kind).or_else(|| self.faces.get(&FontKind::Sans))?.0;
+        let px = px.clamp(8, 160);
+        if let Some(ttf) = self.ttf_for(kind) {
+            let sm = ttf.metrics(px);
+            let m = FaceMetrics { ascent: sm.ascent, descent: sm.descent, line_h: sm.line_h };
+            self.metrics.insert((kind, px), m);
+            return Some((std::ptr::null_mut(), m));
+        }
+        let face = self
+            .faces
+            .get(&kind)
+            .or_else(|| self.faces.get(&FontKind::Sans))
+            .or_else(|| self.faces.values().next())?
+            .0;
         let f_px = self.fn_set_px?;
         if self.cur_px.get(&kind).copied() != Some(px) {
             unsafe {
@@ -328,9 +310,25 @@ impl FtEngine {
     }
 
     fn get_glyph(&mut self, kind: FontKind, px: u32, ch: char) -> Option<CachedGlyph> {
-        let px = px.clamp(8, 96);
+        let px = px.clamp(8, 160);
         if let Some(g) = self.glyphs.get(&(kind, px, ch)) {
             return Some(g.clone());
+        }
+        if let Some(ttf) = self.ttf_for(kind) {
+            let rg = ttf.rasterize(ch, px);
+            let g = CachedGlyph {
+                w: rg.w,
+                h: rg.h,
+                left: rg.left,
+                top: rg.top,
+                adv_x: rg.adv_x,
+                alpha: rg.alpha,
+            };
+            if self.glyphs.len() > 8192 {
+                self.glyphs.clear();
+            }
+            self.glyphs.insert((kind, px, ch), g.clone());
+            return Some(g);
         }
         let (face, _) = self.ensure_size(kind, px)?;
         let f_load = self.fn_load_char?;
@@ -371,6 +369,143 @@ impl FtEngine {
             Some(g)
         }
     }
+
+    fn kern(&self, kind: FontKind, px: u32, prev: char, next: char) -> i32 {
+        self.ttf_for(kind)
+            .map_or(0, |t| t.kern_px(prev, next, px.clamp(8, 160)))
+    }
+}
+
+fn default_font_candidates() -> Vec<(FontKind, Option<String>)> {
+    let sans_p = find_first_existing(
+        "ENCHANT_FONT_SANS",
+        &[
+            "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+            "/usr/share/fonts/TTF/OpenSans-Regular.ttf",
+            "/usr/share/fonts/ttf/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        ],
+    );
+    let sans_b_p = find_first_existing(
+        "ENCHANT_FONT_SANS_BOLD",
+        &[
+            "/usr/share/fonts/TTF/OpenSans-SemiBold.ttf",
+            "/usr/share/fonts/TTF/OpenSans-Bold.ttf",
+            "/usr/share/fonts/ttf/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        ],
+    )
+    .or_else(|| sans_p.clone());
+
+    let mono_p = find_first_existing(
+        "ENCHANT_FONT_MONO",
+        &[
+            "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFont-Regular.ttf",
+            "/usr/share/fonts/Adwaita/AdwaitaMono-Regular.ttf",
+            "/usr/share/fonts/ttf/noto/NotoMono-Regular.ttf",
+            "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+        ],
+    )
+    .or_else(|| sans_p.clone());
+
+    let mono_b_p = find_first_existing(
+        "ENCHANT_FONT_MONO_BOLD",
+        &[
+            "/usr/share/fonts/TTF/JetBrainsMonoNLNerdFont-Bold.ttf",
+            "/usr/share/fonts/Adwaita/AdwaitaMono-Bold.ttf",
+            "/usr/share/fonts/liberation/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/truetype/LiberationMono-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+        ],
+    )
+    .or_else(|| mono_p.clone());
+
+    let serif_p = find_first_existing(
+        "ENCHANT_FONT_SERIF",
+        &[
+            "/usr/share/fonts/ttf/ebgaramond/EBGaramond-Regular.ttf",
+            "/usr/share/fonts/ttf/noto/NotoSerif-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSerif-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSerif-Regular.ttf",
+            "/usr/share/fonts/liberation/LiberationSerif-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Regular.ttf",
+            "/usr/share/fonts/truetype/LiberationSerif-Regular.ttf",
+            "/usr/share/fonts/TTF/DejaVuSerif.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf",
+        ],
+    )
+    .or_else(|| sans_p.clone());
+
+    let serif_b_p = find_first_existing(
+        "ENCHANT_FONT_SERIF_BOLD",
+        &[
+            "/usr/share/fonts/ttf/ebgaramond/EBGaramond-Bold.ttf",
+            "/usr/share/fonts/ttf/noto/NotoSerif-Bold.ttf",
+            "/usr/share/fonts/noto/NotoSerif-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSerif-Bold.ttf",
+            "/usr/share/fonts/liberation/LiberationSerif-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Bold.ttf",
+            "/usr/share/fonts/truetype/LiberationSerif-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSerif-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Bold.ttf",
+        ],
+    )
+    .or_else(|| serif_p.clone());
+
+    let serif_i_p = find_first_existing(
+        "ENCHANT_FONT_SERIF_ITALIC",
+        &[
+            "/usr/share/fonts/ttf/ebgaramond/EBGaramond-Italic.ttf",
+            "/usr/share/fonts/ttf/noto/NotoSerif-Italic.ttf",
+            "/usr/share/fonts/noto/NotoSerif-Italic.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSerif-Italic.ttf",
+            "/usr/share/fonts/liberation/LiberationSerif-Italic.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSerif-Italic.ttf",
+            "/usr/share/fonts/truetype/LiberationSerif-Italic.ttf",
+            "/usr/share/fonts/TTF/DejaVuSerif-Italic.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSerif-Italic.ttf",
+        ],
+    )
+    .or_else(|| serif_p.clone());
+
+    vec![
+        (FontKind::Sans, sans_p),
+        (FontKind::SansBold, sans_b_p),
+        (FontKind::Mono, mono_p),
+        (FontKind::MonoBold, mono_b_p),
+        (FontKind::Serif, serif_p),
+        (FontKind::SerifBold, serif_b_p),
+        (FontKind::SerifItalic, serif_i_p),
+    ]
+}
+
+pub fn load_font(kind: FontKind, path: &str) -> Result<bool, String> {
+    let ttf = crate::ttf_font::TtfFont::from_file(path)
+        .ok_or_else(|| format!("ec.gfx/load-font!: failed to load TrueType font {}", path))?;
+    let mut eng = engine().lock().unwrap();
+    eng.ttf_faces.insert(kind, (ttf, path.to_string()));
+    eng.glyphs.retain(|&(k, _, _), _| k != kind);
+    eng.metrics.retain(|&(k, _), _| k != kind);
+    eng.available = true;
+    Ok(true)
 }
 
 fn engine() -> &'static Mutex<FtEngine> {
@@ -380,11 +515,14 @@ fn engine() -> &'static Mutex<FtEngine> {
 
 pub fn font_info() -> (bool, Vec<(String, String)>) {
     let eng = engine().lock().unwrap();
-    let list = eng
+    let mut list: Vec<(String, String)> = eng
         .faces
         .iter()
         .map(|(k, (_, p))| (format!("{:?}", k), p.clone()))
         .collect();
+    for (k, (_, p)) in &eng.ttf_faces {
+        list.push((format!("{:?}", k), p.clone()));
+    }
     (eng.available, list)
 }
 
@@ -401,12 +539,17 @@ pub fn measure_text(text: &str, kind: FontKind, px: u32) -> (i32, i32, i32, i32)
         return (w, (px as i32) + 4, (px as i32) * 4 / 5, (px as i32) / 5);
     };
     let mut total_w = 0i32;
+    let mut prev: Option<char> = None;
     for ch in text.chars() {
+        if let Some(p) = prev {
+            total_w += eng.kern(kind, px, p, ch);
+        }
         if let Some(g) = eng.get_glyph(kind, px, ch) {
             total_w += g.adv_x;
         } else {
             total_w += (px as i32) / 2;
         }
+        prev = Some(ch);
     }
     (total_w, m.line_h, m.ascent, m.descent)
 }
@@ -469,12 +612,17 @@ pub fn draw_text_aa(
     }
     let baseline_y = y + m.ascent;
     let mut pen_x = x;
+    let mut prev: Option<char> = None;
     for ch_val in text.chars() {
+        if let Some(p) = prev {
+            pen_x += eng.kern(kind, px, p, ch_val);
+        }
         if pen_x >= max_x {
             break;
         }
         let Some(g) = eng.get_glyph(kind, px, ch_val) else {
             pen_x += (px as i32) / 2;
+            prev = Some(ch_val);
             continue;
         };
         if g.w > 0 && g.h > 0 && pen_x + g.left + (g.w as i32) > min_x {
@@ -502,8 +650,127 @@ pub fn draw_text_aa(
             }
         }
         pen_x += g.adv_x;
+        prev = Some(ch_val);
     }
     true
+}
+
+/// Draw an anti-aliased round-capped ink capsule from `(x0, y0)` to `(x1, y1)`
+/// with stroke radius `r` and ARGB color (alpha controls highlighter/ink opacity).
+/// Returns the tight damaged bounding box `[x, y, w, h]` inside the framebuffer.
+pub fn draw_stroke(
+    pixels: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x0: f32,
+    y0: f32,
+    x1: f32,
+    y1: f32,
+    radius: f32,
+    argb: u32,
+) -> Option<(usize, usize, usize, usize)> {
+    let src_alpha = ((argb >> 24) & 0xff) as f32 / 255.0;
+    if src_alpha <= 0.0 || fb_w == 0 || fb_h == 0 {
+        return None;
+    }
+    let r = radius.max(0.5);
+    let pad = r + 1.5;
+    let min_x = ((x0.min(x1) - pad).floor() as i32).max(0) as usize;
+    let min_y = ((y0.min(y1) - pad).floor() as i32).max(0) as usize;
+    let max_x = ((x0.max(x1) + pad).ceil() as i32).min(fb_w as i32).max(0) as usize;
+    let max_y = ((y0.max(y1) + pad).ceil() as i32).min(fb_h as i32).max(0) as usize;
+    if min_x >= max_x || min_y >= max_y {
+        return None;
+    }
+    let dx = x1 - x0;
+    let dy = y1 - y0;
+    let len_sq = dx * dx + dy * dy;
+    let inv_len_sq = if len_sq > 1e-6 { 1.0 / len_sq } else { 0.0 };
+
+    for py in min_y..max_y {
+        let fy = py as f32 + 0.5;
+        let row = py * fb_w;
+        for px in min_x..max_x {
+            let fx = px as f32 + 0.5;
+            let t = if inv_len_sq > 0.0 {
+                ((fx - x0) * dx + (fy - y0) * dy) * inv_len_sq
+            } else {
+                0.0
+            }
+            .clamp(0.0, 1.0);
+            let cx = x0 + t * dx;
+            let cy = y0 + t * dy;
+            let dist = ((fx - cx) * (fx - cx) + (fy - cy) * (fy - cy)).sqrt();
+            let cov = (r + 0.5 - dist).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                let a = (cov * src_alpha * 255.0 + 0.5) as u8;
+                if a > 0 {
+                    pixels[row + px] = blend_aa(pixels[row + px], argb, a);
+                }
+            }
+        }
+    }
+    Some((min_x, min_y, max_x - min_x, max_y - min_y))
+}
+
+pub fn draw_circle(
+    pixels: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    argb: u32,
+) -> Option<(usize, usize, usize, usize)> {
+    draw_stroke(pixels, fb_w, fb_h, cx, cy, cx, cy, radius, argb)
+}
+
+pub fn blit_alpha_mask(
+    pixels: &mut [u32],
+    fb_w: usize,
+    fb_h: usize,
+    x: i32,
+    y: i32,
+    w: usize,
+    h: usize,
+    alpha: &[u8],
+    argb: u32,
+    cx0: i32,
+    cy0: i32,
+    cw: i32,
+    ch: i32,
+) {
+    let min_x = cx0.max(0);
+    let min_y = cy0.max(0);
+    let max_x = (cx0 + cw).min(fb_w as i32);
+    let max_y = (cy0 + ch).min(fb_h as i32);
+    if min_x >= max_x || min_y >= max_y {
+        return;
+    }
+    let src_alpha = ((argb >> 24) & 0xff) as u32;
+    if src_alpha == 0 {
+        return;
+    }
+    for ry in 0..h {
+        let py = y + ry as i32;
+        if py < min_y || py >= max_y {
+            continue;
+        }
+        let fb_row = (py as usize) * fb_w;
+        let a_row = ry * w;
+        for rx in 0..w {
+            let px = x + rx as i32;
+            if px < min_x || px >= max_x {
+                continue;
+            }
+            let a0 = alpha[a_row + rx] as u32;
+            if a0 > 0 {
+                let a = ((a0 * src_alpha + 127) / 255) as u8;
+                let idx = fb_row + px as usize;
+                pixels[idx] = blend_aa(pixels[idx], argb, a);
+            }
+        }
+    }
 }
 
 // ── Soft Rounded-Rect Drop Shadow (for Floating Modals & Elevated Cards) ─────

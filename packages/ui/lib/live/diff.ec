@@ -341,15 +341,17 @@
   ;; fire at most once per process — a nudge, not a per-frame flood
   (when (and @warn-enabled (nil? (Process/get warn-flag)))
     (Process/put warn-flag true)
-    (ec.core.functions/apply :io :put_chars
-      (list :standard_error
-        (str "\n[loom/diff] a <" (name tag) "> child list changed length ("
-             old-n " → " new-n ") without :key on its children.\n"
-             "           The view still renders correctly, but it is being\n"
-             "           reconciled POSITIONALLY — add a :key to each child so a\n"
-             "           reorder MOVES a node instead of re-diffing it in place.\n"
-             "           e.g. (for [x xs] (row {:key (:id x)} …))\n"
-             "           (silence: (live.diff/set-keyless-warning! false))\n\n")))))
+    (try
+      (ec.core.functions/apply :io :put_chars
+        (list :standard_error
+          (str "\n[loom/diff] a <" (name tag) "> child list changed length ("
+               old-n " → " new-n ") without :key on its children.\n"
+               "           The view still renders correctly, but it is being\n"
+               "           reconciled POSITIONALLY — add a :key to each child so a\n"
+               "           reorder MOVES a node instead of re-diffing it in place.\n"
+               "           e.g. (for [x xs] (row {:key (:id x)} …))\n"
+               "           (silence: (live.diff/set-keyless-warning! false))\n\n")))
+      (catch _ nil))))
 
 ;; ── the diff ────────────────────────────────────────────────────────
 

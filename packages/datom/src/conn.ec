@@ -4772,3 +4772,23 @@
  (let [pid (ec.system.process/lookup REGISTRY)]
   (and (not= :undefined pid)
        (agent-get pid #(boolean (get-in % [NATIVE-MUTATION-ROOTS resource])) 30000))))
+
+(defn allocate-entity-ids!
+  "Reserve `n` fresh contiguous entity IDs from `conn`'s store counter.
+   Must be called inside `serialized!`."
+  [conn n]
+  (reserve-entity-ids (:store conn) n))
+
+(defn publish-staged-basis!
+  "Advance `conn`'s published basis and snapshot view after a durable staged
+   import has atomically committed `tx`. Must be called inside `serialized!`."
+  [conn tx db-before tx-datoms]
+  (swap! (:basis conn) (fn [cur] (max cur tx)))
+  (publish-view! conn)
+  (let [report {:db-before db-before
+                :db-after (db conn)
+                :tx tx
+                :tempids {}
+                :tx-datoms tx-datoms}]
+    (publish-report! conn report)
+    report))

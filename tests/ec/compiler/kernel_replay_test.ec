@@ -1,3 +1,4 @@
+;; @serial
 (ns test.ec.compiler.kernel-replay
   (:require [logic.kernel :as kernel] [logic.lean :as lean]
             [logic.kernel.conversion :as conversion] [logic.kernel.memo :as memo]

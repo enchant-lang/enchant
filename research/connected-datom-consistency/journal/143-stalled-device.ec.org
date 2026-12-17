@@ -1,0 +1,65 @@
+#+title: 143. A stalled GPU reply cannot write back into a recovered lookup
+#+date: 2026-12-15
+
+* A reply lifetime belongs to one call
+
+In the Build REPL, queueing an unrelated =:$reply= before calling an
+actor reproduced a reference mismatch. The old receive expression
+consumed any reply before testing its reference. At =7e32eab80= the
+receive guard selects just its own reference. A per-call alias expires
+when the call exits. The caller drains a possible racing reply after
+retiring that alias. The runtime test leaves an unrelated reply queued
+and forces an old response before the second call's response. Neither
+a lost message nor a stale response remains after the test.
+
+This is a local delivery property. An expired address does not cancel a
+server operation. Retrying an external write needs its own idempotency
+protocol.
+
+* Buffer ownership and CPU recovery at 29d896cce
+
+#+begin_src enchant
+(totals/with-lookup dimension :auto 1000 consume-batches)
+#+end_src
+
+This optional arity gives one lookup scope one lazily started process.
+It monitors the owner. Only the worker touches the GPU table, including
+cleanup after a stop request or owner exit. The caller checks the batch,
+retains the immutable inputs and accepts one answer. When the device
+wait times out the caller stops requesting device work for this scope.
+CPU recovery consumes the same packed changes. The worker cannot run
+the callback or publish. The unit case holds a deliberately wrong answer
+until the CPU has applied a second edit. It checks the final value,
+single dispatch, deferred buffer release and absence of stale replies.
+
+* Hardware experiment
+
+#+begin_src sh
+DATOM_DEVICE=stall ec run examples/datom-live/device-recovery.ec
+#+end_src
+
+Build used the NVIDIA GeForce GT 635 Vulkan ICD and EC 0.74.0 with the
+worktree libraries. Hold the fourth real readback in the worker. Only
+after eight checked batches of 4096 changes each can the host release
+it. Each trial observed four device reads, one callback, normal worker
+exit and no leftover reply. Elapsed microseconds per batch follow.
+
+| Trial | GPU median | Timed out and retried | CPU median |
+|-------+------------+-----------------------+------------|
+|     1 |     209911 |               1216520 |     206446 |
+|     2 |     210413 |               1215670 |     208880 |
+|     3 |     211810 |               1220436 |     213554 |
+
+The one-second budget applies to waiting for a reply. Preparation,
+scheduling and CPU computation add time. The test holds a response
+after readback, without wedging the driver or resetting hardware. A
+permanently blocked native call could retain a thread and buffers per
+affected scope. Process-wide driver locks and host failure require
+independent isolation. Do not infer hard real-time deadlines or driver
+reclamation from the mailbox test.
+
+The first combined check passed 129 files. The browser test could not
+find Chromium. With Chromium 155.0.8059.39 and Node 24.21.0 on PATH,
+=ec test tests/ec/runtime/*.ec tests/ec/api/*.ec tests/ec/datom/*.ec=
+passed 130/130 in 54.69 s with peak 169.9 MB. This covers 34 runtime,
+15 API and 81 Datom files.
