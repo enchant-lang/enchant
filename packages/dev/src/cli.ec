@@ -519,25 +519,29 @@
 
    {:name "update"
     :group :images
-    :summary "Check for new Enchant releases and self-update in place"
-    :description "Checks GitHub Releases for a newer Enchant release, verifies SHA-256 checksums against SHA256SUMS, smoke-tests the downloaded binary, and atomically updates `ec`, its runtime libraries, and the ec(1) manual page. Pass `--check` to inspect available updates without modifying the installation. Both humans and AI agents are notified automatically when a new version is available (via MCP `initialize.instructions`, `enchant_repl_status`, `ec --version --json`, `ec help --json`, and CLI stderr notices; disable with ENCHANT_NO_UPDATE_CHECK=1)."
+    :summary "Check for newer Enchant commits and self-update by compiling locally"
+    :description "Checks Git for a newer Enchant revision (no CI or prebuilt release dependency), updates a persistent source cache in `$XDG_CACHE_HOME/enchant/src`, compiles `enchant-native` locally via `cargo` (or `nix develop` when `cargo` is not on PATH), smoke-tests `--version`, and atomically swaps `ec`, its runtime libraries, and the ec(1) manual page. Pass `--check` to inspect available updates without compiling, `--ref` to pin a branch/tag/commit, `--source DIR` to compile from a local checkout, or `--binary` to download a prebuilt GitHub Release archive instead. Both humans and AI agents are notified automatically when a new revision is available (disable with ENCHANT_NO_UPDATE_CHECK=1)."
     :usage "{cli} update [OPTIONS]"
     :supports-json true
-    :options [{:short nil :long "--check"   :arg nil       :description "Check for a newer version without installing"}
-              {:short nil :long "--version" :arg "TAG"     :description "Install a specific release tag (e.g. v2026.14 or latest)"}
-              {:short nil :long "--channel" :arg "CHANNEL" :description "Release channel: stable (default) or nightly"}
+    :options [{:short nil :long "--check"   :arg nil       :description "Check for a newer revision without compiling or installing"}
+              {:short nil :long "--ref"     :arg "REF"     :description "Git branch, tag, or commit SHA to build (default: main)"}
+              {:short nil :long "--source"  :arg "DIR"     :description "Compile and install from an existing local Enchant checkout"}
+              {:short nil :long "--version" :arg "TAG"     :description "Pin a specific tag/ref (or GitHub Release tag with --binary)"}
+              {:short nil :long "--binary"  :arg nil       :description "Download a prebuilt GitHub Release archive instead of compiling locally"}
+              {:short nil :long "--channel" :arg "CHANNEL" :description "Update channel: main (default), stable, or nightly"}
               {:short nil :long "--prefix"  :arg "DIR"     :description "Update or install into prefix (<DIR>/bin, <DIR>/share)"}
               {:short nil :long "--dir"     :arg "DIR"     :description "Update or install binary into <DIR> (sibling share if ending in /bin)"}
-              {:short nil :long "--repo"    :arg "REPO"    :description "Override GitHub repository (default: enchant-lang/enchant)"}
-              {:short nil :long "--force"   :arg nil       :description "Reinstall even when already on the latest version"}
+              {:short nil :long "--repo"    :arg "REPO"    :description "Override Git repository (OWNER/REPO, git URL, or local path)"}
+              {:short nil :long "--force"   :arg nil       :description "Rebuild and reinstall even when already on the target revision"}
               {:short nil :long "--no-man"  :arg nil       :description "Skip updating the ec(1) manual page"}
               {:short nil :long "--json"    :arg nil       :description "Emit structured JSON check or update report"}]
     :subcommands []
     :examples ["{cli} update"
                "{cli} update --check"
                "{cli} update --check --json"
-               "{cli} update --channel nightly"
-               "{cli} update --version v2026.14"]
+               "{cli} update --ref main"
+               "{cli} update --source ~/src/enchant"
+               "{cli} update --binary --version v2026.14"]
     :aliases ["self-update"]}
 
    ;; ── SERVERS & AGENTS ───────────────────────────────────────────────────
@@ -708,7 +712,9 @@
    ["ENCHANT_CLI_NAME"   "Display name shown in help and usage output (set to `ec` by bin/ec)."]
    ["ENCHANT_NATIVE_BIN"  "Override path to the compiled enchant-native binary used by bin/ec."]
    ["ENCHANT_INSTALL_DIR" "Default target directory for `ec install` (overrides $XDG_BIN_HOME and ~/.local/bin)."]
-   ["ENCHANT_CHANNEL"     "Default release channel for `ec update` (`stable` or `nightly`)."]
+   ["ENCHANT_CHANNEL"     "Default update channel for `ec update` (`main`, `stable`, or `nightly`)."]
+   ["ENCHANT_REF"         "Default Git branch, tag, or commit for local source builds in `ec update`."]
+   ["ENCHANT_UPDATE_CACHE_DIR" "Override persistent Git source cache directory for `ec update` (default: `$XDG_CACHE_HOME/enchant/src`)."]
    ["ENCHANT_NO_UPDATE_CHECK" "When set to 1/true, disables automatic background update checks and notices."]
    ["ENCHANT_BUILD_IMAGE" "Set to `1` during `ec image build` and `ec install` so scripts can skip top-level `(main)`."]
    ["NO_COLOR"            "When set, disables ANSI colors in terminal help output."]

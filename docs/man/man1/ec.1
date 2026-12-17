@@ -958,17 +958,26 @@ Examples:
 .RE
 .TP
 .B ec update [OPTIONS]
-Checks GitHub Releases for a newer Enchant release, verifies SHA\-256 checksums against SHA256SUMS, smoke\-tests the downloaded binary, and atomically updates `ec`, its runtime libraries, and the ec(1) manual page. Pass `\-\-check` to inspect available updates without modifying the installation. Both humans and AI agents are notified automatically when a new version is available (via MCP `initialize.instructions`, `enchant_repl_status`, `ec \-\-version \-\-json`, `ec help \-\-json`, and CLI stderr notices; disable with ENCHANT_NO_UPDATE_CHECK=1).
+Checks Git for a newer Enchant revision (no CI or prebuilt release dependency), updates a persistent source cache in `$XDG_CACHE_HOME/enchant/src`, compiles `enchant\-native` locally via `cargo` (or `nix develop` when `cargo` is not on PATH), smoke\-tests `\-\-version`, and atomically swaps `ec`, its runtime libraries, and the ec(1) manual page. Pass `\-\-check` to inspect available updates without compiling, `\-\-ref` to pin a branch/tag/commit, `\-\-source DIR` to compile from a local checkout, or `\-\-binary` to download a prebuilt GitHub Release archive instead. Both humans and AI agents are notified automatically when a new revision is available (disable with ENCHANT_NO_UPDATE_CHECK=1).
 .RS
 .TP
 .B \-\-check
-Check for a newer version without installing
+Check for a newer revision without compiling or installing
+.TP
+.B \-\-ref <REF>
+Git branch, tag, or commit SHA to build (default: main)
+.TP
+.B \-\-source <DIR>
+Compile and install from an existing local Enchant checkout
 .TP
 .B \-\-version <TAG>
-Install a specific release tag (e.g. v2026.14 or latest)
+Pin a specific tag/ref (or GitHub Release tag with \-\-binary)
+.TP
+.B \-\-binary
+Download a prebuilt GitHub Release archive instead of compiling locally
 .TP
 .B \-\-channel <CHANNEL>
-Release channel: stable (default) or nightly
+Update channel: main (default), stable, or nightly
 .TP
 .B \-\-prefix <DIR>
 Update or install into prefix (<DIR>/bin, <DIR>/share)
@@ -977,10 +986,10 @@ Update or install into prefix (<DIR>/bin, <DIR>/share)
 Update or install binary into <DIR> (sibling share if ending in /bin)
 .TP
 .B \-\-repo <REPO>
-Override GitHub repository (default: enchant\-lang/enchant)
+Override Git repository (OWNER/REPO, git URL, or local path)
 .TP
 .B \-\-force
-Reinstall even when already on the latest version
+Rebuild and reinstall even when already on the target revision
 .TP
 .B \-\-no\-man
 Skip updating the ec(1) manual page
@@ -995,8 +1004,9 @@ Examples:
   ec update
   ec update \-\-check
   ec update \-\-check \-\-json
-  ec update \-\-channel nightly
-  ec update \-\-version v2026.14
+  ec update \-\-ref main
+  ec update \-\-source ~/src/enchant
+  ec update \-\-binary \-\-version v2026.14
 .fi
 .RE
 .SS CONNECT • editors, agents and shared sessions
@@ -1286,7 +1296,13 @@ Override path to the compiled enchant\-native binary used by bin/ec.
 Default target directory for `ec install` (overrides $XDG_BIN_HOME and ~/.local/bin).
 .TP
 .B ENCHANT_CHANNEL
-Default release channel for `ec update` (`stable` or `nightly`).
+Default update channel for `ec update` (`main`, `stable`, or `nightly`).
+.TP
+.B ENCHANT_REF
+Default Git branch, tag, or commit for local source builds in `ec update`.
+.TP
+.B ENCHANT_UPDATE_CACHE_DIR
+Override persistent Git source cache directory for `ec update` (default: `$XDG_CACHE_HOME/enchant/src`).
 .TP
 .B ENCHANT_NO_UPDATE_CHECK
 When set to 1/true, disables automatic background update checks and notices.
