@@ -22,9 +22,10 @@
 
 ;; ── 1. Epistemic LiveView / Push Subscription Bridge ────────────────────────
 
-(def reason->badge
+(defn reason->badge
   "Map an epistemic uncertainty reason keyword to an honest user-facing UI badge."
-  epi/reason->badge)
+  [reason]
+  (epi/reason->badge reason))
 
 (defn- format-unknown-entries [unknown-map]
   (epi/format-unknown-entries unknown-map))
