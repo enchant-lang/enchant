@@ -3,6 +3,7 @@
             [dev.source.edit :as edit]
             [dev.mcp.instructions :as instr]
             [dev.mcp.workbench :as wb]
+            [dev.math :as dev-math]
             [dev.realm.host :as realm-host]))
 
 ;; ============================================================================
@@ -144,7 +145,29 @@
                                "symbol"  {:type "string"}
                                "code"    {:type "string"}
                                "dry_run" {:type "boolean"}}
-                  :required ["file" "action" "code"]}}])
+                  :required ["file" "action" "code"]}}
+
+   {:name        "enchant_math"
+    :description "Interact with the Living Mathematical Realm: E-Graph AST superoptimization + proof chains (`optimize-form`, `certify-enchant`, `verify-enchant-cert`), Lean-4 kernel pass validation (`validate-pass`), closed-loop Multiverse+E-Graph+JIT theorem proving (`open`, `status`, `prove`, `retrieve`, `edit`, `freeze`, `rewind`, `fast-forward`, `mesh`)."
+    :inputSchema {:type "object"
+                  :properties {"action"        {:type "string" :description "open | status | optimize-form | certify-enchant | verify-enchant-cert | validate-pass | prove | retrieve | edit | freeze | rewind | fast-forward | mesh"}
+                               "export_path"   {:type "string"}
+                               "name"          {:type "string"}
+                               "code"          {:type "string"}
+                               "ns"            {:type "string"}
+                               "fn"            {:type "string"}
+                               "goal"          {:type "string"}
+                               "evidence"      {:type "string"}
+                               "decl"          {:type "string"}
+                               "new_body_hash" {:type "string"}
+                               "new_type_hash" {:type "string"}
+                               "k"             {:type "integer"}
+                               "head"          {:type "string"}
+                               "kind"          {:type "string"}
+                               "tx"            {:type "integer"}
+                               "cert"          {:description "Certificate map or EDN string"}
+                               "peers"         {:type "array"}}
+                  :required ["action"]}}])
 
 (defn new-server
   "Create a stateful MCP server handle attached to `root` (auto-attaching to
@@ -166,6 +189,7 @@
       :version-info {:pkg-version   (:pkg-version opts)
                      :build-version (:build-version opts)
                      :git-rev       (:git-rev opts)}
+      :math-realm   (atom nil)
       :realm        realm})))
 
 (defn close-server!
@@ -252,6 +276,9 @@
              :witnesses (:witnesses (:deep info))
              :aara      (:aara (:deep info))})
           {:ok false :error (str "file not found: " f)}))
+
+      "enchant_math"
+      (dev-math/handle-mcp-op! (:math-realm srv) a)
 
       "enchant_notebook"
       (if-let [request (:notebook srv)]

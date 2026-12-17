@@ -662,7 +662,7 @@ Assume a same\-namespace integer inequality (repeatable)
 Check \-\-assume against the signed 64\-bit word and BigInt overflow model
 .TP
 .B \-\-pass <NAME>
-Translation\-validate a compiler pass on the target function (optimize)
+Translation\-validate a compiler pass on the target function (optimize, egraph)
 .TP
 .B \-\-policy <NAME>
 Explicit kernel axiom policy: none, propext, quot, or classical
@@ -680,6 +680,7 @@ Examples:
   ec prove my.app/restore
   ec prove my.app/grid\-law
   ec prove my.app/fold\-me \-\-pass optimize
+  ec prove my.app/fold\-me \-\-pass egraph
   ec prove my.app/bound \-\-assume limit \-\-machine \-\-policy quot
 .fi
 .RE
