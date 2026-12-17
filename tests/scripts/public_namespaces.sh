@@ -27,8 +27,8 @@ def modules(file):
     assert not data['errors'], data['errors']
     return {r['name']:r for r in data['results']}
 assert set(modules('roots')) == {'ec', 'ecvm', 'ui', 'datom', 'auth', 'logic', 'integrations', 'gateway', 'compiler', 'dev', 'compute', 'gen', 'scenario', 'browser', 'editor', 'rig', 'example'}
-assert set(modules('ec')) == {'ec.'+n for n in 'core data io system'.split()}
-assert set(modules('dev')) == {'dev.'+n for n in 'benchmark build cli cluster connections install mcp migrate notebook realm repair repl review smell source test verify workspace'.split()}
+assert set(modules('ec')) == {'ec.'+n for n in 'core data io protocol system'.split()}
+assert set(modules('dev')) == {'dev.'+n for n in 'benchmark build cli cluster connections install mcp mesh migrate notebook perf-smells prim-oracle realm repair repl review smell source test verify workspace'.split()}
 assert {'gateway.client', 'gateway.catalog', 'gateway.policy'} <= set(modules('gateway'))
 ui = modules('ui')
 assert ui['ui.render.web']['visibility'] == 'advanced'
@@ -36,7 +36,7 @@ assert not any(k.startswith('ui.internal') for k in ui)
 for root, children in {
     'integrations': 'domains operation preview provider providers sync',
     'auth': 'access audit biscuit boundary engine factor identity policy session',
-    'datom': 'blob change codec conn db index lease migrate offline query queue replica schema store time tx wal',
+    'datom': 'blob change codec conn db index inspect lease migrate offline query queue replica schema store time tx wal',
     'ecvm': 'control device guest hypervisor network test',
     'editor': 'experiment notebook review view web workspace',
     'rig': 'core ecinit explore mesh sim store',

@@ -2817,6 +2817,7 @@ thread_local! {
 }
 
 #[inline]
+#[allow(dead_code)]
 pub(crate) fn take_pooled_vec(len: usize) -> Vec<Value> {
     if len == 0 {
         return Vec::new();
