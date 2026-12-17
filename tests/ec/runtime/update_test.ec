@@ -215,7 +215,14 @@
       (let [git! (fn [args]
                    (let [[o c] (ec.sys/cmd "git" (vec (concat ["-C" origin] args))
                                            {:stderr_to_stdout true
-                                            :env {"GIT_AUTHOR_NAME" "Test"
+                                            :env {"GIT_DIR" nil
+                                                  "GIT_WORK_TREE" nil
+                                                  "GIT_INDEX_FILE" nil
+                                                  "GIT_COMMON_DIR" nil
+                                                  "GIT_PREFIX" nil
+                                                  "GIT_OBJECT_DIRECTORY" nil
+                                                  "GIT_ALTERNATE_OBJECT_DIRECTORIES" nil
+                                                  "GIT_AUTHOR_NAME" "Test"
                                                   "GIT_AUTHOR_EMAIL" "test@enchant.local"
                                                   "GIT_COMMITTER_NAME" "Test"
                                                   "GIT_COMMITTER_EMAIL" "test@enchant.local"}})]

@@ -797,17 +797,29 @@
        :update-available true
        :reason (str "Newer revision " label " available.")})))
 
+(def ^:private clean-git-env
+  {"GIT_TERMINAL_PROMPT" "0"
+   "GIT_DIR" nil
+   "GIT_WORK_TREE" nil
+   "GIT_INDEX_FILE" nil
+   "GIT_COMMON_DIR" nil
+   "GIT_PREFIX" nil
+   "GIT_OBJECT_DIRECTORY" nil
+   "GIT_ALTERNATE_OBJECT_DIRECTORIES" nil})
+
 (defn- fetch-local-source-info [source-dir]
   (let [dir (ec.io.files/expand-path source-dir)]
     (when-not (ec.io.files/dir? dir)
       (throw (ex-info (str "Source directory does not exist: " dir) {:source dir})))
     (when-not (ec.io.files/file? (str dir "/runtime/Cargo.toml"))
       (throw (ex-info (str "Not an Enchant repository (missing runtime/Cargo.toml): " dir) {:source dir})))
-    (let [[rev-out rev-code] (ec.sys/cmd "git" ["-C" dir "rev-parse" "HEAD"] {:stderr_to_stdout true})
+    (let [[rev-out rev-code] (ec.sys/cmd "git" ["-C" dir "rev-parse" "HEAD"]
+                                         {:stderr_to_stdout true :env clean-git-env})
           rev (when (zero? rev-code)
                 (let [c (s/trim rev-out)]
                   (when (full-sha? c) (s/lower-case c))))
-          [ref-out ref-code] (ec.sys/cmd "git" ["-C" dir "rev-parse" "--abbrev-ref" "HEAD"] {:stderr_to_stdout true})
+          [ref-out ref-code] (ec.sys/cmd "git" ["-C" dir "rev-parse" "--abbrev-ref" "HEAD"]
+                                         {:stderr_to_stdout true :env clean-git-env})
           ref (if (and (zero? ref-code) (not= "HEAD" (s/trim ref-out)))
                 (s/trim ref-out)
                 "local")]
@@ -851,7 +863,7 @@
                            ["HEAD" (str "refs/heads/" wanted-ref)])
               [out code] (ec.sys/cmd "git" (vec (concat ["ls-remote" "--" repo-url] query-refs))
                                      {:stderr_to_stdout true
-                                      :env {"GIT_TERMINAL_PROMPT" "0"}})]
+                                      :env clean-git-env})]
           (if-not (zero? code)
             {:error (str "Failed to query git remote " repo-url ": " (s/trim out))}
             (if-let [picked (parse-ls-remote out wanted-ref (boolean explicit-ref))]
@@ -878,7 +890,7 @@
           repo-url  (:repo-url remote)
           rev       (:rev remote)
           fetch-ref (or (strip-peeled (:matched-ref remote)) rev (:ref remote))
-          git-env   {"GIT_TERMINAL_PROMPT" "0"}]
+          git-env   clean-git-env]
       (when-not cache-dir
         (throw (ex-info "Set HOME or XDG_CACHE_HOME (or ENCHANT_UPDATE_CACHE_DIR) for source cache" {})))
       (when-let [p (parent-dir cache-dir)]
