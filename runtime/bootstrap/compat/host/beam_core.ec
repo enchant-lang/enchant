@@ -653,81 +653,24 @@
 (defn start! [opts] (atom {:opts opts :active 0 :history []}))
 
 (ns Agent)
-(ec.table/new :__ec_agents__)
-(defn- opts-name [opts]
-  (cond
-    (map? opts) (:name opts)
-    (or (list? opts) (vector? opts) (seq? opts))
-    (some (fn [o] (when (and (tuple? o) (= :name (elem o 0))) (elem o 1))) opts)
-    :else nil))
-(defn- agent-entry [initial]
-  {:state (atom initial) :lock (ec.system.process/lock)})
-(defn- ensure-agents-table! []
-  (when (not= :__ec_agents__ (ec.table/whereis :__ec_agents__))
-    (ec.table/raw-new :__ec_agents__))
-  :__ec_agents__)
-(defn- registry-lock []
-  (let [key [:agent/registry-lock]]
-    (or (ec.table/get :__ec_agents__ key nil)
-        (do (ensure-agents-table!)
-            (ec.table/put-new :__ec_agents__ key (ec.system.process/lock))
-            (ec.table/get :__ec_agents__ key nil)))))
-(defn- start-agent [nm entry]
-  (if-let [existing (when nm (ec.system.process/whereis nm))]
-    (tuple :error (tuple :already_started existing))
-    (let [pid (ec.system.process/spawn (fn [] (receive [:__ec_agent_stop__] :ok)))]
-      ;; Publish the cell before the name. Resolving either name or pid must
-      ;; enter the same lock, even during the first concurrent connect.
-      (ensure-agents-table!)
-      (ec.table/put :__ec_agents__ pid entry)
-      (when nm (ec.system.process/register nm pid))
-      (tuple :ok pid))))
 (defn start_link
   ([f] (start_link f nil))
   ([f opts]
-   (let [nm (opts-name opts)]
-     (if nm
-       (ec.system.process/with-lock (registry-lock)
-         (fn []
-           (if-let [existing (ec.system.process/whereis nm)]
-             (tuple :error (tuple :already_started existing))
-             (start-agent nm (agent-entry (f))))))
-       (start-agent nil (agent-entry (f)))))))
+   (let [res (ec.system.process/start-cell f opts)]
+     (if (= :ok (:status res))
+       (tuple :ok (:pid res))
+       (tuple :error (tuple :already_started (:pid res)))))))
 (defn start
   ([f] (start_link f nil))
   ([f opts] (start_link f opts)))
-(defn- resolve-agent [a]
-  (let [id (if (keyword? a) (or (ec.system.process/whereis a) a) a)]
-    (or (ec.table/get :__ec_agents__ id nil)
-        (when (keyword? id)
-          (ensure-agents-table!)
-          (ec.table/put-new :__ec_agents__ id (agent-entry {}))
-          (ec.table/get :__ec_agents__ id nil))
-        (throw (ex-info "Agent unavailable" {})))))
-(defn- with-agent [a f]
-  ;; Agent callbacks may commit external writes. Never run one in a
-  ;; retrying atom update or release the lock between read and publication.
-  (let [entry (resolve-agent a)]
-    (ec.system.process/with-lock (:lock entry) (fn [] (f (:state entry))))))
 (defn get [a f & _rest]
-  (with-agent a (fn [cell] (f @cell))))
+  (ec.system.process/cell-get a f))
 (defn update [a f & _rest]
-  (with-agent a (fn [cell] (reset! cell (f @cell)) :ok)))
+  (ec.system.process/cell-update! a f))
 (defn get_and_update [a f & _rest]
-  (with-agent a
-    (fn [cell]
-      (let [res (f @cell)
-            ret (if (tuple? res) (elem res 0) (first res))
-            next-st (if (tuple? res) (elem res 1) (second res))]
-        (reset! cell next-st)
-        ret))))
+  (ec.system.process/cell-get-and-update! a f))
 (defn stop [a & _rest]
-  (let [pid (if (keyword? a) (ec.system.process/whereis a) a)]
-    (when pid
-      (ec.system.process/send pid [:__ec_agent_stop__])
-      (ec.table/delete :__ec_agents__ pid))
-    (when (keyword? a) (ec.table/delete :__ec_agents__ a))
-    :ok))
+  (ec.system.process/stop-cell! a))
 
 (ns queue)
 (defn new [] [])

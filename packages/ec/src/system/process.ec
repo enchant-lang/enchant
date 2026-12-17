@@ -73,3 +73,113 @@
    on normal return or exception."
   [l f]
   (ec.system.process/with-raw-lock (ensure-raw-lock l) f))
+
+;; ── First-Class Serialized Process Cells ───────────────────────────────────
+;; Lightweight, lock-serialized state cells owned by a live process PID (and
+;; optionally registered by keyword name). Shared by `datom.conn`,
+;; `datom.store.opening`, `datom.query.corpus`, and the legacy `Agent/*`
+;; compatibility adapter so callers interoperate seamlessly.
+
+(def ^:private CELL-TABLE :__ec_agents__)
+(ec.table/new CELL-TABLE)
+(def ^:private CELL-REGISTRY-LOCK (ec.system.process/lock))
+
+(defn- ensure-cell-table! []
+  (when (not= CELL-TABLE (ec.table/whereis CELL-TABLE))
+    (ec.table/raw-new CELL-TABLE))
+  CELL-TABLE)
+
+(defn- make-cell-entry [initial]
+  {:state (atom initial) :lock (ec.system.process/lock)})
+
+(defn- spawn-cell-entry [nm entry]
+  (if-let [existing (when nm (ec.system.process/whereis nm))]
+    {:status :already-started :pid existing}
+    (let [pid (ec.system.process/spawn (fn [] (receive [:__ec_agent_stop__] :ok)))]
+      ;; Publish the cell before registering the name so lookups by either PID
+      ;; or name enter the same lock immediately.
+      (ensure-cell-table!)
+      (ec.table/put CELL-TABLE pid entry)
+      (when nm (ec.system.process/register nm pid))
+      {:status :ok :pid pid})))
+
+(defn- cell-opts-name [opts]
+  (cond
+    (keyword? opts) opts
+    (map? opts) (:name opts)
+    (or (list? opts) (vector? opts) (seq? opts))
+    (some (fn [o] (when (and (tuple? o) (= :name (elem o 0))) (elem o 1))) opts)
+    :else nil))
+
+(defn start-cell
+  "Start an unlinked serialized process cell initialized via `(init-fn)`.
+   Optional `opts` may be a keyword name or `{:name kw}`. Returns
+   `{:status :ok :pid pid}` or `{:status :already-started :pid existing}`."
+  ([init-fn] (start-cell init-fn nil))
+  ([init-fn opts]
+   (let [nm (cell-opts-name opts)]
+     (if nm
+       (with-lock CELL-REGISTRY-LOCK
+         (fn []
+           (if-let [existing (ec.system.process/whereis nm)]
+             {:status :already-started :pid existing}
+             (spawn-cell-entry nm (make-cell-entry (init-fn))))))
+       (spawn-cell-entry nil (make-cell-entry (init-fn)))))))
+
+(defn ensure-named-cell!
+  "Race-safely lookup or start the process cell registered under keyword `nm`
+   with `(init-fn)`, returning its live PID."
+  [nm init-fn]
+  (let [existing (ec.system.process/lookup nm)]
+    (if (not= :undefined existing)
+      existing
+      (:pid (start-cell init-fn {:name nm})))))
+
+(defn- resolve-cell [cell]
+  (let [id (if (keyword? cell) (or (ec.system.process/whereis cell) cell) cell)]
+    (or (ec.table/get CELL-TABLE id nil)
+        (when (keyword? id)
+          (ensure-cell-table!)
+          (ec.table/put-new CELL-TABLE id (make-cell-entry {}))
+          (ec.table/get CELL-TABLE id nil))
+        (throw (ex-info "Process cell unavailable" {:cell cell})))))
+
+(defn- with-cell [cell f]
+  ;; Callbacks may commit external writes; never run in a retrying atom loop
+  ;; or release the lock between read and publication.
+  (let [entry (resolve-cell cell)]
+    (with-lock (:lock entry) (fn [] (f (:state entry))))))
+
+(defn cell-get
+  "Read the current state of `cell` (PID or registered keyword) under its lock."
+  [cell f]
+  (with-cell cell (fn [state-atom] (f @state-atom))))
+
+(defn cell-update!
+  "Update the state of `cell` by replacing it with `(f state)` under its lock.
+   If `f` throws, the cell state remains unchanged."
+  [cell f]
+  (with-cell cell (fn [state-atom] (reset! state-atom (f @state-atom)) :ok)))
+
+(defn cell-get-and-update!
+  "Apply `(f state)` -> `[answer next-state]` (or 2-tuple) under `cell`'s lock,
+   committing `next-state` and returning `answer`. Exception-safe."
+  [cell f]
+  (with-cell cell
+    (fn [state-atom]
+      (let [res (f @state-atom)
+            ret (if (tuple? res) (elem res 0) (first res))
+            next-st (if (tuple? res) (elem res 1) (second res))]
+        (reset! state-atom next-st)
+        ret))))
+
+(defn stop-cell!
+  "Stop serialized process cell `cell` (PID or registered keyword) and remove
+   its backing table entry."
+  [cell]
+  (let [pid (if (keyword? cell) (ec.system.process/whereis cell) cell)]
+    (when pid
+      (ec.system.process/send pid [:__ec_agent_stop__])
+      (ec.table/delete CELL-TABLE pid))
+    (when (keyword? cell) (ec.table/delete CELL-TABLE cell))
+    :ok))

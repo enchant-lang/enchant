@@ -4,10 +4,7 @@
  (:require [reload.execution :as execution] [proc.lifetime :as lifetime] [datom.migrate.policy :as migration-policy]))
 (defn- fail [kind] (throw (ex-info "Managed store opening refused" {:kind kind})))
 (defn- registry []
- (let [found (ec.system.process/lookup :datom-conn-registry)]
-  (if (not= found :undefined) found
-   (let [started (Agent/start (fn [] {}) (list (tuple :name :datom-conn-registry)))]
-    (if (= :ok (elem started 0)) (elem started 1) (elem (elem started 1) 1))))))
+ (ec.system.process/ensure-named-cell! :datom-conn-registry (fn [] {})))
 (defn- decide! [f]
  ;; The registry receives a conveyed context, not the caller's execution
  ;; custody. Prepare this fixed SDK dependency on the owned caller path.
@@ -15,10 +12,10 @@
   (BeamLisp.Env/load_sdk_library! "datom.migrate.policy"))
  (let [answer (BeamLisp.Loader.Server/worker_call
   (fn [delegate]
-   (Agent/get_and_update (registry)
+   (ec.system.process/cell-get-and-update! (registry)
     (delegate (fn [cells]
      (try (let [[answer next] (f cells)] (tuple [:ok answer] next))
-      (catch error (tuple [:error error] cells))))) 30000)))]
+      (catch error (tuple [:error error] cells))))))))]
   (if (= :ok (first answer)) (second answer) (throw (second answer)))))
 (defn- matching-gate? [gate creator path]
  (or (and creator (= (:application-id creator) (:application-id gate)))

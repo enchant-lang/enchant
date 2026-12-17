@@ -45,19 +45,19 @@
 ;; the same unique value twice.
 
 (defn- agent-get-and-update
-  "Convey the caller's environment and keep rejected decisions out of Agent
-   crash semantics. An action returns {answer,next-state};an exception returns
-   its original error with unchanged Agent state,then raises in the caller."
-  [agent f timeout]
+  "Convey the caller's environment and keep rejected decisions out of process
+   cell crash semantics. An action returns [answer next-state] or {answer,next-state};
+   an exception returns its original error with unchanged cell state, then raises in the caller."
+  [agent f _timeout]
   (let [result (BeamLisp.Loader.Server/worker_call
                  (fn [delegate]
-                  (Agent/get_and_update agent
+                  (ec.system.process/cell-get-and-update! agent
                    (ec.core.functions/apply delegate
                     (list (fn [state]
                      (try
                       (let [decision (f state)]
                        (tuple [:ok (elem decision 0)] (elem decision 1)))
-                      (catch error (tuple [:raised error] state)))))) timeout)))]
+                      (catch error (tuple [:raised error] state)))))))))]
    (if (= :ok (first result)) (second result) (throw (second result)))))
 
 (defn- agent-get
@@ -349,14 +349,7 @@
    report BEFORE the real commit; a non-nil result aborts the transaction.
    Named like the connection registry so the lookup is race-safe."
   []
-  (let [existing (ec.system.process/lookup GUARD-REGISTRY)]
-    (if (= :undefined existing)
-      (let [started (Agent/start (fn [] {})
-                                 (to-list [(->tuple-2 :name GUARD-REGISTRY)]))]
-        (if (= :ok (ec.core.collections.tuple/element-at-1 1 started))
-          (ec.core.collections.tuple/element-at-1 2 started)
-          (ec.core.collections.tuple/element-at-1 2 (ec.core.collections.tuple/element-at-1 2 started))))
-      existing)))
+  (ec.system.process/ensure-named-cell! GUARD-REGISTRY (fn [] {})))
 
 (defn- registry
   "The process-wide map from a store to its writer and basis.
@@ -368,20 +361,10 @@
    invisible through the other — not stale, INVISIBLE, because the
    other basis had never advanced past it).
 
-   Registered by name so the lookup is race-safe: two processes calling
-   `connect-with` at once both reach the same Agent, because
-   `Agent/start` with a `:name` fails with `already_started` for the
-   loser rather than creating a second one."
+   Registered by name so the lookup is race-safe via
+   `ec.system.process/ensure-named-cell!`."
   []
-  (let [existing (ec.system.process/lookup REGISTRY)]
-    (if (= :undefined existing)
-      (let [started (Agent/start (fn [] {})
-                                 (to-list [(->tuple-2 :name REGISTRY)]))]
-        (if (= :ok (ec.core.collections.tuple/element-at-1 1 started))
-          (ec.core.collections.tuple/element-at-1 2 started)
-          ; Lost the race — the winner's pid is in the error.
-          (ec.core.collections.tuple/element-at-1 2 (ec.core.collections.tuple/element-at-1 2 started))))
-      existing)))
+  (ec.system.process/ensure-named-cell! REGISTRY (fn [] {})))
 
 (defn- ->tuple-2
   [a b]
@@ -421,7 +404,7 @@
   "The `{:writer pid :basis atom :subs :blobs}` shared by every connection
    over `store`, created once.
 
-   `Agent/get_and_update` does the check-and-create in ONE serialized
+   `cell-get-and-update!` does the check-and-create in ONE serialized
    step, so two connections opening the same store concurrently cannot
    both decide it is absent.
 
@@ -506,13 +489,11 @@
   ; process holds no state. It exists to serialize, so losing it loses
   ; nothing, and `transact!` restarts one on demand. Everything durable
   ; is in the store.
-  (let [started (Agent/start (fn [] :writer))]
-    ; `{:ok pid}` — an Agent that fails to start is not something to
-    ; paper over, since every write would then be unserialized.
-    (if (= :ok (ec.core.collections.tuple/element-at-1 1 started))
-      (ec.core.collections.tuple/element-at-1 2 started)
+  (let [started (ec.system.process/start-cell (fn [] :writer))]
+    (if (= :ok (:status started))
+      (:pid started)
       (throw (ex-info "could not start the connection writer"
-                      {:reason (ec.core.collections.tuple/element-at-1 2 started)})))))
+                      {:reason started})))))
 
 (defn- ensure-writer
   "Resolve or replace a live writer only while this connection lifetime is open.
@@ -600,7 +581,7 @@
 (defn- with-writer
   "Run `f` inside the connection's writer process, one caller at a time.
 
-   `Agent/get_and_update` is used rather than `Agent/update` because the
+   `cell-get-and-update!` is used rather than `cell-update!` because the
    caller needs the transaction report BACK. The Agent's own state is
    irrelevant — the process IS the lock, and its serialization is the
    only thing being borrowed.
@@ -1201,10 +1182,10 @@
     ;; No observer is stopped while holding the registry Agent. A failed drain
     ;; leaves this exact lifetime closing,its handles intact,and may be retried.
     (doseq [[pid observer] (:observers owned)] (drain-observer! pid observer))
-    ;; An unlinked process ignores exit(:normal). Stop the Agent outside the
-    ;; registry action, so a finishing transaction can itself consult registry.
+    ;; An unlinked process ignores exit(:normal). Stop the writer cell outside
+    ;; the registry action, so a finishing transaction can itself consult registry.
     (when (and writer (Process/alive? writer))
-      (try (Agent/stop writer :normal 30000)
+      (try (ec.system.process/stop-cell! writer)
            (catch e (when (Process/alive? writer) (throw e)))))
     ;; Guard keys and profiling wrappers also retain native handles. Retire
     ;; those owners before allowing a new lifetime over the same store.
@@ -1212,7 +1193,7 @@
       (datom.schema.basis/release-store! (:store conn))
       (let [guards (ec.system.process/lookup GUARD-REGISTRY)]
         (when (not= :undefined guards)
-          (guard-association-mutation! k (fn [] (Agent/update guards (fn [reg] (dissoc reg k)) 30000)))
+          (guard-association-mutation! k (fn [] (ec.system.process/cell-update! guards (fn [reg] (dissoc reg k)))))
           ;; Removing a key does not collect the old Agent state or callback.
           ;; A quiet registry otherwise pins its native resource indefinitely.
           (ec.system/collect guards)))
@@ -1430,14 +1411,7 @@
    speculative what-if database. Named like the connection registry so the
    lookup is race-safe."
   []
-  (let [existing (ec.system.process/lookup BRANCH-REGISTRY)]
-    (if (= :undefined existing)
-      (let [started (Agent/start (fn [] {})
-                                 (to-list [(->tuple-2 :name BRANCH-REGISTRY)]))]
-        (if (= :ok (ec.core.collections.tuple/element-at-1 1 started))
-          (ec.core.collections.tuple/element-at-1 2 started)
-          (ec.core.collections.tuple/element-at-1 2 (ec.core.collections.tuple/element-at-1 2 started))))
-      existing)))
+  (ec.system.process/ensure-named-cell! BRANCH-REGISTRY (fn [] {})))
 
 (defn branch!
   "Create a named copy-on-write BRANCH off `conn`'s store and register it under
@@ -2000,7 +1974,7 @@
        (agent-get pid
         (fn [entries]
          (let [cell (get entries key)]
-          ;; Refuse outside Agent/get so an invalid handle cannot crash registry.
+          ;; Refuse outside the serialized registry cell so an invalid handle cannot crash it.
           (when (lifetime-borrow-cell? connection cell)
            {:resource key :connection connection :lifetime (:lifetime cell)
             :creator (:guard-creator cell) :custody (:creation-custody cell)}))) 30000)]
