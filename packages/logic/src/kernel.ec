@@ -138,6 +138,7 @@
 (defn- judgment [env nodes]
   (assoc env :nodes nodes :redexes (atom {}) :redexes-rev (atom {})
          :verdicts (atom {})
+         :instances (or (:instances env) (atom {}))
          :inferred (atom {}) :index-checks (atom 0) :support (atom {}) :heads (atom {}) :equations (atom {})))
 
 (def ^:private arithmetic-names
@@ -226,7 +227,7 @@
                        out)))))]
     (try
       (c/ensure! (and (int? limit) (<= 1 limit 1000000)) :invalid-reduction-limit {})
-      (let [[g env] (source step {:defs {} :arithmetic #{} :term-memo (atom {})})]
+      (let [[g env] (source step {:defs {} :arithmetic #{} :term-memo (atom {}) :instances (atom {})})]
         (c/ensure! (seq (:declarations g)) :empty-environment {})
         (c/ensure! (= (count (:defs env)) (count (:declarations g))) :inventory {})
         (c/ensure! (= generation (ec.env/binding-generation)) :bindings-changed {})
@@ -272,27 +273,29 @@
   ;; names on the ordered path, even for unusual export names.
   (not (contains? sequential-names name)))
 
-(defn- prepare-speculative [state g tag d]
-  ;; Decode only the declaration signature (and definition body/dispatch)
-  ;; into work-state so subsequent declarations can be checked concurrently.
-  ;; Any malformed wire term or duplicate name returns nil and falls back to
-  ;; the ordered sequential path.
-  (try
-    (let [env (:env state)
-          kind (get kinds tag)
-          decl (if (= :thm kind) (theorem-header g d) (header g d))
-          name (:name decl)]
-      (when-not (contains? (:defs env) name)
-        (let [env1 (install-type env decl)]
-          (if (= :thm kind)
-            (assoc state :env (assoc-in env1 [:defs name] (assoc decl :kind :thm :body nil)))
-            (let [nodes (atom (get env1 :nodes {}))
-                  body (import-body g decl :def (get d "value") nodes)
-                  table (c/compile-cases env1 body)
-                  entry (cond-> (assoc decl :kind :def :body body)
-                          table (assoc :dispatch table))]
-              (assoc state :env (assoc-in (assoc env1 :nodes @nodes) [:defs name] entry)))))))
-    (catch Exception _ nil)))
+(defn- prepare-speculative
+  ([state g tag d] (prepare-speculative state g tag d nil))
+  ([state g tag d coord-memo]
+   ;; Decode only the declaration signature (and definition body/dispatch)
+   ;; into work-state so subsequent declarations can be checked concurrently.
+   ;; Any malformed wire term or duplicate name returns nil and falls back to
+   ;; the ordered sequential path.
+   (try
+     (let [env (:env state)
+           kind (get kinds tag)
+           decl (if (= :thm kind) (theorem-header g d coord-memo) (header g d coord-memo))
+           name (:name decl)]
+       (when-not (contains? (:defs env) name)
+         (let [env1 (install-type env decl)]
+           (if (= :thm kind)
+             (assoc state :env (assoc-in env1 [:defs name] (assoc decl :kind :thm :body nil)))
+             (let [nodes (atom (get env1 :nodes {}))
+                   body (import-body g decl :def (get d "value") nodes coord-memo)
+                   table (c/compile-cases env1 body)
+                   entry (cond-> (assoc decl :kind :def :body body)
+                           table (assoc :dispatch table))]
+               (assoc state :env (assoc-in (assoc env1 :nodes @nodes) [:defs name] entry)))))))
+     (catch Exception _ nil))))
 
 (defn- added-nodes [before after]
   (when (and after (not (identical? before after)))
@@ -379,14 +382,17 @@
                ;; only. A changed proof still goes through admission.
                eligible? #(and (isolated? %) (not (contains? @(:signatures session) %))
                                (not (get-in session [:previous :signatures %])))
+               coord-memo (when (> workers 1) (atom {}))
                initial {:prior {} :catalog (when (and report! (:incremental session)) {})
-                        :env {:defs {} :arithmetic #{} :term-memo (when (= 1 workers) (atom {}))} :reused 0}
+                        :env {:defs {} :arithmetic #{}
+                              :term-memo (when (= 1 workers) (atom {}))
+                              :instances (when (= 1 workers) (atom {}))} :reused 0}
                [graph state] (if (= 1 workers)
                                (lean/fold-file path step initial)
                                (window/fold path workers initial step #(bundle-worker policy limit %1 %2)
                                             publish eligible?
                                             {:def-eligible? isolated?
-                                             :prepare prepare-speculative}))
+                                             :prepare #(prepare-speculative %1 %2 %3 %4 coord-memo)}))
                defs (:defs (:env state))
                n (count (:declarations graph))]
            (c/ensure! (and (pos? n) (= n (count defs) (count (:prior state)))) :inventory {})
@@ -504,14 +510,17 @@
    (c/ensure! (and (int? workers) (<= 1 workers 8)) :worker-count {})
    (c/ensure! (and (int? limit) (<= 1 limit 1000000)) :invalid-reduction-limit {})
    (let [generation (ec.env/binding-generation)
-         initial {:env {:defs {} :arithmetic #{}} :rejected #{} :failed 0 :dependent 0}
+         coord-memo (when (> workers 1) (atom {}))
+         initial {:env {:defs {} :arithmetic #{}
+                        :term-memo (when (= 1 workers) (atom {}))
+                        :instances (when (= 1 workers) (atom {}))} :rejected #{} :failed 0 :dependent 0}
          step #(audit-step policy limit report! %1 %2 %3)
          [g state] (if (= workers 1)
                      (lean/fold-file path step initial)
                      (window/fold path workers initial step #(check-member policy limit %1 %2)
                                   #(publish-member report! %1 %2) isolated?
                                   {:def-eligible? isolated?
-                                   :prepare prepare-speculative
+                                   :prepare #(prepare-speculative %1 %2 %3 %4 coord-memo)
                                    :failed? #(not= :checked (:status (nth % 0)))}))
          defs (:defs (:env state))
          n (count (:declarations g)) rejected (:rejected state)]

@@ -9,7 +9,11 @@
 (defn remember! [cache k v]
   (let [current @cache]
     (if (< (count current) 2048)
-      (reset! cache (assoc current k v))
+      (do
+        ;; Release the atom's reference before assoc so ChampMap sees rc == 1
+        ;; and mutates in place (FBIP) instead of path-copying on every write.
+        (reset! cache nil)
+        (reset! cache (assoc current k v)))
       (reset! cache {:generation (inc (get current :generation 0))
                      :previous (dissoc current :generation :previous)
                      k v})))

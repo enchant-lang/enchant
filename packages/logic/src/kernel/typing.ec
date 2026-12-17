@@ -19,7 +19,7 @@
       (c/ensure! false :projection {:name name :index idx}))
     (let [prop? (level/equivalent? :zero (level/substitute (zipmap (:params d) us) (:sort d)))
           base (reduce (fn [t a] (c/open env (nth t 2) a))
-                       (c/instance ctor us (:type ctor)) (take (:parameters d) args))]
+                       (c/instance-type env ctor us) (take (:parameters d) args))]
       (loop [t base i 0]
         (let [field (second t) body (nth t 2)]
           ;; A proof may expose only proofs. A dependent field can also
@@ -153,7 +153,7 @@
       :sort [:sort (level/validate! [:succ a])]
       :const (let [d (get (:defs env) a)]
                (when-not d (c/ensure! false :unknown-constant {:name a}))
-               (c/instance d b (:type d)))
+               (c/instance-type env d b))
       :pi (telescope env ctx t op)
       :lambda (telescope env ctx t op)
       :let (let [base (c/in-scope env ctx)
