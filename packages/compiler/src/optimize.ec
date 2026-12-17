@@ -7,7 +7,8 @@
 ;; backend (BEAM, Native, WASM) gets constant folding, dead-branch elimination,
 ;; and `do` flattening for free without growing the Rust runtime.
 
-(ns compiler.optimize)
+(ns compiler.optimize
+  (:require [compiler.egraph :as egraph]))
 
 (defn- const-atom? [x]
   (or (nil? x) (boolean? x) (number? x) (string? x) (keyword? x)))
@@ -183,3 +184,69 @@
 
 (defn optimize-form [form]
   (optimize-form-at form 0 {}))
+
+(defn- algebraic-eligible? [form scope]
+  (and (list? form)
+       (seq form)
+       (symbol? (first form))
+       (not (contains? scope (first form)))
+       (contains? #{'+ '- '* 'bit-xor 'bit-and 'bit-or 'not 'reverse} (first form))))
+
+(defn- saturate-walk [form scope opts]
+  (cond
+    (algebraic-eligible? form scope)
+    (let [res (egraph/superoptimize form (assoc opts :scope scope))]
+      (optimize-form-at (:after res) 0 scope))
+
+    (vector? form)
+    (mapv #(saturate-walk % scope opts) form)
+
+    (and (list? form) (seq form))
+    (let [op (first form)
+          args (rest form)]
+      (cond
+        (= op 'quote) form
+        (or (= op 'let) (= op 'let*) (= op 'loop) (= op 'loop*))
+        (let [av (vec args)]
+          (if (and (>= (count av) 1) (vector? (nth av 0)))
+            (let [binds (nth av 0)
+                  [opt-binds inner]
+                  (loop [i 0 acc [] visible scope]
+                    (if (>= (+ i 1) (count binds))
+                      [acc visible]
+                      (let [pat (nth binds i)
+                            init (saturate-walk (nth binds (+ i 1)) visible opts)]
+                        (recur (+ i 2) (conj (conj acc pat) init)
+                               (binding-scope visible pat)))))
+                  opt-body (mapv #(saturate-walk % inner opts) (subvec av 1))]
+              (apply list op opt-binds opt-body))
+            form))
+        (or (= op 'fn) (= op 'fn*)) form
+        :else (apply list op (mapv #(saturate-walk % scope opts) args))))
+
+    :else form))
+
+(defn saturate-form-in
+  "Run `optimize-form-in` followed by proof-producing E-Graph equality saturation
+   over algebraic subexpressions, respecting `namespace-scope` and `patterns`."
+  ([form namespace-scope patterns]
+   (saturate-form-in form namespace-scope patterns {}))
+  ([form namespace-scope patterns opts]
+   (let [scope (reduce binding-scope namespace-scope patterns)
+         folded (optimize-form-at form 0 scope)]
+     (saturate-walk folded scope opts))))
+
+(defn saturate-form
+  "Superoptimize an Enchant form with `optimize-form` + E-Graph equality saturation."
+  ([form] (saturate-form form {}))
+  ([form opts] (saturate-form-in form {} [] opts)))
+
+(defn optimize-form-with-proof
+  "Optimize an Enchant form via `optimize-form` + E-Graph equality saturation and
+   return `{:before :folded :after :changed? :cost-before :cost-after :proof :stats}`."
+  ([form] (optimize-form-with-proof form {}))
+  ([form opts]
+   (let [folded (optimize-form form)
+         sup (egraph/superoptimize folded opts)
+         final (optimize-form (:after sup))]
+     (assoc sup :before form :folded folded :after final :changed? (not= form final)))))

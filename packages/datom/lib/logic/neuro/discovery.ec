@@ -108,27 +108,30 @@
 
 (defn index-export
   "Ingest all declarations from a Lean NDJSON export into a live Datom database
-   with transactional normalized embeddings + resident similarity index."
+   with transactional normalized embeddings + resident similarity index.
+   Pass `nil` to open an empty live neuro-symbolic store."
   [path]
-  (let [[g _] (lean/fold-file path (fn [a _ _] a) nil)
-        conn (d/connect premise-schema)
-        idx (atom 0)
-        rows
-        (vec
-          (for [[nm d] (:declarations g)]
-            (let [eid (- (swap! idx inc))
-                  ty (lean/term g (:type d))
-                  [hd ar] (term-head-and-arity ty)
-                  emb (term->embedding ty)]
-              {:db/id eid
-               :lemma/name (name->str nm)
-               :lemma/kind (:kind d)
-               :lemma/head hd
-               :lemma/arity ar
-               :lemma/embedding emb})))
-        _ (d/transact! conn rows)
-        pairs (mapv (fn [r] [(:lemma/name r) (:lemma/embedding r)]) rows)]
-    {:conn conn :resident (atom pairs) :count (count rows) :graph g}))
+  (let [conn (d/connect premise-schema)]
+    (if (nil? path)
+      {:conn conn :resident (atom []) :count 0 :graph nil}
+      (let [[g _] (lean/fold-file path (fn [a _ _] a) nil)
+            idx (atom 0)
+            rows
+            (vec
+              (for [[nm d] (:declarations g)]
+                (let [eid (- (swap! idx inc))
+                      ty (lean/term g (:type d))
+                      [hd ar] (term-head-and-arity ty)
+                      emb (term->embedding ty)]
+                  {:db/id eid
+                   :lemma/name (name->str nm)
+                   :lemma/kind (:kind d)
+                   :lemma/head hd
+                   :lemma/arity ar
+                   :lemma/embedding emb})))
+            _ (d/transact! conn rows)
+            pairs (mapv (fn [r] [(:lemma/name r) (:lemma/embedding r)]) rows)]
+        {:conn conn :resident (atom pairs) :count (count rows) :graph g}))))
 
 (defn add-live-lemma!
   "Transactionally add a newly proved lemma to the live neuro-symbolic index —

@@ -8,6 +8,7 @@
                       "lib/datalog"
                       "src"
                       "lib/logic/dbsp"
+                      "lib/logic/math"
                       "lib/logic/multiverse"
                       "lib/logic/neuro"
                       "lib/logic/proof/request_record.ec"

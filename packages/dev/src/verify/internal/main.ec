@@ -1,5 +1,6 @@
 (ns dev.verify.internal.main
-  (:require [dev.verify.law :as law] [dev.verify.affine :as affine]
+  (:require [compiler.optimize :as optimize]
+            [dev.verify.law :as law] [dev.verify.affine :as affine]
             [dev.build.jobs.cli :as cli] [logic.question :as question]
             [logic.kernel :as kernel] [datom :as d]))
 
@@ -57,11 +58,16 @@
       r)))
 
 (defn- pass-validation [conn root namespace name pass-name policy-name]
-  (when-not (= "optimize" pass-name)
-    (throw (str "Unsupported --pass " pass-name " (expected optimize)")))
+  (when-not (contains? #{"optimize" "egraph"} pass-name)
+    (throw (str "Unsupported --pass " pass-name " (expected optimize or egraph)")))
   (let [[policy-label policy] (resolve-policy policy-name "propext")
         linear-loader (fn [] (ec.data.bytes/gunzip (File/read! (str root "/linear.ndjson.gz"))))
-        r (affine/validate-pass namespace name {:conn conn :linear-base linear-loader :policy policy})]
+        pass-opts (if (= "egraph" pass-name)
+                    {:conn conn :linear-base linear-loader :policy policy
+                     :pass-fn optimize/saturate-form-in
+                     :pass-name "compiler.optimize/saturate-form-in"}
+                    {:conn conn :linear-base linear-loader :policy policy})
+        r (affine/validate-pass namespace name pass-opts)]
     (if (:model r)
       (assoc r :policy policy-label
              :model (select-keys (:model r) [:status :checked :branches :axioms :reason :message]))

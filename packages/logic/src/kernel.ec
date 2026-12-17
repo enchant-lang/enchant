@@ -7,7 +7,9 @@
             [logic.kernel.level :as level]
             [logic.kernel.typing :as typing]
             [logic.kernel.quotient :as quot]
-            [logic.kernel.inductive :as inductive]))
+            [logic.kernel.inductive :as inductive]
+            [logic.kernel.jit-reduce :as jit-reduce]
+            [logic.kernel.egraph :as egraph]))
 
 (defn- leaf-validator [params us]
   (let [levels (if (empty? params) {} (zipmap params us))
@@ -563,3 +565,40 @@
       (c/ensure! (= generation (ec.env/binding-generation)) :bindings-changed {})
       {:status :checked :scope :dependent-products :axioms []})
     (catch Exception e {:status :unverified :reason (or (:reason (ex-data e)) :invalid)})))
+
+;; ── Enchant-Native Accelerated Kernel APIs (Frontiers #2, #3, #4) ────────────
+
+(defn freeze-env
+  "Promote an admitted kernel environment into TAG_IMMORTAL zero-RC memory so
+   concurrent workers read declarations with zero atomic refcount traffic."
+  [env]
+  (jit-reduce/freeze-env env))
+
+(defn compile-jit-env
+  "Compile eligible already-kernel-checked transparent definitions in `env`
+   into native x86-64 JIT reducers (with clean neutral fallback to `c/whnf`)
+   and promote the declaration map to TAG_IMMORTAL."
+  [env]
+  (-> env jit-reduce/compile-env jit-reduce/freeze-env))
+
+(defn jit-whnf
+  "Evaluate `term` to weak-head normal form using certified JIT reducers when
+   available on ground applications, falling back seamlessly to `c/whnf`."
+  [env term]
+  (jit-reduce/jit-whnf env term))
+
+(defn equal-via-egraph?
+  "Decide equational equivalence between kernel terms `lhs` and `rhs` using
+   bidirectional E-Graph equality saturation under `rules`. Returns
+   `{:equiv? bool :proof [...] :minimal term :stats {...}}`."
+  ([lhs rhs rules] (equal-via-egraph? lhs rhs rules 8 1024))
+  ([lhs rhs rules max-iters max-nodes]
+   (let [g (egraph/make-egraph)
+         id-l (egraph/add-term! g lhs)
+         id-r (egraph/add-term! g rhs)
+         sat (egraph/saturate! g rules max-iters max-nodes #(egraph/equiv? g id-l id-r))
+         ok? (egraph/equiv? g id-l id-r)]
+     {:equiv?  ok?
+      :proof   (if ok? (egraph/explain g id-l id-r) [])
+      :minimal (egraph/extract-term g id-l)
+      :stats   sat})))

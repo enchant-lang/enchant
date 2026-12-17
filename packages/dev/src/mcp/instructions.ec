@@ -42,6 +42,10 @@
     :title "Check architecture and migration coverage"
     :text  "Run ec smell --json from the project root. Preview safe repairs with ec smell --fix. Add --apply to write an undoable batch. Review remaining advisories. Compare public APIs with ec smell --git REV. Keep CLI help, the man page and agent guidance in sync. For declarative blueprint reconciliation, Datom-backed state and managed OS process trees, use the `rig` package (`ec ask modules rig --tree`, `packages/rig/README.ec.org`)."}
 
+   {:id    "living-math-realm"
+    :title "Use the Living Mathematical Realm for proofs & E-Graph superoptimization"
+    :text  "Use `enchant_math` (or `dev.math` in `ec repl`) to superoptimize pure Enchant ASTs via E-Graph equality saturation with proof chains (`optimize-form`, `certify-enchant`), formally translation-validate passes against the Lean-4 kernel (`ec prove ns/fn --pass egraph`), and prove/edit/time-travel Lean exports with O(Δ) DBSP certificates, TAG_IMMORTAL JIT reduction, ~15 µs Multiverse strategy races, and live neuro-symbolic premise retrieval."}
+
    {:id    "speculative-forks-and-gate"
     :title "5. Use speculative realm forks for risky changes and finish with `ec gate`"
     :text  "Test risky migrations or competing implementations safely in an isolated child realm via `enchant_repl_fork`, then finish every task with `ec verify --deep` / `ec test` / `ec gate`."}])
