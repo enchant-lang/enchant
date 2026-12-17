@@ -266,10 +266,22 @@
 ;; ── transaction functions ───────────────────────────────────────────
 
 (defn register-tx-fn!
-  "Register a transaction function under `name`, callable from tx-data as
-   `[:db/fn name & args]`. A tx-fn is `(fn [db & args] -> tx-data)`; it
-   runs against the transaction's before-value and its output is spliced
-   in and committed atomically with the rest of the transaction."
+  "Register a transaction function under `name` (typically a keyword like
+   `:app/bump` or a symbol), callable from tx-data as `[:db/fn name & args]`
+   or directly as `[name & args]` (non-`:db/*` keywords and symbols).
+
+   Normal public namespace-qualified functions can also be invoked directly by
+   quoted canonical symbol (`['my.app/bump & args]`, `[:db/fn 'my.app/bump & args]`)
+   or syntax-quoted symbol (`` [`a/bump & args] ``, `` [`bump & args] ``, which
+   expands aliases and local names at read time) without registering first.
+   Macros and `defn-` private vars are rejected; explicit registrations take
+   precedence and remain required in managed reload and closed-policy modes.
+   Treat transaction data as trusted code — never pass untrusted or tenant EDN
+   directly to `transact!` or `with`.
+
+   A tx-fn is `(fn [db & args] -> tx-data)`; it runs against the
+   transaction's before-value and its output is spliced in and committed
+   atomically with the rest of the transaction."
   [name f]
   (datom.tx/register-fn! name f))
 

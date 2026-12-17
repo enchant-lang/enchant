@@ -220,11 +220,31 @@
       (throw (ex-info (str "Unknown tenant: " tenant-id)
                       {:kind :tenant-not-found :tenant tenant-id}))))
 
+(def ^:private ALLOWED-TENANT-OPS
+  #{:db/add :db/retract :db/retractEntity :db/cas :db/fence})
+
+(defn- assert-tenant-data-ops! [tenant-id tx-data]
+  (when-not (sequential? tx-data)
+    (throw (ex-info "Tenant transaction data must be sequential"
+                    {:kind :tenant-tx-invalid :tenant tenant-id})))
+  (doseq [form tx-data]
+    (cond
+      (map? form) nil
+      (and (vector? form) (pos? (count form))
+           (contains? ALLOWED-TENANT-OPS (get form 0))) nil
+      :else
+      (throw (ex-info "Tenant transaction permits only plain data operations"
+                      {:kind :tenant-tx-fn-disallowed
+                       :tenant tenant-id
+                       :op (when (vector? form) (get form 0))})))))
+
 (defn tenant-transact!
   "Commit `tx-data` to `tenant-id`'s isolated store after checking authorization,
-   operation count limit, and per-tenant byte budget."
+   data-only operation safety (no tx-fns), operation count limit, and per-tenant
+   byte budget."
   [mgr actor tenant-id tx-data]
   (check-auth! mgr actor tenant-id :write)
+  (assert-tenant-data-ops! tenant-id tx-data)
   (let [t (require-tenant! mgr tenant-id)
         n-ops (count tx-data)
         est-bytes (ec.data.bytes/size (safe-edn/encode tx-data {:max-depth 64}))]
