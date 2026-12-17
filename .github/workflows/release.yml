@@ -1,7 +1,8 @@
 name: release
 
-# Only x86_64-linux has a qualified production path. The inventory and
-# publication gates consume the successful main run's exact native archive, never a new build.
+# Publishes qualified native release archives for x86_64-linux (consuming the
+# successful main CI run's exact archive) and aarch64-darwin (built and
+# qualified on macos-15 after main CI passes for the exact commit).
 
 on:
   push:
@@ -57,6 +58,9 @@ jobs:
     needs: resolve-runtime
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
     env:
       RUNTIME_RUN: ${{ needs.resolve-runtime.outputs.runtime_run }}
       GH_TOKEN: ${{ github.token }}
@@ -91,6 +95,86 @@ jobs:
           nix-build nix/ci-release-runtime.nix --out-link .bl/ci-release-runtime
           ./scripts/with-release-runtime -- bash scripts/qualify-enchant "$PWD/enchant"
           (cd dist && sha256sum -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-darwin-arm64:
+    needs: resolve-runtime
+    runs-on: macos-15
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    env:
+      RUNTIME_RUN: ${{ needs.resolve-runtime.outputs.runtime_run }}
+      GH_TOKEN: ${{ github.token }}
+      CARGO_PROFILE_RELEASE_PANIC: unwind
+      RUSTFLAGS: -D warnings
+      ENCHANT_NATIVE_BIN: ${{ github.workspace }}/runtime/target/release/enchant-native
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_REVISION }}
+      - name: Require successful trusted main CI for this commit
+        run: |
+          test -n "$RUNTIME_RUN"
+          python3 scripts/resolve-ci-runtime.py --revision "$RELEASE_REVISION" --run-id "$RUNTIME_RUN"
+      - name: Build the native compiler and CLI without warnings
+        run: cargo build --locked --release --manifest-path runtime/Cargo.toml --bin enchant-native
+      - name: Package and qualify the macOS ARM64 release archive
+        run: |
+          set -euo pipefail
+          scripts/package-enchant "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/enchant"
+          scripts/qualify-enchant "$RUNNER_TEMP/enchant"
+          cmp "$ENCHANT_NATIVE_BIN" "$RUNNER_TEMP/enchant/bin/ec"
+          mkdir -p dist
+          COPYFILE_DISABLE=1 tar -C "$RUNNER_TEMP" -czf dist/enchant-darwin-aarch64.tar.gz enchant
+          printf '%s\n' "$RELEASE_REVISION" > dist/revision
+          (cd dist && shasum -a 256 enchant-darwin-aarch64.tar.gz revision > SHA256SUMS)
+          (cd dist && shasum -a 256 -c SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-darwin-aarch64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [qualify, build-darwin-arm64]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_REVISION }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-linux-x86_64
+          path: stage/linux
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-darwin-aarch64
+          path: stage/darwin
+      - name: Assemble and verify release archives and checksums
+        run: |
+          set -euo pipefail
+          (cd stage/linux && sha256sum -c SHA256SUMS)
+          (cd stage/darwin && sha256sum -c SHA256SUMS)
+          test "$(cat stage/linux/revision)" = "$RELEASE_REVISION"
+          test "$(cat stage/darwin/revision)" = "$RELEASE_REVISION"
+          mkdir -p dist
+          cp stage/linux/enchant-linux-x86_64.tar.gz dist/
+          cp stage/darwin/enchant-darwin-aarch64.tar.gz dist/
+          cp stage/linux/revision dist/
+          (cd dist && sha256sum enchant-linux-x86_64.tar.gz enchant-darwin-aarch64.tar.gz revision > SHA256SUMS)
+          (cd dist && sha256sum -c SHA256SUMS)
       - name: Require the tagged release changelog
         if: github.ref_type == 'tag'
         env:
@@ -114,7 +198,7 @@ jobs:
           fi
           gh api -X PATCH "repos/${{ github.repository }}/git/refs/tags/latest" -f sha="$RELEASE_REVISION" -F force=false \
             || gh api -X POST "repos/${{ github.repository }}/git/refs" -f ref=refs/tags/latest -f sha="$RELEASE_REVISION"
-          notes="Enchant for Linux x86_64, main revision $RELEASE_REVISION. Verify the archive against SHA256SUMS."
+          notes="Enchant for Linux x86_64 and macOS ARM64, main revision $RELEASE_REVISION. Verify the archives against SHA256SUMS."
           if gh release view latest -R "${{ github.repository }}" >/dev/null 2>&1; then
             gh release edit latest -R "${{ github.repository }}" --prerelease --title "latest (main ${RELEASE_REVISION:0:8})" --notes "$notes"
           else
