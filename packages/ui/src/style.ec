@@ -47,7 +47,9 @@
 (ns ui.style
   (:require [ui.behavior.state :as fact]
             [ui.style.color :as paint]
-            [ui.style.material :as material]))
+            [ui.style.material :as material]
+            [ui.style.protocols :as proto]
+            [ui.render.engine.geometry :as geom]))
 
 ;; ── the registry: kind → parent, look, how it renders ───────────────
 
@@ -119,8 +121,73 @@
 
 (defn- line [side v]
   (let [prop (if (nil? side) "border" (str "border-" side))]
-    (if (= v :none) (str prop ":0")
+    (cond
+      (= v :none) (str prop ":0")
+      (map? v)
+      (let [w (if-let [bw (:w v)] (if (number? bw) (str bw "px") (str bw)) "var(--bw)")
+            st (name (or (:style v) :solid))
+            col (cond
+                  (= :paint (:color v)) "var(--ln,transparent)"
+                  (= :current (:color v)) "currentColor"
+                  (keyword? (:color v)) (str "var(--l-" (name (:color v)) ")")
+                  :else (proto/color-expr->css (:color v)))]
+        (str prop ":" w " " st " " col))
+      (vector? v)
+      (str prop ":var(--bw) solid " (proto/color-expr->css v))
+      (string? v)
+      (str prop ":var(--bw) solid " v)
+      :else
       (str prop ":var(--bw) solid " (if (= v :paint) "var(--ln,transparent)" (str "var(--l-" (name v) ")"))))))
+
+(defn- px-or-str [v]
+  (cond (number? v) (str v "px") (keyword? v) (u v) :else (str v)))
+
+(defn- border-w-css [v]
+  (if (vector? v)
+    (str "border-width:" (join " " (map px-or-str v)))
+    (str "border-width:" (px-or-str v))))
+
+(defn- ornament-css [o]
+  (when (map? o)
+    (let [parts (remove nil?
+                  [(when (contains? o :text) (str "content:'" (:text o) "'"))
+                   (when (and (not (contains? o :text)) (:box o)) "content:''")
+                   (when-let [op (:opacity o)] (str "opacity:" op))
+                   (when-let [ink (:ink o)]
+                     (str "color:" (if (= ink :inherit) "inherit" (proto/color-expr->css ink))))
+                   (when-let [surf (:surface o)]
+                     (str "background:" (if (= surf :current) "currentColor" (proto/paint-value->css surf))))
+                   (when-let [box (:box o)]
+                     (str "flex:none;width:" (px-or-str (first box)) ";height:" (px-or-str (second box))))
+                   (when-let [w (:w o)] (str "flex:none;width:" (px-or-str w)))
+                   (when-let [ml (:margin-l o)] (str "margin-left:" (if (= ml :auto) "auto" (px-or-str ml))))
+                   (when-let [mr (:margin-r o)] (str "margin-right:" (px-or-str mr)))
+                   (when-let [pl (:pad-l o)] (str "padding-left:" (px-or-str pl)))
+                   (when-let [tr (:transform o)] (str "transform:" (geom/css-transform tr)))
+                   (when (:blink? o) "animation:loom-blink 1s steps(2,start) infinite")])]
+      (join ";" parts))))
+
+(defn- inset-rule-css [r]
+  (when (map? r)
+    (let [w (or (:w r) 2)
+          col (proto/color-expr->css (or (:color r) [:ink :accent]))]
+      (case (:side r)
+        :bottom (str "box-shadow:inset 0 -" w "px 0 " col)
+        :top    (str "box-shadow:inset 0 " w "px 0 " col)
+        :left   (str "box-shadow:inset " w "px 0 0 " col)
+        :right  (str "box-shadow:inset -" w "px 0 0 " col)
+        (str "box-shadow:inset 0 0 0 " w "px " col)))))
+
+(defn- surface-decl [v]
+  (cond
+    (keyword? v) (str "background:" (paint/surface-css v))
+    :else (str "background:" (proto/paint-value->css v))))
+
+(defn- ink-decl [v]
+  (if (keyword? v)
+    (str "--ink-now:var(--i-" (name v) ");color:var(--i-" (name v) ")")
+    (let [c (proto/color-expr->css v)]
+      (str "--ink-now:" c ";color:" c))))
 
 (defn- one-of! [k v table]
   (let [css (get table v)]
@@ -152,17 +219,49 @@
    is the escape hatch and is emitted last, so it wins within its rule."
   {:paint     (fn [v] (if (= v :own) own-paint (str (paint-vars (nth v 0) (nth v 1)) ";" own-paint)))
    :tone      (fn [v] (paint-vars (nth v 0) (nth v 1)))
-   :surface   (fn [v] (str "background:" (paint/surface-css v)))
-   :ink       (fn [v] (str "--ink-now:var(--i-" (name v) ");color:var(--i-" (name v) ")"))
+   :surface   surface-decl
+   :ink       ink-decl
    :line      (fn [v] (line nil v))
    :line-b    (fn [v] (line "bottom" v))
    :line-t    (fn [v] (line "top" v))
    :line-l    (fn [v] (line "left" v))
    :line-r    (fn [v] (line "right" v))
+   :border-w  border-w-css
+   :border-style (fn [v] (str "border-style:" (name v)))
+   :opacity   (fn [v] (str "opacity:" v))
+   :gradient  (fn [v] (str "background:" (proto/paint-value->css v)))
+   :paint-layers (fn [v] (str "background:" (proto/paint-value->css v)))
    :radius    (fn [v] (str "border-radius:" (if (number? v) (str v "px") (str "var(--r-" (name v) ")"))))
    :scrim     (fn [v] (when v "box-shadow:0 0 0 100vmax var(--scrim)"))
-   :depth     (fn [v] (str "box-shadow:var(--d-" v ")"))
+   :depth     (fn [v] (if (or (vector? v) (map? v))
+                        (str "box-shadow:" (paint/depth->css v))
+                        (str "box-shadow:var(--d-" v ")")))
+   :inset-rule inset-rule-css
+   :glow      (fn [v] (when (map? v)
+                        (str "text-shadow:0 0 " (or (:blur v) 18) "px " (proto/color-expr->css (:color v)))))
    :type      (fn [v] (str "font:var(--t-" (name v) ");letter-spacing:var(--tr-" (name v) ");text-transform:var(--tc-" (name v) ")"))
+   :font-family (fn [v] (str "font-family:" (if (keyword? v) (str "var(--f-" (name v) ")") v)))
+   :font-weight (fn [v] (str "font-weight:" (if (keyword? v) (name v) v)))
+   :font-style  (fn [v] (str "font-style:" (name v)))
+   :letter-spacing (fn [v] (str "letter-spacing:" (if (number? v) (str v "px") v)))
+   :text-transform (fn [v] (str "text-transform:" (name v)))
+   :text-decoration (fn [v] (cond
+                              (= v :none) "text-decoration:none"
+                              (keyword? v) (str "text-decoration:" (name v) ";text-underline-offset:.25em;text-decoration-thickness:1px")
+                              (map? v) (str "text-decoration:" (name (or (:line v) :underline))
+                                            (when-let [off (:offset v)] (str ";text-underline-offset:" off))
+                                            (when-let [th (:thickness v)] (str ";text-decoration-thickness:" th)))
+                              :else (str "text-decoration:" v)))
+   :position  (fn [v] (str "position:" (name v)))
+   :top       (fn [v] (str "top:" (px-or-str v)))
+   :right     (fn [v] (str "right:" (px-or-str v)))
+   :bottom    (fn [v] (str "bottom:" (px-or-str v)))
+   :left      (fn [v] (str "left:" (px-or-str v)))
+   :z         (fn [v] (str "z-index:" v))
+   :transform (fn [v] (str "transform:" (geom/css-transform v)))
+   :clip-path (fn [v] (str "clip-path:" (proto/shape-value->css-clip v)))
+   :before    (fn [_] nil)
+   :after     (fn [_] nil)
    :pad       (fn [v] (str "padding:" (us v)))
    :margin    (fn [v] (str "margin:" (us v)))
    :gap       (fn [v] (str "gap:" (us v)))
@@ -198,7 +297,7 @@
 
 ;; ── conditions ──────────────────────────────────────────────────────
 
-(def ^:private heads #{:on :variant :in :at :screen :sub :touch})
+(def ^:private heads #{:on :variant :weight :in :at :screen :sub :touch})
 
 (defn parse
   "A condition key as {:on [fact …] :in [{:kind k :on [fact …]} …] :at px|nil :screen px|nil :sub \"…\"}."
@@ -215,6 +314,12 @@
                          (re-matches #"[a-zA-Z0-9_-]+" (name variant)))
                   (recur ts (+ i 2) nil (assoc acc :variant (name variant)))
                   (throw (str "ui.style: invalid variant in " (pr-str k)))))
+              (= t :weight)
+              (let [w (get ts (inc i))]
+                (if (and (or (string? w) (keyword? w))
+                         (re-matches #"[a-zA-Z0-9_-]+" (name w)))
+                  (recur ts (+ i 2) nil (assoc acc :weight (name w)))
+                  (throw (str "ui.style: invalid weight in " (pr-str k)))))
               (contains? heads t) (recur ts (inc i) t (if (= t :touch) (assoc acc :touch true) acc))
               (= mode :on) (recur ts (inc i) mode (assoc acc :on (conj (:on acc) (fact/check! t))))
               ;; after :in, a kind opens an ancestor; a fact holds on the last one
@@ -299,7 +404,7 @@
       (str ":is(" (join "," (map (fn [x] (str "[data-part=" (name x) "]")) ks)) ")"))))
 
 (defn- weight [c]
-  (+ (count (:on c)) (count (:in c)) (if (:variant c) 1 0)
+  (+ (count (:on c)) (count (:in c)) (if (:variant c) 1 0) (if (:weight c) 1 0)
      (if (nil? (:at c)) 0 1) (if (nil? (:screen c)) 0 1) (if (:touch c) 1 0)))
 
 (defn- rank
@@ -307,31 +412,35 @@
    tone, then lines, then paint, then the rest, and raw CSS last (it wins)."
   [k]
   (cond (= k :tone) 0
-        (contains? #{:line :line-b :line-t :line-l :line-r} k) 1
+        (contains? #{:line :line-b :line-t :line-l :line-r :border-w :border-style} k) 1
         (= k :paint) 2
         (= k :css) 9
         :else 5))
 
 (defn- body [style]
-  (join ";" (map (fn [kv] (decl (first kv) (second kv)))
-                 (sort-by (fn [kv] (str (rank (first kv)) (name (first kv)))) (seq style)))))
+  (join ";" (remove #(or (nil? %) (= "" %))
+                    (map (fn [kv] (decl (first kv) (second kv)))
+                         (sort-by (fn [kv] (str (rank (first kv)) (name (first kv)))) (seq style))))))
 
-(defn- rule [kinds kind c style]
+(defn- rule-selector [kinds kind c]
   (let [base (str ":where(" (sel-of kinds kind)
                   (when-let [variant (:variant c)] (str "[data-variant=\"" variant "\"]"))
-                  (apply str (map fact/selector (:on c))) ")" (:sub c))
-        scoped (if (empty? (:in c))
-                 base
-                 (str ":where("
-                      (join " " (map (fn [a] (str (sel-of kinds (:kind a)) (apply str (map fact/selector (:on a)))))
-                                     (:in c)))
-                      ") " base))
-        text (str scoped "{" (body style) "}")
-        text (if (nil? (:at c)) text (str "@container (min-width:" (:at c) "px){" text "}"))
+                  (when-let [w (:weight c)] (str "[data-paint$=\"" w "\"]"))
+                  (apply str (map fact/selector (:on c))) ")" (:sub c))]
+    (if (empty? (:in c))
+      base
+      (str ":where("
+           (join " " (map (fn [a] (str (sel-of kinds (:kind a)) (apply str (map fact/selector (:on a)))))
+                          (:in c)))
+           ") " base))))
+
+(defn- wrap-media [c text]
+  (let [text (if (nil? (:at c)) text (str "@container (min-width:" (:at c) "px){" text "}"))
         text (if (nil? (:screen c)) text (str "@media (min-width:" (:screen c) "px){" text "}"))]
     (if (:touch c) (str "@media (pointer:coarse){" text "}") text)))
 
-(def ^:private none {:on [] :in [] :at nil :screen nil :sub ""})
+(defn- rule [kinds kind c style]
+  (wrap-media c (str (rule-selector kinds kind c) "{" (body style) "}")))
 
 (defn- pad [n width]
   (let [s (str n)] (str (apply str (repeat (max 0 (- width (count s))) "0")) s)))
@@ -348,18 +457,30 @@
        (pad (if (nil? (:at c)) 0 (:at c)) 5)
        (pad (if (nil? (:screen c)) 0 (:screen c)) 5)))
 
+(defn- ornament-rules [d kinds kind c style]
+  (let [emit-one (fn [k pseudo]
+                   (when-let [o (get style k)]
+                     (let [decl-s (ornament-css o)]
+                       (when (and decl-s (not= "" decl-s))
+                         (let [c2 (assoc c :sub (str (:sub c) pseudo))]
+                           [(order-key d c2) (wrap-media c2 (str (rule-selector kinds kind c2) "{" decl-s "}"))])))))]
+    (remove nil? [(emit-one :before "::before") (emit-one :after "::after")])))
+
+(def ^:private none {:on [] :in [] :at nil :screen nil :sub ""})
+
 (defn rules
   "A kind's look as [order-key css] pairs (see `order-key`)."
   [kinds kind look]
   (let [d (depth kinds kind)
         base (into {} (filter (fn [kv] (keyword? (first kv))) (seq look)))
-        conds (sort-by (fn [kv] (pr-str (first kv))) (filter (fn [kv] (vector? (first kv))) (seq look)))]
+        conds (sort-by (fn [kv] (pr-str (first kv))) (filter (fn [kv] (vector? (first kv))) (seq look)))
+        emit-style (fn [c style]
+                     (let [main-s (dissoc style :before :after)
+                           main-r (when (seq main-s) [[(order-key d c) (rule kinds kind c main-s)]])]
+                       (concat main-r (ornament-rules d kinds kind c style))))]
     (concat
-      (if (empty? base) [] [[(order-key d none) (rule kinds kind none base)]])
-      (map (fn [kv]
-             (let [c (parse (first kv))]
-               [(order-key d c) (rule kinds kind c (second kv))]))
-           conds))))
+      (when (seq base) (emit-style none base))
+      (mapcat (fn [kv] (emit-style (parse (first kv)) (second kv))) conds))))
 
 (defn merge-looks
   "A skin over looks: per kind, per condition, the skin's aspects win."
@@ -478,7 +599,7 @@
                            (rest rs) rs)
                          (rest as))))))
 
-(defn- rule-steps [kinds looks kind facts viewport-width {:keys [container-width ancestors variant]}]
+(defn- rule-steps [kinds looks kind facts viewport-width {:keys [container-width ancestors variant weight]}]
   (let [steps (apply concat
                (map (fn [k]
                       (let [look (get looks k {})
@@ -489,6 +610,7 @@
                                                 (let [c (parse (first kv))]
                                                   (and (ancestors-match? kinds (:in c) ancestors)
                                                        (or (nil? (:variant c)) (= (:variant c) variant))
+                                                       (or (nil? (:weight c)) (= (:weight c) (when weight (name weight))))
                                                        (or (nil? (:at c)) (and container-width (>= container-width (:at c))))
                                                        (or (nil? (:screen c)) (and viewport-width (>= viewport-width (:screen c)))) (= "" (:sub c))
                                                        (not (:touch c))
@@ -559,3 +681,20 @@
        (let [style (resolved kind facts skin)]
          (ec.system.process/pdict-put k [rev style])
          (get style aspect))))))
+
+(defn visual-css-escape-hatches
+  "Audit a system's `:skin` map and return any Web-only `:css` or `[:sub ...]`
+   entries so built-in themes can enforce 100% Web/Native structured parity."
+  [skin]
+  (vec
+    (mapcat
+      (fn [[kind look]]
+        (concat
+          (when (contains? look :css) [{:kind kind :where :base :escape :css :value (:css look)}])
+          (mapcat (fn [[k v]]
+                    (when (vector? k)
+                      (concat
+                        (when (some #(= % :sub) k) [{:kind kind :where k :escape :sub}])
+                        (when (and (map? v) (contains? v :css)) [{:kind kind :where k :escape :css :value (:css v)}]))))
+                  (seq look))))
+      (seq skin))))

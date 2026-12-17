@@ -88,9 +88,11 @@ const GL_TRIANGLES: GLenum = 0x0004;
 const GL_FLOAT: GLenum = 0x1406;
 const GL_UNSIGNED_BYTE: GLenum = 0x1401;
 const GL_ARRAY_BUFFER: GLenum = 0x8892;
+const GL_ELEMENT_ARRAY_BUFFER: GLenum = 0x8893;
 const GL_UNIFORM_BUFFER: GLenum = 0x8A11;
 const GL_STATIC_DRAW: GLenum = 0x88E4;
 const GL_DYNAMIC_DRAW: GLenum = 0x88E8;
+const GL_UNSIGNED_INT: GLenum = 0x1405;
 const GL_FRAGMENT_SHADER: GLenum = 0x8B30;
 const GL_VERTEX_SHADER: GLenum = 0x8B31;
 const GL_COMPILE_STATUS: GLenum = 0x8B81;
@@ -171,6 +173,7 @@ struct GlApi {
     enable_vertex_attrib_array: unsafe extern "C" fn(GLuint),
     vertex_attrib_pointer: unsafe extern "C" fn(GLuint, GLint, GLenum, GLboolean, GLsizei, *const c_void),
     draw_arrays: unsafe extern "C" fn(GLenum, GLint, GLsizei),
+    draw_elements: unsafe extern "C" fn(GLenum, GLsizei, GLenum, *const c_void),
     gen_textures: unsafe extern "C" fn(GLsizei, *mut GLuint),
     delete_textures: unsafe extern "C" fn(GLsizei, *const GLuint),
     bind_texture: unsafe extern "C" fn(GLenum, GLuint),
@@ -240,6 +243,7 @@ fn load_gl() -> Option<GlApi> {
             enable_vertex_attrib_array: load_sym(lib, "glEnableVertexAttribArray")?,
             vertex_attrib_pointer: load_sym(lib, "glVertexAttribPointer")?,
             draw_arrays: load_sym(lib, "glDrawArrays")?,
+            draw_elements: load_sym(lib, "glDrawElements")?,
             gen_textures: load_sym(lib, "glGenTextures")?,
             delete_textures: load_sym(lib, "glDeleteTextures")?,
             bind_texture: load_sym(lib, "glBindTexture")?,
@@ -267,19 +271,28 @@ pub fn set_text_rasterizer(f: TextRasterizerFn) {
 fn call_text_rasterizer(text: &str, size_px: i32, weight: i32, argb: i32) -> Option<(i32, i32, Vec<u8>)> {
     let f = *TEXT_RASTERIZER.get_or_init(|| Mutex::new(None)).lock().unwrap();
     f.and_then(|cb| cb(text, size_px, weight, argb))
+        .or_else(|| crate::ft_font::rasterize_text_rgba(text, size_px, weight, argb))
 }
 
-// ── Display List Opcodes ────────────────────────────────────────────────────
+// ── Display List Opcodes (Canonical 7-Op GPU IR) ───────────────────────────
 
 #[derive(Clone, Debug)]
 pub enum GlOp {
     Shader {
         glsl: String,
         uniforms: Vec<f32>,
+        rect: Option<[f32; 4]>,
+        textures: Vec<u64>,
     },
     Blur {
         radius: f32,
     },
+    PushLayer {
+        matrix: [f32; 6],
+        opacity: f32,
+        render_target: u64,
+    },
+    PopLayer,
     RRect {
         id: u64,
         stiffness: f32,
@@ -294,6 +307,22 @@ pub enum GlOp {
         border_w: f32,
         glass: f32,
         specular: f32,
+    },
+    Mesh {
+        vertices: Vec<f32>,
+        indices: Vec<u32>,
+        color: [f32; 4],
+    },
+    Image {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        uv: [f32; 4],
+        radius: f32,
+        opacity: f32,
+        tex_id: u64,
+        render_target: u64,
     },
     Text {
         id: u64,
@@ -313,6 +342,14 @@ pub enum GlOp {
         h: f32,
     },
     Unclip,
+}
+
+#[derive(Clone)]
+struct StagedTexture {
+    w: i32,
+    h: i32,
+    rgba: Vec<u8>,
+    version: u64,
 }
 
 #[derive(Clone)]
@@ -376,6 +413,8 @@ struct SharedGlState {
     atlas: FontAtlasData,
     attached: bool,
     touch: TouchMotion,
+    next_tex_id: u64,
+    textures: HashMap<u64, StagedTexture>,
 }
 
 static GL_STATE: OnceLock<Mutex<SharedGlState>> = OnceLock::new();
@@ -392,6 +431,8 @@ fn state() -> &'static Mutex<SharedGlState> {
             atlas: FontAtlasData::default(),
             attached: false,
             touch: TouchMotion { x_dp: 180.0, y_dp: 390.0, down: false, energy: 0.0, ripple_t: 10.0 },
+            next_tex_id: 1,
+            textures: HashMap::new(),
         })
     })
 }
@@ -614,6 +655,53 @@ void main() {
   fragColor = c;
 }\0";
 
+/// 2D affine-transformed indexed triangle mesh shader (`GlOp::Mesh`) for vector paths,
+/// chamfered polygons, icons, charts, and HD-2D game geometry.
+const MESH_VS: &str = "\
+#version 300 es
+in vec2 a_pos;
+uniform vec2 u_viewport;
+uniform vec4 u_mat_ab;   // a, b, c, d
+uniform vec2 u_mat_t;    // tx, ty
+void main() {
+  vec2 tp = vec2(u_mat_ab.x * a_pos.x + u_mat_ab.z * a_pos.y + u_mat_t.x,
+                 u_mat_ab.y * a_pos.x + u_mat_ab.w * a_pos.y + u_mat_t.y);
+  vec2 ndc = vec2((tp.x / u_viewport.x) * 2.0 - 1.0,
+                  1.0 - (tp.y / u_viewport.y) * 2.0);
+  gl_Position = vec4(ndc, 0.0, 1.0);
+}\0";
+
+const MESH_FS: &str = "\
+#version 300 es
+precision mediump float;
+out vec4 fragColor;
+uniform vec4 u_color;
+void main() {
+  fragColor = u_color;
+}\0";
+
+/// SDF rounded-corner textured image / offscreen FBO quad shader (`GlOp::Image`).
+const IMAGE_FS: &str = "\
+#version 300 es
+precision highp float;
+in vec2 v_uv;
+out vec4 fragColor;
+uniform sampler2D u_tex;
+uniform vec2 u_size;
+uniform float u_radius;
+uniform float u_opacity;
+void main() {
+  vec2 halfS = u_size * 0.5;
+  vec2 p = (v_uv - 0.5) * u_size;
+  float r = min(u_radius, min(halfS.x, halfS.y));
+  vec2 q = abs(p) - halfS + vec2(r);
+  float d = min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+  float mask = 1.0 - smoothstep(-0.85, 0.85, d);
+  if (mask <= 0.002) discard;
+  vec4 c = texture(u_tex, v_uv);
+  fragColor = vec4(c.rgb, c.a * mask * u_opacity);
+}\0";
+
 // ── GL Helpers ──────────────────────────────────────────────────────────────
 
 unsafe fn compile_program(gl: &GlApi, vs_src: &str, fs_src: &str) -> GLuint {
@@ -783,12 +871,26 @@ fn run_gl_loop(native_win: *mut c_void) {
         let prog_rrect = compile_program(&gl, RRECT_VS, RRECT_FS);
         let prog_text_alpha = compile_program(&gl, TEXT_VS, TEXT_ALPHA_FS);
         let prog_text_rgba = compile_program(&gl, TEXT_VS, TEXT_RGBA_FS);
+        let prog_mesh = compile_program(&gl, MESH_VS, MESH_FS);
+        let prog_image = compile_program(&gl, TEXT_VS, IMAGE_FS);
+
+        let mut mesh_vbo = 0u32; let mut mesh_ebo = 0u32; let mut mesh_vao = 0u32;
+        (gl.gen_buffers)(1, &mut mesh_vbo);
+        (gl.gen_buffers)(1, &mut mesh_ebo);
+        (gl.gen_vertex_arrays)(1, &mut mesh_vao);
+        (gl.bind_vertex_array)(mesh_vao);
+        (gl.bind_buffer)(GL_ARRAY_BUFFER, mesh_vbo);
+        (gl.enable_vertex_attrib_array)(0);
+        (gl.vertex_attrib_pointer)(0, 2, GL_FLOAT, 0, 8, std::ptr::null());
 
         let mut atlas_tex = 0u32;
         (gl.gen_textures)(1, &mut atlas_tex);
         let mut uploaded_atlas_ver = 0u64;
 
         let mut text_cache: HashMap<TextCacheKey, CachedTextTex> = HashMap::new();
+        let mut gpu_textures: HashMap<u64, (GLuint, u64)> = HashMap::new();
+        let mut rt_fbos: HashMap<u64, (GLuint, GLuint, i32, i32)> = HashMap::new();
+        let mut shader_cache: HashMap<u64, GLuint> = HashMap::new();
         let mut springs: HashMap<u64, RectSpring> = HashMap::new();
         let mut smooth_uniforms: Vec<f32> = Vec::new();
 
@@ -797,8 +899,6 @@ fn run_gl_loop(native_win: *mut c_void) {
         let (mut fbo_b1, mut tex_b1) = create_fbo_tex(&gl, cur_w / 4, cur_h / 4);
         let (mut fbo_b2, mut tex_b2) = create_fbo_tex(&gl, cur_w / 4, cur_h / 4);
 
-        let mut custom_shader_prog = 0u32;
-        let mut custom_shader_hash = 0u64;
         let t0 = Instant::now();
         let mut prev_t = 0.0f32;
 
@@ -808,11 +908,10 @@ fn run_gl_loop(native_win: *mut c_void) {
             prev_t = sec;
             let frame_id = FRAME_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
 
-            let (ops, vw, vh, density, atlas_opt, touch_px) = {
+            let (ops, vw, vh, density, atlas_opt, touch_px, staged_texs) = {
                 let mut st = state().lock().unwrap();
                 let need_atlas = st.atlas.version != uploaded_atlas_ver;
                 let a = if need_atlas { Some(st.atlas.clone()) } else { None };
-                // Smoothly decay touch press energy & advance ripple wave
                 if !st.touch.down {
                     st.touch.energy = (st.touch.energy * (-dt * 5.5).exp()).max(0.0);
                     if st.touch.energy < 0.005 { st.touch.energy = 0.0; }
@@ -824,8 +923,33 @@ fn run_gl_loop(native_win: *mut c_void) {
                     st.touch.energy,
                     st.touch.ripple_t,
                 ];
-                (st.ops.clone(), st.width_px, st.height_px, st.density, a, tp)
+                let mut dirty_t = Vec::new();
+                for (&tid, tex) in &st.textures {
+                    if gpu_textures.get(&tid).map(|(_, v)| *v) != Some(tex.version) {
+                        dirty_t.push((tid, tex.clone()));
+                    }
+                }
+                (st.ops.clone(), st.width_px, st.height_px, st.density, a, tp, dirty_t)
             };
+
+            for (tid, stex) in staged_texs {
+                let gl_tid = match gpu_textures.get(&tid) {
+                    Some(&(existing, _)) => existing,
+                    None => {
+                        let mut nt = 0u32;
+                        (gl.gen_textures)(1, &mut nt);
+                        nt
+                    }
+                };
+                (gl.bind_texture)(GL_TEXTURE_2D, gl_tid);
+                (gl.pixel_storei)(GL_UNPACK_ALIGNMENT, 4);
+                (gl.tex_image_2d)(GL_TEXTURE_2D, 0, GL_RGBA8 as GLint, stex.w.max(1), stex.h.max(1), 0, GL_RGBA, GL_UNSIGNED_BYTE, stex.rgba.as_ptr() as *const c_void);
+                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                (gl.tex_parameteri)(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                gpu_textures.insert(tid, (gl_tid, stex.version));
+            }
 
             if vw != cur_w || vh != cur_h {
                 cur_w = vw.max(1); cur_h = vh.max(1);
@@ -865,46 +989,156 @@ fn run_gl_loop(native_win: *mut c_void) {
             (gl.clear_color)(0.012, 0.024, 0.055, 1.0);
             (gl.clear)(GL_COLOR_BUFFER_BIT);
 
+            let mut layer_stack: Vec<([f32; 6], f32, GLuint)> = vec![([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], 1.0, 0)];
+
             for op in &ops {
+                let (cur_mat, cur_opacity, cur_fbo) = *layer_stack.last().unwrap();
                 match op {
-                    GlOp::Shader { glsl, uniforms } => {
-                        // Smooth 450ms exponential crossfade of theme uniforms!
+                    GlOp::PushLayer { matrix, opacity, render_target } => {
+                        let [aa, ab, ac, ad, ax, ay] = cur_mat;
+                        let [ba, bb, bc, bd, bx, by] = *matrix;
+                        let combined = [
+                            aa * ba + ac * bb, ab * ba + ad * bb,
+                            aa * bc + ac * bd, ab * bc + ad * bd,
+                            aa * bx + ac * by + ax, ab * bx + ad * by + ay,
+                        ];
+                        let next_op = (cur_opacity * *opacity).clamp(0.0, 1.0);
+                        let next_fbo = if *render_target != 0 {
+                            let entry = rt_fbos.entry(*render_target).or_insert_with(|| {
+                                let (f, t) = create_fbo_tex(&gl, cur_w, cur_h);
+                                (f, t, cur_w, cur_h)
+                            });
+                            (gl.bind_framebuffer)(GL_FRAMEBUFFER, entry.0);
+                            (gl.viewport)(0, 0, entry.2, entry.3);
+                            (gl.clear_color)(0.0, 0.0, 0.0, 0.0);
+                            (gl.clear)(GL_COLOR_BUFFER_BIT);
+                            entry.0
+                        } else {
+                            cur_fbo
+                        };
+                        layer_stack.push((combined, next_op, next_fbo));
+                    }
+
+                    GlOp::PopLayer => {
+                        if layer_stack.len() > 1 {
+                            layer_stack.pop();
+                            let prev_fbo = layer_stack.last().unwrap().2;
+                            (gl.bind_framebuffer)(GL_FRAMEBUFFER, prev_fbo);
+                            (gl.viewport)(0, 0, cur_w, cur_h);
+                        }
+                    }
+
+                    GlOp::Shader { glsl, uniforms, rect, textures } => {
                         if smooth_uniforms.len() != uniforms.len() {
                             smooth_uniforms = uniforms.clone();
-                        } else {
+                        } else if rect.is_none() {
                             let alpha = 1.0 - (-dt * 7.5).exp();
                             for (cur, tgt) in smooth_uniforms.iter_mut().zip(uniforms.iter()) {
                                 *cur += (*tgt - *cur) * alpha;
                             }
+                        } else {
+                            smooth_uniforms = uniforms.clone();
                         }
                         let h = fnv64(glsl.as_bytes());
-                        if h != custom_shader_hash || custom_shader_prog == 0 {
-                            let np = compile_program(&gl, PASSTHROUGH_VS, glsl);
-                            if np != 0 {
-                                if custom_shader_prog != 0 { (gl.delete_program)(custom_shader_prog); }
-                                custom_shader_prog = np;
-                                custom_shader_hash = h;
-                            }
-                        }
-                        if custom_shader_prog != 0 {
-                            (gl.disable)(GL_BLEND);
-                            (gl.use_program)(custom_shader_prog);
-                            let tl = uloc(&gl, custom_shader_prog, b"u_time\0");
+                        let prog = *shader_cache.entry(h).or_insert_with(|| compile_program(&gl, PASSTHROUGH_VS, glsl));
+                        if prog != 0 {
+                            (gl.enable)(GL_BLEND);
+                            (gl.blend_func)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                            (gl.use_program)(prog);
+                            let tl = uloc(&gl, prog, b"u_time\0");
                             if tl >= 0 { (gl.uniform1f)(tl, sec); }
-                            let tu = uloc(&gl, custom_shader_prog, b"u_touch\0");
+                            let rl = uloc(&gl, prog, b"u_resolution\0");
+                            if rl >= 0 {
+                                let (rw, rh) = rect.map(|r| (r[2] * density, r[3] * density)).unwrap_or((cur_w as f32, cur_h as f32));
+                                (gl.uniform2f)(rl, rw, rh);
+                            }
+                            let tu = uloc(&gl, prog, b"u_touch\0");
                             if tu >= 0 { (gl.uniform4f)(tu, touch_uv[0], touch_uv[1], touch_uv[2], touch_uv[3]); }
+                            for (slot, &tid) in textures.iter().take(4).enumerate() {
+                                if let Some(&(gl_t, _)) = gpu_textures.get(&tid) {
+                                    (gl.active_texture)(GL_TEXTURE0 + (slot as u32));
+                                    (gl.bind_texture)(GL_TEXTURE_2D, gl_t);
+                                    let uname = format!("u_tex{}\0", slot);
+                                    let loc = uloc(&gl, prog, uname.as_bytes());
+                                    if loc >= 0 { (gl.uniform1i)(loc, slot as GLint); }
+                                }
+                            }
                             if !smooth_uniforms.is_empty() {
                                 (gl.bind_buffer)(GL_UNIFORM_BUFFER, ubo);
                                 (gl.buffer_data)(GL_UNIFORM_BUFFER, (smooth_uniforms.len() * 4) as isize, smooth_uniforms.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
                                 (gl.bind_buffer_base)(GL_UNIFORM_BUFFER, 0, ubo);
                             }
-                            (gl.bind_framebuffer)(GL_FRAMEBUFFER, fbo_bg);
-                            (gl.viewport)(0, 0, (cur_w / 2).max(1), (cur_h / 2).max(1));
                             (gl.bind_vertex_array)(quad_vao);
-                            (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
-                            (gl.bind_framebuffer)(GL_FRAMEBUFFER, 0);
-                            (gl.viewport)(0, 0, cur_w, cur_h);
-                            (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+                            if let Some(r) = rect {
+                                let rx = (r[0] * density) as i32;
+                                let rw = (r[2] * density).max(1.0) as i32;
+                                let rh = (r[3] * density).max(1.0) as i32;
+                                let ry = cur_h - ((r[1] * density) as i32) - rh;
+                                (gl.viewport)(rx, ry, rw, rh);
+                                (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+                                (gl.viewport)(0, 0, cur_w, cur_h);
+                            } else {
+                                (gl.disable)(GL_BLEND);
+                                (gl.bind_framebuffer)(GL_FRAMEBUFFER, fbo_bg);
+                                (gl.viewport)(0, 0, (cur_w / 2).max(1), (cur_h / 2).max(1));
+                                (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+                                (gl.bind_framebuffer)(GL_FRAMEBUFFER, cur_fbo);
+                                (gl.viewport)(0, 0, cur_w, cur_h);
+                                (gl.draw_arrays)(GL_TRIANGLE_STRIP, 0, 4);
+                            }
+                        }
+                    }
+
+                    GlOp::Mesh { vertices, indices, color } => {
+                        if prog_mesh != 0 && !vertices.is_empty() && !indices.is_empty() {
+                            let scaled: Vec<f32> = vertices.iter().map(|v| v * density).collect();
+                            (gl.enable)(GL_BLEND);
+                            (gl.blend_func)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                            (gl.use_program)(prog_mesh);
+                            (gl.uniform2f)(uloc(&gl, prog_mesh, b"u_viewport\0"), cur_w as f32, cur_h as f32);
+                            (gl.uniform4f)(uloc(&gl, prog_mesh, b"u_mat_ab\0"), cur_mat[0], cur_mat[1], cur_mat[2], cur_mat[3]);
+                            (gl.uniform2f)(uloc(&gl, prog_mesh, b"u_mat_t\0"), cur_mat[4] * density, cur_mat[5] * density);
+                            (gl.uniform4f)(uloc(&gl, prog_mesh, b"u_color\0"), color[0], color[1], color[2], color[3] * cur_opacity);
+                            (gl.bind_vertex_array)(mesh_vao);
+                            (gl.bind_buffer)(GL_ARRAY_BUFFER, mesh_vbo);
+                            (gl.buffer_data)(GL_ARRAY_BUFFER, (scaled.len() * 4) as isize, scaled.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
+                            (gl.bind_buffer)(GL_ELEMENT_ARRAY_BUFFER, mesh_ebo);
+                            (gl.buffer_data)(GL_ELEMENT_ARRAY_BUFFER, (indices.len() * 4) as isize, indices.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
+                            (gl.draw_elements)(GL_TRIANGLES, indices.len() as GLsizei, GL_UNSIGNED_INT, std::ptr::null());
+                        }
+                    }
+
+                    GlOp::Image { x, y, w, h, uv, radius, opacity, tex_id, render_target } => {
+                        let gl_tex_opt = if *render_target != 0 {
+                            rt_fbos.get(render_target).map(|e| e.1)
+                        } else {
+                            gpu_textures.get(tex_id).map(|e| e.0)
+                        };
+                        if let Some(gl_t) = gl_tex_opt {
+                            if prog_image != 0 && *w > 0.0 && *h > 0.0 {
+                                let x0 = (x + cur_mat[4]) * density;
+                                let y0 = (y + cur_mat[5]) * density;
+                                let x1 = x0 + w * density;
+                                let y1 = y0 + h * density;
+                                let verts: [f32; 24] = [
+                                    x0, y0, uv[0], uv[1],  x1, y0, uv[2], uv[1],  x1, y1, uv[2], uv[3],
+                                    x0, y0, uv[0], uv[1],  x1, y1, uv[2], uv[3],  x0, y1, uv[0], uv[3],
+                                ];
+                                (gl.enable)(GL_BLEND);
+                                (gl.blend_func)(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                                (gl.use_program)(prog_image);
+                                (gl.active_texture)(GL_TEXTURE0);
+                                (gl.bind_texture)(GL_TEXTURE_2D, gl_t);
+                                (gl.uniform1i)(uloc(&gl, prog_image, b"u_tex\0"), 0);
+                                (gl.uniform2f)(uloc(&gl, prog_image, b"u_viewport\0"), cur_w as f32, cur_h as f32);
+                                (gl.uniform2f)(uloc(&gl, prog_image, b"u_size\0"), w * density, h * density);
+                                (gl.uniform1f)(uloc(&gl, prog_image, b"u_radius\0"), radius * density);
+                                (gl.uniform1f)(uloc(&gl, prog_image, b"u_opacity\0"), (*opacity * cur_opacity).clamp(0.0, 1.0));
+                                (gl.bind_vertex_array)(text_vao);
+                                (gl.bind_buffer)(GL_ARRAY_BUFFER, text_vbo);
+                                (gl.buffer_data)(GL_ARRAY_BUFFER, (verts.len() * 4) as isize, verts.as_ptr() as *const c_void, GL_DYNAMIC_DRAW);
+                                (gl.draw_arrays)(GL_TRIANGLES, 0, 6);
+                            }
                         }
                     }
 
@@ -1186,7 +1420,64 @@ fn parse_gl_ops(val: &Value) -> Vec<GlOp> {
                         else { uniforms.push(val_f32(Some(&r), 0.0)); }
                     }
                 }
-                out.push(GlOp::Shader { glsl, uniforms });
+                let rect = map_get(&item, "rect").map(|rv| val_vec4(Some(&rv), [0.0, 0.0, 0.0, 0.0]));
+                let mut textures = Vec::new();
+                if let Some(tv) = map_get(&item, "textures") {
+                    for t in val_items(&tv) {
+                        if let Some(id) = t.as_int() { textures.push(id as u64); }
+                    }
+                }
+                out.push(GlOp::Shader { glsl, uniforms, rect, textures });
+            }
+            "push-layer" => {
+                let mut matrix = [1.0f32, 0.0, 0.0, 1.0, 0.0, 0.0];
+                if let Some(mv) = map_get(&item, "matrix") {
+                    let xs = val_items(&mv);
+                    if xs.len() >= 6 {
+                        for i in 0..6 { matrix[i] = val_f32(Some(&xs[i]), matrix[i]); }
+                    }
+                }
+                out.push(GlOp::PushLayer {
+                    matrix,
+                    opacity: val_f32(map_get(&item, "opacity").as_ref(), 1.0),
+                    render_target: parse_id(map_get(&item, "render-target").as_ref()),
+                });
+            }
+            "pop-layer" => out.push(GlOp::PopLayer),
+            "mesh" => {
+                let vertices: Vec<f32> = map_get(&item, "vertices")
+                    .map(|v| val_items(&v).iter().map(|x| val_f32(Some(x), 0.0)).collect())
+                    .unwrap_or_default();
+                let indices: Vec<u32> = map_get(&item, "indices")
+                    .map(|v| val_items(&v).iter().map(|x| x.as_int().unwrap_or(0) as u32).collect())
+                    .unwrap_or_default();
+                out.push(GlOp::Mesh {
+                    vertices,
+                    indices,
+                    color: val_vec4(map_get(&item, "color").as_ref(), [1.0, 1.0, 1.0, 1.0]),
+                });
+            }
+            "image" => {
+                let src = map_get(&item, "source");
+                let tex_id = map_get(&item, "tex-id")
+                    .and_then(|v| v.as_int().map(|i| i as u64))
+                    .or_else(|| src.as_ref().and_then(|s| map_get(s, "tex-id")).and_then(|v| v.as_int().map(|i| i as u64)))
+                    .unwrap_or(0);
+                let rt_id = map_get(&item, "render-target")
+                    .map(|v| parse_id(Some(&v)))
+                    .or_else(|| src.as_ref().and_then(|s| map_get(s, "render-target")).map(|v| parse_id(Some(&v))))
+                    .unwrap_or(0);
+                out.push(GlOp::Image {
+                    x: val_f32(map_get(&item, "x").as_ref(), 0.0),
+                    y: val_f32(map_get(&item, "y").as_ref(), 0.0),
+                    w: val_f32(map_get(&item, "w").as_ref(), 0.0),
+                    h: val_f32(map_get(&item, "h").as_ref(), 0.0),
+                    uv: val_vec4(map_get(&item, "uv").as_ref(), [0.0, 0.0, 1.0, 1.0]),
+                    radius: val_f32(map_get(&item, "radius").as_ref(), 0.0),
+                    opacity: val_f32(map_get(&item, "opacity").as_ref(), 1.0),
+                    tex_id,
+                    render_target: rt_id,
+                });
             }
             "blur" => out.push(GlOp::Blur { radius: val_f32(map_get(&item, "radius").as_ref(), 2.5) }),
             "rrect" => out.push(GlOp::RRect {
@@ -1254,6 +1545,78 @@ pub fn eval_gl_prim(name: &str, args: &[Value]) -> Option<Result<Value, String>>
             m = m.map_assoc(Value::keyword("density"), Value::float(d));
             m = m.map_assoc(Value::keyword("frames"), Value::int(FRAME_COUNT.load(Ordering::Relaxed) as i64));
             m = m.map_assoc(Value::keyword("attached?"), Value::bool(st.attached));
+            Some(Ok(m))
+        }
+        "ec.gl/upload-texture!" => {
+            if args.len() < 3 {
+                return Some(Err("ec.gl/upload-texture! expects (w h rgba-bytes)".into()));
+            }
+            let w = args[0].as_int().unwrap_or(0).max(1) as i32;
+            let h = args[1].as_int().unwrap_or(0).max(1) as i32;
+            let rgba = if let Some(b) = args[2].as_bytes() {
+                b.to_vec()
+            } else if let Some(s) = args[2].as_str_owned() {
+                s.into_bytes()
+            } else {
+                val_items(&args[2]).iter().map(|v| v.as_int().unwrap_or(0).clamp(0, 255) as u8).collect()
+            };
+            let expected = (w as usize) * (h as usize) * 4;
+            if rgba.len() < expected {
+                return Some(Err(format!("ec.gl/upload-texture!: expected {} RGBA bytes, got {}", expected, rgba.len())));
+            }
+            let mut st = state().lock().unwrap();
+            let id = st.next_tex_id;
+            st.next_tex_id += 1;
+            st.textures.insert(id, StagedTexture { w, h, rgba: rgba[..expected].to_vec(), version: 1 });
+            Some(Ok(Value::int(id as i64)))
+        }
+        "ec.gl/update-subtexture!" => {
+            if args.len() < 6 {
+                return Some(Err("ec.gl/update-subtexture! expects (tex-id x y w h rgba-bytes)".into()));
+            }
+            let id = args[0].as_int().unwrap_or(0) as u64;
+            let sx = args[1].as_int().unwrap_or(0).max(0) as usize;
+            let sy = args[2].as_int().unwrap_or(0).max(0) as usize;
+            let sw = args[3].as_int().unwrap_or(0).max(0) as usize;
+            let sh = args[4].as_int().unwrap_or(0).max(0) as usize;
+            let src = if let Some(b) = args[5].as_bytes() {
+                b.to_vec()
+            } else if let Some(s) = args[5].as_str_owned() {
+                s.into_bytes()
+            } else {
+                val_items(&args[5]).iter().map(|v| v.as_int().unwrap_or(0).clamp(0, 255) as u8).collect()
+            };
+            let mut st = state().lock().unwrap();
+            if let Some(tex) = st.textures.get_mut(&id) {
+                let tw = tex.w as usize;
+                let th = tex.h as usize;
+                for row in 0..sh {
+                    if sy + row >= th { break; }
+                    for col in 0..sw {
+                        if sx + col >= tw { break; }
+                        let si = (row * sw + col) * 4;
+                        let di = ((sy + row) * tw + (sx + col)) * 4;
+                        if si + 4 <= src.len() && di + 4 <= tex.rgba.len() {
+                            tex.rgba[di..di + 4].copy_from_slice(&src[si..si + 4]);
+                        }
+                    }
+                }
+                tex.version += 1;
+                Some(Ok(Value::bool(true)))
+            } else {
+                Some(Ok(Value::bool(false)))
+            }
+        }
+        "ec.gl/free-texture!" => {
+            if args.is_empty() { return Some(Err("ec.gl/free-texture! expects (tex-id)".into())); }
+            let id = args[0].as_int().unwrap_or(0) as u64;
+            let mut st = state().lock().unwrap();
+            Some(Ok(Value::bool(st.textures.remove(&id).is_some())))
+        }
+        "ec.gl/texture-info" => {
+            let st = state().lock().unwrap();
+            let mut m = Value::empty_map();
+            m = m.map_assoc(Value::keyword("count"), Value::int(st.textures.len() as i64));
             Some(Ok(m))
         }
         "ec.gl/measure-text" => {

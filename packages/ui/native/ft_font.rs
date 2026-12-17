@@ -18,6 +18,7 @@
 //!   - FT_Bitmap.pitch  = 8  (i32)
 //!   - FT_Bitmap.buffer = 16 (*const u8)
 
+use crate::value::Value;
 use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_uint, c_ulong, c_void, CString};
 use std::path::Path;
@@ -827,5 +828,177 @@ pub fn draw_drop_shadow(
                 pixels[idx] = blend_aa(pixels[idx], tint, a);
             }
         }
+    }
+}
+
+// ── Dynamic Font-Face Registry (`ec.font/*`) & GLES3 RGBA8 Text Rasterizer ──
+//
+// Native rationale: FreeType / TrueType outline rasterization and OS font file
+// loading sit at the native boundary; CSS font-stack resolution, weight/italic
+// matching, tracking, and text decorations live in pure Enchant (`ui.style.font`).
+
+struct DynamicFace {
+    label: String,
+    ttf: Option<crate::ttf_font::TtfFont>,
+    ft_face: *mut c_void,
+}
+
+unsafe impl Send for DynamicFace {}
+
+struct DynamicFaceTable {
+    next_id: u64,
+    faces: HashMap<u64, DynamicFace>,
+}
+
+fn dyn_faces() -> &'static Mutex<DynamicFaceTable> {
+    static TABLE: OnceLock<Mutex<DynamicFaceTable>> = OnceLock::new();
+    TABLE.get_or_init(|| Mutex::new(DynamicFaceTable { next_id: 1, faces: HashMap::new() }))
+}
+
+pub fn load_dynamic_face_path(path: &str, face_index: i64) -> Result<u64, String> {
+    let ttf = crate::ttf_font::TtfFont::from_file(path);
+    let mut ft_face: *mut c_void = std::ptr::null_mut();
+    if ttf.is_none() {
+        let eng = engine().lock().unwrap();
+        if let Some(f_new) = eng.fn_new_face {
+            if !eng.lib.is_null() {
+                if let Ok(cs) = CString::new(path) {
+                    unsafe {
+                        let _ = f_new(eng.lib, cs.as_ptr(), face_index, &mut ft_face);
+                    }
+                }
+            }
+        }
+    }
+    if ttf.is_none() && ft_face.is_null() {
+        return Err(format!("ec.font/load-face!: failed to load font from {}", path));
+    }
+    let mut tab = dyn_faces().lock().unwrap();
+    let id = tab.next_id;
+    tab.next_id += 1;
+    tab.faces.insert(id, DynamicFace { label: path.to_string(), ttf, ft_face });
+    Ok(id)
+}
+
+pub fn load_dynamic_face_bytes(bytes: Vec<u8>) -> Result<u64, String> {
+    let ttf = crate::ttf_font::TtfFont::from_bytes(bytes)
+        .ok_or_else(|| "ec.font/load-face-bytes!: invalid or unsupported TrueType bytes".to_string())?;
+    let mut tab = dyn_faces().lock().unwrap();
+    let id = tab.next_id;
+    tab.next_id += 1;
+    tab.faces.insert(id, DynamicFace { label: format!("memory-face-{}", id), ttf: Some(ttf), ft_face: std::ptr::null_mut() });
+    Ok(id)
+}
+
+pub fn measure_dynamic_face(face_id: u64, text: &str, px: u32) -> Result<(i32, i32, i32, i32), String> {
+    let tab = dyn_faces().lock().unwrap();
+    let face = tab.faces.get(&face_id).ok_or_else(|| format!("ec.font/metrics: unknown face-id {}", face_id))?;
+    let px = px.clamp(8, 160);
+    if let Some(ref ttf) = face.ttf {
+        let m = ttf.metrics(px);
+        let mut total_w = 0i32;
+        let mut prev: Option<char> = None;
+        for ch in text.chars() {
+            if let Some(p) = prev {
+                total_w += ttf.kern_px(p, ch, px);
+            }
+            let g = ttf.rasterize(ch, px);
+            total_w += g.adv_x;
+            prev = Some(ch);
+        }
+        Ok((total_w, m.line_h, m.ascent, m.descent))
+    } else {
+        Ok(((text.chars().count() as i32) * ((px as i32) * 6 / 10).max(6), (px as i32) + 4, (px as i32) * 4 / 5, (px as i32) / 5))
+    }
+}
+
+/// Rasterize a shaped text run into a premultiplied RGBA8 bitmap for `gl_ec.rs`.
+/// Used automatically on Linux/Wayland EGL when Android's JNI rasterizer is not installed.
+pub fn rasterize_text_rgba(text: &str, size_px: i32, weight: i32, argb: i32) -> Option<(i32, i32, Vec<u8>)> {
+    if text.is_empty() {
+        return None;
+    }
+    let px = size_px.clamp(8, 160) as u32;
+    let kind = if weight >= 3 { FontKind::SansBold } else { FontKind::Sans };
+    let (w, h, _, _) = measure_text(text, kind, px);
+    let bw = (w + 4).max(1) as usize;
+    let bh = (h + 4).max(1) as usize;
+    let mut fb = vec![0u32; bw * bh];
+    if !draw_text_aa(&mut fb, bw, bh, 1, 1, text, argb as u32, kind, px, 0, 0, bw as i32, bh as i32) {
+        return None;
+    }
+    let src_r = ((argb as u32 >> 16) & 0xff) as u8;
+    let src_g = ((argb as u32 >> 8) & 0xff) as u8;
+    let src_b = (argb as u32 & 0xff) as u8;
+    let mut rgba = vec![0u8; bw * bh * 4];
+    for (i, &p) in fb.iter().enumerate() {
+        // draw_text_aa blends over 0x00000000; recover coverage from channel energy
+        let pr = ((p >> 16) & 0xff) as u32;
+        let pg = ((p >> 8) & 0xff) as u32;
+        let pb = (p & 0xff) as u32;
+        let max_s = (src_r as u32).max(src_g as u32).max(src_b as u32).max(1);
+        let max_p = pr.max(pg).max(pb);
+        let a = if p == 0 { 0u8 } else { ((max_p * 255) / max_s).min(255) as u8 };
+        let o = i * 4;
+        rgba[o] = ((src_r as u32 * a as u32 + 127) / 255) as u8;
+        rgba[o + 1] = ((src_g as u32 * a as u32 + 127) / 255) as u8;
+        rgba[o + 2] = ((src_b as u32 * a as u32 + 127) / 255) as u8;
+        rgba[o + 3] = a;
+    }
+    Some((bw as i32, bh as i32, rgba))
+}
+
+pub fn eval_font_prim(name: &str, args: &[Value]) -> Option<Result<Value, String>> {
+    match name {
+        "ec.font/load-face!" => {
+            if args.is_empty() {
+                return Some(Err("ec.font/load-face! expects (path [face-index])".into()));
+            }
+            let Some(path) = args[0].as_str_owned() else {
+                return Some(Err("ec.font/load-face!: path must be a string".into()));
+            };
+            let idx = args.get(1).and_then(|v| v.as_int()).unwrap_or(0);
+            Some(load_dynamic_face_path(&path, idx).map(|id| Value::int(id as i64)))
+        }
+        "ec.font/load-face-bytes!" => {
+            if args.is_empty() {
+                return Some(Err("ec.font/load-face-bytes! expects (bytes)".into()));
+            }
+            let bytes = if let Some(b) = args[0].as_bytes() {
+                b.to_vec()
+            } else if let Some(s) = args[0].as_str_owned() {
+                s.into_bytes()
+            } else {
+                return Some(Err("ec.font/load-face-bytes!: expected bytes".into()));
+            };
+            Some(load_dynamic_face_bytes(bytes).map(|id| Value::int(id as i64)))
+        }
+        "ec.font/metrics" => {
+            if args.len() < 3 {
+                return Some(Err("ec.font/metrics expects (face-id text px)".into()));
+            }
+            let fid = args[0].as_int().unwrap_or(0) as u64;
+            let txt = args[1].as_str_owned().unwrap_or_default();
+            let px = args[2].as_int().unwrap_or(14).clamp(8, 160) as u32;
+            Some(measure_dynamic_face(fid, &txt, px).map(|(w, h, asc, desc)| {
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("w"), Value::int(w as i64));
+                m = m.map_assoc(Value::keyword("h"), Value::int(h as i64));
+                m = m.map_assoc(Value::keyword("ascent"), Value::int(asc as i64));
+                m = m.map_assoc(Value::keyword("descent"), Value::int(desc as i64));
+                m
+            }))
+        }
+        "ec.font/list-faces" => {
+            let tab = dyn_faces().lock().unwrap();
+            let items: Vec<Value> = tab.faces.iter().map(|(&id, f)| {
+                let mut m = Value::empty_map();
+                m = m.map_assoc(Value::keyword("id"), Value::int(id as i64));
+                m = m.map_assoc(Value::keyword("label"), Value::string(&f.label));
+                m
+            }).collect();
+            Some(Ok(Value::vec(items)))
+        }
+        _ => None,
     }
 }

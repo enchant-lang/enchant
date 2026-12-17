@@ -51,3 +51,18 @@
             nv (+ v (* acc h))
             nx (+ x (* nv h))]
         {:x nx :v nv}))))
+
+(defn step-transform-spring
+  "Integrate a 2D transform spring `{:tx :ty :scale :rot :vtx :vty :vscale :vrot}`
+   toward `target` (`{:tx :ty :scale :rot}`) over timestep `dt`."
+  [state target stiffness damping dt]
+  (let [st (or state {})
+        tg (or target {})
+        s-tx (step-spring {:x (or (:tx st) 0.0) :v (or (:vtx st) 0.0)} (or (:tx tg) 0.0) stiffness damping dt)
+        s-ty (step-spring {:x (or (:ty st) 0.0) :v (or (:vty st) 0.0)} (or (:ty tg) 0.0) stiffness damping dt)
+        s-sc (step-spring {:x (or (:scale st) 1.0) :v (or (:vscale st) 0.0)} (or (:scale tg) 1.0) stiffness damping dt)
+        s-rt (step-spring {:x (or (:rot st) 0.0) :v (or (:vrot st) 0.0)} (or (:rot tg) 0.0) stiffness damping dt)]
+    {:tx (:x s-tx) :vtx (:v s-tx)
+     :ty (:x s-ty) :vty (:v s-ty)
+     :scale (:x s-sc) :vscale (:v s-sc)
+     :rot (:x s-rt) :vrot (:v s-rt)}))

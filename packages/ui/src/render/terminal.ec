@@ -142,11 +142,18 @@
         (when (and (pos? (:bw nd)) (or ring-ink (:border c)))
           (draw-border! grid-t cols rows rect clip (or ring-ink (:border c)) (:bg c) (> (:radius c) 2)))
         (doseq [[[x y w h] role] (layout/side-lines nd 1)]
-          (when-let [fg (if (= role :paint) (:border c) (get-in th [:lines role]))]
-            (if (= 1 h)
-              (draw-text-line! grid-t cols rows x y (apply str (repeat w "─")) clip fg nil false false)
-              (doseq [row (range y (+ y h))]
-                (draw-text-line! grid-t cols rows x row "│" clip fg nil false false)))))
+          (let [fg (cond
+                     (= role :paint) (:border c)
+                     (map? role) (if (keyword? (:color role))
+                                   (get-in th [:lines (:color role)])
+                                   (theme/resolve-color-rgb th (:color role)))
+                     (keyword? role) (get-in th [:lines role])
+                     :else (theme/resolve-color-rgb th role))]
+            (when fg
+              (if (= 1 h)
+                (draw-text-line! grid-t cols rows x y (apply str (repeat w "─")) clip fg nil false false)
+                (doseq [row (range y (+ y h))]
+                  (draw-text-line! grid-t cols rows x row "│" clip fg nil false false))))))
         ;; Content by node kind
         (cond
           (= kind :hr)
@@ -154,6 +161,19 @@
             (draw-text-line! grid-t cols rows rx ry
                              (apply str (repeat (max 0 rw) "─"))
                              clip (or (:border c) (get-in th [:lines :subtle])) (:bg c) false true))
+
+          (= kind :image)
+          (let [lbl (str (or (:alt nd) "[image]"))]
+            (draw-border! grid-t cols rows rect clip (or (:border c) (get-in th [:lines :subtle])) (:bg c) false)
+            (draw-text-line! grid-t cols rows ix iy lbl iclip (:fg c) (:bg c) false true))
+
+          (= kind :path)
+          (draw-text-line! grid-t cols rows ix iy "◈" iclip (:fg c) (:bg c) false false)
+
+          (= kind :canvas)
+          (do
+            (draw-border! grid-t cols rows rect clip (or (:border c) (get-in th [:lines :accent])) (:bg c) false)
+            (draw-text-line! grid-t cols rows ix iy "[gpu-canvas]" iclip (:fg c) (:bg c) true false))
 
           (or (= kind :text) (= kind :leaf))
           (let [lines (or (:lines nd) [])]

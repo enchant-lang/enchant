@@ -1,8 +1,11 @@
 ;; Target encodings of the roles published by Loom.
+;; Compiles forward from structured design-system data (zero CSS regex parsing).
 (ns ^:native ui.style.theme
   (:require [clojure.string :as str]
             [ui.style :as look]
             [ui.style.color :as paint]
+            [ui.style.font :as font]
+            [ui.style.protocols :as proto]
             [ui.components :as parts]
             [ui.style.systems :as systems]))
 
@@ -14,36 +17,105 @@
 (defn scale-px [v sc]
   (if (zero? v) 0 (* (if (neg? v) -1 1) (max 1 (int (+ 0.5 (* (abs v) sc)))))))
 
-(defn- numbers [s]
-  (mapv ec.str/parse-float (re-seq #"-?[0-9]*[.]?[0-9]+" s)))
+(defn- rgba-f->rgb-alpha [[r g b a]]
+  [[(int (+ 0.5 (* 255.0 (double r))))
+    (int (+ 0.5 (* 255.0 (double g))))
+    (int (+ 0.5 (* 255.0 (double b))))]
+   (double (or a 1.0))])
 
-(defn- color-token [css vars]
-  (if-let [[_ var-name] (re-find #"var[(]([^)]*)[)]" css)]
-    [(rgb (get vars var-name))
-     (if-let [[_ pct] (re-find #"([0-9.]+)%" css)] (/ (ec.str/parse-float pct) 100) 1)]
-    (when-let [[_ space args] (re-find #"(rgb|oklch)[(]([^)]*)[)]" css)]
-      (let [[a b c opacity] (numbers args)]
-        [(if (= space "rgb") [a b c] (rgb (paint/hex [a b c]))) (or opacity 1)]))))
+(defn resolve-role-color
+  "Resolve a Loom role (`:accent`, `[:surface :sunken]`, `[:ink :text]`, `[:line :strong]`,
+   `[:paint :accent :soft :bg]`) against a native `theme` map into `[r g b]`."
+  [theme ref]
+  (cond
+    (keyword? ref) (or (get-in theme [:inks ref]) (get-in theme [:surfaces ref]) (get-in theme [:lines ref]))
+    (vector? ref)
+    (case (first ref)
+      :surface (get-in theme [:surfaces (second ref)])
+      :ink     (get-in theme [:inks (second ref)])
+      :line    (get-in theme [:lines (second ref)])
+      :paint   (let [[_ t w slot] ref
+                     p (get-in theme [:paints t w])]
+                 (case (or slot :bg)
+                   :bg (:bg p)
+                   :fg (:fg p)
+                   :ln (:border p)
+                   :bg-h (:hover p)
+                   :bg-p (:pressed p)
+                   (:bg p)))
+      nil)
+    :else nil))
 
-(defn- shadow-layers [css vars]
-  (vec (keep (fn [layer]
-               (when-let [[_ lengths color] (re-find #"^(.+?) +((?:rgb|oklch|var)[(].*)" (str/trim (str/replace layer "inset" "")))]
-                 (let [[x y blur spread] (numbers lengths)]
-                   {:x x :y y :blur (or blur 0) :spread (or spread 0) :color (color-token color vars)
-                    :inset? (str/includes? layer "inset")})))
-             (str/split css ","))))
+(defn resolve-color-rgba
+  "Resolve any symbolic color expression (role, `[:mix ...]`, `[:alpha ...]`, `[:oklch ...]`,
+   `[:rgba ...]`, or `#hex`) against `theme` into `[r g b a]` floats in `0.0..1.0`."
+  [theme expr]
+  (proto/color-expr->rgba expr #(resolve-role-color theme %)))
 
-(defn- bold-weight? [weight]
-  (>= (if (number? weight) weight (or (last (numbers (str weight))) 400)) 600))
+(defn resolve-color-rgb
+  "Resolve any symbolic color expression against `theme` into `[r g b]` ints in `0..255` (or nil if transparent)."
+  [theme expr]
+  (when (and (some? expr) (not= expr :none) (not= expr :transparent))
+    (let [[r g b a] (resolve-color-rgba theme expr)]
+      (when (> a 0.001)
+        [(int (+ 0.5 (* 255.0 r)))
+         (int (+ 0.5 (* 255.0 g)))
+         (int (+ 0.5 (* 255.0 b)))]))))
 
-(defn font-specs [id]
+(defn- resolve-shadow-layer [theme layer]
+  (when (map? layer)
+    {:x (double (or (:x layer) 0))
+     :y (double (or (:y layer) 0))
+     :blur (double (or (:blur layer) 0))
+     :spread (double (or (:spread layer) 0))
+     :color (rgba-f->rgb-alpha (resolve-color-rgba theme (:color layer)))
+     :inset? (boolean (:inset? layer))}))
+
+(defn- resolve-depth [theme entry]
+  (cond
+    (vector? entry) (vec (keep #(resolve-shadow-layer theme %) entry))
+    (map? entry) [(resolve-shadow-layer theme entry)]
+    :else []))
+
+(defn- resolve-ring [theme sys]
+  (let [r (:ring sys)]
+    (if (map? r)
+      {:dashed? (= :dashed (:style r))
+       :dotted? (= :dotted (:style r))
+       :width (double (or (:width r) 2))
+       :offset (double (or (:offset r) 2))
+       :color (rgba-f->rgb-alpha (resolve-color-rgba theme (:color r)))}
+      {:dashed? (str/includes? (str r) "dashed")
+       :dotted? (str/includes? (str r) "dotted")
+       :width 2.0
+       :offset 2.0
+       :color [(get-in theme [:inks :accent]) 1.0]})))
+
+(defn font-specs
+  "Resolve a design system's type roles into `[face-key size-px line-h-px]` tuples
+   using `ui.style.font` (supporting serif/sans/mono/italic/bold + custom faces)."
+  [id]
   (let [sys (systems/by-id id)
-        roles (into {} (for [[role [weight size line-height _ _ face]] (:type sys)]
-                         (let [bold? (bold-weight? weight)
-                               family (if (= face :data) "mono" "sans")]
-                           [role [(str family (when bold? "-bold")) (int (+ 0.5 size))
-                                  (int (+ 0.5 (* size line-height)))]])))]
+        faces (:faces sys)
+        roles (into {}
+                (for [[role [weight size line-height _ _ face-role]] (:type sys)]
+                  (let [{:keys [weight italic?]} (font/parse-weight-style weight)
+                        stack (get faces face-role (name (or face-role :ui)))
+                        resolved (font/resolve-face {:family stack :weight weight :italic? italic?})]
+                    [role [(:kind resolved) (int (+ 0.5 size)) (int (+ 0.5 (* size line-height)))]])))]
     (assoc roles :mono (:data roles) :mono-label (:data roles))))
+
+(defn type-meta
+  "Return rich typography metadata (`:tracking`, `:transform`, `:weight`, `:italic?`, `:face`)
+   for `role` in design system `id`."
+  [id role]
+  (let [sys (systems/by-id id)
+        spec (get-in sys [:type (or role :body)] (get-in sys [:type :body]))]
+    (when spec
+      (let [[w sz lh tracking tc face-role] spec
+            {:keys [weight bold? italic?]} (font/parse-weight-style w)]
+        {:weight weight :bold? bold? :italic? italic? :size sz :line-height lh
+         :tracking tracking :transform (keyword (or tc "none")) :face face-role}))))
 
 (defn- native-theme [sys]
   (let [mode (:mode sys)
@@ -62,19 +134,19 @@
                                           [w {:fg (color k :fg) :bg (color k :bg) :border (color k :ln)
                                               :hover (color k :bg-h) :pressed (color k :bg-p)}])))]))
         radii (into {} (for [[k px] (:radius sys)]
-                         [k (parse-long (str/replace px "px" ""))]))]
-    {:id (:id sys) :system sys :mode mode :name (:name sys)
-     :surfaces (merge {:card (:surface surfaces) :subtle (:inset surfaces)} surfaces)
-     :inks (merge {:muted (:text-3 inks)}
-                  (into {} (map (fn [t] [t (get-in paints [t :plain :fg])])) paint/tones) inks)
-     :lines (merge {:focus (:accent lines)} lines)
-     :radius (assoc radii :editorial (:surface radii) :round (:pill radii))
-     :paints paints
-     :bold-types (set (for [[role [weight]] (:type sys) :when (bold-weight? weight)] role))
-     :scrim (color-token (get vars "--scrim") vars)
-     :ring {:dashed? (str/includes? (str (:ring sys)) "dashed") :width (first (numbers (str (:ring sys)))) :offset (or (first (numbers (str (:ring-off sys)))) 0)
-            :color (color-token (str (:ring sys)) vars)}
-     :shadows (mapv #(shadow-layers % vars) (get-in sys [:depth mode]))}))
+                         [k (if (number? px) px (parse-long (str/replace px "px" "")))]))
+        base {:id (:id sys) :system sys :mode mode :name (:name sys)
+              :surfaces (merge {:card (:surface surfaces) :subtle (:inset surfaces)} surfaces)
+              :inks (merge {:muted (:text-3 inks)}
+                           (into {} (map (fn [t] [t (get-in paints [t :plain :fg])])) paint/tones) inks)
+              :lines (merge {:focus (:accent lines)} lines)
+              :radius (assoc radii :editorial (:surface radii) :round (:pill radii))
+              :paints paints
+              :bold-types (set (for [[role [weight]] (:type sys) :when (:bold? (font/parse-weight-style weight))] role))
+              :scrim (if (= mode :light) [[40 44 60] 0.32] [[0 0 0] 0.6])}]
+    (assoc base
+           :ring (resolve-ring base sys)
+           :shadows (mapv #(resolve-depth base %) (get-in sys [:depth mode])))))
 
 ;; A palette is independent of a frame. Reloading this namespace clears it.
 (def palettes (atom {}))
@@ -103,9 +175,7 @@
    :number [:inks :warning] :literal [:inks :warning] :comment [:inks :text-3] :delim [:inks :text-3]
    :prefix [:inks :accent] :error [:inks :danger] :gutter [:inks :text-3] :gutter-cur [:inks :accent]
    :dim [:inks :text-3] :caret [:surfaces :base] :strong [:inks :text]
-   ;; gutter marks: a line changed since the save, added, or holding an error
    :changed [:inks :warning] :added [:inks :success]
-   ;; Org documents (dev.source.org)
    :org-stars [:inks :text-3] :org-h1 [:inks :accent] :org-h2 [:inks :info] :org-h3 [:inks :success]
    :org-h4 [:inks :text] :org-todo [:inks :danger] :org-done [:inks :success] :org-done-title [:inks :text-3]
    :org-priority [:inks :warning] :org-tags [:inks :text-3] :org-meta [:inks :text-3]
@@ -184,8 +254,25 @@
     (or (get-in theme [:paints t w])
         (get-in theme [:paints :neutral :soft]))))
 
+(defn- resolve-line-spec [theme p line legacy? focused?]
+  (cond
+    (and legacy? focused?) {:color (get-in theme [:lines :focus]) :w 1 :style :solid}
+    (= line :none) nil
+    (= line :paint) {:color (:border p) :w 1 :style :solid}
+    (map? line) {:color (cond
+                          (= :paint (:color line)) (:border p)
+                          (= :current (:color line)) (:fg p)
+                          (keyword? (:color line)) (get-in theme [:lines (:color line)])
+                          :else (resolve-color-rgb theme (:color line)))
+                 :w (or (:w line) 1)
+                 :style (or (:style line) :solid)}
+    (or (vector? line) (string? line))
+    {:color (resolve-color-rgb theme line) :w 1 :style :solid}
+    (keyword? line) {:color (get-in theme [:lines line]) :w 1 :style :solid}
+    :else nil))
+
 (defn resolve-node-colors
-  "Compute `{:bg rgb :fg rgb :border rgb :border-w n :radius n :bold? bool :dim? bool}`
+  "Compute resolved colors, opacity, paint layers, borders, typography, clip, and transforms
    from Surface IR + optional Loom `:paint`/`:data-paint` + interactive flags."
   [theme ir focused? hovered?]
   (let [legacy? (nil? (:loom ir))
@@ -203,26 +290,55 @@
         bg (cond
              state (or (get p (:state state)) (get-in theme [:surfaces (:fallback state)]))
              (= :none role) nil
-             role (get-in theme [:surfaces role])
+             (keyword? role) (get-in theme [:surfaces role])
+             (some? role) (resolve-color-rgb theme role)
              :else (:bg p))
         ink (:ink ir)
-        fg (or (if (vector? ink) (:fg (resolve-paint theme (first ink) (second ink)))
-                 (get-in theme [:inks ink]))
+        fg (or (cond
+                 (and (vector? ink) (= 2 (count ink)) (keyword? (first ink)) (keyword? (second ink))
+                      (not (contains? #{:surface :ink :line :paint :mix :alpha :oklch :rgba :rgb :shift} (first ink))))
+                 (:fg (resolve-paint theme (first ink) (second ink)))
+                 (keyword? ink) (get-in theme [:inks ink])
+                 (some? ink) (resolve-color-rgb theme ink)
+                 :else nil)
                (:fg p) (get-in theme [:inks tone])
                (get-in theme [:inks :text]))
         line (or (:border ir) (:line ir))
-        border (cond
-                 (and legacy? focused?) (get-in theme [:lines :focus])
-                 (= line :none) nil
-                 (= line :paint) (:border p)
-                 line (get-in theme [:lines line])
-                 (and legacy? (contains? #{:card :raised :subtle :field :surface :selected} surface))
-                 (get-in theme [:lines :subtle]))
+        b-spec (or (resolve-line-spec theme p line legacy? focused?)
+                   (when (and legacy? (contains? #{:card :raised :subtle :field :surface :selected} surface))
+                     {:color (get-in theme [:lines :subtle]) :w 1 :style :solid}))
+        border (:color b-spec)
+        bw-raw (or (:border-w ir) (when b-spec (:w b-spec)) (if border 1 0))
+        b-style (or (:border-style ir) (:style b-spec) :solid)
         radius (or (:radius ir) (when legacy? (get {:card :surface :field :control} surface)))
-        ty (or (:type ir) :body)]
-    {:bg bg :fg fg :border border :border-w (if border 1 0)
+        ty (or (:type ir) :body)
+        tmeta (type-meta (:system theme) ty)
+        opacity (cond
+                  (number? (:opacity ir)) (max 0.0 (min 1.0 (double (:opacity ir))))
+                  (:fade ir) 0.45
+                  :else 1.0)
+        paint-spec (or (:paint-layers ir) (:gradient ir))
+        gpu-paint (when paint-spec
+                    (proto/paint-value->gpu paint-spec #(resolve-role-color theme %)))
+        bold? (or (contains? (:bold-types theme) ty)
+                  (and (:font-weight ir) (:bold? (font/parse-weight-style (:font-weight ir)))))]
+    {:bg bg :fg fg :border border :border-w bw-raw :border-style b-style
+     :opacity opacity
+     :paint-layers gpu-paint
+     :clip-path (:clip-path ir)
+     :transform (:transform ir)
      :radius (if (number? radius) radius (get-in theme [:radius radius] 0))
-     :bold? (contains? (:bold-types theme) ty) :dim? (boolean (:fade ir)) :type ty}))
+     :bold? (boolean bold?)
+     :italic? (or (= :italic (:font-style ir)) (boolean (:italic? tmeta)))
+     :dim? (or (boolean (:fade ir)) (< opacity 0.6))
+     :type ty
+     :letter-spacing (or (:letter-spacing ir) (:tracking tmeta))
+     :text-transform (or (:text-transform ir) (:transform tmeta) :none)
+     :text-decoration (:text-decoration ir)
+     :before (:before ir)
+     :after (:after ir)
+     :inset-rule (:inset-rule ir)
+     :glow (:glow ir)}))
 
 (def sheet-cache (atom nil))
 (defn theme->web-css

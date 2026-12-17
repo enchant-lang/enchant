@@ -11,6 +11,8 @@
             [ui.render.engine.layout         :as layout]
             [ui.render.session           :as live]
             [ui.render.appearance        :as appearance]
+            [ui.style.font               :as font]
+            [ui.style.protocols          :as proto]
             [ui.style.theme          :as theme]
             [ui.render.terminal            :as tui]
             [ui.render.desktop.wayland :as wl]))
@@ -120,7 +122,7 @@
              [cx cy cw ch] clip
              iclip    (:inner-clip nd)
              [icx icy icw ich] iclip
-             fg-u32     (theme/rgb->argb (:fg c))
+             fg-u32     (theme/rgb->argb (:fg c) (int (+ 0.5 (* 255.0 (double (or (:opacity c) 1.0))))))
              lh         (:line-h nd)]
 
          (scene/paint-items! fb-id (scene/surface-quads nd c th ui-state sc [0 0 w h]))
@@ -129,6 +131,19 @@
            (= kind :hr)
            (let [lcol (theme/rgb->argb (or (:border c) (get-in th [:lines :subtle])))]
              (ec.gfx/fill-rect fb-id rx ry rw (theme/scale-px 1 sc) lcol))
+
+           (= kind :image)
+           (scene/paint-items! fb-id [{:image (proto/image-source->gpu (:src nd))
+                                       :rect inner :clip clip
+                                       :radius (theme/scale-px (:radius c) sc)
+                                       :opacity (or (:opacity c) 1.0)}])
+
+           (= kind :path)
+           (let [items (filter :mesh (:items (scene/build-scene [nd] th ui-state sc)))]
+             (scene/paint-items! fb-id items))
+
+           (= kind :canvas)
+           (scene/paint-items! fb-id [{:canvas true :rect inner :clip iclip}])
 
            ;; A program-styled code surface: rows of [text ink fill bold?] runs
            (= kind :code)
@@ -175,8 +190,15 @@
                (when (< i (count lines))
                  (let [ln (nth lines i)]
                    (when-not (empty? ln)
-                     (ec.gfx/draw-text-aa fb-id ix (+ iy (* i lh) y-off) ln fg-u32 fk px icx icy icw ich)
-                     (swap! texts-log conj {:text ln})))
+                     (let [ty (+ iy (* i lh) y-off)]
+                       (ec.gfx/draw-text-aa fb-id ix ty ln fg-u32 fk px icx icy icw ich)
+                       (when-let [drects (font/decoration-rects (:text-decoration c) ix ty
+                                                                (or (:w (try (ec.gfx/measure-text ln fk px) (catch _ nil)))
+                                                                    (* (count ln) (max 4 (:char-w nd))))
+                                                                px nil)]
+                         (doseq [[dx dy dw dh] drects]
+                           (ec.gfx/fill-rect fb-id (int dx) (int dy) (max 1 (int dw)) (max 1 (int dh)) fg-u32)))
+                       (swap! texts-log conj {:text ln}))))
                  (recur (inc i)))))
 
            ;; ── GPUI `ShapedLine` Single-Line Input (with selection + hscroll) ─
