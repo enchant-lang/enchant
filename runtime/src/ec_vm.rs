@@ -3012,8 +3012,7 @@ fn exec_bc_loop(
             }
             Op::ResetAtom(dst, ar, vr) => {
                 let new_val = rt.vm_regs[bp + vr as usize].clone();
-                let atom_v = rt.vm_regs[bp + ar as usize].clone();
-                let _ = atom_reset(&atom_v, new_val.clone());
+                let _ = atom_reset(&rt.vm_regs[bp + ar as usize], new_val.clone());
                 rt.vm_regs[bp + dst as usize] = new_val;
                 pc += 1;
             }
@@ -3326,7 +3325,7 @@ fn exec_bc_loop(
             Op::MakeVec(dst, base, len) => {
                 let start = bp + base as usize;
                 let n = len as usize;
-                let mut items = Vec::with_capacity(n);
+                let mut items = crate::value::take_pooled_vec(n);
                 for i in 0..n {
                     items.push(std::mem::replace(&mut rt.vm_regs[start + i], Value::nil()));
                 }

@@ -1,36 +1,44 @@
 (ns logic.kernel.level)
 
+(defn- fail-level!
+  ([msg] (throw msg))
+  ([msg data] (throw (ex-info msg data))))
+
 ;; A small universe can occur many times in an instantiated signature.
 ;; Charge each output occurrence, including the full replacement at its
 ;; insertion depth. Universe arguments belong to the caller, so never
 ;; substitute into them a second time.
 (defn- visit [remaining us u depth]
-  (when (or (> depth 256) (neg? (swap! remaining dec)))
-    (throw (ex-info "Universe expansion limit"
-                    {:reason :universe-budget :phase :generated-level :depth depth})))
+  (let [left (dec @remaining)]
+    (reset! remaining left)
+    (when (or (> depth 256) (neg? left))
+      (fail-level! "Universe expansion limit"
+                   {:reason :universe-budget :phase :generated-level :depth depth})))
   (if (= :zero u) u
-    (do
-      (when-not (and (vector? u) (= (count u) (if (contains? #{:param :succ} (first u)) 2 3)))
-        (throw "Malformed universe"))
-      (let [[op a b] u child (inc depth)]
+    (let [[op a b] u]
+      (when-not (and (vector? u)
+                     (= (count u) (case op :param 2 :succ 2 3)))
+        (fail-level! "Malformed universe"))
+      (let [child (inc depth)]
         (case op
           :param
           (do
             (when-not (and (vector? a) (seq a)
                            (every? #(or (string? %) (and (int? %) (<= 0 %))) a))
-              (throw "Malformed universe parameter"))
+              (fail-level! "Malformed universe parameter"))
             (if us
-              (let [value (or (get us a) (throw (ex-info "Unbound universe"
-                                                          {:reason :unbound-universe :level u})))]
+              (let [value (or (get us a) (fail-level! "Unbound universe"
+                                                      {:reason :unbound-universe :level u}))]
                 (if (= value :zero) value
-                  (do (swap! remaining inc)
+                  (do (reset! remaining (inc @remaining))
                       (visit remaining nil value depth))))
               u))
           :succ (let [x (visit remaining us a child)] (if us [:succ x] u))
-          (do
-            (when-not (contains? #{:max :imax} op) (throw "Unknown universe"))
-            (let [x (visit remaining us a child) y (visit remaining us b child)]
-              (if us [op x y] u))))))))
+          :max (let [x (visit remaining us a child) y (visit remaining us b child)]
+                 (if us [:max x y] u))
+          :imax (let [x (visit remaining us a child) y (visit remaining us b child)]
+                  (if us [:imax x y] u))
+          (fail-level! "Unknown universe"))))))
 
 (defn specializer [us]
   (let [remaining (atom 50000) bindings (or us {})]
@@ -83,7 +91,7 @@
         (if-let [k (or (:split lhs) (:split rhs))]
           (do
             (when (>= splits 1023)
-              (throw (ex-info "Universe partition limit" {:reason :universe-budget})))
+              (fail-level! "Universe partition limit" {:reason :universe-budget}))
             (when emit! (emit! k))
             (recur (cons (assoc assignments k :zero)
                          (cons (assoc assignments k :positive) (rest pending)))

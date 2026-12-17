@@ -16,15 +16,16 @@
   (if (vector? table) (count table) (:size table)))
 
 (defn- at [table i]
-  (demand (and (int? i) (<= 0 i) (< i (size table))) "Invalid Lean reference" {:index i})
+  (when-not (and (int? i) (<= 0 i) (< i (size table)))
+    (demand false "Invalid Lean reference" {:index i}))
   (if (vector? table) (nth table i)
     (nth (get table (bit-shift-right i page-bits)) (bit-and i offset-mask))))
 
 (defn name-at
   "Resolve a name index in an editable graph or a streamed graph."
   [g i]
-  (demand (and (int? i) (<= 0 i) (< i (size (:names g)))) "Invalid Lean name index"
-          {:reason :name-index :id i})
+  (when-not (and (int? i) (<= 0 i) (< i (size (:names g))))
+    (demand false "Invalid Lean name index" {:reason :name-index :id i}))
   (at (:names g) i))
 
 (defn term-at
@@ -33,7 +34,8 @@
 
 (defn- append-node [g key id node]
   (let [table (get g key)]
-    (demand (and (int? id) (= (size table) id)) "Duplicate or nonsequential Lean index" {:table key :index id})
+    (when-not (and (int? id) (= (size table) id))
+      (demand false "Duplicate or nonsequential Lean index" {:table key :index id}))
     (assoc g key
       (if (vector? table) (conj table node)
         (let [page (bit-shift-right id page-bits)]
@@ -51,21 +53,23 @@
           "succ" (let [[n h] (at sizes v)]
                    [[:succ (at ls v)] (inc n) (inc h)])
           (do
-            (demand (and (case tag ("imax" "max") true false) (vector? v) (= 2 (count v)))
-                    "Malformed Lean universe" {:reason :level-shape :index i})
+            (when-not (and (or (= tag "max") (= tag "imax")) (vector? v) (= 2 (count v)))
+              (demand false "Malformed Lean universe" {:reason :level-shape :index i}))
             (let [[a b] v [n h] (at sizes a) [m k] (at sizes b)]
               (if (= a b) [(at ls a) n h]
                 [[(if (= tag "max") :max :imax) (at ls a) (at ls b)]
                  (+ 1 n m) (inc (max h k))]))))]
-    (demand (and (<= size 50000) (<= depth 256))
-            "Lean universe expansion limit"
-            {:reason :universe-budget :phase :levels :index i :weight size :depth depth})
+    (when-not (and (<= size 50000) (<= depth 256))
+      (demand false "Lean universe expansion limit"
+              {:reason :universe-budget :phase :levels :index i :weight size :depth depth}))
     (append-node (append-node g :levels i term) :level-sizes i [size depth])))
 
 (defn- expression [g tag v]
   (let [names (:names g) levels (:levels g) terms (:terms g)]
     (case tag
-      "bvar" (do (demand (and (int? v) (<= 0 v)) "Bad binder" {:index v}) [:var v])
+      "bvar" (do (when-not (and (int? v) (<= 0 v))
+                   (demand false "Bad binder" {:index v}))
+                 [:var v])
       "sort" [:sort (at levels v)]
       "const" [:const (at names (get v "name")) (mapv #(at levels %) (get v "us"))]
       "app" (let [f (get v "fn") a (get v "arg")]
@@ -88,7 +92,7 @@
       "mdata" (let [e (get v "expr")]
                 (at terms e)
                 [:metadata e (get v "data")])
-      (throw (ex-info "Unknown Lean expression" {:tag tag})))))
+      (demand false "Unknown Lean expression" {:tag tag}))))
 
 ;; Minimum enclosing binder count for each shared node, in topological order.
 (defn- add-term [g id node]
@@ -106,41 +110,47 @@
     (append-node (append-node g :terms id node) :depths id n)))
 
 (defn- closed! [g i]
-  (demand (zero? (at (:depths g) i)) "Free variable in declaration" {:term i}))
+  (when-not (zero? (at (:depths g) i))
+    (demand false "Free variable in declaration" {:term i})))
+
+(def ^:private decl-kinds {"axiom" :axiom "def" :def "thm" :thm "opaque" :opaque "quot" :quot})
+(def ^:private ind-kinds {"types" :types "ctors" :ctors "recs" :recs})
 
 (defn- add-declaration [g kind d]
   (let [name (at (:names g) (get d "name")) t (get d "type") body (get d "value")]
     (closed! g t)
-    (when (case kind (:def :opaque :thm) true false) (closed! g body))
+    (when (case kind :def true :thm true :opaque true false) (closed! g body))
     (doseq [rule (get d "rules" [])] (closed! g (get rule "rhs")))
-    (demand (not (contains? (:declarations g) name)) "Duplicate Lean declaration" {:name name})
+    (when (contains? (:declarations g) name)
+      (demand false "Duplicate Lean declaration" {:name name}))
     (assoc-in g [:declarations name] {:kind kind :type t :body body :source d})))
 
 (defn- ingest [g row]
   (let [index (cond (contains? row "ie") "ie"
                     (contains? row "in") "in"
-                    (contains? row "il") "il"
-                    :else nil)
+                    (contains? row "il") "il")
         fields (if index (dissoc row index) row)
-        tag (first (keys fields)) v (get fields tag) i (get row index)]
-    (demand (= 1 (count fields)) "Expected one Lean constructor" {:fields (keys fields)})
+        tag (first (keys fields)) v (get fields tag) i (when index (get row index))]
+    (when-not (= 1 (count fields))
+      (demand false "Expected one Lean constructor" {:fields (keys fields)}))
     (cond
+      (= index "ie") (add-term g i (expression g tag v))
       (= index "in")
       (append-node g :names i
         (conj (at (:names g) (get v "pre"))
-          (case tag "str" (get v "str") "num" (get v "i") (throw "Unknown Lean name"))))
+          (case tag "str" (get v "str") "num" (get v "i") (demand false "Unknown Lean name" {}))))
       (= index "il") (add-level g i tag v)
-      (= index "ie") (add-term g i (expression g tag v))
       (= tag "inductive")
       (do
-        (demand (and (seq (get v "types"))
-                     (every? #(vector? (get v %)) ["types" "ctors" "recs"]))
-                "Malformed inductive group" {:reason :invalid-group})
-        (reduce (fn [acc k] (reduce #(add-declaration %1 (case k "ctors" :ctors "recs" :recs "types" :types nil) %2) acc (get v k)))
+        (when-not (and (seq (get v "types"))
+                       (vector? (get v "types")) (vector? (get v "ctors")) (vector? (get v "recs")))
+          (demand false "Malformed inductive group" {:reason :invalid-group}))
+        (reduce (fn [acc k] (reduce #(add-declaration %1 (ind-kinds k) %2) acc (get v k)))
                 g ["types" "ctors" "recs"]))
-      (case tag ("axiom" "def" "opaque" "quot" "thm") true false)
-      (add-declaration g (get {"axiom" :axiom "def" :def "thm" :thm "opaque" :opaque "quot" :quot} tag) v)
-      :else (throw (ex-info "Unknown Lean declaration" {:tag tag})))))
+      :else
+      (if-let [kind (decl-kinds tag)]
+        (add-declaration g kind v)
+        (demand false "Unknown Lean declaration" {:tag tag})))))
 
 (defn- start [row]
   (demand (= "3.1.0" (get-in row ["meta" "format" "version"]))
@@ -209,88 +219,85 @@
 (defn encode [g]
   (str (string/join "\n" (map ec.data.json/encode (:records g))) "\n"))
 
-(defn- child-ids [node]
-  (let [[op a b c] node]
-    (case op
-      :let [a b c] :project [c] :metadata [a]
-      :pi [a b] :lambda [a b] :app [a b] [])))
+(defn- check-edge! [i j]
+  (when-not (and (int? j) (<= 0 j) (< j i))
+    (demand false "Bad expression edge" {:reason :reference :index i :child j})))
+
+(defn- build-term-reader [g step shared]
+  (let [memo-atom (or shared (atom {}))
+        terms (:terms g)]
+    (fn [root]
+      ;; Each frame stores the continuation explicitly. Graph edges must
+      ;; point backwards even when a caller supplies a hand-built graph.
+      (loop [stack (cons [root nil] nil) depth 0 memo @memo-atom cnt (count @memo-atom)]
+        (if (nil? stack)
+          (do (reset! memo-atom memo) (get memo root))
+          (let [frame (first stack)
+                todo (next stack)
+                i (nth frame 0)
+                parent (nth frame 1)]
+            (cond
+              parent
+              (let [[op a b c] parent
+                    children (case op
+                               :app [(get memo a) (get memo b)]
+                               :pi [(get memo a) (get memo b)]
+                               :lambda [(get memo a) (get memo b)]
+                               :let [(get memo a) (get memo b) (get memo c)]
+                               :project [(get memo c)]
+                               :metadata [(get memo a)]
+                               [])
+                    v (step i parent children cnt)]
+                (recur todo (dec depth) (assoc memo i v) (inc cnt)))
+              (contains? memo i) (recur todo depth memo cnt)
+              :else
+              (let [node (at terms i)
+                    [op a b c] node]
+                (case op
+                  :app (do (when-not (< depth 20000)
+                             (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                           (check-edge! i b) (check-edge! i a)
+                           (recur (cons [a nil] (cons [b nil] (cons [i node] todo)))
+                                  (inc depth) memo cnt))
+                  :pi (do (when-not (< depth 20000)
+                            (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                          (check-edge! i b) (check-edge! i a)
+                          (recur (cons [a nil] (cons [b nil] (cons [i node] todo)))
+                                 (inc depth) memo cnt))
+                  :lambda (do (when-not (< depth 20000)
+                                (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                              (check-edge! i b) (check-edge! i a)
+                              (recur (cons [a nil] (cons [b nil] (cons [i node] todo)))
+                                     (inc depth) memo cnt))
+                  :let (do (when-not (< depth 20000)
+                             (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                           (check-edge! i c) (check-edge! i b) (check-edge! i a)
+                           (recur (cons [a nil] (cons [b nil] (cons [c nil] (cons [i node] todo))))
+                                  (inc depth) memo cnt))
+                  :project (do (when-not (< depth 20000)
+                                 (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                               (check-edge! i c)
+                               (recur (cons [c nil] (cons [i node] todo))
+                                      (inc depth) memo cnt))
+                  :metadata (do (when-not (< depth 20000)
+                                  (demand false "Lean traversal limit" {:reason :depth-budget :index i}))
+                                (check-edge! i a)
+                                (recur (cons [a nil] (cons [i node] todo))
+                                       (inc depth) memo cnt))
+                  (let [v (step i node [] cnt)]
+                    (recur todo depth (assoc memo i v) (inc cnt))))))))))))
 
 (defn term-reader
   "Build a memoized bottom-up reader for one graph. Step receives the
    index, raw node, ordered child results and number of completed nodes.
    An optional memo belongs to one append-only graph and stable step."
   [g step & [shared]]
-  (let [memo (or shared (atom {}))
-        terms (:terms g)
-        vec-terms? (vector? terms)
-        tsize (if vec-terms? (count terms) (:size terms))]
-    (fn [root]
-      ;; Each frame stores the continuation explicitly. Graph edges must
-      ;; point backwards even when a caller supplies a hand-built graph.
-      (let [final-m
-            (loop [stack (list [root nil]) depth 0 m @memo]
-              (if (empty? stack)
-                m
-                (let [frame (first stack)
-                      todo (next stack)
-                      i (first frame)
-                      parent (second frame)]
-                  (cond
-                    parent
-                    (let [op (first parent)
-                          children
-                          (case op
-                            (:app :pi :lambda) [(get m (second parent)) (get m (nth parent 2))]
-                            :let [(get m (second parent)) (get m (nth parent 2)) (get m (nth parent 3))]
-                            :project [(get m (nth parent 3))]
-                            :metadata [(get m (second parent))]
-                            [])]
-                      (recur todo (dec depth) (assoc m i (step i parent children (count m)))))
-
-                    (contains? m i) (recur todo depth m)
-
-                    :else
-                    (do
-                      (demand (and (int? i) (<= 0 i) (< i tsize)) "Invalid Lean reference" {:index i})
-                      (let [node (if vec-terms?
-                                   (nth terms i)
-                                   (nth (get terms (bit-shift-right i page-bits)) (bit-and i offset-mask)))
-                            op (first node)]
-                        (case op
-                          (:app :pi :lambda)
-                          (let [a (nth node 1) b (nth node 2)]
-                            (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                            (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
-                            (demand (and (int? b) (<= 0 b) (< b i)) "Bad expression edge" {:reason :reference :index i :child b})
-                            (recur (cons [a nil] (cons [b nil] (cons [i node] todo))) (inc depth) m))
-
-                          :let
-                          (let [a (nth node 1) b (nth node 2) c (nth node 3)]
-                            (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                            (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
-                            (demand (and (int? b) (<= 0 b) (< b i)) "Bad expression edge" {:reason :reference :index i :child b})
-                            (demand (and (int? c) (<= 0 c) (< c i)) "Bad expression edge" {:reason :reference :index i :child c})
-                            (recur (cons [a nil] (cons [b nil] (cons [c nil] (cons [i node] todo)))) (inc depth) m))
-
-                          :project
-                          (let [c (nth node 3)]
-                            (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                            (demand (and (int? c) (<= 0 c) (< c i)) "Bad expression edge" {:reason :reference :index i :child c})
-                            (recur (cons [c nil] (cons [i node] todo)) (inc depth) m))
-
-                          :metadata
-                          (let [a (nth node 1)]
-                            (demand (< depth 20000) "Lean traversal limit" {:reason :depth-budget :index i})
-                            (demand (and (int? a) (<= 0 a) (< a i)) "Bad expression edge" {:reason :reference :index i :child a})
-                            (recur (cons [a nil] (cons [i node] todo)) (inc depth) m))
-
-                          (recur todo depth (assoc m i (step i node [] (count m)))))))))))]
-        (reset! memo final-m)
-        (get final-m root)))))
+  (build-term-reader g step shared))
 
 (defn- check-storage [index cost]
-  (demand (<= cost 640000) "Lean shared storage limit"
-          {:reason :expansion-budget :phase :templates :index index :weight cost}))
+  (when-not (<= cost 640000)
+    (demand false "Lean shared storage limit"
+            {:reason :expansion-budget :phase :templates :index index :weight cost})))
 
 (defn- term-run [g root leaf share mode shared-memo]
   (let [compact? (= mode :compact)
@@ -438,8 +445,8 @@
   ([g root leaf share] (term g root leaf share :ordinary))
   ([g root leaf share mode] (term g root leaf share mode nil))
   ([g root leaf share mode shared-memo]
-   (demand (or (= mode :ordinary) (and (= mode :compact) share))
-           "Compact terms require a template builder" {:reason :term-mode})
+   (when-not (or (= mode :ordinary) (and (= mode :compact) share))
+     (demand false "Compact terms require a template builder" {:reason :term-mode}))
    (if (and shared-memo (= mode :ordinary))
      (try (term-run g root leaf share :ordinary shared-memo)
           (catch Exception e

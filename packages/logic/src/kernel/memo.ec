@@ -9,7 +9,7 @@
 (defn remember! [cache k v]
   (let [current @cache]
     (if (< (count current) 2048)
-      (swap! cache assoc k v)
+      (reset! cache (assoc current k v))
       (reset! cache {:generation (inc (get current :generation 0))
                      :previous (dissoc current :generation :previous)
                      k v})))
@@ -28,6 +28,13 @@
   ;; Never reuse a scope number across eviction. An outer inference
   ;; frame may still be using it when a recursive check returns.
   (let [key [:scope ctx]]
+    (or (lookup cache key)
+        (remember! cache key [(get @cache :generation 0) (count @cache)]))))
+
+(defn scope-step! [cache parent domain]
+  ;; Extend a previously interned scope by one binder without re-hashing
+  ;; the tail context. Parent IDs are never reused across eviction.
+  (let [key [:scope-step parent domain]]
     (or (lookup cache key)
         (remember! cache key [(get @cache :generation 0) (count @cache)]))))
 
