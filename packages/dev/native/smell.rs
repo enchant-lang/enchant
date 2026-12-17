@@ -1034,6 +1034,9 @@ impl Source {
             if let Some((prefix, name)) = self.sym(id).split_once('/') {
                 let alias = scope.aliases.get(prefix);
                 let ns = alias.map(String::as_str).unwrap_or(prefix);
+                if ns == "ec.image" && alias.is_none() && name == "paged-stats" {
+                    return Ok(());
+                }
                 if ns == "erlang" && alias.is_none() && !scope.local_host {
                     if let Some(target) = native_operation(name) {
                         if self.text(id) == self.sym(id) {

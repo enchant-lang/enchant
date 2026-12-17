@@ -25,7 +25,7 @@
     (swap! *boot-hooks* assoc key f))
   key)
 
-(defn boot!
+(defn ^:ec.image/runtime-root boot!
   "Run all registered runtime boot hooks for the current image or realm."
   []
   (reduce (fn [_ entry] ((second entry)) nil) nil @*boot-hooks*)
@@ -33,9 +33,31 @@
 
 (on-boot! :ec.table/restore-boot-tables ec.table/restore-boot-tables!)
 
-(defn ephemeral-atom
+(defn ^:ec.image/runtime-root ephemeral-atom
   "Create an atom whose live value is omitted (serialized as `nil`) when
    snapshotting an `.ecimg` image, preserving deduplicated cell identity so
    lazily materialized native resources rehydrate cleanly on first use."
   ([] (ephemeral-atom nil))
   ([init] (with-meta (atom init) {:ec.image/ephemeral true})))
+
+(defn ^:ec.image/runtime-root lazy-resource
+  "Create an `.ecimg`-safe lazily materialized native resource tagged with
+   `tag` and backed by an ephemeral atom cell. On first `materialize!` (and
+   again after cold `.ecimg` boot), `(ctor)` constructs the underlying native
+   handle once while preserving shared cell identity across functions."
+  [tag ctor]
+  {:__ec_type tag
+   :cell (ephemeral-atom nil)
+   :ctor ctor})
+
+(defn ^:ec.image/runtime-root materialize!
+  "Return the materialized native handle for a `lazy-resource` map `r`,
+   calling its `:ctor` (or fallback `fallback-ctor`) lazily on first access.
+   Passes non-lazy raw handles through unchanged."
+  ([r] (materialize! r nil))
+  ([r fallback-ctor]
+   (if (and (map? r) (some? (:cell r)))
+     (let [c (:cell r)
+           ctor (or (:ctor r) fallback-ctor)]
+       (or @c (swap! c (fn [cur] (or cur (when ctor (ctor)))))))
+     r)))

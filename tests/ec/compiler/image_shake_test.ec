@@ -49,16 +49,31 @@
         ;; 9: ec.system.process/with-lock -> implicit ephemeral-lock runtime root
         {:def-ns "ec.system.process"
          :name "with-lock"
+         :edges {}}
+        ;; 10: app/bump-tx -> ^:datom/tx-fn kept automatically when datom.tx is reachable
+        {:def-ns "app"
+         :name "bump-tx"
+         :edges {:fns [11]}}
+        ;; 11: app/bump-tx-helper -> reachable only from bump-tx
+        {:def-ns "app"
+         :name "bump-tx-helper"
+         :edges {}}
+        ;; 12: datom.tx/expand-tx-fns -> synthetic Datom tx entry
+        {:def-ns "datom.tx"
+         :name "expand-tx-fns"
          :edges {}}]
 
        :ns-vars
        {"app" {"main" {:fn-id 0 :edges {:fns [0]}}
                "helper" {:fn-id 1 :edges {:fns [1 2]}}
                "captured-by-helper" {:fn-id 2 :edges {:fns [2]}}
-               "dead" {:fn-id 6 :edges {:fns [6]}}}
-        "ec.system" {"boot!" {:fn-id 5 :edges {:fns [5]}}}
-        "ec.system.process" {"lock" {:fn-id 8 :edges {:fns [8]}}
-                             "with-lock" {:fn-id 9 :edges {:fns [9]}}}}
+               "dead" {:fn-id 6 :edges {:fns [6]}}
+               "bump-tx" {:fn-id 10 :edges {:fns [10]} :meta {:datom/tx-fn true}}
+               "bump-tx-helper" {:fn-id 11 :edges {:fns [11]}}}
+        "datom.tx" {"expand-tx-fns" {:fn-id 12 :edges {:fns [12]}}}
+        "ec.system" {"boot!" {:fn-id 5 :edges {:fns [5]} :meta {:ec.image/runtime-root true}}}
+        "ec.system.process" {"lock" {:fn-id 8 :edges {:fns [8]} :meta {:ec.image/runtime-root true}}
+                             "with-lock" {:fn-id 9 :edges {:fns [9]} :meta {:ec.image/runtime-root true}}}}
 
        :globals {}
        :ns-aliases {"app" {"ds" "datom.store"}}
@@ -78,6 +93,9 @@
   (assert (contains? (:fns res) 1) "direct callee fn kept")
   (assert (not (contains? (:fns res) 6)) "dead fn pruned")
   (assert (not (contains? (get (:ns-vars res) "app") "dead")) "dead var pruned")
+  ;; Non-Datom root must NOT retain ^:datom/tx-fn vars when datom.tx is unreachable
+  (assert (not (contains? (:fns res) 10)) "tx-fn pruned when datom.tx unreachable")
+  (assert (not (contains? (:fns res) 11)) "tx-fn helper pruned when datom.tx unreachable")
 
   ;; 2. Reflection ns-var retention AND tracing closure captures on mark-fn
   (assert (contains? (get (:ns-vars res) "app") "helper") "named direct callee retains ns-var")
@@ -93,7 +111,7 @@
   (assert (contains? (:protocols res) "-put") "qualified protocol-methods kept")
   (assert (contains? (:fns res) 4) "qualified protocol impl kept")
 
-  ;; 5. Implicit runtime lifecycle & ephemeral-lock roots (`ec.system/boot!`, `ec.system.process/{lock,with-lock}`)
+  ;; 5. Metadata-driven ^:ec.image/runtime-root discovery (`boot!`, `lock`, `with-lock`)
   (assert (contains? (get (:ns-vars res) "ec.system") "boot!") "runtime boot! root kept")
   (assert (contains? (:fns res) 5) "boot! fn kept")
   (assert (contains? (:fns res) 7) "boot hook referenced via cell kept")
@@ -106,12 +124,22 @@
   (assert (= [:root "app/main"] (get (:reasons res) [:var "app" "main"])))
   (assert (= [:fn-var 1] (get (:reasons res) [:var "app" "helper"])))
   (assert (= [:const-sym "app" "-update"] (get (:reasons res) [:protocol "-update"])))
+  (assert (= [:runtime-root "ec.system.process" "with-lock"]
+             (get (:reasons res) [:var "ec.system.process" "with-lock"])))
 
   ;; 7. Custom `:runtime-roots []` omits implicit runtime roots when requested
   (let [minimal (shake/shake graph ["app/main"] {:runtime-roots []})]
     (assert (not (contains? (:fns minimal) 5)) "boot! omitted when :runtime-roots []")
     (assert (not (contains? (:fns minimal) 7)) "boot hook omitted when :runtime-roots []")
     (assert (not (contains? (:fns minimal) 8)) "lock omitted when :runtime-roots []")
-    (assert (not (contains? (:fns minimal) 9)) "with-lock omitted when :runtime-roots []")))
+    (assert (not (contains? (:fns minimal) 9)) "with-lock omitted when :runtime-roots []"))
+
+  ;; 8. When `datom.tx` is reachable, `^:datom/tx-fn` vars + their callees are retained automatically
+  (let [with-datom (shake/explain graph ["app/main" "datom.tx/expand-tx-fns"])]
+    (assert (contains? (:fns with-datom) 10) "deftx fn kept when datom.tx reachable")
+    (assert (contains? (:fns with-datom) 11) "deftx callee kept when datom.tx reachable")
+    (assert (= [:tx-fn "app" "bump-tx"] (get (:reasons with-datom) [:var "app" "bump-tx"]))))
+  (let [no-tx (shake/shake graph ["app/main" "datom.tx/expand-tx-fns"] {:tx-fn-roots? false})]
+    (assert (not (contains? (:fns no-tx) 10)) "deftx omitted when :tx-fn-roots? false")))
 
 :ok

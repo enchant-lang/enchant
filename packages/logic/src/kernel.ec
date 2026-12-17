@@ -9,9 +9,31 @@
             [logic.kernel.quotient :as quot]
             [logic.kernel.inductive :as inductive]))
 
-(defn- import-term [g params us root]
-  (let [levels (zipmap params us)]
-    (lean/term g root #(c/specialize levels %))))
+(defn- leaf-validator [params us]
+  (let [levels (if (empty? params) {} (zipmap params us))
+        seen (atom {})]
+    (fn [node]
+      (case (nth node 0)
+        :sort (let [u (nth node 1)]
+                (if (= :zero u) node
+                  (let [m @seen]
+                    (or (get m node)
+                        (let [v (c/specialize levels node)]
+                          (reset! seen (assoc m node v))
+                          v)))))
+        :const (if (empty? (nth node 2)) node
+                 (let [m @seen]
+                   (or (get m node)
+                       (let [v (c/specialize levels node)]
+                         (reset! seen (assoc m node v))
+                         v))))
+        node))))
+
+(defn- import-term
+  ([g params us root] (import-term g params us root nil))
+  ([g params us root term-memo]
+   (let [mono? (empty? params)]
+     (lean/term g root (leaf-validator params us) nil :ordinary (when mono? term-memo)))))
 
 (defn- signature [g d]
   (let [path (fn [id]
@@ -24,89 +46,113 @@
                     (= (count params) (count (set params)))) :unsafe-or-duplicate-parameter {})
     {:name (path (get d "name")) :params params :us us}))
 
-(defn- header [g d]
-  (let [{:keys [params us] :as decl} (signature g d)]
-    (assoc decl :type (import-term g params us (get d "type")))))
+(defn- header
+  ([g d] (header g d nil))
+  ([g d term-memo]
+   (let [{:keys [params us] :as decl} (signature g d)]
+     (assoc decl :type (import-term g params us (get d "type") term-memo)))))
 
-(defn- shared-term [g decl root leaf nodes]
-  ;; Retry only materialization. Discard partial templates before
-  ;; changing the cut points. No judgment or fuel allowance is reset.
-  (let [prior @nodes]
-    (try (lean/term g root leaf (c/node-builder nodes decl))
-         (catch Exception e
-           (if (= :distinct (:phase (ex-data e)))
-             (do (reset! nodes prior)
-                 (lean/term g root leaf (c/node-builder nodes decl) :compact))
-             (throw e))))))
+(defn- shared-term
+  ([g decl root leaf nodes] (shared-term g decl root leaf nodes :ordinary nil))
+  ([g decl root leaf nodes mode] (shared-term g decl root leaf nodes mode nil))
+  ([g decl root leaf nodes mode term-memo]
+   ;; Retry only materialization. Discard partial templates before
+   ;; changing the cut points. No judgment or fuel allowance is reset.
+   (let [prior @nodes
+         sm (when (empty? (:params decl)) term-memo)]
+     (try (lean/term g root leaf (c/node-builder nodes decl) mode sm)
+          (catch Exception e
+            (if (and (= mode :ordinary) (= :distinct (:phase (ex-data e))))
+              (do (reset! nodes prior)
+                  (lean/term g root leaf (c/node-builder nodes decl) :compact))
+              (throw e)))))))
 
 ;; A theorem's statement can outlive its proof. Keep exactly the templates
 ;; used by the type, including when a later export reuses this judgment.
-(defn- theorem-header [g d]
-  (try (header g d)
-       (catch Exception e
-         (if (contains? #{:expansion-budget :depth-budget} (:reason (ex-data e)))
-           (let [decl (signature g d)
-                 levels (zipmap (:params decl) (:us decl))
-                 nodes (atom {})
-                 t (shared-term g decl (get d "type") #(c/specialize levels %) nodes)]
-             (assoc decl :type t :type-nodes @nodes))
-           (throw e)))))
+(defn- theorem-header
+  ([g d] (theorem-header g d nil))
+  ([g d term-memo]
+   (try (header g d term-memo)
+        (catch Exception e
+          (let [data (ex-data e)]
+            (if (or (= :expansion-budget (:reason data)) (= :depth-budget (:reason data)))
+              (let [decl (signature g d)
+                    nodes (atom {})
+                    mode (if (= :distinct (:phase data)) :compact :ordinary)
+                    t (shared-term g decl (get d "type") (leaf-validator (:params decl) (:us decl)) nodes mode term-memo)]
+                (assoc decl :type t :type-nodes @nodes))
+              (throw e)))))))
 
 (defn- install-type [env decl]
   (if-let [nodes (:type-nodes decl)]
     (assoc env :nodes (merge (get env :nodes {}) nodes))
     env))
 
-(defn- recursor [g r]
-  (let [rec (header g r) eqs (get r "rules")
+(defn- recursor [g r term-memo]
+  (let [rec (header g r term-memo) eqs (get r "rules")
         rules (into {} (map (fn [rule] [(lean/name-at g (get rule "ctor"))
-                                         (import-term g (:params rec) (:us rec) (get rule "rhs"))]) eqs))]
+                                         (import-term g (:params rec) (:us rec) (get rule "rhs") term-memo)]) eqs))]
     (c/ensure! (= (count eqs) (count rules)) :duplicate-rule {})
     (assoc rec :rules rules)))
 
-(defn- family [g ctors d r]
+(defn- family [g ctors d r term-memo]
   (let [owned (filter #(= (get d "name") (get % "induct")) ctors)]
     (c/ensure! (= (get d "ctors") (mapv #(get % "name") owned)) :constructor-order {})
-    (assoc (header g d) :constructors (mapv #(header g %) owned) :rec r)))
+    (assoc (header g d term-memo) :constructors (mapv #(header g % term-memo) owned) :rec r)))
 
 (defn- admit-family [env g group]
   (let [types (get group "types") recs (get group "recs") ctors (get group "ctors")
-        n (get (first types) "numParams")]
+        n (get (first types) "numParams")
+        tm (:term-memo env)]
     (c/ensure! (and (seq types) (<= (count types) (count recs))
                     (every? #(= n (get % "numParams")) types)
                     (= (count ctors) (count (mapcat #(get % "ctors") types))))
                :unsupported-family {})
     ;; Auxiliary recursors can precede the primary families in the file.
     ;; Resolve them by motive position before reconstructing every rule.
-    (let [decoded (mapv #(recursor g %) recs)
+    (let [decoded (mapv #(recursor g % tm) recs)
           ordered (if (= (count types) (count recs)) decoded
                     (inductive/order-recursors n decoded))]
-      (inductive/admit env (mapv #(family g ctors %1 %2) types (take (count types) ordered)) n
+      (inductive/admit env (mapv #(family g ctors %1 %2 tm) types (take (count types) ordered)) n
                        (drop (count types) ordered)))))
 
 ;; Namespace nodes by declaration. A single wire expression may be
 ;; shared by declarations with different universe parameter orderings.
-(defn- import-body [g decl kind root nodes]
-  (let [levels (zipmap (:params decl) (:us decl))
-        leaf #(c/specialize levels %)]
-    ;; Conversion can duplicate a proof argument even when the input
-    ;; itself fits the tree limit. Share theorem applications up front.
-    ;; Preserve ordinary definition syntax for equation recognition.
-    (if (= kind :thm)
-      (shared-term g decl root leaf nodes)
-      (try (lean/term g root leaf)
-           (catch Exception e
-             (if (contains? #{:expansion-budget :depth-budget} (:reason (ex-data e)))
-               (shared-term g decl root leaf nodes)
-               (throw e)))))))
+(defn- import-body
+  ([g decl kind root nodes] (import-body g decl kind root nodes nil))
+  ([g decl kind root nodes term-memo]
+   (let [mono? (empty? (:params decl))
+         leaf (leaf-validator (:params decl) (:us decl))]
+     ;; Conversion can duplicate a proof argument even when the input
+     ;; itself fits the tree limit. Share theorem applications up front.
+     ;; Preserve ordinary definition syntax for equation recognition.
+     (if (= kind :thm)
+       (shared-term g decl root leaf nodes :ordinary term-memo)
+       (try (lean/term g root leaf nil :ordinary (when mono? term-memo))
+            (catch Exception e
+              (let [data (ex-data e)]
+                (if (or (= :expansion-budget (:reason data)) (= :depth-budget (:reason data)))
+                  (shared-term g decl root leaf nodes (if (= :distinct (:phase data)) :compact :ordinary) term-memo)
+                  (throw e)))))))))
 
 (defn- judgment [env nodes]
-  (assoc env :nodes nodes :redexes (atom {})
-         :verdicts (atom {})
-         :inferred (atom {}) :index-checks (atom 0) :support (atom {}) :heads (atom {}) :equations (atom {})))
+  (let [inferred (atom {})]
+    (assoc env
+           :nodes nodes
+           :instances (or (:instances env) (atom {}))
+           ;; Pack the 7 per-judgment caches into one vector and keep env <= 14 keys
+           ;; so env stays a monomorphic O(1) ShapeMap throughout checking.
+           :caches [inferred (atom {}) (atom {}) (atom {}) (atom {}) (atom {}) (atom 0)]
+           :ctx []
+           :scope [[] inferred false 0 0]
+           :infer nil)))
+
+(def ^:private arithmetic-names
+  #{["Nat" "ble"] ["Nat" "beq"] ["Nat" "sub"] ["Nat" "add"] ["Nat" "mul"] ["Nat" "pow"]})
 
 (defn- admit [env g policy kind d]
-  (let [decl (if (= kind :thm) (theorem-header g d) (header g d))
+  (let [tm (:term-memo env)
+        decl (if (= kind :thm) (theorem-header g d tm) (header g d tm))
         env (install-type env decl)
         name (:name decl) t (:type decl)
         ;; An ordinary statement can still expand when a dependent domain
@@ -115,21 +161,21 @@
         u (typing/universe (judgment env (:nodes env)) [] t)
         _ (when (= kind :thm) (c/ensure! (level/equivalent? u :zero) :theorem-not-prop {}))
         nodes (atom (get env :nodes {}))
-        body (when (contains? #{:thm :def :opaque} kind)
-               (import-body g decl kind (get d "value") nodes))]
+        body (when (case kind :thm true :def true :opaque true false)
+               (import-body g decl kind (get d "value") nodes tm))]
     (cond
       (= kind :quot) (c/ensure! (= t (quot/signature name (:us decl))) :quotient {:name name})
       body (let [local (judgment env @nodes)
                  inferred (typing/infer local [] body)]
-        (c/ensure! (c/equal? (assoc local :ctx [] :infer typing/infer) t inferred) :conclusion {:expected t :got inferred}))
+        (when-not (c/equal? (c/in-scope (assoc local :infer typing/infer) []) t inferred)
+          (c/ensure! false :conclusion {:expected t :got inferred})))
       :else (c/ensure! (and (= kind :axiom) (= [(:params decl) t] (get policy name))) :axiom {:name name}))
     ;; Only transparent definitions can be unfolded in later judgments.
     (let [base (if (= :def kind) (assoc env :nodes @nodes) env)
           out (assoc-in base [:defs name] (assoc decl :kind kind :body (when (= :def kind) body)))]
       (cond
         (contains? division/helpers name) (division/enable out name)
-        (contains? #{["Nat" "ble"] ["Nat" "beq"] ["Nat" "sub"] ["Nat" "add"] ["Nat" "mul"] ["Nat" "pow"]} name)
-        (c/enable-arithmetic out name)
+        (contains? arithmetic-names name) (c/enable-arithmetic out name)
         :else (if-let [table (when (= :def kind) (c/compile-cases env body))]
                 (assoc-in out [:defs name :dispatch] table) out)))))
 
@@ -187,7 +233,7 @@
                        out)))))]
     (try
       (c/ensure! (and (int? limit) (<= 1 limit 1000000)) :invalid-reduction-limit {})
-      (let [[g env] (source step {:defs {} :arithmetic #{}})]
+      (let [[g env] (source step {:defs {} :arithmetic #{} :term-memo (atom {}) :instances (atom {})})]
         (c/ensure! (seq (:declarations g)) :empty-environment {})
         (c/ensure! (= (count (:defs env)) (count (:declarations g))) :inventory {})
         (c/ensure! (= generation (ec.env/binding-generation)) :bindings-changed {})
@@ -220,19 +266,67 @@
                   (mapcat #(get d %) ["types" "ctors" "recs"]) [d])]
     (mapv #(lean/name-at g (get % "name")) entries)))
 
-(defn- isolated? [name]
-  ;; Keep literal dependencies, primitive registration and quotient
-  ;; support on the ordered path, even for unusual export names.
-  (not (or (contains? division/helpers name)
-           (contains? #{"Nat" "String" "List" "Char" "Bool" "Quot"} (first name)))))
+(def ^:private sequential-names
+  (into (into division/helpers arithmetic-names)
+        [["Nat"] ["Nat" "zero"] ["Nat" "succ"] ["Nat" "pred"]
+         ["Bool"] ["Bool" "false"] ["Bool" "true"]
+         ["Char"] ["Char" "ofNat"] ["String"] ["String" "ofList"]
+         ["List"] ["List" "nil"] ["List" "cons"]
+         ["Quot"] ["Quot" "mk"] ["Quot" "lift"] ["Quot" "ind"]]))
 
-(defn- bundle-worker [policy limit state [g row name]]
+(defn- isolated? [name]
+  ;; Keep exact literal, arithmetic, division and quotient registration
+  ;; names on the ordered path, even for unusual export names.
+  (not (contains? sequential-names name)))
+
+(defn- prepare-speculative
+  ([state g tag d] (prepare-speculative state g tag d nil))
+  ([state g tag d coord-memo]
+   ;; Decode only the declaration signature (and definition body/dispatch)
+   ;; into work-state so subsequent declarations can be checked concurrently.
+   ;; Any malformed wire term or duplicate name returns nil and falls back to
+   ;; the ordered sequential path.
+   (try
+     (let [env (:env state)
+           kind (get kinds tag)
+           decl (if (= :thm kind) (theorem-header g d coord-memo) (header g d coord-memo))
+           name (:name decl)]
+       (when-not (contains? (:defs env) name)
+         (let [env1 (install-type env decl)]
+           (if (= :thm kind)
+             (assoc state :env (assoc-in env1 [:defs name] (assoc decl :kind :thm :body nil)))
+             (let [nodes (atom (get env1 :nodes {}))
+                   body (import-body g decl :def (get d "value") nodes coord-memo)
+                   table (c/compile-cases env1 body)
+                   entry (cond-> (assoc decl :kind :def :body body)
+                           table (assoc :dispatch table))]
+               (assoc state :env (assoc-in (assoc env1 :nodes @nodes) [:defs name] entry)))))))
+     (catch Exception _ nil))))
+
+(defn- added-nodes [before after]
+  (when (and after (not (identical? before after)))
+    (if (empty? before)
+      after
+      (into {} (remove (fn [[k _]] (contains? before k)) after)))))
+
+(defn- worker-caches []
+  {:term-memo (atom {}) :instances (atom {})})
+
+(defn- bundle-worker [policy limit local state [g row name]]
   ;; Workers have no access to the bundle index. Return the local
   ;; judgment to the caller, including failures, for ordered publication.
-  (let [fuel (atom limit)]
+  (let [[tag data] (first row)
+        kind (get kinds tag)
+        fuel (atom limit)
+        old-nodes (get-in state [:env :nodes] {})
+        wenv (assoc (:env state) :fuel fuel
+                    :term-memo (:term-memo local)
+                    :instances (:instances local))]
     [g row (try
-             (let [env (admit-row (assoc (:env state) :fuel fuel) g policy :thm (get row "thm"))]
-               {:entry (get-in env [:defs name]) :steps (- limit @fuel)})
+             (let [env (admit-row wenv g policy kind data)]
+               {:entry (get (:defs env) name)
+                :nodes (when (= :def kind) (added-nodes old-nodes (:nodes env)))
+                :steps (- limit @fuel)})
              (catch Exception e {:error (select-keys (or (ex-data e) {}) [:reason :name :phase :index])}))]))
 
 ;; Each export starts in the empty environment. The only reusable entries
@@ -249,10 +343,14 @@
         out (cond
               job (do
                     (when-let [err (:error job)] (throw (ex-info "Rejected theorem" err)))
-                    (let [entry (:entry job)]
-                      (c/ensure! (and (not reuse) (= name (:name entry)) (= :thm kind (:kind entry)))
+                    (let [entry (:entry job)
+                          base (if-let [nodes (:nodes job)]
+                                 (assoc fresh :nodes (merge (get fresh :nodes {}) nodes))
+                                 fresh)]
+                      (c/ensure! (and (not reuse) (= name (:name entry)) (= kind (:kind entry))
+                                      (or (= :thm kind) (= :def kind)))
                                  :inventory {:name name})
-                      (assoc-in (install-type fresh entry) [:defs name] entry)))
+                      (assoc-in (install-type base entry) [:defs name] entry)))
               reuse
               ;; identify already matched the entire statement and proof
               ;; by structural identity. Wire indices can differ per file.
@@ -267,11 +365,11 @@
                     (every? #(contains? (:defs out) %) names)) :inventory {:name name})
     (when report!
       (doseq [member names]
-        (let [event {:name member :kind (get-in g [:declarations member :kind])
+        (let [event {:name member :kind (:kind (get (:declarations g) member))
                      :status (cond (:restored identity) :restored reuse :reused :else :checked)
                      :group-steps (if job (:steps job) (- limit @(:fuel fresh)))}]
           (report! (if catalog (assoc event :content (get catalog member)) event)))))
-    {:prior (bundle/record! session prior identity (get-in out [:defs name]))
+    {:prior (bundle/record! session prior identity (get (:defs out) name))
      :env out :catalog catalog :reused (+ (:reused state) (if reuse 1 0))}))
 
 (defn- run-bundle [session paths policy limit report!]
@@ -296,13 +394,19 @@
                ;; only. A changed proof still goes through admission.
                eligible? #(and (isolated? %) (not (contains? @(:signatures session) %))
                                (not (get-in session [:previous :signatures %])))
+               coord-memo (when (> workers 1) (atom {}))
                initial {:prior {} :catalog (when (and report! (:incremental session)) {})
-                        :env {:defs {} :arithmetic #{}} :reused 0}
+                        :env {:defs {} :arithmetic #{}
+                              :term-memo (when (= 1 workers) (atom {}))
+                              :instances (when (= 1 workers) (atom {}))} :reused 0}
                [graph state] (if (= 1 workers)
                                (lean/fold-file path step initial)
-                               (window/fold path workers initial step #(bundle-worker policy limit %1 %2)
-                                            publish eligible?))
-               defs (get-in state [:env :defs])
+                               (window/fold path workers initial step #(bundle-worker policy limit %1 %2 %3)
+                                            publish eligible?
+                                            {:def-eligible? isolated?
+                                             :worker-init worker-caches
+                                             :prepare #(prepare-speculative %1 %2 %3 %4 coord-memo)}))
+               defs (:defs (:env state))
                n (count (:declarations graph))]
            (c/ensure! (and (pos? n) (= n (count defs) (count (:prior state)))) :inventory {})
            (swap! axioms into (keep (fn [[name d]] (when (= :axiom (:kind d)) name)) defs))
@@ -382,24 +486,34 @@
         event (assoc (dissoc result :env) :group-steps (- limit @fuel))]
     ;; A sink error aborts the audit. It is never a kernel rejection.
     (doseq [name names]
-      (report! (assoc event :name name :kind (get-in g [:declarations name :kind]))))
+      (report! (assoc event :name name :kind (:kind (get (:declarations g) name)))))
     (cond-> (assoc state :env next-env)
       (not ok) (update :rejected into names)
       (not ok) (update (:status result) + (count names)))))
 
-(defn- check-member [policy limit state [graph row name]]
+(defn- check-member [policy limit local state [graph row name]]
   (let [event (atom nil)
-        out (audit-step policy limit #(reset! event %) state graph row)
-        result @event]
-    (c/ensure! (and (= name (:name result)) (= :thm (:kind result))) :inventory {})
-    [result (get-in out [:env :defs name])]))
+        old-nodes (get-in state [:env :nodes] {})
+        wstate (assoc state :env (assoc (:env state)
+                                        :term-memo (:term-memo local)
+                                        :instances (:instances local)))
+        out (audit-step policy limit #(reset! event %) wstate graph row)
+        result @event
+        kind (:kind result)]
+    (c/ensure! (and (= name (:name result)) (or (= :thm kind) (= :def kind))) :inventory {})
+    [result (get-in out [:env :defs name])
+     (when (= :def kind) (added-nodes old-nodes (get-in out [:env :nodes])))]))
 
-(defn- publish-member [report! state [event decl]]
-  (let [{:keys [status name]} event]
+(defn- publish-member [report! state [event decl nodes]]
+  (let [{:keys [status name kind]} event]
     (report! event)
     (if (= status :checked)
-      (do (c/ensure! (and (= name (:name decl)) (= :thm (:kind decl))) :inventory {})
-          (update state :env #(assoc-in (install-type % decl) [:defs name] decl)))
+      (do (c/ensure! (and (= name (:name decl)) (= kind (:kind decl))
+                          (or (= :thm kind) (= :def kind))) :inventory {})
+          (update state :env
+                  (fn [e]
+                    (let [base (if nodes (assoc e :nodes (merge (get e :nodes {}) nodes)) e)]
+                      (assoc-in (install-type base decl) [:defs name] decl)))))
       (-> state (update :rejected conj name) (update status inc)))))
 
 (defn audit-file
@@ -412,13 +526,20 @@
    (c/ensure! (and (int? workers) (<= 1 workers 8)) :worker-count {})
    (c/ensure! (and (int? limit) (<= 1 limit 1000000)) :invalid-reduction-limit {})
    (let [generation (ec.env/binding-generation)
-         initial {:env {:defs {} :arithmetic #{}} :rejected #{} :failed 0 :dependent 0}
+         coord-memo (when (> workers 1) (atom {}))
+         initial {:env {:defs {} :arithmetic #{}
+                        :term-memo (when (= 1 workers) (atom {}))
+                        :instances (when (= 1 workers) (atom {}))} :rejected #{} :failed 0 :dependent 0}
          step #(audit-step policy limit report! %1 %2 %3)
          [g state] (if (= workers 1)
                      (lean/fold-file path step initial)
-                     (window/fold path workers initial step #(check-member policy limit %1 %2)
-                                  #(publish-member report! %1 %2) isolated?))
-         defs (get-in state [:env :defs])
+                     (window/fold path workers initial step #(check-member policy limit %1 %2 %3)
+                                  #(publish-member report! %1 %2) isolated?
+                                  {:def-eligible? isolated?
+                                   :worker-init worker-caches
+                                   :prepare #(prepare-speculative %1 %2 %3 %4 coord-memo)
+                                   :failed? #(not= :checked (:status (nth % 0)))}))
+         defs (:defs (:env state))
          n (count (:declarations g)) rejected (:rejected state)]
      (c/ensure! (and (pos? n) (= n (+ (count defs) (count rejected)))
                      (= (count rejected) (+ (:failed state) (:dependent state)))

@@ -175,15 +175,15 @@
 ;; symptom — a table that is alive, owned, and no longer recoverable.
 
 (defserver table-heir
-  (init [_] (framework/adopt-runtime!) (ok {}))
+  (init [_] (framework/adopt-runtime!) (proc.server/ok {}))
   (handle-info [:"ETS-TRANSFER" t _from nm] [st]
-    (noreply (assoc st nm t)))
+    (proc.server/noreply (assoc st nm t)))
   (handle-call [:give-to nm pid] [_from st]
     (let [t (get st nm)]
       (if (some? t)
         (do (ets/give_away t pid nil)
-            (reply :given (assoc st nm nil)))
-        (reply :nothing st)))))
+            (proc.server/reply :given (assoc st nm nil)))
+        (proc.server/reply :nothing st)))))
 
 ;; ── the owner ───────────────────────────────────────────────────────────
 
@@ -192,7 +192,7 @@
 (defn- make-table [nm spec]
   (let [type (:type spec :set)
         base (or (:options spec) [:public :named_table])
-        heir (Process/whereis HEIR)
+        heir (ec.system.process/whereis HEIR)
         opts (concat [type] base (if (some? heir) [(tuple :heir heir nm)] []))]
     (ets/new nm (to-list opts))))
 
@@ -203,11 +203,11 @@
       ;; RECLAIM before creating: a keeper that starts after its predecessor
       ;; died must resume the table the heir is holding, not make a fresh one.
       ;; This is the line that turns a crash from a data loss into a hiccup.
-      (when (some? (Process/whereis HEIR))
-        (call HEIR [:give-to (:table spec) (ec.system.process/self)]))
+      (when (some? (ec.system.process/whereis HEIR))
+        (proc.server/call HEIR [:give-to (:table spec) (ec.system.process/self)]))
       (when (missing? (tid-of (:table spec)))
         (make-table (:table spec) spec))
-      (ok {:table (:table spec)}))))
+      (proc.server/ok {:table (:table spec)}))))
 
 (defn- claim!
   "Wait — bounded — for `nm` to be owned by `keeper`.
@@ -232,18 +232,18 @@
                       {:table nm :owner (owner nm) :keeper keeper}))
       :else
       (do
-        (Process/sleep 5)
+        (ec.system.process/sleep 5)
         (recur (+ n 1))))))
 
 (defn- start-if-missing!
   "Start `srv` under `nm` unless it is already there. Losing a start race is not
    a failure — the winner's process is the one we wanted."
   [srv arg nm]
-  (when (missing? (Process/whereis nm))
+  (when (missing? (ec.system.process/whereis nm))
     (try
-      (start srv arg {:name nm})
+      (proc.server/start srv arg {:name nm})
       (catch e
-        (when (missing? (Process/whereis nm))
+        (when (missing? (ec.system.process/whereis nm))
           (throw (ex-info (str "proc.table: " nm " would not start: "
                                (if (map? e) (get e :message) (str e)))
                           {:error e})))))))
@@ -253,7 +253,7 @@
 (def ^:private launch-lock (ec.system.process/lock))
 
 (defn- start-once! [srv arg nm]
-  (when (missing? (Process/whereis nm))
+  (when (missing? (ec.system.process/whereis nm))
     (ec.system.process/with-lock launch-lock
       (fn [] (start-if-missing! srv arg nm)))))
 
@@ -262,7 +262,7 @@
   ownership remain the caller's separate operations."
  []
  (start-once! table-heir nil HEIR)
- (Process/whereis HEIR))
+ (ec.system.process/whereis HEIR))
 
 (defn hold
   "Ensure `nm` exists, is owned by a process that can outlive its users, and has
@@ -272,9 +272,9 @@
    `:ets.new` accepts, minus the type (which has its own key) and minus `:heir`
    (which is this namespace's job, and is appended for you).
 
-   Idempotent, and cheap after the first call: one `Process/whereis` per role,
-   then the assertion. Called from the first user, because a store that has to
-   be started by hand is a store that is sometimes not started."
+   Idempotent, and cheap after the first call: one `ec.system.process/whereis`
+   per role, then the assertion. Called from the first user, because a store
+   that has to be started by hand is a store that is sometimes not started."
   ([nm] (hold nm {}))
   ([nm spec]
    ;; the HEIR first: the owner names it as the table's heir AT CREATION, so a
@@ -285,7 +285,7 @@
      ;; and it must be the KEEPER that holds it. An heir holding the table is the
      ;; designed state between two owners — but `hold` is the call that ENDS that
      ;; window, so leaving it open is the failure, not the state.
-     (claim! nm (Process/whereis keeper))
+     (claim! nm (ec.system.process/whereis keeper))
      nm)))
 
 (def ^:private owned-lock (ec.system.process/lock))
@@ -300,7 +300,7 @@
   ([cell owner spec]
    (when-not (and (atom? cell)
                  (ec.system.process/process? owner) (= (ec.system/node owner) (ec.system/node))
-                 (Process/alive? owner))
+                 (ec.system.process/alive? owner))
      (throw (ex-info "Owned table requires a live local initializer and Atom"
               {:kind :invalid-table-owner})))
    (let [options (or (:options spec) [:public])

@@ -5,15 +5,9 @@
 ; scale, motion, depth. A system may also carry a :skin — kind → partial look,
 ; merged over the declared looks — and :extra CSS of its own.
 ;
-; UI is the default. Ledger, Reactor and Pebble come from the style
-; research (research/loom-style/loomstyle/system.bl), restated against the
-; kinds and roles that exist now. Each is served inside
-;
-;   @scope ([data-theme=ID]) to ([data-theme]) { … }
-;
-; (ui.style/scoped-sheet), so a subtree that names a system is drawn by it,
-; and a system shown inside another (a preview) ends the outer one's reach.
-; Every paint of every system in both modes is proved by ui.style.color/proofs.
+; Every built-in system expresses its visual skin in structured portable Loom
+; aspects (zero Web-only `:css` or `[:sub ...]` escape hatches) so Web CSS and
+; Native GPU compile forward from the exact same Enchant data.
 
 (ns ui.style.systems
   (:require [ui.style.color :as paint]))
@@ -38,8 +32,12 @@
    :unit 4 :line "1px"
    :gaps {:tight 1.5 :related 3 :group 7 :section 12}
    :radius {:control "0px" :surface "0px" :pill "0px" :none "0px"}
-   :depth {:light ["none" "none" "0 1px 0 var(--l-strong)" "7px 7px 0 var(--l-normal)"]
-           :dark  ["none" "none" "0 1px 0 var(--l-strong)" "7px 7px 0 var(--l-subtle)"]}
+   :depth {:light [[] []
+                   [{:x 0 :y 1 :blur 0 :color [:line :strong]}]
+                   [{:x 7 :y 7 :blur 0 :color [:line :normal]}]]
+           :dark  [[] []
+                   [{:x 0 :y 1 :blur 0 :color [:line :strong]}]
+                   [{:x 7 :y 7 :blur 0 :color [:line :subtle]}]]}
    :faces {:display serif :body serif :ui grotesk :data mono}
    :type {:display [400 52 1.02 "-0.026em" "none" :display]
           :title   [400 29 1.12 "-0.016em" "none" :display]
@@ -49,41 +47,46 @@
           :small   ["italic 400" 14.5 1.45 "0" "none" :body]
           :data    [400 13 1.5 "0" "none" :data]}
    :motion {:fast "70ms" :slow "160ms" :ease "linear"}
-   :ring "2px solid var(--i-text)" :ring-off "3px"
+   :ring {:width 2 :style :solid :color [:ink :text] :offset 3} :ring-off "3px"
    :skin
-   {:button {[:sub "[data-paint$=soft]"] {:css "background:none;border:0;border-bottom:1px solid currentColor;padding-inline:0;min-height:0"}
-             [:sub "[data-paint$=soft]::after"] {:css "content:'→';transition:transform var(--m-slow) var(--m-ease)"}
-             [:sub "[data-paint$=soft]:hover::after"] {:css "transform:translateX(3px)"}
-             [:sub "[data-paint$=plain]"] {:css "border-color:transparent;text-decoration:underline;text-underline-offset:.3em;text-decoration-thickness:1px"}}
-    :list {:surface :none :line :none :depth 0 :css "border-top:2px solid var(--i-text);border-bottom:1px solid var(--l-strong)"}
-    :panel {:surface :none :line :none :depth 0 :pad [5 0 2] :css "border-top:2px solid var(--i-text)"}
-    :card {:surface :none :line :none :depth 0 :pad [3 0] :css "border-bottom:1px solid var(--l-subtle)"}
-    :option {[:sub "::before"] {:css "content:'';flex:none;width:1.1em"}
-             [:on :selected :sub "::before"] {:css "content:'—';color:var(--i-accent)"}
-             [:on :cursor] {:surface :none :css "text-decoration:underline;text-underline-offset:.25em;text-decoration-thickness:1px"}
+   {:button {[:weight :soft] {:surface :none :line :none :line-b {:w 1 :color :current} :pad [0 0] :min-h 0
+                              :after {:text "→"}}
+             [:weight :soft :on :hover] {:after {:text "→" :transform [[:translate 3 0]]}}
+             [:weight :plain] {:line :none :text-decoration :underline}}
+    :list {:surface :none :line :none :depth 0
+           :line-t {:w 2 :color [:ink :text]}
+           :line-b {:w 1 :color [:line :strong]}}
+    :panel {:surface :none :line :none :depth 0 :pad [5 0 2]
+            :line-t {:w 2 :color [:ink :text]}}
+    :card {:surface :none :line :none :depth 0 :pad [3 0]
+           :line-b {:w 1 :color [:line :subtle]}}
+    :option {:before {:text "" :w "1.1em"}
+             [:on :selected] {:before {:text "—" :ink [:ink :accent] :w "1.1em"}}
+             [:on :cursor] {:surface :none :text-decoration :underline}
              [:on :selected :cursor] {:surface :none}}
     :tabs {:gap 5}
-    :tab {:pad [2 0] [:on :selected] {:css "border-bottom-color:var(--i-text)"}}
+    :tab {:pad [2 0] [:on :selected] {:line-b {:w 1 :color [:ink :text]}}}
     :segmented {:surface :none :line :none :pad 0 :gap 5}
-    :segment {:pad [1 0] :css "background:none;border:0;border-bottom:1px solid transparent;white-space:nowrap;font:inherit"
-              [:on :selected] {:surface :none :depth 0 :css "border-bottom-color:var(--i-text)"}
-              [:on :hover] {:css "background:none;color:var(--i-accent)"}}
-    :link {[:on :current] {:surface :none :css "box-shadow:inset 0 -2px 0 var(--i-accent)"}
-           [:on :hover] {:css "background:none;--ink-now:var(--i-accent)"}}
-    :entry {[:on :current] {:surface :none :css "box-shadow:inset 2px 0 0 var(--i-accent)"}}
-    :badge {:pad 0 :type :label :css "background:none;border:0;gap:.55em;white-space:nowrap"
-            [:sub "::before"] {:css "content:'';width:.6em;height:.6em;background:currentColor;flex:none"}
-            [:sub "[data-paint$=solid]"] {:css "color:var(--bg)"}}
-    :input {:surface :none :pad [2 0] :css "appearance:none;min-width:0;border:0;border-bottom:1px solid var(--l-strong)"
-            [:on :focus] {:css "outline:0;border-bottom:2px solid var(--i-accent)"}}
-    :check {:css "position:relative;flex:none;padding:0;border-radius:0;display:grid;place-items:center"}
-    :track {:h 0.25 :css "position:relative;overflow:visible;background:var(--l-strong)"}
-    :fill {:css "position:absolute;inset:-1px auto -1px 0;width:calc(var(--pct,0)*1%);background:var(--i-accent)"}
-    :thumb {:w 0.75 :h 5 :line :none :depth 0 :css "position:absolute;top:50%;left:calc(var(--pct,0)*1%);transform:translate(-50%,-50%);background:var(--i-text)"}
-    :wordmark {:type :title :css "font-style:italic;letter-spacing:-.01em"}
+    :segment {:pad [1 0] :surface :none :line :none :line-b {:w 1 :color :transparent} :white-space :nowrap
+              [:on :selected] {:surface :none :depth 0 :line-b {:w 1 :color [:ink :text]}}
+              [:on :hover] {:surface :none :ink :accent}}
+    :link {[:on :current] {:surface :none :inset-rule {:side :bottom :w 2 :color [:ink :accent]}}
+           [:on :hover] {:surface :none :ink :accent}}
+    :entry {[:on :current] {:surface :none :inset-rule {:side :left :w 2 :color [:ink :accent]}}}
+    :badge {:pad 0 :type :label :surface :none :line :none :gap 1.5 :white-space :nowrap
+            :before {:box ["0.6em" "0.6em"] :surface :current}
+            [:weight :solid] {:ink [:paint :accent :solid :bg]}}
+    :input {:surface :none :pad [2 0] :min-w 0 :line :none :line-b {:w 1 :color [:line :strong]}
+            [:on :focus] {:ring false :line-b {:w 2 :color [:ink :accent]}}}
+    :check {:position :relative :pad 0 :radius 0 :flow :grid :align :center :justify :center}
+    :track {:h 0.25 :position :relative :surface [:line :strong]}
+    :fill {:position :absolute :top -1 :bottom -1 :left 0 :surface [:ink :accent]}
+    :thumb {:w 0.75 :h 5 :line :none :depth 0 :position :absolute :top "50%" :surface [:ink :text]
+            :transform [[:translate -50 -50]]}
+    :wordmark {:type :title :font-style :italic :letter-spacing "-0.01em"}
     :caption {:type :label}
-    ;; a state is a rule over its column, not a filled ground
-    :board-col {:surface :none :pad [2 0] :css "scroll-snap-align:start;min-width:0;min-height:calc(var(--u)*24);transition:opacity .15s,background .15s,outline-color .15s;outline:2px dashed transparent;outline-offset:-2px;border-top:2px solid var(--i-text)"}}
+    :board-col {:surface :none :pad [2 0] :min-w 0 :min-h 24
+                :line-t {:w 2 :color [:ink :text]}}}
    :extra "::selection{background:var(--i-text);color:var(--s-base)}
 :where([data-part=title],[data-part=display],[data-part=heading]){text-wrap:balance}
 :where([data-part=prose]){text-wrap:pretty;hyphens:auto}"})
@@ -99,8 +102,14 @@
    :unit 3.5 :line "1px"
    :gaps {:tight 1.5 :related 3 :group 5 :section 9}
    :radius {:control "0px" :surface "0px" :pill "0px" :none "0px"}
-   :depth {:light ["none" "none" "0 0 0 1px var(--l-strong)" "0 0 0 1px var(--i-accent),6px 6px 0 var(--l-normal)"]
-           :dark  ["none" "none" "0 0 0 1px var(--l-accent)" "0 0 0 1px var(--i-accent),0 0 34px -8px var(--i-accent)"]}
+   :depth {:light [[] []
+                   [{:x 0 :y 0 :blur 0 :spread 1 :color [:line :strong]}]
+                   [{:x 0 :y 0 :blur 0 :spread 1 :color [:ink :accent]}
+                    {:x 6 :y 6 :blur 0 :color [:line :normal]}]]
+           :dark  [[] []
+                   [{:x 0 :y 0 :blur 0 :spread 1 :color [:line :accent]}]
+                   [{:x 0 :y 0 :blur 0 :spread 1 :color [:ink :accent]}
+                    {:x 0 :y 0 :blur 34 :spread -8 :color [:ink :accent]}]]}
    :faces {:display mono :body mono :ui mono :data mono}
    :type {:display [700 36 1.0 "-0.03em" "uppercase" :display]
           :title   [700 20 1.15 "0.02em" "uppercase" :display]
@@ -110,39 +119,45 @@
           :small   [400 11.5 1.4 "0.02em" "none" :body]
           :data    [400 12.5 1.45 "0" "none" :data]}
    :motion {:fast "110ms" :slow "220ms" :ease "steps(3,end)"}
-   :ring "1px dashed var(--i-accent)" :ring-off "3px"
+   :ring {:width 1 :style :dashed :color [:ink :accent] :offset 3} :ring-off "3px"
    :skin
-   {:button {:css "border-color:var(--ln,transparent);white-space:nowrap;appearance:none;clip-path:polygon(7px 0,100% 0,100% calc(100% - 7px),calc(100% - 7px) 100%,0 100%,0 7px)"
-             [:sub "::before"] {:css "content:'[';opacity:.55"}
-             [:sub "::after"] {:css "content:']';opacity:.55"}
-             [:on :hover] {:css "background:var(--fg);color:var(--bg-h)"}}
+   {:button {:line :paint :white-space :nowrap :clip-path [:chamfer 7]
+             :before {:text "[" :opacity 0.55}
+             :after  {:text "]" :opacity 0.55}
+             [:on :hover] {:surface [:ink :accent] :ink [:surface :base]}}
     :list {:surface :sunken :line :normal :depth 0}
     :panel {:surface :sunken :line :none :depth 0 :pad 4
-            :css "background:linear-gradient(var(--i-accent),var(--i-accent)) top left/14px 1px no-repeat,linear-gradient(var(--i-accent),var(--i-accent)) top left/1px 14px no-repeat,linear-gradient(var(--i-accent),var(--i-accent)) bottom right/14px 1px no-repeat,linear-gradient(var(--i-accent),var(--i-accent)) bottom right/1px 14px no-repeat,var(--s-sunken)"}
-    :card {:depth 0 :pad [2 3] :css "border-left:2px solid var(--i-accent)"}
-    :option {[:sub "::before"] {:css "content:'\\00a0';flex:none;width:1ch;color:var(--i-accent)"}
-             [:on :cursor :sub "::before"] {:css "content:'>';animation:loom-blink 1s steps(2,start) infinite"}
-             [:on :selected] {:paint [:accent :solid]}
-             [:on :selected :cursor] {:css "background:var(--bg-h)"}
-             [:on :selected :sub "::before"] {:css "color:inherit"}}
-    :tabs {:gap 0 :css "outline:none;overflow-x:auto;scrollbar-width:none;border-bottom:1px solid var(--i-accent)"}
-    :tab {:css "background:none;border:0;margin:0;white-space:nowrap"
+            :line-t {:w 1 :color [:ink :accent]}
+            :line-l {:w 1 :color [:ink :accent]}}
+    :card {:depth 0 :pad [2 3] :line-l {:w 2 :color [:ink :accent]}}
+    :option {:before {:text " " :w "1ch" :ink [:ink :accent]}
+             [:on :cursor] {:before {:text ">" :ink [:ink :accent] :blink? true}}
+             [:on :selected] {:paint [:accent :solid] :before {:text ">" :ink :inherit}}
+             [:on :selected :cursor] {:surface :paint-hover}}
+    :tabs {:gap 0 :line-b {:w 1 :color [:ink :accent]}}
+    :tab {:surface :none :line :none :margin 0 :white-space :nowrap
           [:on :selected] {:paint [:accent :solid]}}
     :segmented {:pad 0 :gap 0 :surface :none :line :normal}
     :segment {:pad [1 3] [:on :selected] {:paint [:accent :solid] :depth 0}}
-    :link {[:sub "::before"] {:css "content:'//';opacity:.5;margin-right:.35em"}
-           [:on :current] {:css "background:var(--p-accent-solid-bg);--ink-now:var(--p-accent-solid-fg);color:var(--p-accent-solid-fg)"}}
-    :badge {:css "border:var(--bw) solid var(--ln,transparent);white-space:nowrap;text-transform:uppercase;letter-spacing:.1em"}
-    :input {:surface :sunken :css "appearance:none;min-width:0;caret-color:var(--i-accent)"
-            [:on :focus] {:css "outline:0;border-color:var(--i-accent);box-shadow:0 0 0 1px var(--i-accent)"}}
-    :check {:css "position:relative;flex:none;padding:0;border-radius:0;display:grid;place-items:center"}
-    :track {:h 2.5 :css "position:relative;overflow:hidden;background:repeating-linear-gradient(90deg,var(--l-normal) 0 1px,transparent 1px 9px)"}
-    :fill {:css "position:absolute;inset:0 auto 0 0;width:calc(var(--pct,0)*1%);background:repeating-linear-gradient(90deg,var(--i-accent) 0 6px,transparent 6px 9px)"}
-    :thumb {:w 1 :h 6 :line :none :depth 0 :css "position:absolute;top:50%;left:calc(var(--pct,0)*1%);transform:translate(-50%,-50%);background:var(--i-text)"}
-    :figure {:ink :accent :css "font-variant-numeric:tabular-nums;text-shadow:0 0 18px color-mix(in oklch,var(--i-accent) 55%,transparent)"}
-    :caption {[:sub "::before"] {:css "content:'// '"}}
-    :wordmark {:type :heading :ink :accent [:sub "::before"] {:css "content:'▚ '"}}
-    :app {:css "min-height:100vh;display:grid;justify-items:center;align-content:start;background:repeating-linear-gradient(0deg,transparent 0 2px,oklch(0 0 0 / .14) 2px 3px),linear-gradient(var(--l-subtle) 1px,transparent 1px) 0 0/100% 28px,linear-gradient(90deg,var(--l-subtle) 1px,transparent 1px) 0 0/28px 100%,var(--s-base)"}}
+    :link {:before {:text "//" :opacity 0.5 :margin-r "0.35em"}
+           [:on :current] {:paint [:accent :solid]}}
+    :badge {:line :paint :white-space :nowrap :text-transform :uppercase :letter-spacing "0.1em"}
+    :input {:surface :sunken :min-w 0
+            [:on :focus] {:ring false :line {:w 1 :color [:ink :accent]}
+                          :depth [{:x 0 :y 0 :blur 0 :spread 1 :color [:ink :accent]}]}}
+    :check {:position :relative :pad 0 :radius 0 :flow :grid :align :center :justify :center}
+    :track {:h 2.5 :position :relative :paint-layers [:stripe 90 1 9 [:line :normal]]}
+    :fill {:position :absolute :top 0 :bottom 0 :left 0 :paint-layers [:stripe 90 6 9 [:ink :accent]]}
+    :thumb {:w 1 :h 6 :line :none :depth 0 :position :absolute :top "50%" :surface [:ink :text]
+            :transform [[:translate -50 -50]]}
+    :figure {:ink :accent :glow {:blur 18 :color [:alpha [:ink :accent] 0.55]}}
+    :caption {:before {:text "// "}}
+    :wordmark {:type :heading :ink :accent :before {:text "▚ "}}
+    :app {:flow :grid :align :start
+          :paint-layers [:stack
+                         [:stripe 0 2 3 [:oklch 0 0 0 0.14]]
+                         [:grid 28 1 [:line :subtle]]
+                         [:solid [:surface :base]]]}}
    :extra "::selection{background:var(--i-accent);color:var(--s-base)}"})
 
 (def pebble
@@ -156,14 +171,20 @@
    :unit 4.5 :line "1.5px"
    :gaps {:tight 1.5 :related 3 :group 6 :section 11}
    :radius {:control "999px" :surface "26px" :pill "999px" :none "0px"}
-   :depth {:light ["none"
-                   "0 1px 2px oklch(0.4 0.06 300 / .09),0 5px 14px -5px oklch(0.4 0.06 300 / .14)"
-                   "0 2px 4px oklch(0.4 0.06 300 / .08),0 16px 36px -12px oklch(0.4 0.09 300 / .24)"
-                   "0 4px 10px oklch(0.4 0.06 300 / .1),0 32px 72px -20px oklch(0.4 0.1 300 / .38)"]
-           :dark  ["none"
-                   "0 1px 0 oklch(1 0 0 / .06) inset,0 4px 12px -4px oklch(0 0 0 / .5)"
-                   "0 1px 0 oklch(1 0 0 / .07) inset,0 14px 34px -10px oklch(0 0 0 / .6)"
-                   "0 1px 0 oklch(1 0 0 / .08) inset,0 30px 70px -18px oklch(0 0 0 / .75)"]}
+   :depth {:light [[]
+                   [{:x 0 :y 1 :blur 2 :color [:oklch 0.4 0.06 300 0.09]}
+                    {:x 0 :y 5 :blur 14 :spread -5 :color [:oklch 0.4 0.06 300 0.14]}]
+                   [{:x 0 :y 2 :blur 4 :color [:oklch 0.4 0.06 300 0.08]}
+                    {:x 0 :y 16 :blur 36 :spread -12 :color [:oklch 0.4 0.09 300 0.24]}]
+                   [{:x 0 :y 4 :blur 10 :color [:oklch 0.4 0.06 300 0.10]}
+                    {:x 0 :y 32 :blur 72 :spread -20 :color [:oklch 0.4 0.10 300 0.38]}]]
+           :dark  [[]
+                   [{:x 0 :y 1 :blur 0 :color [:oklch 1 0 0 0.06] :inset? true}
+                    {:x 0 :y 4 :blur 12 :spread -4 :color [:oklch 0 0 0 0.5]}]
+                   [{:x 0 :y 1 :blur 0 :color [:oklch 1 0 0 0.07] :inset? true}
+                    {:x 0 :y 14 :blur 34 :spread -10 :color [:oklch 0 0 0 0.6]}]
+                   [{:x 0 :y 1 :blur 0 :color [:oklch 1 0 0 0.08] :inset? true}
+                    {:x 0 :y 30 :blur 70 :spread -18 :color [:oklch 0 0 0 0.75]}]]}
    :faces {:display rounded :body rounded :ui rounded :data mono}
    :type {:display [800 46 1.02 "-0.035em" "none" :display]
           :title   [750 27 1.12 "-0.022em" "none" :display]
@@ -173,33 +194,41 @@
           :small   [550 13 1.35 "0" "none" :body]
           :data    [500 13.5 1.4 "0" "none" :data]}
    :motion {:fast "230ms" :slow "420ms" :ease "cubic-bezier(.34,1.56,.64,1)"}
-   :ring "3px solid color-mix(in oklch,var(--i-accent) 50%,transparent)" :ring-off "3px"
+   :ring {:width 3 :style :solid :color [:alpha [:ink :accent] 0.5] :offset 3} :ring-off "3px"
    :skin
    {:button {:line :none :depth 1
-             [:on :hover] {:css "transform:translateY(-1.5px);box-shadow:var(--d-2)"}
-             [:on :pressed] {:css "transform:scale(.96);box-shadow:none"}
-             [:sub "[data-paint$=plain]"] {:depth 0}}
+             [:on :hover] {:transform [[:translate 0 -1.5]] :depth 2}
+             [:on :pressed] {:transform [[:scale 0.96]] :depth 0}
+             [:weight :plain] {:depth 0}}
     :surface {:line :none}
     :list {:line :none :depth 2}
     :panel {:depth 2}
-    :card {:css "border-radius:20px"}
-    :option {[:on :selected] {:css "background:var(--p-accent-soft-bg);color:var(--p-accent-soft-fg);font-weight:700"}
-             [:on :selected :cursor] {:css "background:var(--p-accent-soft-bg-h)"}
-             [:on :selected :sub "::after"] {:css "content:'✓';margin-left:auto;padding-left:1em"}}
+    :card {:radius 20}
+    :option {[:on :selected] {:surface [:paint :accent :soft :bg] :ink [:paint :accent :soft :fg] :font-weight 700
+                              :after {:text "✓" :margin-l :auto :pad-l "1em"}}
+             [:on :selected :cursor] {:surface [:paint :accent :soft :bg-h]}}
     :tabs {:line-b :none :gap 1}
-    :tab {:radius :pill :pad [2 4] :css "background:none;border:0;margin:0;white-space:nowrap"
-          [:on :selected] {:css "background:var(--p-accent-soft-bg);color:var(--p-accent-soft-fg)"}}
+    :tab {:radius :pill :pad [2 4] :surface :none :line :none :margin 0 :white-space :nowrap
+          [:on :selected] {:surface [:paint :accent :soft :bg] :ink [:paint :accent :soft :fg]}}
     :segmented {:line :none}
     :segment {:pad [1.5 3.5]}
     :link {:pad [1.5 3]
-           [:on :current] {:depth 1 :css "background:var(--p-accent-solid-bg);--ink-now:var(--p-accent-solid-fg);color:var(--p-accent-solid-fg)"}}
+           [:on :current] {:depth 1 :paint [:accent :solid]}}
     :input {:line :none :surface :sunken}
-    :check {:line :none :surface :sunken :css "position:relative;flex:none;padding:0;border-radius:999px;display:grid;place-items:center"}
+    :check {:line :none :surface :sunken :position :relative :pad 0 :radius 999 :flow :grid :align :center :justify :center}
     :switch {:line :none}
     :track {:h 2.2}
     :thumb {:w 5.5 :h 5.5 :line :none :depth 2}
     :initials {:line :none}
-    :app {:css "min-height:100vh;display:grid;justify-items:center;align-content:start;background:radial-gradient(55% 45% at 8% 0%,color-mix(in oklch,var(--p-accent-soft-bg) 85%,transparent),transparent 72%),radial-gradient(45% 40% at 100% 8%,color-mix(in oklch,var(--p-danger-soft-bg) 80%,transparent),transparent 72%),radial-gradient(50% 45% at 60% 100%,color-mix(in oklch,var(--p-info-soft-bg) 70%,transparent),transparent 72%),var(--s-base);background-attachment:fixed"}}
+    :app {:flow :grid :align :start
+          :paint-layers [:stack
+                         [:radial {:cx 0.08 :cy 0.0 :rx 0.55 :ry 0.45}
+                          [[0 [:alpha [:paint :accent :soft :bg] 0.85]] [0.72 :transparent]]]
+                         [:radial {:cx 1.0 :cy 0.08 :rx 0.45 :ry 0.40}
+                          [[0 [:alpha [:paint :danger :soft :bg] 0.80]] [0.72 :transparent]]]
+                         [:radial {:cx 0.60 :cy 1.0 :rx 0.50 :ry 0.45}
+                          [[0 [:alpha [:paint :info :soft :bg] 0.70]] [0.72 :transparent]]]
+                         [:solid [:surface :base]]]}}
    :extra "::selection{background:var(--p-accent-soft-bg);color:var(--p-accent-soft-fg)}"})
 
 (def all "Every system UI ships, the default first." [loom ledger reactor pebble])

@@ -21,7 +21,9 @@
         (assoc st :reasons (assoc rs key reason))))
     st))
 
-(defn- split-qualified [s]
+(defn split-qualified
+  "Split a qualified `ns/name` string into `[ns name]`, or nil if unqualified."
+  [s]
   (let [idx (ec.str/index-of s "/")]
     (when (and (some? idx) (> idx 0) (< (+ idx 1) (ec.str/length s)))
       [(ec.str/slice s 0 idx) (ec.str/slice s (+ idx 1))])))
@@ -186,6 +188,23 @@
                    (mark-protocol s graph sym [:const-sym def-ns sym]))
                  st6))))
 
+(defn- meta-marked-vars [graph marker-key]
+  (let [ns-vars (:ns-vars graph)]
+    (reduce (fn [acc ns-entry]
+              (let [ns (first ns-entry)
+                    vars (second ns-entry)]
+                (reduce (fn [inner var-entry]
+                          (let [sym (first var-entry)
+                                entry (second var-entry)
+                                m (:meta entry)]
+                            (if (and (some? m) (get m marker-key))
+                              (conj inner [ns sym])
+                              inner)))
+                        acc
+                        (seq vars))))
+            []
+            (seq ns-vars))))
+
 (defn- mark-root [st graph root]
   (let [pair (split-qualified root)]
     (if (some? pair)
@@ -197,22 +216,41 @@
           st1))
       (mark-global st graph root [:root root]))))
 
+(defn- drain-work [st0 graph]
+  (let [fns (:fns graph)]
+    (loop [st st0]
+      (let [wb (:work-bags st)]
+        (if (some? (seq wb))
+          (let [item (first wb)
+                st-pop (assoc st :work-bags (rest wb))]
+            (recur (trace-bag st-pop graph (nth item 0) (nth item 1))))
+          (let [wf (:work-fns st)]
+            (if (some? (seq wf))
+              (let [fid (first wf)
+                    uf (nth fns fid)
+                    st-pop (assoc st :work-fns (rest wf))]
+                (recur (trace-bag st-pop graph (:def-ns uf) (:edges uf))))
+              st)))))))
+
 (defn shake
   "Compute the reachable subset of `graph` from `roots`.
 
    Optional `opts`:
-   - `:runtime-roots` (default `[\"ec.system/boot!\" \"ec.system.process/lock\" \"ec.system.process/with-lock\"]`):
-     implicit lifecycle & ephemeral-lock runtime roots retained whenever present in `:ns-vars`.
+   - `:runtime-roots`: explicit vector of qualified root names; when omitted,
+     discovers all vars annotated with `^:ec.image/runtime-root` (falling back
+     to `[\"ec.system/boot!\"]` for synthetic graphs without metadata markers).
+   - `:tx-fn-roots?` (default `true`): when `datom.tx` is reachable, also retain
+     all vars annotated with `^:datom/tx-fn` (e.g. declared via `datom/deftx`)
+     so quoted-symbol transaction functions survive tree-shaking.
    - `:explain?` (default `false`): record `:reasons` explaining why each kept
      item survived."
   ([graph roots] (shake graph roots nil))
   ([graph roots opts]
    (let [explain? (if (and (some? opts) (:explain? opts)) true false)
-         rt-roots (if (and (some? opts) (contains? opts :runtime-roots))
-                    (:runtime-roots opts)
-                    ["ec.system/boot!"
-                     "ec.system.process/lock"
-                     "ec.system.process/with-lock"])
+         explicit-rt? (and (some? opts) (contains? opts :runtime-roots))
+         tx-fn-roots? (if (and (some? opts) (contains? opts :tx-fn-roots?))
+                        (if (:tx-fn-roots? opts) true false)
+                        true)
          init {:kept-fns #{}
                :kept-ns-vars {}
                :kept-globals #{}
@@ -227,21 +265,32 @@
                :explain? explain?
                :reasons {}}
          st0 (trace-vec roots (fn [s r] (mark-root s graph r)) init)
-         st1 (trace-vec rt-roots (fn [s r] (mark-root s graph r)) st0)
-         fns (:fns graph)
-         done (loop [st st1]
-                (let [wb (:work-bags st)]
-                  (if (some? (seq wb))
-                    (let [item (first wb)
-                          st-pop (assoc st :work-bags (rest wb))]
-                      (recur (trace-bag st-pop graph (nth item 0) (nth item 1))))
-                    (let [wf (:work-fns st)]
-                      (if (some? (seq wf))
-                        (let [fid (first wf)
-                              uf (nth fns fid)
-                              st-pop (assoc st :work-fns (rest wf))]
-                          (recur (trace-bag st-pop graph (:def-ns uf) (:edges uf))))
-                        st)))))
+         st1 (if explicit-rt?
+               (trace-vec (:runtime-roots opts) (fn [s r] (mark-root s graph r)) st0)
+               (let [meta-rts (meta-marked-vars graph :ec.image/runtime-root)]
+                 (if (pos? (count meta-rts))
+                   (trace-vec meta-rts
+                              (fn [s pair]
+                                (let [ns (nth pair 0)
+                                      nm (nth pair 1)
+                                      why [:runtime-root ns nm]
+                                      s1 (mark-ns-var s graph ns nm why)]
+                                  (if (core-ns? ns)
+                                    (mark-global s1 graph nm why)
+                                    s1)))
+                              st0)
+                   (mark-root st0 graph "ec.system/boot!"))))
+         done1 (drain-work st1 graph)
+         done (if (and tx-fn-roots? (contains? (:kept-ns-vars done1) "datom.tx"))
+                (let [tx-vars (meta-marked-vars graph :datom/tx-fn)
+                      st-tx (trace-vec tx-vars
+                                       (fn [s pair]
+                                         (let [ns (nth pair 0)
+                                               nm (nth pair 1)]
+                                           (mark-ns-var s graph ns nm [:tx-fn ns nm])))
+                                       done1)]
+                  (drain-work st-tx graph))
+                done1)
          res {:fns (:kept-fns done)
               :ns-vars (:kept-ns-vars done)
               :globals (:kept-globals done)

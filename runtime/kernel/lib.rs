@@ -16,7 +16,7 @@ mod closure_edges {
     // The standalone VM has no Enchant evaluator frames. Foreign closures
     // stay opaque, so any cells they hold remain external GC roots.
     pub(crate) fn trace(
-        _: &mut Trial<'_>,
+        _: &mut Trial,
         _: usize,
         _: &Arc<dyn std::any::Any + Send + Sync>,
         _: usize,

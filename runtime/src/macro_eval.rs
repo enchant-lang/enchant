@@ -295,6 +295,40 @@ impl FastOp {
             _ => None,
         }
     }
+    #[inline]
+    pub(crate) fn canonical_name(self) -> &'static str {
+        match self {
+            Self::NilP => "nil?", Self::SomeP => "some?", Self::Not => "not",
+            Self::Eq => "=", Self::NotEq => "not=",
+            Self::Add => "+", Self::Sub => "-", Self::Mul => "*",
+            Self::Quot => "quot", Self::Rem => "rem",
+            Self::Lt => "<", Self::Gt => ">", Self::Le => "<=", Self::Ge => ">=",
+            Self::Inc => "inc", Self::Dec => "dec",
+            Self::BitAnd => "bit-and", Self::BitOr => "bit-or", Self::BitXor => "bit-xor",
+            Self::BitShiftLeft => "bit-shift-left", Self::BitShiftRight => "bit-shift-right",
+            Self::Compare => "compare",
+            Self::Get => "get", Self::Assoc => "assoc", Self::Conj => "conj",
+            Self::Count => "count", Self::First => "first", Self::Second => "second",
+            Self::Rest => "rest", Self::Nth => "nth",
+            Self::Str => "str", Self::StringP => "string?", Self::VectorP => "vector?",
+            Self::MapP => "map?", Self::KeywordP => "keyword?", Self::EmptyP => "empty?",
+            Self::StrLen => "ec.str/length", Self::StrStartsWith => "ec.str/starts-with?",
+            Self::StrEndsWith => "ec.str/ends-with?",
+            Self::TimeFromUnix => "ec.time/from-unix", Self::TimeToUnix => "ec.time/to-unix",
+            Self::HtmlRender => "ec.html/render", Self::HtmlEscape => "ec.html/escape",
+            Self::HtmlRealize => "ec.html/realize",
+        }
+    }
+
+    #[inline]
+    pub(crate) fn canonical_atom(self) -> AtomId {
+        intern_atom(self.canonical_name())
+    }
+}
+
+#[inline]
+pub(crate) fn fast_op_atom(fast_id: u16) -> Option<AtomId> {
+    FastOp::from_u16(fast_id).map(|op| op.canonical_atom())
 }
 
 #[inline]
@@ -551,6 +585,7 @@ pub struct SharedWorld {
     pub protocol_methods: HashMap<String, Vec<AtomId>>,
     pub loaded_ns: HashSet<String>,
     pub lazy_load_lock: Arc<std::sync::Mutex<()>>,
+    pub paged_image: Option<Arc<crate::ecimg::PagedImageStore>>,
     pub load_paths: Vec<PathBuf>,
     pub ns_paths: HashMap<String, PathBuf>,
     pub loaded_sources: HashMap<PathBuf, Arc<str>>,
@@ -626,6 +661,7 @@ impl EvalRuntime {
                 "cljs.core".to_string(),
             ]),
             lazy_load_lock: Arc::new(std::sync::Mutex::new(())),
+            paged_image: None,
             load_paths: builtin_paths(Path::new("runtime"), false)
                 .chain([PathBuf::from("src"), PathBuf::from(".")]).collect(),
             ns_paths: HashMap::new(),
@@ -1101,10 +1137,84 @@ impl EvalRuntime {
         val
     }
 
+    /// Materialize a single demand-paged `ECIMG004` function (and its pre-compiled
+    /// bytecode) on first call, serialized via `lazy_load_lock` without perturbing
+    /// `REDEF_EPOCH`.
+    pub(crate) fn materialize_paged_fn(&self, idx: usize) -> Arc<UserFn> {
+        let (lock, store_opt) = {
+            let w = self.world.read().unwrap();
+            let cur = &w.user_fns[idx];
+            if cur.def_ns != crate::ecimg::PAGED_FN_NS {
+                return Arc::clone(cur);
+            }
+            (Arc::clone(&w.lazy_load_lock), w.paged_image.clone())
+        };
+        let _guard = lock.lock().unwrap();
+        {
+            let w = self.world.read().unwrap();
+            if w.user_fns[idx].def_ns != crate::ecimg::PAGED_FN_NS {
+                return Arc::clone(&w.user_fns[idx]);
+            }
+        }
+        let Some(store) = store_opt else {
+            return Arc::clone(&self.world.read().unwrap().user_fns[idx]);
+        };
+        match store.decode_fn(idx) {
+            Ok((uf, bc_opt)) => {
+                let arc_uf = Arc::new(uf);
+                let arc_bc = bc_opt.map(Arc::new);
+                {
+                    let mut w = self.world.write().unwrap();
+                    w.user_fns[idx] = Arc::clone(&arc_uf);
+                    if idx < w.bc_fns.len() {
+                        w.bc_fns[idx] = arc_bc;
+                    }
+                }
+                // Refresh other threads' caches without perturbing REDEF_EPOCH.
+                self.world_ver.fetch_add(1, Ordering::Release);
+                arc_uf
+            }
+            Err(e) => panic!("ecimg004: failed to materialize paged fn {}: {}", idx, e),
+        }
+    }
+
+    pub(crate) fn materialize_all_paged_fns(&self) {
+        let pending: Vec<usize> = {
+            let w = self.world.read().unwrap();
+            if w.paged_image.is_none() {
+                return;
+            }
+            w.user_fns
+                .iter()
+                .enumerate()
+                .filter_map(|(i, uf)| (uf.def_ns == crate::ecimg::PAGED_FN_NS).then_some(i))
+                .collect()
+        };
+        for fid in pending {
+            let _ = self.materialize_paged_fn(fid);
+        }
+    }
+
     #[inline]
     pub fn get_user_fn_cached(&mut self, idx: usize) -> Arc<UserFn> {
         if let Some(f) = self.fn_cache.get(idx) {
-            return Arc::clone(f);
+            if f.def_ns != crate::ecimg::PAGED_FN_NS {
+                return Arc::clone(f);
+            }
+        }
+        let need_materialize = {
+            let w = self.world.read().unwrap();
+            w.user_fns
+                .get(idx)
+                .is_some_and(|uf| uf.def_ns == crate::ecimg::PAGED_FN_NS)
+        };
+        if need_materialize {
+            let uf = self.materialize_paged_fn(idx);
+            self.sync_cache();
+            if idx < self.fn_cache.len() {
+                self.fn_cache[idx] = Arc::clone(&uf);
+            }
+            return uf;
         }
         let w = self.world.read().unwrap();
         if self.fn_cache.len() < w.user_fns.len() {
@@ -1117,7 +1227,21 @@ impl EvalRuntime {
     pub fn get_bc_fn_cached(&mut self, idx: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
         if cfg!(target_os = "android") || self.fuel_limit.is_some() || self.condition_hook.is_some() { return None; }
         self.sync_cache();
-        self.bc_cache.get(idx).and_then(|o| o.clone())
+        if let Some(Some(bc)) = self.bc_cache.get(idx) {
+            return Some(Arc::clone(bc));
+        }
+        let need_materialize = {
+            let w = self.world.read().unwrap();
+            w.user_fns
+                .get(idx)
+                .is_some_and(|uf| uf.def_ns == crate::ecimg::PAGED_FN_NS)
+        };
+        if need_materialize {
+            let _ = self.materialize_paged_fn(idx);
+            self.sync_cache();
+            return self.bc_cache.get(idx).and_then(|o| o.clone());
+        }
+        None
     }
 
     /// Borrow a cached `BytecodeFn` reference alongside `vm_regs` without bumping
@@ -1135,8 +1259,9 @@ impl EvalRuntime {
         Some((bc, &self.vm_regs))
     }
 
-    /// Lazy Tier-0 promotion: compile hot user fns to register bytecode on call #4,
-    /// which then auto-tiers to Option C x86_64 machine code on call #64!
+    /// Lazy Tier-0 promotion: compile loop-containing fns immediately on call #1
+    /// (avoiding O(N^2) AST tree-walker loops on one-shot streaming fns like
+    /// `fold-records`/`fold-file`), and non-loop fns on call #4.
     pub fn maybe_promote_bc_fn(&mut self, fid: usize) -> Option<Arc<crate::ec_vm::BytecodeFn>> {
         if cfg!(target_os = "android") || self.fuel_limit.is_some() || self.condition_hook.is_some() { return None; }
         if fid >= self.fn_hot_calls.len() {
@@ -1148,11 +1273,44 @@ impl EvalRuntime {
         }
         let next = c + 1;
         self.fn_hot_calls[fid] = next;
-        if next < 4 {
+        let uf_tmp = if next == 1 {
+            let uf = self.get_user_fn_cached(fid);
+            fn form_has_loop(v: &Value, depth: usize) -> bool {
+                if depth == 0 {
+                    return false;
+                }
+                if let Some(h) = v.as_heap() {
+                    match &h.payload {
+                        HeapPayload::Cons(hd, tl) => {
+                            if let Some(sym) = hd.as_symbol() {
+                                let s = atom_name(sym);
+                                if matches!(s.as_str(), "loop" | "loop*" | "recur" | "doseq" | "dotimes") {
+                                    return true;
+                                }
+                            }
+                            form_has_loop(hd, depth - 1) || form_has_loop(tl, depth - 1)
+                        }
+                        HeapPayload::Vec(xs) => xs.iter().any(|x| form_has_loop(x, depth - 1)),
+                        _ => false,
+                    }
+                } else {
+                    false
+                }
+            }
+            let has_loop = uf
+                .clauses
+                .iter()
+                .any(|cl| cl.body.iter().any(|b| form_has_loop(b, 14)));
+            if !has_loop {
+                return None;
+            }
+            uf
+        } else if next < 4 {
             return None;
-        }
+        } else {
+            self.get_user_fn_cached(fid)
+        };
         self.fn_hot_calls[fid] = u32::MAX;
-        let uf_tmp = self.get_user_fn_cached(fid);
         let compiled_bc = crate::ec_vm::compile_user_fn(self, &uf_tmp)?;
         let arc_bc = Arc::new(compiled_bc);
         {
@@ -1312,8 +1470,13 @@ impl EvalRuntime {
     }
 
     pub fn get_user_fn(&self, idx: usize) -> Arc<UserFn> {
-        let w = self.world.read().unwrap();
-        Arc::clone(&w.user_fns[idx])
+        {
+            let w = self.world.read().unwrap();
+            if w.user_fns[idx].def_ns != crate::ecimg::PAGED_FN_NS {
+                return Arc::clone(&w.user_fns[idx]);
+            }
+        }
+        self.materialize_paged_fn(idx)
     }
 
     pub fn define_macro(&self, sym: AtomId, fid: usize) {
@@ -1679,8 +1842,8 @@ impl EvalRuntime {
             ("ec.data.bytes", include_bytes!("../../packages/ec/src/data/bytes.ec").as_slice()),
             ("ec.data.codec", include_bytes!("../../packages/ec/src/data/codec.ec").as_slice()),
             ("ec.core.functions", include_bytes!("../../packages/ec/src/core/functions.ec").as_slice()),
-            ("ec.system.process", include_bytes!("../../packages/ec/src/system/process.ec").as_slice()),
             ("ec.system", include_bytes!("../../packages/ec/src/system.ec").as_slice()),
+            ("ec.system.process", include_bytes!("../../packages/ec/src/system/process.ec").as_slice()),
             ("ec.system.timer", include_bytes!("../../packages/ec/src/system/timer.ec").as_slice()),
             ("ec.data.sorted", include_bytes!("../../packages/ec/src/data/sorted.ec").as_slice()),
         ] {
@@ -3456,7 +3619,7 @@ impl EvalRuntime {
                         self.define_macro(n, fid);
                     }
                     let qsym = self.canonical_var_sym(n);
-                    let mut vm = if let Some(am) = &attr_meta {
+                    let mut extra_meta = if let Some(am) = &attr_meta {
                         if am.is_map_like() { am.clone() } else { Value::empty_map() }
                     } else {
                         Value::empty_map()
@@ -3466,13 +3629,20 @@ impl EvalRuntime {
                         if let Ok(em) = self.eval_val(&name_meta, env) {
                             if em.is_map_like() {
                                 for (k, v) in em.map_entries() {
-                                    vm = vm.map_assoc(k, v);
+                                    extra_meta = extra_meta.map_assoc(k, v);
                                 }
                             }
                         }
                     }
+                    let mut vm = extra_meta.clone();
                     vm = vm.map_assoc(Value::keyword("name"), Value::sym_id(n));
                     vm = vm.map_assoc(Value::keyword("arglists"), arglists.clone());
+                    if is_macro {
+                        vm = vm.map_assoc(Value::keyword("macro"), Value::bool(true));
+                    }
+                    if is_private {
+                        vm = vm.map_assoc(Value::keyword("private"), Value::bool(true));
+                    }
                     if let Some(d) = &doc {
                         vm = vm.map_assoc(Value::keyword("doc"), Value::string(d));
                         if self.current_ns.starts_with("clojure.")
@@ -3488,7 +3658,8 @@ impl EvalRuntime {
                             w.var_meta.insert(n, vm);
                         }
                     }
-                    self.record_var_meta(n, doc, Some(arglists), attr_meta, is_macro, is_private);
+                    let merged_extra = if extra_meta.map_len() > 0 { Some(extra_meta) } else { None };
+                    self.record_var_meta(n, doc, Some(arglists), merged_extra, is_macro, is_private);
                     return Ok(EvalFlow::Val(clos));
                 }
                 "defprotocol" => {
@@ -5194,7 +5365,19 @@ impl EvalRuntime {
         Ok(a == b)
     }
 
+    /// O(1) direct integer-indexed fast-op dispatch for `ec_vm::Op::CallPrim`
+    /// and `Op::CallDynamic` on `Value::Prim`. Zero `atom_name` string lookup or `RwLock`.
     #[inline]
+    pub(crate) fn call_fast_op_id(&mut self, fast_id: u16, args: &[Value]) -> Result<Value, String> {
+        if let Some(op) = FastOp::from_u16(fast_id) {
+            if let Some(v) = self.try_fast_op(op, args)? {
+                return Ok(v);
+            }
+            return self.call_symbol_builtin(op.canonical_atom(), args);
+        }
+        Err(format!("unknown fast_op id: {}", fast_id))
+    }
+
     fn try_fast_op(&mut self, op: FastOp, args: &[Value]) -> Result<Option<Value>, String> {
         match op {
             FastOp::NilP => Ok(Some(Value::bool(args.first().map(|v| v.is_nil()).unwrap_or(true)))),
@@ -6290,8 +6473,85 @@ impl EvalRuntime {
                 Ok(Value::vec(names.into_iter().map(|s| Value::string(&s)).collect()))
             }
             "ec.compiler.world/graph" => {
+                self.materialize_all_paged_fns();
                 let w = self.world.read().unwrap();
                 Ok(crate::ecimg::extract_world_graph(&w))
+            }
+            "ec.compiler.world/vm-audit" => {
+                self.materialize_all_paged_fns();
+                let prefix = args
+                    .first()
+                    .filter(|v| !v.is_nil())
+                    .map(crate::host_ec::value_to_string_loose)
+                    .unwrap_or_default();
+                let snapshot: Vec<(usize, Arc<UserFn>, bool)> = {
+                    let w = self.world.read().unwrap();
+                    w.user_fns
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, uf)| !uf.is_macro && (prefix.is_empty() || uf.def_ns.starts_with(&prefix)))
+                        .map(|(i, uf)| {
+                            let already_bc = w.bc_fns.get(i).and_then(|o| o.as_ref()).is_some();
+                            (i, Arc::clone(uf), already_bc)
+                        })
+                        .collect()
+                };
+                let mut total = 0i64;
+                let mut compiled = 0i64;
+                let mut already_promoted = 0i64;
+                let mut reasons: HashMap<String, i64> = HashMap::new();
+                let mut bailed_fns: Vec<Value> = Vec::new();
+                for (fid, uf, was_bc) in snapshot {
+                    total += 1;
+                    if was_bc {
+                        already_promoted += 1;
+                    }
+                    match crate::ec_vm::compile_user_fn_diagnosed(self, &uf) {
+                        Ok(_) => compiled += 1,
+                        Err(reason) => {
+                            *reasons.entry(reason.clone()).or_insert(0) += 1;
+                            if bailed_fns.len() < 128 {
+                                let nm = uf
+                                    .name
+                                    .map(atom_name)
+                                    .unwrap_or_else(|| format!("<anon#{}>", fid));
+                                bailed_fns.push(
+                                    Value::empty_map()
+                                        .map_assoc(Value::keyword("fid"), Value::int(fid as i64))
+                                        .map_assoc(Value::keyword("ns"), Value::string(&uf.def_ns))
+                                        .map_assoc(Value::keyword("name"), Value::string(&nm))
+                                        .map_assoc(Value::keyword("reason"), Value::string(&reason)),
+                                );
+                            }
+                        }
+                    }
+                }
+                let mut rmap = Value::empty_map();
+                for (k, v) in reasons {
+                    rmap = rmap.map_assoc(Value::string(&k), Value::int(v));
+                }
+                Ok(Value::empty_map()
+                    .map_assoc(Value::keyword("prefix"), Value::string(&prefix))
+                    .map_assoc(Value::keyword("total"), Value::int(total))
+                    .map_assoc(Value::keyword("compiled"), Value::int(compiled))
+                    .map_assoc(Value::keyword("already-promoted"), Value::int(already_promoted))
+                    .map_assoc(Value::keyword("bailed"), Value::int(total - compiled))
+                    .map_assoc(Value::keyword("reasons"), rmap)
+                    .map_assoc(Value::keyword("bailed-fns"), Value::vec(bailed_fns)))
+            }
+            "ec.image/paged-stats" => {
+                let w = self.world.read().unwrap();
+                let total = w.user_fns.len();
+                let unmaterialized = w
+                    .user_fns
+                    .iter()
+                    .filter(|uf| uf.def_ns == crate::ecimg::PAGED_FN_NS)
+                    .count();
+                Ok(Value::empty_map()
+                    .map_assoc(Value::keyword("paged?"), Value::bool(w.paged_image.is_some()))
+                    .map_assoc(Value::keyword("total-fns"), Value::int(total as i64))
+                    .map_assoc(Value::keyword("materialized-fns"), Value::int((total - unmaterialized) as i64))
+                    .map_assoc(Value::keyword("unmaterialized-fns"), Value::int(unmaterialized as i64)))
             }
             "ec.system/lazy-modules" => {
                 let w = self.world.read().unwrap();
@@ -8253,6 +8513,7 @@ impl EvalRuntime {
                         protocol_methods: parent.protocol_methods.clone(),
                         loaded_ns: parent.loaded_ns.clone(),
                         lazy_load_lock: Arc::new(std::sync::Mutex::new(())),
+                        paged_image: parent.paged_image.clone(),
                         load_paths: parent.load_paths.clone(),
                         ns_paths: parent.ns_paths.clone(),
                         loaded_sources: parent.loaded_sources.clone(),
@@ -8943,7 +9204,8 @@ impl EvalRuntime {
                     "ec.data.views/new", "ec.data.views/delta!", "ec.data.views/totals",
                     "compiler.jit/tier-stats", "ec.mem/stats", "ec.mem/collect!", "ec.trace/reset!",
                     "ec.kernel/prim", "ec.kernel/prim?", "ec.kernel/prim-name", "ec.kernel/prims",
-                    "ec.compiler.world/graph", "ec.system/lazy-modules",
+                    "ec.compiler.world/graph", "ec.compiler.world/vm-audit",
+                    "ec.system/lazy-modules", "ec.image/paged-stats",
                 ] {
                     names.insert(s.to_string());
                 }
@@ -11216,4 +11478,14 @@ mod native_sort_tests {
 
 pub fn is_host_namespace(name: &str) -> bool {
     matches!(name.split(['.', '/']).next(), Some("ec" | "dev" | "compiler" | "compute"))
+}
+
+pub(crate) fn is_lazy_embedded_symbol(full_name: &str) -> bool {
+    if let Some((ns, _)) = full_name.split_once('/') {
+        let bare = ns.strip_prefix("Elixir.").unwrap_or(ns);
+        LAZY_STORE_MODULES.iter().any(|&(n, _)| n == bare)
+            || LAZY_BEAM_COMPAT_NS.binary_search(&bare).is_ok()
+    } else {
+        false
+    }
 }

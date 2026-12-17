@@ -71,6 +71,7 @@ impl RequestArena {
             unsafe {
                 ptr.write(HeapObj {
                     rc: AtomicU32::new(u32::MAX / 2),
+                    hash_cache: AtomicU32::new(0),
                     payload,
                 });
                 self.drop_list.push(ptr);

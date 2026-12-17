@@ -11,6 +11,7 @@
 
 (ns ui.render.engine.gl
   (:require [clojure.string :as str]
+            [ui.render.engine.scene :as scene]
             [ui.style.color :as paint]
             [ui.style.motion :as motion]
             [ui.style.material :as material]))
@@ -368,17 +369,56 @@
 
         :else nil))))
 
+(defn legacy-node->hiccup
+  "Adapt a legacy `{:type :column :props ... :children [...]}` Android/GL tree
+   into canonical portable Hiccup so both paths share one layout + Display List IR."
+  [node]
+  (if-not (map? node)
+    node
+    (let [t (node-type node)
+          p (or (:props node) {})
+          kids (mapv legacy-node->hiccup (or (:children node) []))
+          base-attrs (cond-> {}
+                       (:id p) (assoc :key (:id p))
+                       (:width p) (assoc :w (:width p))
+                       (:height p) (assoc :h (:height p))
+                       (:padding p) (assoc :pad (:padding p))
+                       (or (:gap p) (:spacing p)) (assoc :gap (or (:gap p) (:spacing p)))
+                       (:background p) (assoc :surface (argb->rgba-f32 (:background p)))
+                       (:border_color p) (assoc :border (argb->rgba-f32 (:border_color p)))
+                       (:border_width p) (assoc :border-w (:border_width p))
+                       (:corner_radius p) (assoc :radius (:corner_radius p))
+                       (:material p) (assoc :material (:material p))
+                       (or (:motion p) (:spring p)) (assoc :motion (or (:motion p) (:spring p)))
+                       (:opacity p) (assoc :opacity (:opacity p))
+                       (:transform p) (assoc :transform (:transform p))
+                       (:on_tap p) (assoc :on-click (:on_tap p)))]
+      (case t
+        "column" (into [:stack base-attrs] kids)
+        "row"    (into [:row base-attrs] kids)
+        "box"    (into [:box base-attrs] kids)
+        "scroll" (into [:scroll base-attrs] kids)
+        "divider" [:hr base-attrs]
+        "text"   [:text (cond-> base-attrs
+                          (:text_color p) (assoc :ink (argb->rgba-f32 (:text_color p))))
+                  (str (or (:text p) ""))]
+        "text_field" [:input (assoc base-attrs :value (str (or (:value p) "")) :placeholder (str (or (:placeholder p) "")))]
+        "gpu_view" [:canvas (assoc base-attrs :shader (str (or (:shader p) "")) :uniforms (:uniforms p))]
+        (into [:box base-attrs] kids)))))
+
 ;; ── Public API: compile, find-hit, render! ──────────────────────────────────
 
 (defn compile-tree
-  "Lay out `tree` into viewport `[vw vh]` (dp) with optional `scroll-y`.
-   Returns `{:ops [...] :hits [...]}`."
+  "Lay out `tree` (either portable Hiccup vector or legacy `{:type ...}` map) into
+   viewport `[vw vh]` (dp) with optional `scroll-y`. Returns `{:ops [...] :hits [...]}`."
   ([tree vw vh] (compile-tree tree vw vh 0.0))
   ([tree vw vh scroll-y]
-   (let [ops (atom [])
-         hits (atom [])]
-     (emit-node! ops hits scroll-y tree 0.0 0.0 (double vw) (double vh))
-     {:ops @ops :hits @hits})))
+   (if (vector? tree)
+     (scene/gl-frame tree (int vw) (int vh) :loom {:document-scroll (int (or scroll-y 0))})
+     (let [ops (atom [])
+           hits (atom [])]
+       (emit-node! ops hits scroll-y tree 0.0 0.0 (double vw) (double vh))
+       {:ops @ops :hits @hits}))))
 
 (defn find-hit
   "Pure-Enchant hit-test (unified with `ecwm/shell.ec`): topmost hit at `(px, py)`."

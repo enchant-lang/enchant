@@ -1,36 +1,55 @@
 (ns logic.kernel.level)
 
+(defn- fail-level!
+  ([msg] (throw msg))
+  ([msg data] (throw (ex-info msg data))))
+
+(defn- valid-param-name? [a]
+  (if (and (vector? a) (pos? (count a)))
+    (let [n (count a)]
+      (loop [i 0]
+        (if (= i n)
+          true
+          (let [seg (nth a i)]
+            (if (or (string? seg) (and (int? seg) (<= 0 seg)))
+              (recur (inc i))
+              false)))))
+    false))
+
 ;; A small universe can occur many times in an instantiated signature.
 ;; Charge each output occurrence, including the full replacement at its
 ;; insertion depth. Universe arguments belong to the caller, so never
 ;; substitute into them a second time.
 (defn- visit [remaining us u depth]
-  (when (or (> depth 256) (neg? (swap! remaining dec)))
-    (throw (ex-info "Universe expansion limit"
-                    {:reason :universe-budget :phase :generated-level :depth depth})))
+  (let [left (dec @remaining)]
+    (reset! remaining left)
+    (when (or (> depth 256) (< left 0))
+      (fail-level! "Universe expansion limit"
+                   {:reason :universe-budget :phase :generated-level :depth depth})))
   (if (= :zero u) u
-    (do
-      (when-not (and (vector? u) (= (count u) (if (contains? #{:param :succ} (first u)) 2 3)))
-        (throw "Malformed universe"))
-      (let [[op a b] u child (inc depth)]
+    (let [[op a b] u]
+      (when-not (and (vector? u)
+                     (= (count u) (case op :param 2 :succ 2 3)))
+        (fail-level! "Malformed universe"))
+      (let [child (inc depth)]
         (case op
           :param
           (do
-            (when-not (and (vector? a) (seq a)
-                           (every? #(or (string? %) (and (int? %) (<= 0 %))) a))
-              (throw "Malformed universe parameter"))
+            (when-not (valid-param-name? a)
+              (fail-level! "Malformed universe parameter"))
             (if us
-              (let [value (or (get us a) (throw (ex-info "Unbound universe"
-                                                          {:reason :unbound-universe :level u})))]
+              (let [value (or (get us a) (fail-level! "Unbound universe"
+                                                      {:reason :unbound-universe :level u}))]
                 (if (= value :zero) value
-                  (do (swap! remaining inc)
+                  (do (reset! remaining (inc @remaining))
                       (visit remaining nil value depth))))
               u))
           :succ (let [x (visit remaining us a child)] (if us [:succ x] u))
-          (do
-            (when-not (contains? #{:max :imax} op) (throw "Unknown universe"))
-            (let [x (visit remaining us a child) y (visit remaining us b child)]
-              (if us [op x y] u))))))))
+          :max (let [x (visit remaining us a child) y (visit remaining us b child)]
+                 (if us [:max x y] u))
+          :imax (let [x (visit remaining us a child) y (visit remaining us b child)]
+                  (if us [:imax x y] u))
+          (fail-level! "Unknown universe"))))))
 
 (defn specializer [us]
   (let [remaining (atom 50000) bindings (or us {})]
@@ -38,7 +57,84 @@
 
 (defn substitute [us u] ((specializer us) u))
 
-(defn validate! [u] (visit (atom 50000) nil u 1))
+;; Zero-atom, zero-closure recursive validator for universe levels (depth <= 256, budget <= 50000).
+;; Eligible for native x86-64 JIT via cold_throw uncommon traps!
+(defn- validate-rec [u depth remaining]
+  (let [left (dec remaining)]
+    (when (or (> depth 256) (< left 0))
+      (throw (ex-info "Universe expansion limit"
+                      {:reason :universe-budget :phase :generated-level :depth depth})))
+    (if (= :zero u)
+      left
+      (do
+        (when-not (vector? u)
+          (throw "Malformed universe"))
+        (let [op (nth u 0)
+              n (count u)
+              child (inc depth)]
+          (case op
+            :param (do (when-not (= n 2) (throw "Malformed universe"))
+                       (when-not (valid-param-name? (nth u 1))
+                         (throw "Malformed universe parameter"))
+                       left)
+            :succ (do (when-not (= n 2) (throw "Malformed universe"))
+                      (validate-rec (nth u 1) child left))
+            :max (do (when-not (= n 3) (throw "Malformed universe"))
+                     (let [r1 (validate-rec (nth u 1) child left)]
+                       (validate-rec (nth u 2) child r1)))
+            :imax (do (when-not (= n 3) (throw "Malformed universe"))
+                      (let [r1 (validate-rec (nth u 1) child left)]
+                        (validate-rec (nth u 2) child r1)))
+            (throw "Unknown universe")))))))
+
+(defn validate! [u]
+  (if (= :zero u)
+    u
+    (do (validate-rec u 1 50000) u)))
+
+;; Pure zero-atom, JIT-eligible level substitution for common cases (returns [result remaining]).
+;; Preserves identical universe budget & depth validation semantics as `visit`.
+(defn subst-rec [us u depth remaining]
+  (let [left (dec remaining)]
+    (when (or (> depth 256) (< left 0))
+      (throw (ex-info "Universe expansion limit"
+                      {:reason :universe-budget :phase :generated-level :depth depth})))
+    (if (= :zero u)
+      [u left]
+      (do
+        (when-not (vector? u)
+          (throw "Malformed universe"))
+        (let [op (nth u 0)
+              n (count u)
+              child (inc depth)]
+          (case op
+            :param (do (when-not (= n 2) (throw "Malformed universe"))
+                       (let [a (nth u 1)]
+                         (when-not (valid-param-name? a)
+                           (throw "Malformed universe parameter"))
+                         (let [value (get us a)]
+                           (when-not value
+                             (throw (ex-info "Unbound universe" {:reason :unbound-universe :level u})))
+                           (if (= value :zero)
+                             [value left]
+                             [value (validate-rec value depth (inc left))]))))
+            :succ (do (when-not (= n 2) (throw "Malformed universe"))
+                      (let [r (subst-rec us (nth u 1) child left)
+                            x (nth r 0)]
+                        [(if (identical? x (nth u 1)) u [:succ x]) (nth r 1)]))
+            :max (do (when-not (= n 3) (throw "Malformed universe"))
+                     (let [r1 (subst-rec us (nth u 1) child left)
+                           x (nth r1 0)
+                           r2 (subst-rec us (nth u 2) child (nth r1 1))
+                           y (nth r2 0)]
+                       [(if (and (identical? x (nth u 1)) (identical? y (nth u 2))) u [:max x y]) (nth r2 1)]))
+            :imax (do (when-not (= n 3) (throw "Malformed universe"))
+                      (let [r1 (subst-rec us (nth u 1) child left)
+                            x (nth r1 0)
+                            r2 (subst-rec us (nth u 2) child (nth r1 1))
+                            y (nth r2 0)]
+                        [(if (and (identical? x (nth u 1)) (identical? y (nth u 2))) u [:imax x y]) (nth r2 1)]))
+            (throw "Unknown universe")))))))
 
 ;; On a fixed branch a level is max(c, u+i, v+j, ...). An unrestricted
 ;; parameter ranges from zero. On its positive branch write it as 1+u,
@@ -83,7 +179,7 @@
         (if-let [k (or (:split lhs) (:split rhs))]
           (do
             (when (>= splits 1023)
-              (throw (ex-info "Universe partition limit" {:reason :universe-budget})))
+              (fail-level! "Universe partition limit" {:reason :universe-budget}))
             (when emit! (emit! k))
             (recur (cons (assoc assignments k :zero)
                          (cons (assoc assignments k :positive) (rest pending)))
@@ -103,4 +199,4 @@
 (defn leq? [u v]
   (or (= u v) (= u :zero) (search u v nil)))
 
-(defn equivalent? [u v] (and (leq? u v) (leq? v u)))
+(defn equivalent? [u v] (or (= u v) (and (leq? u v) (leq? v u))))

@@ -4174,6 +4174,9 @@ pub fn dispatch_ec_native(
     if name.starts_with("ec.gl/") {
         if let Some(res) = crate::gl_ec::eval_gl_prim(name, args) { return res.map(Some); }
     }
+    if name.starts_with("ec.font/") {
+        if let Some(res) = crate::ft_font::eval_font_prim(name, args) { return res.map(Some); }
+    }
     if name.starts_with("ec.wl/") || name.starts_with("ec.gfx/") || name.starts_with("ec.rfb/") || name.starts_with("ec.ws/") {
         if rt.world.read().unwrap().caps.is_some() {
             return Err(format!(":capability-denied {}", name));
@@ -7365,6 +7368,9 @@ pub fn dispatch_ec_native(
             Value::keyword("ok")
         }
         "compiler.jit/tier-stats" => {
+            if std::env::var_os("ENCHANT_DUMP_HOT").is_some() {
+                crate::ec_vm::dump_hot_jit_report(rt);
+            }
             let mut m = Value::empty_map();
             m = m.map_assoc(Value::keyword("compiled-fns"), Value::int(crate::jit_cnp::AUTO_TIER_COMPILED.load(Ordering::Relaxed) as i64));
             m = m.map_assoc(Value::keyword("jit-calls"), Value::int(crate::jit_cnp::AUTO_TIER_CALLS.load(Ordering::Relaxed) as i64));
