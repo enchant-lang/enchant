@@ -3585,7 +3585,7 @@ impl EvalRuntime {
                         self.define_macro(n, fid);
                     }
                     let qsym = self.canonical_var_sym(n);
-                    let mut vm = if let Some(am) = &attr_meta {
+                    let mut extra_meta = if let Some(am) = &attr_meta {
                         if am.is_map_like() { am.clone() } else { Value::empty_map() }
                     } else {
                         Value::empty_map()
@@ -3595,13 +3595,20 @@ impl EvalRuntime {
                         if let Ok(em) = self.eval_val(&name_meta, env) {
                             if em.is_map_like() {
                                 for (k, v) in em.map_entries() {
-                                    vm = vm.map_assoc(k, v);
+                                    extra_meta = extra_meta.map_assoc(k, v);
                                 }
                             }
                         }
                     }
+                    let mut vm = extra_meta.clone();
                     vm = vm.map_assoc(Value::keyword("name"), Value::sym_id(n));
                     vm = vm.map_assoc(Value::keyword("arglists"), arglists.clone());
+                    if is_macro {
+                        vm = vm.map_assoc(Value::keyword("macro"), Value::bool(true));
+                    }
+                    if is_private {
+                        vm = vm.map_assoc(Value::keyword("private"), Value::bool(true));
+                    }
                     if let Some(d) = &doc {
                         vm = vm.map_assoc(Value::keyword("doc"), Value::string(d));
                         if self.current_ns.starts_with("clojure.")
@@ -3617,7 +3624,8 @@ impl EvalRuntime {
                             w.var_meta.insert(n, vm);
                         }
                     }
-                    self.record_var_meta(n, doc, Some(arglists), attr_meta, is_macro, is_private);
+                    let merged_extra = if extra_meta.map_len() > 0 { Some(extra_meta) } else { None };
+                    self.record_var_meta(n, doc, Some(arglists), merged_extra, is_macro, is_private);
                     return Ok(EvalFlow::Val(clos));
                 }
                 "defprotocol" => {

@@ -55,7 +55,7 @@
 
 (defn id-chars [id] (ec.data.bytes/to-list (str id)))
 
-(defn lock
+(defn ^:ec.image/runtime-root lock
   "Create a re-entrant process lock backed by an ephemeral atom cell.
    The native OS mutex/condvar is materialized lazily on first use so top-level
    locks serialize cleanly into `.ecimg` snapshots while preserving exact shared
@@ -70,7 +70,7 @@
       (or @c (swap! c (fn [cur] (or cur (ec.system.process/raw-lock))))))
     l))
 
-(defn with-lock
+(defn ^:ec.image/runtime-root with-lock
   "Acquire re-entrant `lock` for the duration of zero-arg thunk `f`, releasing
    on normal return or exception."
   [l f]

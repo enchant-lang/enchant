@@ -265,19 +265,33 @@
 
 ;; ── transaction functions ───────────────────────────────────────────
 
+(defmacro deftx
+  "Define a first-class Datom transaction function `name` with `:datom/tx-fn`
+   var metadata.
+
+   A `deftx` function is an ordinary Enchant function `(fn [db & args] -> tx-data)`
+   that is discoverable via `datom.tx/declared-tx-fns`, automatically retained
+   by `.ecimg` tree-shaking whenever Datom transactions are reachable, and
+   callable directly in tx-data as `['my.ns/name & args]`, `` [`name & args] ``,
+   or `[:db/fn 'my.ns/name & args]` without registering first."
+  [fn-name & body]
+  `(datom.tx/deftx ~fn-name ~@body))
+
 (defn register-tx-fn!
   "Register a transaction function under `name` (typically a keyword like
    `:app/bump` or a symbol), callable from tx-data as `[:db/fn name & args]`
    or directly as `[name & args]` (non-`:db/*` keywords and symbols).
 
-   Normal public namespace-qualified functions can also be invoked directly by
-   quoted canonical symbol (`['my.app/bump & args]`, `[:db/fn 'my.app/bump & args]`)
-   or syntax-quoted symbol (`` [`a/bump & args] ``, `` [`bump & args] ``, which
-   expands aliases and local names at read time) without registering first.
-   Macros and `defn-` private vars are rejected; explicit registrations take
-   precedence and remain required in managed reload and closed-policy modes.
-   Treat transaction data as trusted code — never pass untrusted or tenant EDN
-   directly to `transact!` or `with`.
+   Prefer `deftx` for Enchant-native transaction functions: it annotates the
+   var with `:datom/tx-fn` so `.ecimg` shaking and REPL discovery retain and
+   index it automatically. Normal public namespace-qualified functions can also
+   be invoked directly by quoted canonical symbol (`['my.app/bump & args]`,
+   `[:db/fn 'my.app/bump & args]`) or syntax-quoted symbol (`` [`a/bump & args] ``,
+   `` [`bump & args] ``, which expands aliases and local names at read time).
+   Macros and private vars (`defn-` / `^:private`) are rejected; explicit
+   registrations take precedence and remain required in managed reload and
+   closed-policy modes. Treat transaction data as trusted code — never pass
+   untrusted or tenant EDN directly to `transact!` or `with`.
 
    A tx-fn is `(fn [db & args] -> tx-data)`; it runs against the
    transaction's before-value and its output is spliced in and committed

@@ -1,5 +1,6 @@
 (ns ec.datom.txfn-symbol.helper
-  (:require [datom.db :as db]))
+  (:require [datom]
+            [datom.db :as db]))
 
 (def not-a-fn 42)
 (def false-val false)
@@ -11,7 +12,17 @@
   (let [cur (or (db/attr-value d eid :counter/n) 0)]
     [[:db/add eid :counter/n (+ cur delta)]]))
 
+(defn ^:private meta-secret-bump [d eid delta]
+  (let [cur (or (db/attr-value d eid :counter/n) 0)]
+    [[:db/add eid :counter/n (+ cur delta)]]))
+
 (defn secret-bump-fn [] secret-bump)
+
+(datom/deftx bump-declared
+  "Increment :counter/n by delta (first-class deftx)."
+  [d eid delta]
+  (let [cur (or (db/attr-value d eid :counter/n) 0)]
+    [[:db/add eid :counter/n (+ cur delta)]]))
 
 (defn bump [d eid delta]
   (let [cur (or (db/attr-value d eid :counter/n) 0)]
@@ -65,15 +76,16 @@
         (conn/release! c)))))
 
 (defn- with-clean-registry [f]
-  (let [pid (ec.system.process/lookup tx/TX-FN-REGISTRY)
-        before (when (not= :undefined pid)
-                 (Agent/get pid identity 30000))]
+  (let [before (tx/registered-fns)]
     (try
       (f)
       (finally
-        (let [after-pid (ec.system.process/lookup tx/TX-FN-REGISTRY)]
-          (when (not= :undefined after-pid)
-            (Agent/update after-pid (fn [_] (or before {})) 30000)))))))
+        (let [after (tx/registered-fns)]
+          (doseq [k (keys after)]
+            (when-not (contains? before k)
+              (tx/unregister-fn! k)))
+          (doseq [[k v] before]
+            (tx/register-fn! k v)))))))
 
 (defn- new-counter [c k init]
   (let [r (datom/transact! c [{:db/id -1 :counter/id k :counter/n init}])]
@@ -179,11 +191,13 @@
                   (datom/transact! c [['ec.datom.txfn-symbol.helper/not-a-runtime-fn 99]])))
             (is (thrown-with-msg? "transaction function is not callable"
                   (datom/transact! c [[:db/fn 'ec.datom.txfn-symbol.helper/not-a-runtime-fn 99]])))
-            ;; Private defn- vars are not exposed via ambient symbol resolution
+            ;; Private defn- and ^:private vars are not exposed via ambient symbol resolution
             (is (thrown-with-msg? "transaction function is private"
                   (datom/transact! c [['ec.datom.txfn-symbol.helper/secret-bump eid 5]])))
             (is (thrown-with-msg? "transaction function is private"
                   (datom/transact! c [[:db/fn 'ec.datom.txfn-symbol.helper/secret-bump eid 5]])))
+            (is (thrown-with-msg? "transaction function is private"
+                  (datom/transact! c [['ec.datom.txfn-symbol.helper/meta-secret-bump eid 5]])))
             (is (= 10 (counter-n (datom/db c) eid)))
             ;; Explicit registration of a private fn by its owner still works
             (datom/register-tx-fn! :txfn-sym/explicit-priv (h/secret-bump-fn))
@@ -299,7 +313,28 @@
             (is (= 14 (counter-n (datom/db c) eid)))
             ;; expand-tx-fns expands pure-data symbol calls to plain :db/add ops
             (let [expanded (tx/expand-tx-fns (datom/db c) [[`h/bump eid 6]])]
-              (is (= [[:db/add eid :counter/n 20]] expanded)))))))))
+              (is (= [[:db/add eid :counter/n 20]] expanded)))
+            ;; Local non-global :tx-fns capability map works without mutating global registry
+            (let [local-exp (tx/expand-tx-fns (datom/db c)
+                                              [[:local-cap/bump eid 3]]
+                                              {:tx-fns {:local-cap/bump h/bump}})]
+              (is (= [[:db/add eid :counter/n 17]] local-exp))
+              (is (nil? (tx/registered-fn :local-cap/bump)))))))))
+
+(deftest deftx-metadata-discovery-and-invocation
+  (let [vm (ec.env/var-meta "ec.datom.txfn-symbol.helper" "bump-declared")
+        declared (tx/declared-tx-fns)]
+    (is (true? (:datom/tx-fn vm)))
+    (is (= "Increment :counter/n by delta (first-class deftx)." (:doc vm)))
+    (is (fn? (get declared 'ec.datom.txfn-symbol.helper/bump-declared)))
+    (is (nil? (get declared 'ec.datom.txfn-symbol.helper/bump)))
+    (with-counter-conn
+      (fn [c]
+        (let [eid (new-counter c :deftx 5)]
+          (datom/transact! c [['ec.datom.txfn-symbol.helper/bump-declared eid 7]])
+          (is (= 12 (counter-n (datom/db c) eid)))
+          (datom/transact! c [[`h/bump-declared eid 8]])
+          (is (= 20 (counter-n (datom/db c) eid)))))))))
 
 (let [r (run-ns-report 'ec.datom.txfn-symbol-test)]
   (assert (pos? (:total r)))

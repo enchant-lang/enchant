@@ -25,7 +25,7 @@
     (swap! *boot-hooks* assoc key f))
   key)
 
-(defn boot!
+(defn ^:ec.image/runtime-root boot!
   "Run all registered runtime boot hooks for the current image or realm."
   []
   (reduce (fn [_ entry] ((second entry)) nil) nil @*boot-hooks*)

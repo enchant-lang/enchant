@@ -116,33 +116,34 @@
 ;; data and record that it did so in one indivisible step, closing the
 ;; "data fixed, schema not" window a multi-transaction migration leaves.
 ;;
-;; `f` is a function value (in `[:db/fn f & args]`), a registered keyword
-;; or symbol looked up in the process registry (or managed declaration
-;; catalogue), or a namespace-qualified symbol (`'app/bump`, `` `a/bump ``,
-;; `` `bump ``) resolved directly to an ordinary Enchant function without
-;; any registration boilerplate. Datomic stores tx-fns as :db/fn entities
-;; in the database; direct symbol resolution plus the registry keeps a
-;; tx-fn an ordinary Enchant function — pure data in tx-data, testable in
-;; isolation, with no install step.
+;; `f` is a function value (in `[:db/fn f & args]`), a local capability entry
+;; in `:tx-fns`, a registered keyword or symbol in the process atom registry
+;; (or managed declaration catalogue), or a namespace-qualified symbol
+;; (`'app/bump`, `` `a/bump ``, `` `bump ``) resolved directly to a public
+;; Enchant function (preferably declared with `deftx` / `^:datom/tx-fn` so
+;; `.ecimg` shaking and tooling discover it automatically). Datomic stores
+;; tx-fns as `:db/fn` entities in the database; `deftx` and direct symbol
+;; resolution keep a tx-fn an ordinary Enchant function — pure data in
+;; tx-data, testable in isolation, with no install step.
 
-(def TX-FN-REGISTRY :datom-tx-fn-registry)
+(def TX-FN-REGISTRY
+  "Logical registry name (retained for API compatibility; storage is an
+   Enchant-native ephemeral atom rather than a legacy BEAM Agent)."
+  :datom-tx-fn-registry)
 
-(defn- tx-fn-registry
-  "The process-wide name -> function map, created on first use.
+(def ^:private tx-fn-registry-atom
+  (with-meta (atom {}) {:ec.image/ephemeral true}))
 
-   Registered by name (like the connection registry in conn.bl) so two
-   processes registering at once both reach the same Agent rather than
-   racing to create two."
+(defn- registry-map []
+  (or @tx-fn-registry-atom {}))
+
+(defn registered-fns
+  "Snapshot of the development transaction-function registry `{name fn}`.
+   Returns `{}` in managed reload mode."
   []
-  (let [existing (ec.system.process/lookup TX-FN-REGISTRY)]
-    (if (= :undefined existing)
-      (let [started (Agent/start (fn [] {})
-                                 (to-list [(ec.core.collections.tuple/from-list
-                                             (to-list [:name TX-FN-REGISTRY]))]))]
-        (if (= :ok (ec.core.collections.tuple/element-at-1 1 started))
-          (ec.core.collections.tuple/element-at-1 2 started)
-          (ec.core.collections.tuple/element-at-1 2 (ec.core.collections.tuple/element-at-1 2 started))))
-      existing)))
+  (if (declaration/managed?)
+    {}
+    (registry-map)))
 
 (defn register-fn!
   "Register a transaction function under `name` (any value; a keyword or
@@ -154,16 +155,70 @@
   (when-not (fn? f)
     (throw (ex-info "transaction function is not callable"
                     {:name name :value f})))
-  (Agent/update (tx-fn-registry) (fn [m] (assoc m name f)) 30000)
+  (swap! tx-fn-registry-atom (fn [m] (assoc (or m {}) name f)))
+  name)
+
+(defn unregister-fn!
+  "Remove `name` from the development transaction-function registry.
+   Refused in managed reload mode."
+  [name]
+  (declaration/require-development!)
+  (swap! tx-fn-registry-atom (fn [m] (dissoc (or m {}) name)))
   name)
 
 (defn registered-fn
-  "The function registered under `name`,or nil. Managed execution resolves
-   its immutable exact-generation declaration,never the development Agent."
+  "The function registered under `name`, or nil. Managed execution resolves
+   its immutable exact-generation declaration, never the development registry."
   [name]
   (if (declaration/managed?)
     (:provider (declaration/lookup :tx name))
-    (Agent/get (tx-fn-registry) (fn [m] (get m name)) 30000)))
+    (get (registry-map) name)))
+
+(defn declared-tx-fns
+  "Discover all public functions annotated with `:datom/tx-fn` (e.g. via
+   `deftx`) across loaded namespaces, returning `{qualified-sym fn}`."
+  []
+  (reduce
+    (fn [acc ns-s]
+      (reduce
+        (fn [m var-s]
+          (let [meta (ec.env/var-meta ns-s var-s)]
+            (if (and (map? meta)
+                     (:datom/tx-fn meta)
+                     (not (:macro meta))
+                     (not (:private meta)))
+              (let [res (ec.ns/peek ns-s var-s)]
+                (if (and (tuple? res) (= :ok (elem res 0)) (fn? (elem res 1)))
+                  (assoc m (symbol ns-s var-s) (elem res 1))
+                  m))
+              m)))
+        acc
+        (or (ec.env/ns-vars ns-s) [])))
+    {}
+    (or (ec.env/namespaces) [])))
+
+(defmacro deftx
+  "Define a first-class Datom transaction function `name` with `:datom/tx-fn`
+   var metadata.
+
+   Functions defined with `deftx` are ordinary Enchant functions (`[db & args]`),
+   discoverable via `declared-tx-fns`, automatically retained by `.ecimg`
+   tree-shaking whenever Datom transactions are reachable, and callable
+   directly in tx-data as `['my.ns/name & args]`, `` [`name & args] ``, or
+   `[:db/fn 'my.ns/name & args]`."
+  [fn-name & body]
+  (let [[doc rest1] (if (string? (first body))
+                      [(first body) (rest body)]
+                      [nil body])
+        [attr-map tail] (if (map? (first rest1))
+                          [(first rest1) (rest rest1)]
+                          [{} rest1])
+        merged-meta (assoc (merge (or (meta fn-name) {}) attr-map)
+                           :datom/tx-fn true)
+        clean-name (symbol (name fn-name))]
+    (if (some? doc)
+      `(defn ~clean-name ~doc ~merged-meta ~@tail)
+      `(defn ~clean-name ~merged-meta ~@tail))))
 
 (defn- ensure-callable-tx-fn
   [name v]
@@ -172,39 +227,48 @@
     (throw (ex-info "transaction function is not callable"
                     {:name name :value v}))))
 
+(defn- lookup-registered-or-local
+  [name local-tx-fns]
+  (if (declaration/managed?)
+    (registered-fn name)
+    (if (and (map? local-tx-fns) (contains? local-tx-fns name))
+      (get local-tx-fns name)
+      (registered-fn name))))
+
 (defn- tx-fn-call
   "Extract `[target args resolved]` when `form` invokes a transaction function,
-   or nil. `resolved` carries the already-looked-up registry entry for direct
-   keyword calls so callers never perform a second registry lookup.
+   or nil. `resolved` carries the already-looked-up registry/local entry for
+   direct keyword calls so callers never perform a second lookup.
 
    Recognizes:
      [:db/fn f & args]   explicit form (inline fn, registered name, or qualified symbol)
      ['ns/f & args]      direct symbol call (public qualified var or registered symbol)
-     [:app/f & args]     direct registered keyword call (never shadows :db/* ops)"
-  [form]
-  (when (and (vector? form) (pos? (count form)))
-    (let [head (get form 0)]
-      (cond
-        (= head :db/fn)
-          (do (when (< (count form) 2)
-                (throw (ex-info "Missing transaction function" {:kind :invalid-tx-function-result})))
-              [(get form 1) (into [] (rest (rest form))) nil])
+     [:app/f & args]     direct registered/local keyword call (never shadows :db/* ops)"
+  ([form] (tx-fn-call form nil))
+  ([form local-tx-fns]
+   (when (and (vector? form) (pos? (count form)))
+     (let [head (get form 0)]
+       (cond
+         (= head :db/fn)
+           (do (when (< (count form) 2)
+                 (throw (ex-info "Missing transaction function" {:kind :invalid-tx-function-result})))
+               [(get form 1) (into [] (rest (rest form))) nil])
 
-        (symbol? head)
-          [head (into [] (rest form)) nil]
+         (symbol? head)
+           [head (into [] (rest form)) nil]
 
-        (and (keyword? head)
-             (not= "db" (namespace head)))
-          (let [reg (registered-fn head)]
-            (when (some? reg)
-              [head (into [] (rest form)) reg]))
+         (and (keyword? head)
+              (not= "db" (namespace head)))
+           (let [reg (lookup-registered-or-local head local-tx-fns)]
+             (when (some? reg)
+               [head (into [] (rest form)) reg]))
 
-        :else nil))))
+         :else nil)))))
 
 (defn- resolve-symbol-tx-fn
   "Resolve a namespace-qualified symbol (`'ns/fn`, `` `alias/fn ``, `` `fn ``)
-   directly to its bound public function so ordinary `defn`s work as
-   transaction functions without `register-tx-fn!` boilerplate.
+   directly to its bound public function so `deftx` and ordinary `defn`s work
+   as transaction functions without `register-tx-fn!` boilerplate.
 
    Rejects macros (`:macro true`) and private vars (`:private true`).
    Disabled in managed reload mode (`declaration/managed?`) and closed-policy
@@ -218,9 +282,8 @@
     (let [ns-s (namespace sym)
           var-s (name sym)
           res (ec.ns/peek ns-s var-s)]
-      (when (and (ec.core.types/tuple? res)
-                 (= :ok (ec.core.collections.tuple/element-at-1 1 res)))
-        (let [v (ec.core.collections.tuple/element-at-1 2 res)
+      (when (and (tuple? res) (= :ok (elem res 0)))
+        (let [v (elem res 1)
               meta (ec.env/var-meta ns-s var-s)]
           (cond
             (and (map? meta) (:macro meta))
@@ -236,18 +299,24 @@
 
 (defn- resolve-tx-fn
   "The callable for a transaction function invocation: `f` itself when it is
-   already a function, otherwise its registry entry, otherwise — for a public
-   namespace-qualified symbol outside managed/closed mode — the function bound
-   to that var. Raises naming the missing, private, or non-callable fn rather
-   than failing obscurely deep in `apply`."
-  [f closed?]
-  (if (fn? f)
-    f
-    (let [reg (registered-fn f)]
-      (if (some? reg)
-        (ensure-callable-tx-fn f reg)
-        (or (resolve-symbol-tx-fn f closed?)
-            (throw (ex-info "unknown transaction function" {:name f})))))))
+   already a function, otherwise its local `:tx-fns` / registry entry, otherwise
+   — for a public namespace-qualified symbol outside managed/closed mode — the
+   function bound to that var. Raises naming the missing, private, or
+   non-callable fn rather than failing obscurely deep in `apply`."
+  ([f closed?] (resolve-tx-fn f closed? nil))
+  ([f closed? local-tx-fns]
+   (if (fn? f)
+     f
+     (let [local-hit? (and (not (declaration/managed?))
+                           (map? local-tx-fns)
+                           (contains? local-tx-fns f))
+           reg (if local-hit?
+                 (get local-tx-fns f)
+                 (registered-fn f))]
+       (if (or local-hit? (some? reg))
+         (ensure-callable-tx-fn f reg)
+         (or (resolve-symbol-tx-fn f closed?)
+             (throw (ex-info "unknown transaction function" {:name f}))))))))
 
 (defn assert-eager-closed-input!
  "Denial-only finite input check for a native closed-policy Store. Functions
@@ -276,43 +345,50 @@
   (BeamLisp.CompilerData/check_first_order! (BeamLisp.Vector/new sanitized)
     {:max-nodes 131072 :max-depth 32 :max-bytes 16777216}) :validated))
 (defn expand-tx-fns
- "Expand against one before-snapshot,with bounded nested function composition.
+ "Expand against one before-snapshot, with bounded nested function composition.
   Ordinary nonfunction input forms retain their existing size semantics. Each
-  transaction may invoke4096functions,nest64levels and produce1000000forms;
-  exhaustion refuses before any of its sibling datoms can commit. These are
-  composition bounds,not a timeout or proof about arbitrary callback bodies."
- ([db tx-data] (expand-tx-fns db tx-data false))
- ([db tx-data closed?]
- (when closed? (assert-eager-closed-input! tx-data))
- (loop [todo (list [tx-data 0 false]) result [] calls-left 4096 produced-left 1000000]
-  (if (empty? todo) result
-   (let [[forms depth produced?] (first todo) forms (seq forms)]
-    (if (nil? forms) (recur (rest todo) result calls-left produced-left)
-     (let [form (first forms)
-           remaining (cons [(rest forms) depth produced?] (rest todo))
-           next-produced (if produced? (dec produced-left) produced-left)]
-      (when (neg? next-produced)
-       (throw (ex-info "Transaction function expansion budget exhausted"
-                       {:kind :tx-function-expansion-limit :limit :produced-forms})))
-      (if-let [[target args resolved] (tx-fn-call form)]
-       (do
-        (when (or (zero? calls-left) (>= depth 64))
-         (throw (ex-info "Transaction function expansion budget exhausted"
-                         {:kind :tx-function-expansion-limit
-                          :limit (if (zero? calls-left) :calls :depth)})))
-        (let [action (fn []
-                       (let [f (if (some? resolved)
-                                 (ensure-callable-tx-fn target resolved)
-                                 (resolve-tx-fn target closed?))
-                             produced (apply f db args)]
-                        (when closed? (assert-eager-closed-input! produced)) produced))
-              produced (if (ec.core.functions/exported? :Elixir.BeamLisp.Env :with_native_command_callback! 1)
-                         (BeamLisp.Env/with_native_command_callback! action) (action))]
-         (when-not (or (nil? produced) (sequential? produced))
-          (throw (ex-info "Transaction function must return transaction data"
-                          {:kind :invalid-tx-function-result})))
-         (recur (cons [produced (inc depth) true] remaining) result (dec calls-left) next-produced)))
-       (recur remaining (conj result form) calls-left next-produced)))))))))
+  transaction may invoke 4096 functions, nest 64 levels and produce 1000000
+  forms; exhaustion refuses before any of its sibling datoms can commit. These
+  are composition bounds, not a timeout or proof about arbitrary callback bodies.
+
+  Optional third argument may be a boolean `closed?` or an options map
+  `{:closed? bool :tx-fns {name fn}}` for explicit, non-global tx-fn capabilities."
+ ([db tx-data] (expand-tx-fns db tx-data false nil))
+ ([db tx-data closed-or-opts]
+  (if (map? closed-or-opts)
+    (expand-tx-fns db tx-data (boolean (:closed? closed-or-opts)) (:tx-fns closed-or-opts))
+    (expand-tx-fns db tx-data closed-or-opts nil)))
+ ([db tx-data closed? local-tx-fns]
+  (when closed? (assert-eager-closed-input! tx-data))
+  (loop [todo (list [tx-data 0 false]) result [] calls-left 4096 produced-left 1000000]
+   (if (empty? todo) result
+    (let [[forms depth produced?] (first todo) forms (seq forms)]
+     (if (nil? forms) (recur (rest todo) result calls-left produced-left)
+      (let [form (first forms)
+            remaining (cons [(rest forms) depth produced?] (rest todo))
+            next-produced (if produced? (dec produced-left) produced-left)]
+       (when (neg? next-produced)
+        (throw (ex-info "Transaction function expansion budget exhausted"
+                        {:kind :tx-function-expansion-limit :limit :produced-forms})))
+       (if-let [[target args resolved] (tx-fn-call form local-tx-fns)]
+        (do
+         (when (or (zero? calls-left) (>= depth 64))
+          (throw (ex-info "Transaction function expansion budget exhausted"
+                          {:kind :tx-function-expansion-limit
+                           :limit (if (zero? calls-left) :calls :depth)})))
+         (let [action (fn []
+                        (let [f (if (some? resolved)
+                                  (ensure-callable-tx-fn target resolved)
+                                  (resolve-tx-fn target closed? local-tx-fns))
+                              produced (apply f db args)]
+                         (when closed? (assert-eager-closed-input! produced)) produced))
+               produced (if (ec.core.functions/exported? :Elixir.BeamLisp.Env :with_native_command_callback! 1)
+                          (BeamLisp.Env/with_native_command_callback! action) (action))]
+          (when-not (or (nil? produced) (sequential? produced))
+           (throw (ex-info "Transaction function must return transaction data"
+                           {:kind :invalid-tx-function-result})))
+          (recur (cons [produced (inc depth) true] remaining) result (dec calls-left) next-produced)))
+        (recur remaining (conj result form) calls-left next-produced)))))))))
 
 (defn- entity-retraction-ops
   "`[:db/retractEntity e]` as the retractions it stands for.
