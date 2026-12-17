@@ -16,7 +16,7 @@
     (cond
       (= x v) [:var depth]
       (= op :app) [:app (abstract v depth a) (abstract v depth b)]
-      (contains? #{:lambda :pi} op) [op (abstract v depth a) (abstract v (inc depth) b)]
+      (or (= op :lambda) (= op :pi)) [op (abstract v depth a) (abstract v (inc depth) b)]
       (= op :project) [:project a b (abstract v depth (nth x 3))]
       (= op :let) [:let (abstract v depth a) (abstract v depth b) (abstract v (inc depth) (nth x 3))]
       :else x)))
@@ -61,7 +61,7 @@
 (defn- field-target [names family target]
   (let [[head args] (c/spine target)]
     (if (and (= :lambda (first head)) (= 1 (count args))
-             (some #{head} (:view family)) (independent? names (first args)))
+             (some #(= head %) (:view family)) (independent? names (first args)))
       (c/open (nth head 2) (first args))
       target)))
 
@@ -93,8 +93,9 @@
       (when (= (first form) :pi)
         (let [u (t/universe env ctx (second form))]
           (when (>= i n)
-            (c/ensure! (or (and (= :zero sort-level) (or small (some #{(first (nth bs i))} indices)))
-                           (level/leq? u sort-level)) :field-universe {:level u :target sort-level}))
+            (let [v (first (nth bs i))]
+              (c/ensure! (or (and (= :zero sort-level) (or small (some #(= v %) indices)))
+                             (level/leq? u sort-level)) :field-universe {:level u :target sort-level})))
           (recur (nth form 2) (cons (second form) ctx) (inc i)))))
     (t/universe env [] (:type ctor))
     (assoc ctor :owner key :view (:view family) :kind :ctor :fields (count fields) :args fields :recursive recursive
@@ -126,7 +127,8 @@
                       [name [n term]]))) equations)))
 
 (defn- insert [env d]
-  (c/ensure! (not (get-in env [:defs (:name d)])) :duplicate {:name (:name d)})
+  (when (get (:defs env) (:name d))
+    (c/ensure! false :duplicate {:name (:name d)}))
   (assoc-in env [:defs (:name d)] d))
 
 (defn- prepare [env n params family]
@@ -150,6 +152,13 @@
         single (when (= 1 (count cases)) (second (first cases)))
         structure (when (and single (= 1 (count calls)) (not (:small family))
                              (= 1 (count targets)) (empty? (:recursive single))) (:name single))
+        ;; A nested recursor whose container (e.g. Prod, Array) was already
+        ;; admitted as a non-recursive structure inherits structure-eta
+        ;; projection reduction on its major premise, matching Lean 4.
+        nested-structure (when (and (:view family) single)
+                           (let [cname (:name family)
+                                 s (:single (get (:defs env) cname))]
+                             (when (= s (:name single)) [cname s (:fields single)])))
         expected (bind :pi (concat prefix targets) (c/apps (motive name) (map first targets)))
         equations (into {} (map (fn [[[v _] ctor]] [(:name ctor) (equation calls prefix v ctor)]) cases))
         rules (:rules rec)]
@@ -168,28 +177,29 @@
             ;; A nested recursor takes the outer parameters in its prefix.
             ;; Its major constructor supplies the container's parameters.
             :parameters (if-let [view (:view family)] (count view) n)
-            :structure (when structure [name structure (:fields single)])
+            :structure (or (when structure [name structure (:fields single)]) nested-structure)
             :singleton-proof (when (and (= :zero (:sort family)) single (zero? (:fields single))) single)
             :prefix (count prefix) :major (+ (count prefix) (dec (count targets))))]))
 
 ;; Specialize the admitted constructors and reconstruct every equation.
 (defn- nested [env params f rec owner data]
-  (let [container (get-in env [:defs owner]) us (:us f)
+  (let [defs (:defs env)
+        container (get defs owner) us (:us f)
         [[_ _ levels] args] (c/spine data)
         targets [[[:free :major] data]]
         sort-level (:sort f)]
-    (c/ensure! (and container (zero? (:indices container))
-                    (= (count args) (:parameters container))
-                    (level/equivalent? sort-level (level/substitute
-                      (zipmap (:params container) levels) (:sort container))))
-               :nested-container {:name owner})
+    (when-not (and container (zero? (:indices container))
+                   (= (count args) (:parameters container))
+                   (level/equivalent? sort-level (level/substitute
+                     (zipmap (:params container) levels) (:sort container))))
+      (c/ensure! false :nested-container {:name owner}))
     (t/universe env [] (bind :pi params data))
     {:name owner :params (:params f) :us us :rec rec :targets targets
      :view args :head-us levels :sort sort-level
      :motive [(motive [owner args]) (bind :pi targets [:sort (first (:us rec))])]
      :constructors
      (mapv (fn [name]
-             (let [ctor (get-in env [:defs name])
+             (let [ctor (get defs name)
                    signature (c/instance ctor levels (:type ctor))
                    fields (reduce (fn [ty arg] (c/open (nth ty 2) arg)) signature args)]
                {:name name :params (:params f) :type (bind :pi params fields)}))

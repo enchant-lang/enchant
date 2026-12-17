@@ -2955,6 +2955,90 @@ mod gen_pinned_tests {
         let res_shl = rt.eval_source(b"(jit.bitops.demo/run-shl 80 1 50)").expect("run-shl");
         assert_eq!(res_shl.as_int(), Some(80 * (1i64 << 50)));
     }
+
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn self_recursive_value_jit_depth_guard_and_hash_cache_soundness() {
+        use std::collections::hash_map::DefaultHasher;
+        use std::hash::{Hash, Hasher};
+
+        // 1. Verify HeapObj.hash_cache preserves Vec == Cons equality & invalidates on unique-RC vec_conj
+        let v1 = crate::value::Value::vec(vec![crate::value::Value::int(1), crate::value::Value::int(2)]);
+        let l1 = crate::value::Value::list_from_slice(&[crate::value::Value::int(1), crate::value::Value::int(2)]);
+        let hash_of = |v: &crate::value::Value| -> u64 {
+            let mut h = DefaultHasher::new();
+            v.hash(&mut h);
+            h.finish()
+        };
+        assert_eq!(v1, l1);
+        assert_eq!(hash_of(&v1), hash_of(&l1), "cached Vec hash must match Cons list hash");
+        let h_before = hash_of(&v1);
+        // Unique-RC in-place mutation (`vec_conj`) MUST invalidate hash_cache
+        let v2 = v1.vec_conj(crate::value::Value::int(3));
+        let h_after = hash_of(&v2);
+        let v_fresh = crate::value::Value::vec(vec![
+            crate::value::Value::int(1),
+            crate::value::Value::int(2),
+            crate::value::Value::int(3),
+        ]);
+        assert_ne!(h_before, h_after);
+        assert_eq!(h_after, hash_of(&v_fresh));
+        assert_eq!(v2, v_fresh);
+
+        // 2. Verify self-recursive tree walker auto-tiers to native x86-64 AND cleanly deopts past depth 256
+        let mut rt = crate::macro_eval::EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-core.bl"))
+            .expect("boot");
+        let src = br#"
+            (ns jit.selfrec.demo)
+            (defn tree-sum [node depth]
+              (if (= :leaf (nth node 0))
+                (+ (nth node 1) depth)
+                (+ (tree-sum (nth node 1) (inc depth))
+                   (tree-sum (nth node 2) (inc depth)))))
+            (defn chain-down [n]
+              (if (<= n 0) 0 (+ 1 (chain-down (dec n)))))
+        "#;
+        rt.eval_source(src).expect("eval source");
+        let get_fid = |rt: &crate::macro_eval::EvalRuntime, nm: &str| -> u32 {
+            let w = rt.world.read().unwrap();
+            let v = w.ns_vars.get("jit.selfrec.demo").unwrap().get(&crate::value::intern_atom(nm)).unwrap();
+            match &v.as_heap().unwrap().payload {
+                crate::value::HeapPayload::Closure { func_id, .. } => *func_id,
+                _ => panic!("expected closure"),
+            }
+        };
+        let fid_tree = get_fid(&rt, "tree-sum");
+        let uf_tree = rt.get_user_fn_cached(fid_tree as usize);
+        let bc_tree = crate::ec_vm::compile_user_fn(&mut rt, &uf_tree).expect("compile tree-sum");
+        assert!(
+            compile_bc_value_x64_with_self(&bc_tree.arities[0], 0, Some(fid_tree)).is_some(),
+            "tree-sum must JIT-compile with native self-recursion"
+        );
+
+        let calls_before = AUTO_TIER_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        let res = rt
+            .eval_source(
+                br#"(let [t [:app [:app [:leaf 1] [:leaf 2]] [:leaf 3]]]
+                      (loop [i 0 acc 0]
+                        (if (>= i 80) acc (recur (inc i) (+ acc (jit.selfrec.demo/tree-sum t 0))))))"#,
+            )
+            .expect("run tree-sum");
+        // leaves at depths 2, 2, 1 -> (1+2) + (2+2) + (3+1) = 11; 80 * 11 = 880
+        assert_eq!(res.as_int(), Some(880));
+        let calls_after = AUTO_TIER_CALLS.load(std::sync::atomic::Ordering::Relaxed);
+        assert!(calls_after > calls_before, "expected live self-recursive JIT calls");
+
+        // Warm chain-down past 60 calls, then exceed the 256-depth native guard -> must deopt cleanly to Tier-0!
+        let res_deep = rt
+            .eval_source(
+                br#"(do
+                      (dotimes [_ 70] (jit.selfrec.demo/chain-down 5))
+                      (jit.selfrec.demo/chain-down 300))"#,
+            )
+            .expect("deep chain-down must deopt cleanly");
+        assert_eq!(res_deep.as_int(), Some(300));
+    }
 }
 
 // ============================================================================
@@ -3523,6 +3607,44 @@ extern "C" fn ec_jit_empty_borrowed(coll_bits: u64) -> u64 {
 }
 
 #[cfg(target_arch = "x86_64")]
+extern "C" fn ec_jit_nth_checked_borrowed(coll_bits: u64, idx_bits: u64) -> u64 {
+    let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
+    let idx_v = unsafe { crate::value::Value::from_raw_bits_borrowed(idx_bits) };
+    let Some(i) = idx_v.as_int() else { return VJIT_DEOPT; };
+    if i < 0 { return VJIT_DEOPT; }
+    let idx = i as usize;
+    if let Some(h) = c.as_heap() {
+        match &h.payload {
+            crate::value::HeapPayload::Vec(xs) => xs.get(idx).map(|v| v.raw_bits()).unwrap_or(VJIT_DEOPT),
+            crate::value::HeapPayload::Tuple(xs) => xs.get(idx).map(|v| v.raw_bits()).unwrap_or(VJIT_DEOPT),
+            crate::value::HeapPayload::Cons(hd, tl) => {
+                if idx == 0 {
+                    hd.raw_bits()
+                } else {
+                    let mut rem = idx - 1;
+                    let mut cur = tl.raw_bits();
+                    loop {
+                        let cv = unsafe { crate::value::Value::from_raw_bits_borrowed(cur) };
+                        if let Some(ch) = cv.as_heap() {
+                            if let crate::value::HeapPayload::Cons(h2, t2) = &ch.payload {
+                                if rem == 0 { return h2.raw_bits(); }
+                                rem -= 1;
+                                cur = t2.raw_bits();
+                                continue;
+                            }
+                        }
+                        return VJIT_DEOPT;
+                    }
+                }
+            }
+            _ => VJIT_DEOPT,
+        }
+    } else {
+        VJIT_DEOPT
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
 extern "C" fn ec_jit_nth_borrowed(coll_bits: u64, idx_bits: u64) -> u64 {
     let c = unsafe { crate::value::Value::from_raw_bits_borrowed(coll_bits) };
     let idx_v = unsafe { crate::value::Value::from_raw_bits_borrowed(idx_bits) };
@@ -3890,6 +4012,15 @@ extern "C" fn ec_jit_get_kw_ic_miss(map_bits: u64, atom_id: u32, ic_ptr: *mut Ge
 
 #[cfg(target_arch = "x86_64")]
 pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u64) -> Option<std::sync::Arc<AutoTierJitCode>> {
+    compile_bc_value_x64_with_self(chunk, expected_epoch, None)
+}
+
+#[cfg(target_arch = "x86_64")]
+pub fn compile_bc_value_x64_with_self(
+    chunk: &crate::ec_vm::ArityChunk,
+    expected_epoch: u64,
+    self_func_id: Option<u32>,
+) -> Option<std::sync::Arc<AutoTierJitCode>> {
     use crate::ec_vm::Op;
     if chunk.is_variadic || chunk.arity as usize > 8 || chunk.num_regs as usize > 64 || chunk.code.is_empty() {
         return None;
@@ -3924,6 +4055,9 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     }
 
     // Pass 1: Verify every reachable non-cold opcode is supported in zero-RC borrowed Value mode
+    let nth_atom = crate::value::intern_atom("nth").0;
+    let fast_nth_id = crate::macro_eval::FastOp::Nth as u16;
+    let mut has_self_rec = false;
     for (pc, op) in chunk.code.iter().enumerate() {
         if cold_throw[pc] {
             continue;
@@ -3932,6 +4066,13 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
             Op::LoadConst(_, ci) => {
                 if (ci as usize) >= chunk.consts.len() { return None; }
             }
+            Op::CallUserFn(fid, _, _, argc)
+                if !has_buf_mut && self_func_id == Some(fid) && argc == chunk.arity =>
+            {
+                has_self_rec = true;
+            }
+            Op::CallBuiltin(aid, _, _, 2) if aid == nth_atom => {}
+            Op::CallPrim(pid, _, _, 2) if pid == fast_nth_id => {}
             Op::Move(..) | Op::MoveConsume(..)
             | Op::GetKw(..) | Op::GetKwDefault(..)
             | Op::MapGet(..) | Op::MapGetDefault(..) | Op::Contains(..)
@@ -3997,6 +4138,18 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 bump(d); bump(m); bump(k); bump(def);
             }
             Op::JumpIfFalse(r, _) | Op::JumpIfTrue(r, _) | Op::Return(r) => bump(r),
+            Op::CallUserFn(_, d, base, argc) => {
+                bump(d);
+                for i in 0..(argc as u16) {
+                    bump(base + i);
+                }
+            }
+            Op::CallBuiltin(aid, d, base, 2) if aid == nth_atom => {
+                bump(d); bump(base); bump(base + 1);
+            }
+            Op::CallPrim(pid, d, base, 2) if pid == fast_nth_id => {
+                bump(d); bump(base); bump(base + 1);
+            }
             _ => {}
         }
     }
@@ -4018,7 +4171,10 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     b.fn_entries.push(0);
     b.fn_name_to_id.insert("bc_value_tier".into(), 0);
 
-    let frame_bytes = (((nregs * 8) + 15) & !15) as i32;
+    let epoch_slot_off = (nregs * 8) as i32;
+    let call_args_off = ((nregs + 1) * 8) as i32;
+    let total_slots = if has_self_rec { nregs + 1 + 8 } else { nregs };
+    let frame_bytes = (((total_slots * 8) + 15) & !15) as i32;
     let emit_load = |code: &mut Vec<u8>, reg: u16, reg_id: u8| {
         let hw = if (reg as usize) < 64 { hw_map[reg as usize] } else { -1 };
         if hw >= 0 {
@@ -4112,6 +4268,11 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
     b.code.extend_from_slice(&[0x48, 0x81, 0xEC]);
     b.code.extend_from_slice(&frame_bytes.to_le_bytes());
     b.code.extend_from_slice(&[0x48, 0x89, 0xF3]);
+    if has_self_rec {
+        // Save rdx (epoch_ptr) to [rsp + epoch_slot_off] for self-recursive calls
+        b.code.extend_from_slice(&[0x48, 0x89, 0x94, 0x24]);
+        b.code.extend_from_slice(&epoch_slot_off.to_le_bytes());
+    }
     // Pin r10 = PAYLOAD_MASK, r11 = VJIT_TAG_INT (zero movabs in hot loops!)
     b.code.extend_from_slice(&[0x49, 0xBA]);
     b.code.extend_from_slice(&VJIT_PAYLOAD_MASK.to_le_bytes());
@@ -4266,6 +4427,134 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                     emit_store_rax(&mut b.code, dst);
                 } else {
                     emit_call_abs(&mut b.code, ec_jit_count_borrowed as *const () as usize);
+                    emit_store_rax(&mut b.code, dst);
+                }
+            }
+            Op::CallBuiltin(aid, dst, base, 2) if aid == nth_atom => {
+                let cr = base;
+                let ir = base + 1;
+                emit_load(&mut b.code, cr, 7);                         // rdi = coll
+                emit_load(&mut b.code, ir, 6);                         // rsi = idx
+                if let Some(ly) = heap_layout {
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xF8]);     // mov rax, rdi
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 48]); // shr rax, 48
+                    b.code.extend_from_slice(&[0x25, 0xFE, 0xFF, 0x00, 0x00]);
+                    b.code.extend_from_slice(&[0x3D, 0xF8, 0xFF, 0x00, 0x00]);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j1 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xF0]);     // mov rax, rsi
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 48]); // shr rax, 48
+                    b.code.extend_from_slice(&[0x3D, 0xF9, 0x7F, 0x00, 0x00]);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j2 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xFA]);
+                    b.code.extend_from_slice(&[0x4C, 0x21, 0xD2]);
+                    b.code.extend_from_slice(&[0x80, 0xBA]);
+                    b.code.extend_from_slice(&(ly.disc_off as i32).to_le_bytes());
+                    b.code.push(ly.vec_disc);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j3 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xF1]);     // mov rcx, rsi
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE1, 16]); // shl rcx, 16
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xF9, 16]); // sar rcx, 16
+                    b.code.extend_from_slice(&[0x48, 0x3B, 0x8A]);     // cmp rcx, [rdx + vec_len_off]
+                    b.code.extend_from_slice(&(ly.vec_len_off as i32).to_le_bytes());
+                    b.code.extend_from_slice(&[0x0F, 0x83]);           // jae slow
+                    let j4 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x4C, 0x8B, 0x82]);     // mov r8, [rdx + vec_ptr_off]
+                    b.code.extend_from_slice(&(ly.vec_ptr_off as i32).to_le_bytes());
+                    b.code.extend_from_slice(&[0x49, 0x8B, 0x04, 0xC8]); // mov rax, [r8 + rcx*8]
+                    b.code.push(0xE9);
+                    let jdone = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    let slow_off = b.code.len();
+                    for jp in [j1, j2, j3, j4] {
+                        let rel = (slow_off as isize - (jp as isize + 4)) as i32;
+                        b.code[jp..jp + 4].copy_from_slice(&rel.to_le_bytes());
+                    }
+                    emit_call_abs(&mut b.code, ec_jit_nth_checked_borrowed as *const () as usize);
+                    b.code.extend_from_slice(&[0x48, 0x85, 0xC0]); // test rax, rax
+                    b.code.extend_from_slice(&[0x0F, 0x84]);       // je deopt
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    let done_off = b.code.len();
+                    let rel_done = (done_off as isize - (jdone as isize + 4)) as i32;
+                    b.code[jdone..jdone + 4].copy_from_slice(&rel_done.to_le_bytes());
+                    emit_store_rax(&mut b.code, dst);
+                } else {
+                    emit_call_abs(&mut b.code, ec_jit_nth_checked_borrowed as *const () as usize);
+                    b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                    b.code.extend_from_slice(&[0x0F, 0x84]);
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    emit_store_rax(&mut b.code, dst);
+                }
+            }
+            Op::CallPrim(pid, dst, base, 2) if pid == fast_nth_id => {
+                let cr = base;
+                let ir = base + 1;
+                emit_load(&mut b.code, cr, 7);
+                emit_load(&mut b.code, ir, 6);
+                if let Some(ly) = heap_layout {
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xF8]);
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 48]);
+                    b.code.extend_from_slice(&[0x25, 0xFE, 0xFF, 0x00, 0x00]);
+                    b.code.extend_from_slice(&[0x3D, 0xF8, 0xFF, 0x00, 0x00]);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j1 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xF0]);
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE8, 48]);
+                    b.code.extend_from_slice(&[0x3D, 0xF9, 0x7F, 0x00, 0x00]);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j2 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xFA]);
+                    b.code.extend_from_slice(&[0x4C, 0x21, 0xD2]);
+                    b.code.extend_from_slice(&[0x80, 0xBA]);
+                    b.code.extend_from_slice(&(ly.disc_off as i32).to_le_bytes());
+                    b.code.push(ly.vec_disc);
+                    b.code.extend_from_slice(&[0x0F, 0x85]);
+                    let j3 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x48, 0x89, 0xF1]);
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xE1, 16]);
+                    b.code.extend_from_slice(&[0x48, 0xC1, 0xF9, 16]);
+                    b.code.extend_from_slice(&[0x48, 0x3B, 0x8A]);
+                    b.code.extend_from_slice(&(ly.vec_len_off as i32).to_le_bytes());
+                    b.code.extend_from_slice(&[0x0F, 0x83]);
+                    let j4 = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    b.code.extend_from_slice(&[0x4C, 0x8B, 0x82]);
+                    b.code.extend_from_slice(&(ly.vec_ptr_off as i32).to_le_bytes());
+                    b.code.extend_from_slice(&[0x49, 0x8B, 0x04, 0xC8]);
+                    b.code.push(0xE9);
+                    let jdone = b.code.len();
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    let slow_off = b.code.len();
+                    for jp in [j1, j2, j3, j4] {
+                        let rel = (slow_off as isize - (jp as isize + 4)) as i32;
+                        b.code[jp..jp + 4].copy_from_slice(&rel.to_le_bytes());
+                    }
+                    emit_call_abs(&mut b.code, ec_jit_nth_checked_borrowed as *const () as usize);
+                    b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                    b.code.extend_from_slice(&[0x0F, 0x84]);
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
+                    let done_off = b.code.len();
+                    let rel_done = (done_off as isize - (jdone as isize + 4)) as i32;
+                    b.code[jdone..jdone + 4].copy_from_slice(&rel_done.to_le_bytes());
+                    emit_store_rax(&mut b.code, dst);
+                } else {
+                    emit_call_abs(&mut b.code, ec_jit_nth_checked_borrowed as *const () as usize);
+                    b.code.extend_from_slice(&[0x48, 0x85, 0xC0]);
+                    b.code.extend_from_slice(&[0x0F, 0x84]);
+                    deopt_patches.push(b.code.len());
+                    b.code.extend_from_slice(&0i32.to_le_bytes());
                     emit_store_rax(&mut b.code, dst);
                 }
             }
@@ -4755,6 +5044,48 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
                 jump_patches.push((b.code.len(), target));
                 b.code.extend_from_slice(&0i32.to_le_bytes());
             }
+            Op::CallUserFn(fid, dst, base, argc)
+                if self_func_id == Some(fid) && argc == chunk.arity =>
+            {
+                // Native x86-64 self-recursion with O(1) recursion budget guard in [rbx + 8]
+                // cmp qword ptr [rbx + 8], 0; je deopt_label
+                b.code.extend_from_slice(&[0x48, 0x83, 0x7B, 0x08, 0x00]);
+                b.code.extend_from_slice(&[0x0F, 0x84]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                // Copy args[0..argc] into [rsp + call_args_off + i*8]
+                for i in 0..(argc as u16) {
+                    emit_load(&mut b.code, base + i, 0);
+                    let disp = call_args_off + (i as i32) * 8;
+                    b.code.extend_from_slice(&[0x48, 0x89, 0x84, 0x24]);
+                    b.code.extend_from_slice(&disp.to_le_bytes());
+                }
+                // dec qword ptr [rbx + 8]
+                b.code.extend_from_slice(&[0x48, 0xFF, 0x4B, 0x08]);
+                // lea rdi, [rsp + call_args_off]; mov rsi, rbx; mov rdx, [rsp + epoch_slot_off]
+                b.code.extend_from_slice(&[0x48, 0x8D, 0xBC, 0x24]);
+                b.code.extend_from_slice(&call_args_off.to_le_bytes());
+                b.code.extend_from_slice(&[0x48, 0x89, 0xDE]);
+                b.code.extend_from_slice(&[0x48, 0x8B, 0x94, 0x24]);
+                b.code.extend_from_slice(&epoch_slot_off.to_le_bytes());
+                // call entry (offset 0)
+                b.code.push(0xE8);
+                let rel = -(b.code.len() as i32 + 4);
+                b.code.extend_from_slice(&rel.to_le_bytes());
+                // inc qword ptr [rbx + 8]
+                b.code.extend_from_slice(&[0x48, 0xFF, 0x43, 0x08]);
+                // Propagate callee deopt: cmp qword ptr [rbx], 0; jne deopt_label
+                b.code.extend_from_slice(&[0x48, 0x83, 0x3B, 0x00]);
+                b.code.extend_from_slice(&[0x0F, 0x85]);
+                deopt_patches.push(b.code.len());
+                b.code.extend_from_slice(&0i32.to_le_bytes());
+                // Restore pinned r10/r11 and store return value in rax -> dst
+                b.code.extend_from_slice(&[0x49, 0xBA]);
+                b.code.extend_from_slice(&VJIT_PAYLOAD_MASK.to_le_bytes());
+                b.code.extend_from_slice(&[0x49, 0xBB]);
+                b.code.extend_from_slice(&VJIT_TAG_INT.to_le_bytes());
+                emit_store_rax(&mut b.code, dst);
+            }
             Op::Return(r) => {
                 emit_load(&mut b.code, r, 0);
                 b.code.extend_from_slice(&[0x48, 0x81, 0xC4]);
@@ -4806,5 +5137,14 @@ pub fn compile_bc_value_x64(chunk: &crate::ec_vm::ArityChunk, expected_epoch: u6
 
 #[cfg(not(target_arch = "x86_64"))]
 pub fn compile_bc_value_x64(_chunk: &crate::ec_vm::ArityChunk, _expected_epoch: u64) -> Option<std::sync::Arc<AutoTierJitCode>> {
+    None
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+pub fn compile_bc_value_x64_with_self(
+    _chunk: &crate::ec_vm::ArityChunk,
+    _expected_epoch: u64,
+    _self_func_id: Option<u32>,
+) -> Option<std::sync::Arc<AutoTierJitCode>> {
     None
 }

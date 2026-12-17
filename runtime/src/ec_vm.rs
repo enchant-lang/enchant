@@ -2539,10 +2539,10 @@ fn try_hot_jit_call_borrowed(
             }
         }
     }
-    let mut deopt_flag = 0u64;
+    let mut deopt_buf = [0u64, 256u64];
     let epoch_ptr = crate::macro_eval::REDEF_EPOCH.as_ptr() as *const u64;
-    let out = (jit.fn_ptr)(raw_args.as_ptr(), &mut deopt_flag, epoch_ptr);
-    if deopt_flag == 0 {
+    let out = (jit.fn_ptr)(raw_args.as_ptr(), deopt_buf.as_mut_ptr(), epoch_ptr);
+    if deopt_buf[0] == 0 {
         crate::jit_cnp::AUTO_TIER_CALLS.fetch_add(1, Ordering::Relaxed);
         if jit.is_value_mode {
             let borrowed = unsafe { Value::from_raw_bits_borrowed(out as u64) };
@@ -2590,13 +2590,25 @@ fn try_auto_tier_call_inner(
     let calls = slot.calls.fetch_add(1, Ordering::Relaxed) + 1;
     if st == 0 && calls >= 60 {
         let compiled_opt = slot.compiled.get_or_init(|| {
+            let self_fid = ch.code.iter().find_map(|op| {
+                if let Op::CallUserFn(fid, _, _, c_argc) = *op {
+                    if c_argc == ch.arity {
+                        if let Some(bc) = rt.get_bc_fn_cached(fid as usize) {
+                            if bc.arities.iter().any(|a| Arc::ptr_eq(&a.jit_slot, &ch.jit_slot)) {
+                                return Some(fid);
+                            }
+                        }
+                    }
+                }
+                None
+            });
             if let Some((inlined, true)) = try_inline_leaf_calls(rt, ch) {
                 let epoch = crate::macro_eval::REDEF_EPOCH.load(Ordering::Acquire).max(1);
                 crate::jit_cnp::compile_bc_arity_x64(&inlined, epoch)
-                    .or_else(|| crate::jit_cnp::compile_bc_value_x64(&inlined, epoch))
+                    .or_else(|| crate::jit_cnp::compile_bc_value_x64_with_self(&inlined, epoch, self_fid))
             } else {
                 crate::jit_cnp::compile_bc_arity_x64(ch, 0)
-                    .or_else(|| crate::jit_cnp::compile_bc_value_x64(ch, 0))
+                    .or_else(|| crate::jit_cnp::compile_bc_value_x64_with_self(ch, 0, self_fid))
             }
         });
         if compiled_opt.is_some() {
@@ -2623,10 +2635,10 @@ fn try_auto_tier_call_inner(
                     }
                 }
             }
-            let mut deopt_flag = 0u64;
+            let mut deopt_buf = [0u64, 256u64];
             let epoch_ptr = crate::macro_eval::REDEF_EPOCH.as_ptr() as *const u64;
-            let out = (jit.fn_ptr)(raw_args.as_ptr(), &mut deopt_flag, epoch_ptr);
-            if deopt_flag == 0 {
+            let out = (jit.fn_ptr)(raw_args.as_ptr(), deopt_buf.as_mut_ptr(), epoch_ptr);
+            if deopt_buf[0] == 0 {
                 crate::jit_cnp::AUTO_TIER_CALLS.fetch_add(1, Ordering::Relaxed);
                 if jit.is_value_mode {
                     let borrowed = unsafe { Value::from_raw_bits_borrowed(out as u64) };
@@ -3012,8 +3024,7 @@ fn exec_bc_loop(
             }
             Op::ResetAtom(dst, ar, vr) => {
                 let new_val = rt.vm_regs[bp + vr as usize].clone();
-                let atom_v = rt.vm_regs[bp + ar as usize].clone();
-                let _ = atom_reset(&atom_v, new_val.clone());
+                let _ = atom_reset(&rt.vm_regs[bp + ar as usize], new_val.clone());
                 rt.vm_regs[bp + dst as usize] = new_val;
                 pc += 1;
             }
@@ -3326,7 +3337,7 @@ fn exec_bc_loop(
             Op::MakeVec(dst, base, len) => {
                 let start = bp + base as usize;
                 let n = len as usize;
-                let mut items = Vec::with_capacity(n);
+                let mut items = crate::value::take_pooled_vec(n);
                 for i in 0..n {
                     items.push(std::mem::replace(&mut rt.vm_regs[start + i], Value::nil()));
                 }

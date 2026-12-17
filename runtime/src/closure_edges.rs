@@ -3,7 +3,7 @@
 use crate::macro_eval::{EnvFrame, UserFn};
 use crate::value::ownership::Trial;
 use std::sync::Arc;
-impl Trial<'_> {
+impl Trial {
     fn frame(&mut self, p: usize, frame: &Arc<EnvFrame>, d: usize) {
         if d == 0 || self.fuel == 0 {
             return;
@@ -18,7 +18,7 @@ impl Trial<'_> {
     }
 }
 pub(crate) fn trace(
-    trial: &mut Trial<'_>,
+    trial: &mut Trial,
     n: usize,
     a: &Arc<dyn std::any::Any + Send + Sync>,
     d: usize,
