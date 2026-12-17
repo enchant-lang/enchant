@@ -33,21 +33,29 @@
 (defn- arguments [term]
   ;; Direct callers can supply raw terms. Check the entire left spine
   ;; before inferring its head, including partially applied functions.
-  (loop [f term xs nil]
-    (let [[op a b] f]
-      (if (= :app op)
-        (do (when-not (and (vector? f) (= 3 (count f)))
-              (c/ensure! false :term-shape {}))
-            (recur a (cons b xs)))
-        [f (vec xs)]))))
+  (let [op (nth term 0)]
+    (if (= :app op)
+      (do (when-not (and (vector? term) (= 3 (count term)))
+            (throw (ex-info "Kernel rejected :term-shape" {:reason :term-shape})))
+          (let [a (nth term 1) b (nth term 2)]
+            (if (= :app (nth a 0))
+              (loop [f a xs (cons b nil)]
+                (let [op2 (nth f 0)]
+                  (if (= :app op2)
+                    (do (when-not (and (vector? f) (= 3 (count f)))
+                          (throw (ex-info "Kernel rejected :term-shape" {:reason :term-shape})))
+                        (recur (nth f 1) (cons (nth f 2) xs)))
+                    [f (vec xs)])))
+              [a [b]])))
+      [term []])))
 
 ;; Retain the current telescope while checking a nested application.
 ;; Application arguments stay in the same binder context. Remember
 ;; their types only when every argument has passed conversion.
 (defn- application [env ctx term]
   (let [base (c/in-scope env ctx)
-        local (assoc base :infer infer)
-        scope (:scope-id base) cache (:inferred base)
+        local (if (identical? (:infer base) infer) base (assoc base :infer infer))
+        scope (c/env-scope-id base) cache (c/cache-inferred base)
         [f xs] (arguments term)]
     (loop [head f args xs ty (infer-local base ctx f) start 0 i 0 pending nil]
       (cond
@@ -117,61 +125,71 @@
 
 (def ^:private nat-const [:const ["Nat"] []])
 (def ^:private string-const [:const ["String"] []])
-(def ^:private term-arity
-  {:var 2 :sort 2 :const 3 :pi 3 :lambda 3 :app 3
-   :let 4 :project 4 :shared 4 :nat 2 :string 2})
 
 (defn- infer-term [env ctx t]
-  (let [[op a b v] t]
-    (when-not (and (vector? t) (= (count t) (term-arity op)))
-      (c/ensure! false :term-shape {}))
+  (when-not (vector? t)
+    (c/ensure! false :term-shape {}))
+  (let [[op a b v] t
+        n (count t)]
     (case op
-      :shared (if-let [[small args slots] (when-let [cache (:support env)] (c/restrict cache ctx b))]
-                (c/weaken (infer env small [:shared a args v]) slots)
-                (infer-local env ctx (c/realize env a b v)))
-      :var (do (when-not (and (int? a) (<= 0 a) (< a (count ctx)))
+      :var (do (when-not (= n 2) (c/ensure! false :term-shape {}))
+               (when-not (and (int? a) (<= 0 a) (< a (count ctx)))
                  (c/ensure! false :scope {:index a}))
-               (let [entry (nth ctx a)]
-                 (c/lift (if (= :binding (nth entry 0)) (nth entry 1) entry) (inc a))))
-      :string (do
-                (when-not (string? a)
-                  (c/ensure! false :string-limit {}))
-                (let [n (count a)
-                      std? (and (pos? n) (<= n 65536) (standard-string-types? env))]
-                  (when-not (or std? (<= n 1024))
+               (let [entry (nth ctx a)
+                     ty (if (= :binding (nth entry 0)) (nth entry 1) entry)]
+                 (if (and (< a 45) (not (zero? (bit-and (c/env-closed-bits env ctx) (bit-shift-left 1 a)))))
+                   ty
+                   (c/lift ty (inc a)))))
+      :const (do (when-not (= n 3) (c/ensure! false :term-shape {}))
+                 (let [d (get (:defs env) a)]
+                   (when-not d (c/ensure! false :unknown-constant {:name a}))
+                   (c/instance-type env d b)))
+      :app (do (when-not (= n 3) (c/ensure! false :term-shape {}))
+               (application env ctx t))
+      :pi (do (when-not (= n 3) (c/ensure! false :term-shape {}))
+              (telescope env ctx t op))
+      :lambda (do (when-not (= n 3) (c/ensure! false :term-shape {}))
+                  (telescope env ctx t op))
+      :sort (do (when-not (= n 2) (c/ensure! false :term-shape {}))
+                [:sort (level/validate! [:succ a])])
+      :shared (do (when-not (= n 4) (c/ensure! false :term-shape {}))
+                  (if-let [[small args slots] (when-let [cache (c/cache-support env)] (c/restrict cache ctx b))]
+                    (c/weaken (infer env small [:shared a args v]) slots)
+                    (infer-local env ctx (c/realize env a b v))))
+      :let (do (when-not (= n 4) (c/ensure! false :term-shape {}))
+               (let [base (c/in-scope env ctx)
+                     local (if (identical? (:infer base) infer) base (assoc base :infer infer))]
+                 (universe base ctx a)
+                 (when-not (c/equal? local a (infer-local base ctx b))
+                   (c/ensure! false :let-value {}))
+                 ;; Keep the definition in the context. Substitute only into
+                 ;; the inferred result when leaving the local scope.
+                 (let [binding [:binding a b]]
+                   (c/open base (infer-local (c/under base binding) (cons binding ctx) v) b))))
+      :project (do (when-not (= n 4) (c/ensure! false :term-shape {}))
+                   (projection env ctx a b v))
+      :nat (do (when-not (= n 2) (c/ensure! false :term-shape {}))
+               (when-not (and (string? a) (seq a) (or (= "0" a) (not= "0" (first a)))
+                              (every? #(<= 48 % 57) (String/to_charlist a))
+                              (c/natural-literals? env))
+                 (c/ensure! false :natural {:literal a}))
+               nat-const)
+      :string (do (when-not (= n 2) (c/ensure! false :term-shape {}))
+                  (when-not (string? a)
                     (c/ensure! false :string-limit {}))
-                  (let [ty (infer-local env ctx (c/string-term (if std? "a" a)))]
-                    (when-not (= ty string-const)
-                      (c/ensure! false :string-type {}))
-                    ty)))
-      :nat (do
-             (when-not (and (string? a) (seq a) (or (= "0" a) (not= "0" (first a)))
-                            (every? #(<= 48 % 57) (String/to_charlist a))
-                            (c/natural-literals? env))
-               (c/ensure! false :natural {:literal a}))
-             nat-const)
-      :sort [:sort (level/validate! [:succ a])]
-      :const (let [d (get (:defs env) a)]
-               (when-not d (c/ensure! false :unknown-constant {:name a}))
-               (c/instance-type env d b))
-      :pi (telescope env ctx t op)
-      :lambda (telescope env ctx t op)
-      :let (let [base (c/in-scope env ctx)
-                 local (assoc base :infer infer)]
-             (universe base ctx a)
-             (when-not (c/equal? local a (infer-local base ctx b))
-               (c/ensure! false :let-value {}))
-             ;; Keep the definition in the context. Substitute only into
-             ;; the inferred result when leaving the local scope.
-             (let [binding [:binding a b]]
-               (c/open base (infer-local (c/under base binding) (cons binding ctx) v) b)))
-      :app (application env ctx t)
-      :project (projection env ctx (second t) (nth t 2) (nth t 3))
-      (c/ensure! false :unsupported-constructor {:term t}))))
+                  (let [len (count a)
+                        std? (and (pos? len) (<= len 65536) (standard-string-types? env))]
+                    (when-not (or std? (<= len 1024))
+                      (c/ensure! false :string-limit {}))
+                    (let [ty (infer-local env ctx (c/string-term (if std? "a" a)))]
+                      (when-not (= ty string-const)
+                        (c/ensure! false :string-type {}))
+                      ty)))
+      (c/ensure! false :term-shape {}))))
 
 (defn- infer-local [env ctx t]
-  (if-let [scope (:scope-id env)]
-    (let [cache (:inferred env) key [scope t]]
+  (if-let [scope (c/env-scope-id env)]
+    (let [cache (c/cache-inferred env) key [scope t]]
       (or (memo/lookup cache key)
           (memo/remember! cache key (infer-term env ctx t))))
     (infer-term env ctx t)))

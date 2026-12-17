@@ -136,10 +136,16 @@
                   (throw e)))))))))
 
 (defn- judgment [env nodes]
-  (assoc env :nodes nodes :redexes (atom {}) :redexes-rev (atom {})
-         :verdicts (atom {})
-         :instances (or (:instances env) (atom {}))
-         :inferred (atom {}) :index-checks (atom 0) :support (atom {}) :heads (atom {}) :equations (atom {})))
+  (let [inferred (atom {})]
+    (assoc env
+           :nodes nodes
+           :instances (or (:instances env) (atom {}))
+           ;; Pack the 7 per-judgment caches into one vector and keep env <= 14 keys
+           ;; so env stays a monomorphic O(1) ShapeMap throughout checking.
+           :caches [inferred (atom {}) (atom {}) (atom {}) (atom {}) (atom {}) (atom 0)]
+           :ctx []
+           :scope [[] inferred false 0 0]
+           :infer nil)))
 
 (def ^:private arithmetic-names
   #{["Nat" "ble"] ["Nat" "beq"] ["Nat" "sub"] ["Nat" "add"] ["Nat" "mul"] ["Nat" "pow"]})
