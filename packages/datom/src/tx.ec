@@ -301,15 +301,160 @@
                      (assoc base ckey res)))))
         res))))
 
+(def ^:private tx-fn-proof-registry (atom {}))
+
+(defn- normalize-proof-cert
+  [sym digest cert]
+  (let [raw-status (cond
+                     (= :checked (:status cert)) :verified
+                     (and (= :conditional (:status cert))
+                          (= :checked (get-in cert [:model :status]))) :verified
+                     (= :verified (:status cert)) :verified
+                     (= :audited-pure (:status cert)) :audited-pure
+                     :else (or (:status cert) :unverified))
+        checked (or (:checked cert) (get-in cert [:model :checked]) 0)
+        axioms (or (:axioms cert) (get-in cert [:model :axioms]) [])
+        policy (or (:policy cert) "none")
+        proof-digest (or (:proof-digest cert)
+                         (ec.io.crypto/hex-encode
+                           (ec.io.crypto/sha256
+                             (pr-str {:symbol (str sym)
+                                      :digest digest
+                                      :status raw-status
+                                      :policy policy
+                                      :checked checked
+                                      :axioms axioms
+                                      :claim (:claim cert)}))
+                           :lower))]
+    (assoc cert
+           :symbol sym
+           :digest digest
+           :status raw-status
+           :policy policy
+           :checked checked
+           :axioms axioms
+           :proof-digest proof-digest
+           :attached-at (ec.core.time/system-time :millisecond))))
+
+(defn attach-proof!
+  "Bind a K10 proof certificate `cert` to qualified `deftx` symbol `sym` at its
+   exact current `tx-fn-digest`. If the function is later redefined, `tx-fn-proof`
+   automatically detects digest drift and reports `:stale`."
+  [sym cert]
+  (when-not (and (symbol? sym) (some? (namespace sym)))
+    (throw (ex-info "attach-proof! requires a qualified symbol" {:symbol sym})))
+  (let [digest (or (:digest cert) (tx-fn-digest sym))
+        rec (normalize-proof-cert sym digest cert)]
+    (swap! tx-fn-proof-registry assoc sym rec)
+    rec))
+
+(defn clear-proof!
+  "Remove any attached K10 proof receipt for qualified symbol `sym`."
+  [sym]
+  (swap! tx-fn-proof-registry dissoc sym)
+  :ok)
+
+(defn tx-fn-proof
+  "Return the live K10 proof status for qualified `deftx` symbol `sym`,
+   checking whether the attached (or var-metadata `:proof`) certificate's
+   content digest still matches the current `(tx-fn-digest sym)`."
+  [sym]
+  (if-not (and (symbol? sym) (some? (namespace sym)))
+    {:status :none :fresh? false :symbol sym}
+    (let [cur-digest (tx-fn-digest sym)
+          meta (or (ec.env/var-meta (namespace sym) (name sym)) {})
+          reg (get @tx-fn-proof-registry sym)
+          cert (or reg
+                   (when (map? (:proof meta))
+                     (normalize-proof-cert sym (or (get-in meta [:proof :digest]) cur-digest) (:proof meta))))]
+      (if-not cert
+        {:status :none
+         :fresh? false
+         :symbol sym
+         :current-digest cur-digest}
+        (let [fresh? (and (some? cur-digest) (= cur-digest (:digest cert)))
+              eff-status (if fresh? (:status cert) :stale)]
+          {:status eff-status
+           :fresh? fresh?
+           :symbol sym
+           :current-digest cur-digest
+           :certified-digest (:digest cert)
+           :proof-digest (:proof-digest cert)
+           :policy (:policy cert)
+           :checked (:checked cert)
+           :axioms (:axioms cert)
+           :certificate cert})))))
+
+(defn prove-tx-fn!
+  "Verify a `deftx` symbol `sym` and attach a digest-pinned K10 proof receipt.
+
+   First audits static capability purity via `audit-tx-fn` (refusing impure
+   functions unless `:allow-impure? true`). Then verifies via:
+   - `:graph` (a `logic.lean` proof graph or NDJSON string replayed with
+     `logic.kernel/replay` under `:policy`, default `\"none\"`),
+   - `:prover` (`(fn [sym info] -> cert-map)`),
+   - `:certificate` (pre-checked kernel verdict map), or
+   - static purity + contract audit when no proof graph is supplied."
+  ([sym] (prove-tx-fn! sym {}))
+  ([sym opts]
+   (let [aud (audit-tx-fn sym)
+         meta (or (ec.env/var-meta (namespace sym) (name sym)) {})
+         digest (:digest aud)]
+     (if (and (not (:pure? aud)) (not (:allow-impure? opts)))
+       {:ok false
+        :status :impure
+        :symbol sym
+        :digest digest
+        :audit aud}
+       (let [policy-name (or (:policy opts) "none")
+             raw-cert
+             (cond
+               (some? (:graph opts))
+               (do
+                 (when-not (ec.sys/loaded-ns? "logic.kernel")
+                   (require 'logic.kernel))
+                 (let [replay (ec.ns/fetch "logic.kernel" "replay")
+                       mk-pol (ec.ns/fetch "logic.kernel" "policy")
+                       pol (if (string? policy-name) (mk-pol policy-name) policy-name)
+                       g (:graph opts)
+                       verdict (replay g pol)]
+                   (assoc verdict :policy (if (string? policy-name) policy-name "custom")
+                                  :claim (:claim opts))))
+
+               (fn? (:prover opts))
+               ((:prover opts) sym {:symbol sym :digest digest :meta meta :audit aud})
+
+               (map? (:certificate opts))
+               (:certificate opts)
+
+               :else
+               {:status :audited-pure
+                :policy "static-audit"
+                :checked 0
+                :axioms []
+                :claim (:claim opts)
+                :writes (:writes meta)
+                :reads (:reads meta)})
+             attached (attach-proof! sym (assoc raw-cert :digest digest))
+             ok? (contains? #{:verified :audited-pure} (:status attached))]
+         {:ok ok?
+          :status (:status attached)
+          :symbol sym
+          :digest digest
+          :proof-digest (:proof-digest attached)
+          :certificate attached
+          :audit aud})))))
+
 (defn inspect-tx-fn
   "Return a live inspection map for qualified tx-fn symbol `sym`, combining
    var metadata, declared contracts (`:caps`, `:reads`, `:writes`, `:pre`,
-   `:post`), content digest, and capability audit verdict."
+   `:post`), content digest, capability audit verdict, and K10 proof receipt."
   [sym]
   (let [ns-s (namespace sym)
         var-s (name sym)
         meta (or (ec.env/var-meta ns-s var-s) {})
-        aud (audit-tx-fn sym)]
+        aud (audit-tx-fn sym)
+        prf (tx-fn-proof sym)]
     {:symbol sym
      :doc (:doc meta)
      :arglists (:arglists meta)
@@ -322,6 +467,7 @@
      :has-pre? (fn? (:pre meta))
      :has-post? (fn? (:post meta))
      :digest (:digest aud)
+     :proof prf
      :audit aud}))
 
 (defmacro deftx
@@ -432,10 +578,14 @@
     (if (and (symbol? target)
              (some? (namespace target))
              (or provenance? (and (map? meta) (:provenance? meta))))
-      (conj (vec (or produced []))
-            {:db/id TX-SELF
-             :db.tx/fn (str target)
-             :db.tx/fnDigest (tx-fn-digest target)})
+      (let [prf (tx-fn-proof target)
+            tx-stamp (cond-> {:db/id TX-SELF
+                              :db.tx/fn (str target)
+                              :db.tx/fnDigest (tx-fn-digest target)}
+                       (and (:fresh? prf) (contains? #{:verified :audited-pure} (:status prf)))
+                       (assoc :db.tx/proofStatus (:status prf)
+                              :db.tx/proofDigest (:proof-digest prf)))]
+        (conj (vec (or produced [])) tx-stamp))
       produced)))
 
 (defn- lookup-registered-or-local

@@ -24,7 +24,8 @@
             [datom.change.dbsp.compiler :as dbsp]
             [datom.change.dbsp.epistemic :as epi]
             [datom.db :as db]
-            [datom.index :as idx]))
+            [datom.index :as idx]
+            [datom.tx :as tx]))
 
 ;; ── Datom-Stored Living Moldable Views (`:mesh.view/*`) ─────────────────────
 
@@ -119,6 +120,10 @@
     :datom/tenant-registry
     (and (map? x) (contains? x :row) (contains? x :present?) (or (contains? x :supports) (contains? x :cause)))
     :datom/provenance
+    (and (map? x) (symbol? (:symbol x)) (contains? x :audit) (contains? x :digest))
+    :datom/tx-fn
+    (and (map? x) (int? (:tx-id x)) (contains? x :datoms))
+    :datom/tx
     (and (map? x) (int? (:db/id x)))
     :datom/entity
     :else nil))
@@ -152,9 +157,202 @@
 
 ;; ── Entity 4-axis datafication (structural + ref-nav + bitemporal history) ──
 
+(declare datafy-value datafy-tx datafy-tx-fn)
+
+(defn- tx-provenance-for [database tx-id]
+  (when (and database (int? tx-id))
+    (let [m (reduce (fn [acc dt] (assoc acc (idx/-a dt) (idx/-v dt)))
+                    {}
+                    (d/datoms database :eavt tx-id))]
+      (when (or (:db.tx/fn m) (:db.tx/fnDigest m) (:db/txInstant m) (:db.tx/proofStatus m))
+        m))))
+
+(defn- txs-for-tx-fn [database fn-str]
+  (if (and database (string? fn-str))
+    (->> (d/datoms database :avet :db.tx/fn fn-str)
+         (map idx/-e)
+         distinct
+         sort
+         vec)
+    []))
+
+(defn datafy-tx-fn
+  "Datafy a `deftx` qualified symbol (or `(tx/inspect-tx-fn sym)` map) with
+   contract metadata (`:caps`, `:reads`, `:writes`, `:pre`, `:post`), capability
+   audit witnesses, K10 proof certificate status, and reverse navigation to all
+   transactions in `(:db ctx)` executed by this `deftx`."
+  ([sym-or-map] (datafy-tx-fn sym-or-map {}))
+  ([sym-or-map ctx]
+   (let [info (cond
+                (symbol? sym-or-map) (tx/inspect-tx-fn sym-or-map)
+                (string? sym-or-map) (tx/inspect-tx-fn (symbol sym-or-map))
+                (map? sym-or-map) (if (and (symbol? (:symbol sym-or-map)) (not (contains? sym-or-map :proof)))
+                                    (tx/inspect-tx-fn (:symbol sym-or-map))
+                                    sym-or-map)
+                :else (throw (ex-info "datafy-tx-fn expects a qualified symbol or inspect map"
+                                      {:value sym-or-map})))
+         sym (:symbol info)
+         fn-str (str sym)
+         database (:db ctx)
+         tx-ids (txs-for-tx-fn database fn-str)
+         prf (or (:proof info) {:status :none :fresh? false})
+         aud (:audit info)
+         data (assoc info
+                     :datom.inspect/kind :datom/tx-fn
+                     :tx-count (count tx-ids)
+                     :tx-ids tx-ids)
+         nav-fn (fn [_coll k v]
+                  (cond
+                    (= k :audit) aud
+                    (= k :proof) prf
+                    (= k :txs) tx-ids
+                    (and database (vector? k) (= :tx (first k)) (int? (second k)))
+                    (datafy-tx database (second k) ctx)
+                    :else v))]
+     (with-meta data
+       {'clojure.core.protocols/datafy (fn [_] data)
+        'clojure.core.protocols/nav nav-fn
+        :ec.inspect/views [:summary :contract :audit :proof :txs]
+        :ec.inspect/view
+        (fn [view-kw _opts]
+          (case view-kw
+            :contract {:symbol sym
+                       :caps (:caps info)
+                       :reads (:reads info)
+                       :writes (:writes info)
+                       :has-pre? (:has-pre? info)
+                       :has-post? (:has-post? info)
+                       :provenance? (:provenance? info)
+                       :hiccup (kv-table-hiccup (str "deftx Contract: " fn-str)
+                                                [[:caps (:caps info)]
+                                                 [:reads (:reads info)]
+                                                 [:writes (:writes info)]
+                                                 [:has-pre? (:has-pre? info)]
+                                                 [:has-post? (:has-post? info)]
+                                                 [:provenance? (:provenance? info)]])}
+            :audit (assoc (or aud {})
+                          :hiccup (kv-table-hiccup (str "Capability Audit: " fn-str)
+                                                   [[:ok (:ok aud)]
+                                                    [:pure? (:pure? aud)]
+                                                    [:allowed (:allowed aud)]
+                                                    [:detected (:detected aud)]
+                                                    [:disallowed (:disallowed aud)]
+                                                    [:digest (:digest aud)]]))
+            :proof (assoc prf
+                          :hiccup (kv-table-hiccup (str "K10 Proof Receipt: " fn-str)
+                                                   [[:status (:status prf)]
+                                                    [:fresh? (:fresh? prf)]
+                                                    [:policy (:policy prf)]
+                                                    [:checked (:checked prf)]
+                                                    [:axioms (:axioms prf)]
+                                                    [:proof-digest (:proof-digest prf)]
+                                                    [:current-digest (:current-digest prf)]]))
+            :txs {:symbol sym
+                  :count (count tx-ids)
+                  :tx-ids tx-ids
+                  :hiccup (rows-table-hiccup (str "Transactions by " fn-str)
+                                             ["tx-id"]
+                                             (mapv vector (take 100 tx-ids)))}
+            (assoc data
+                   :nav-keys (cond-> [:audit :proof :txs]
+                               (seq tx-ids) (conj [:tx (first tx-ids)]))
+                   :hiccup (kv-table-hiccup (str "deftx " fn-str)
+                                            [[:declared? (:declared? info)]
+                                             [:pure? (:pure? info)]
+                                             [:caps (:caps info)]
+                                             [:writes (:writes info)]
+                                             [:proof-status (:status prf)]
+                                             [:digest (:digest info)]
+                                             [:tx-count (count tx-ids)]]))))}))))
+
+(defn datafy-tx
+  "Datafy Datom transaction `tx-id` from `database` with `:db.tx/fn` provenance,
+   live digest-drift detection against the current `deftx` definition, K10 proof
+   stamps, and navigation to `:tx-fn`, `[:entity eid]`, and `[:as-of tx-id]`."
+  ([database tx-id] (datafy-tx database tx-id {}))
+  ([database tx-id ctx]
+   (let [ctx2 (assoc ctx :db database)
+         tx-meta (or (tx-provenance-for database tx-id) {})
+         fn-str (:db.tx/fn tx-meta)
+         fn-sym (when (and (string? fn-str) (str/includes? fn-str "/")) (symbol fn-str))
+         recorded-digest (:db.tx/fnDigest tx-meta)
+         live-digest (when fn-sym (try (tx/tx-fn-digest fn-sym) (catch _ nil)))
+         digest-drift? (boolean (and recorded-digest live-digest (not= recorded-digest live-digest)))
+         hist (try (d/history database) (catch _ nil))
+         tx-datoms (->> (d/datoms (or hist database) :eavt)
+                        (filter #(= tx-id (idx/-tx %)))
+                        (map (fn [dt] {:e (idx/-e dt) :a (idx/-a dt) :v (idx/-v dt)
+                                       :op (if (idx/-op dt) :assert :retract)}))
+                        vec)
+         touched-eids (vec (sort (distinct (remove #(= % tx-id) (map :e tx-datoms)))))
+         data {:datom.inspect/kind :datom/tx
+               :tx-id tx-id
+               :tx-instant (:db/txInstant tx-meta)
+               :tx-fn fn-sym
+               :tx-fn-name fn-str
+               :tx-fn-digest recorded-digest
+               :live-fn-digest live-digest
+               :digest-drift? digest-drift?
+               :proof-status (:db.tx/proofStatus tx-meta)
+               :proof-digest (:db.tx/proofDigest tx-meta)
+               :datom-count (count tx-datoms)
+               :touched-entities touched-eids
+               :datoms tx-datoms}
+         nav-fn (fn [_coll k v]
+                  (cond
+                    (and (= k :tx-fn) fn-sym)
+                    (datafy-tx-fn fn-sym ctx2)
+
+                    (and (vector? k) (= :entity (first k)) (int? (second k)))
+                    (datafy-entity database (second k) ctx2)
+
+                    (and (vector? k) (= :as-of (first k)) (int? (second k)))
+                    (datafy-value (d/as-of database (second k)) ctx2)
+
+                    (= k :as-of)
+                    (datafy-value (d/as-of database tx-id) ctx2)
+
+                    :else v))]
+     (with-meta data
+       {'clojure.core.protocols/datafy (fn [_] data)
+        'clojure.core.protocols/nav nav-fn
+        :ec.inspect/views [:summary :datoms :provenance]
+        :ec.inspect/view
+        (fn [view-kw _opts]
+          (case view-kw
+            :datoms {:tx-id tx-id :count (count tx-datoms) :datoms tx-datoms
+                     :hiccup (rows-table-hiccup (str "Transaction " tx-id " Datoms")
+                                                ["op" "e" "a" "v"]
+                                                (mapv (fn [d] [(:op d) (:e d) (:a d) (:v d)]) tx-datoms))}
+            :provenance {:tx-id tx-id
+                         :tx-fn fn-sym
+                         :tx-fn-digest recorded-digest
+                         :live-fn-digest live-digest
+                         :digest-drift? digest-drift?
+                         :proof-status (:db.tx/proofStatus tx-meta)
+                         :proof-digest (:db.tx/proofDigest tx-meta)
+                         :hiccup (kv-table-hiccup (str "Transaction " tx-id " Provenance")
+                                                  [[:tx-fn fn-str]
+                                                   [:recorded-digest recorded-digest]
+                                                   [:live-digest live-digest]
+                                                   [:digest-drift? digest-drift?]
+                                                   [:proof-status (:db.tx/proofStatus tx-meta)]
+                                                   [:proof-digest (:db.tx/proofDigest tx-meta)]])}
+            (assoc data
+                   :nav-keys (cond-> [[:as-of tx-id]]
+                               fn-sym (conj :tx-fn)
+                               (seq touched-eids) (conj [:entity (first touched-eids)]))
+                   :hiccup (kv-table-hiccup (str "Transaction " tx-id)
+                                            [[:tx-id tx-id]
+                                             [:tx-instant (:db/txInstant tx-meta)]
+                                             [:tx-fn fn-str]
+                                             [:digest-drift? digest-drift?]
+                                             [:proof-status (:db.tx/proofStatus tx-meta)]
+                                             [:datom-count (count tx-datoms)]]))))}))))
+
 (defn datafy-entity
   "Datafy entity `eid` from `database` with ref-following, bitemporal `:as-of`,
-   and full transaction `:history` navigation."
+   transaction provenance (`[:tx tx-id]`), and full `:history` navigation."
   ([database eid] (datafy-entity database eid {}))
   ([database eid ctx]
    (let [ent-datoms (vec (d/datoms database :eavt eid))
@@ -170,7 +368,14 @@
          hist (try (d/history database) (catch _ nil))
          tx-history (if hist
                       (->> (d/datoms hist :eavt eid)
-                           (map (fn [dt] {:tx (idx/-tx dt) :a (idx/-a dt) :v (idx/-v dt) :op (if (idx/-op dt) :assert :retract)}))
+                           (map (fn [dt]
+                                  (let [tid (idx/-tx dt)
+                                        prov (tx-provenance-for database tid)]
+                                    (cond-> {:tx tid :a (idx/-a dt) :v (idx/-v dt)
+                                             :op (if (idx/-op dt) :assert :retract)}
+                                      (:db.tx/fn prov) (assoc :tx-fn (:db.tx/fn prov))
+                                      (:db.tx/fnDigest prov) (assoc :tx-fn-digest (:db.tx/fnDigest prov))
+                                      (:db.tx/proofStatus prov) (assoc :proof-status (:db.tx/proofStatus prov))))))
                            (sort-by :tx)
                            vec)
                       [])
@@ -185,6 +390,10 @@
                     ;; Structural ref-following!
                     (and (contains? ref-attrs k) (int? v))
                     (datafy-entity database v ctx)
+
+                    ;; Transaction provenance nav: [:tx tx-id] -> datafy-tx!
+                    (and (vector? k) (= :tx (first k)) (int? (second k)))
+                    (datafy-tx database (second k) ctx)
 
                     ;; Bitemporal nav: [:as-of tx] or :as-of -> entity at historical tx
                     (and (vector? k) (= :as-of (first k)) (int? (second k)))
@@ -219,8 +428,10 @@
                                                                    (sort-by #(pr-str (first %)) attrs-map))}
                              :history {:eid eid :events tx-history
                                        :hiccup (rows-table-hiccup (str "History for Entity " eid)
-                                                                  ["tx" "op" "attr" "value"]
-                                                                  (mapv (fn [e] [(:tx e) (:op e) (:a e) (:v e)]) tx-history))}
+                                                                  ["tx" "op" "attr" "value" "tx-fn" "proof"]
+                                                                  (mapv (fn [e] [(:tx e) (:op e) (:a e) (:v e)
+                                                                                 (or (:tx-fn e) "") (or (:proof-status e) "")])
+                                                                        tx-history))}
                              :affects {:eid eid :views (nav-fn data :affects nil)}
                              {:eid eid :basis-t basis :attrs attrs-map
                               :nav-keys (into (vec (sort ref-attrs)) [:history :affects [:as-of basis]])
@@ -330,6 +541,12 @@
                         (and (vector? key) (= :entity (first key)) (int? (second key)))
                         (datafy-entity x (second key) ctx2)
 
+                        (and (vector? key) (= :tx (first key)) (int? (second key)))
+                        (datafy-tx x (second key) ctx2)
+
+                        (and (vector? key) (= :tx-fn (first key)))
+                        (datafy-tx-fn (second key) ctx2)
+
                         (and (vector? key) (= :as-of (first key)) (int? (second key)))
                         (datafy-value (d/as-of x (second key)) ctx2)
 
@@ -347,7 +564,7 @@
 
                         (= key :stored-views) stored
                         :else v))
-             views-vec (into [:summary :entities :schema :stored-views] stored-kws)]
+             views-vec (into [:summary :entities :schema :tx-fns :stored-views] stored-kws)]
          (with-meta data
            {'clojure.core.protocols/datafy (fn [_] data)
             'clojure.core.protocols/nav nav-fn
@@ -368,6 +585,31 @@
                   :schema {:attrs sattrs
                            :hiccup (rows-table-hiccup "Schema Attributes" ["ident" "type" "cardinality"]
                                                       (mapv (fn [a] [a (get-in schema [a :db/valueType]) (get-in schema [a :db/cardinality])]) sattrs))}
+                  :tx-fns (let [declared-raw (tx/declared-tx-fns)
+                                declared (if (map? declared-raw) (keys declared-raw) declared-raw)
+                                observed (->> (d/datoms x :aevt :db.tx/fn)
+                                              (map (fn [dt] (symbol (idx/-v dt))))
+                                              distinct)
+                                all-syms (vec (sort-by str (distinct (concat declared observed))))
+                                rows (mapv (fn [sym]
+                                             (let [info (tx/inspect-tx-fn sym)
+                                                   prf (:proof info)
+                                                   txs (txs-for-tx-fn x (str sym))]
+                                               {:symbol sym
+                                                :pure? (:pure? info)
+                                                :caps (:caps info)
+                                                :writes (:writes info)
+                                                :proof-status (:status prf)
+                                                :digest (:digest info)
+                                                :tx-count (count txs)}))
+                                           all-syms)]
+                            {:count (count rows)
+                             :tx-fns rows
+                             :hiccup (rows-table-hiccup "Declared & Observed deftx Functions"
+                                                        ["symbol" "pure?" "writes" "proof" "txs"]
+                                                        (mapv (fn [r] [(str (:symbol r)) (:pure? r) (:writes r)
+                                                                       (:proof-status r) (:tx-count r)])
+                                                              rows))})
                   :stored-views {:views stored
                                  :hiccup (rows-table-hiccup "Datom-Stored Living Moldable Views" ["id" "title" "for-type"]
                                                             (mapv (fn [s] [(:id s) (:title s) (:for-type s)]) stored))}
@@ -605,6 +847,14 @@
                                  (assoc data :hiccup (kv-table-hiccup "Tenant Registry (PII-Safe)"
                                                                       [[:tenants (count ts)]
                                                                        [:audit-entries (count (or (:audit-log x) []))]]))))}))
+
+       :datom/tx-fn
+       (datafy-tx-fn x ctx)
+
+       :datom/tx
+       (if (:db ctx)
+         (datafy-tx (:db ctx) (:tx-id x) ctx)
+         x)
 
        ;; Fallback: standard Clojure `clojure.datafy/datafy`
        (datafy/datafy x))))))

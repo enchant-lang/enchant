@@ -144,6 +144,21 @@
    :db.valid/to {:db/ident :db.valid/to
                  :db/valueType :db.type/long
                  :db/cardinality :db.cardinality/one}
+   ; Transaction-function provenance & K10 proof ledger stamps written onto
+   ; `:db/current-tx` when a `deftx` runs with `:provenance? true`.
+   :db.tx/fn {:db/ident :db.tx/fn
+              :db/valueType :db.type/string
+              :db/cardinality :db.cardinality/one
+              :db/index true}
+   :db.tx/fnDigest {:db/ident :db.tx/fnDigest
+                    :db/valueType :db.type/string
+                    :db/cardinality :db.cardinality/one}
+   :db.tx/proofStatus {:db/ident :db.tx/proofStatus
+                       :db/valueType :db.type/keyword
+                       :db/cardinality :db.cardinality/one}
+   :db.tx/proofDigest {:db/ident :db.tx/proofDigest
+                       :db/valueType :db.type/string
+                       :db/cardinality :db.cardinality/one}
    :db/ident {:db/ident :db/ident
               :db/valueType :db.type/keyword
               :db/cardinality :db.cardinality/one
