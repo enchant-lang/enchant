@@ -1,0 +1,857 @@
+;; rig.podman — Pure-Enchant Podman compatibility layer for `rig`:
+;;   1. Lossless Podman CLI parser + `:kind :podman` blueprint compiler & ejectors
+;;   2. Bitemporal Datom mirror + O(Δ) `datom/with` speculative dry-run + DBSP reachability
+;;   3. Offline-attenuable Ed25519 Biscuit capability gate (`auth`) for CLI & REST
+;;   4. Live Pure-Enchant `podman.sock` Unix-socket HTTP/1.1 + `Upgrade: tcp` hijack proxy
+;;      built directly on `ec.io.net/{listen-unix, connect-unix, accept, recv, send, close}`.
+
+(ns ^:native rig.podman
+  "Pure-Enchant Podman compatibility shim, `:kind :podman` spec compiler,
+   Biscuit capability gate, bitemporal Datom mirror, and live Unix-socket
+   HTTP/1.1 + hijack proxy."
+  (:require [auth :as auth]
+            [clojure.datafy :as datafy]
+            [clojure.string :as str]
+            [datom :as d]
+            [datom.change.dbsp.reach :as reach]))
+
+;; ---------------------------------------------------------------------------
+;; 1. Parsing Helpers & Lossless Podman CLI AST
+;; ---------------------------------------------------------------------------
+
+(defn parse-int
+  "Parse base-10 integer strings cleanly, handling Elixir-style `{int, rest}` tuples."
+  [x]
+  (let [p (try (Integer/parse (str/trim (str x)) 10) (catch _ nil))]
+    (cond (int? p) p
+          (and (tuple? p) (int? (elem p 0))) (elem p 0)
+          :else nil)))
+
+(defn parse-port-spec
+  "Parse `[host-ip:]host-port:container-port[/proto]` into canonical map."
+  [s]
+  (let [[main proto] (str/split (str s) #"/" 2)
+        parts (str/split main #":")
+        proto-kw (get {"tcp" :tcp "udp" :udp "sctp" :sctp} (str/lower-case (or proto "tcp")) :tcp)]
+    (case (count parts)
+      1 {:host nil :container (parse-int (nth parts 0)) :proto proto-kw :raw s}
+      2 {:host (parse-int (nth parts 0)) :container (parse-int (nth parts 1)) :proto proto-kw :raw s}
+      3 {:ip (nth parts 0) :host (parse-int (nth parts 1)) :container (parse-int (nth parts 2)) :proto proto-kw :raw s}
+      {:raw s})))
+
+(defn parse-volume-spec
+  "Parse `source:target[:opts]` into canonical mount map."
+  [s]
+  (let [parts (str/split (str s) #":")
+        src (nth parts 0 "")
+        tgt (if (>= (count parts) 2) (nth parts 1) src)
+        opts (if (>= (count parts) 3) (str/split (nth parts 2) #",") [])
+        host-path? (or (str/starts-with? src "/")
+                       (str/starts-with? src ".")
+                       (str/starts-with? src "~"))]
+    {:source src
+     :target tgt
+     :kind (if host-path? :bind :volume)
+     :ro? (boolean (some #(= % "ro") opts))
+     :opts (vec opts)
+     :raw s}))
+
+(defn parse-memory-bytes
+  "Parse Podman memory strings (`256m`, `1g`, `512k`, raw bytes)."
+  [s]
+  (cond
+    (int? s) s
+    (string? s)
+    (let [t (str/lower-case (str/trim s))
+          n (count t)]
+      (when (pos? n)
+        (let [last-ch (subs t (dec n))
+              mult (get {"b" 1 "k" 1024 "m" 1048576 "g" 1073741824} last-ch)
+              digits (if mult (subs t 0 (dec n)) t)
+              num (parse-int digits)]
+          (when (int? num) (* num (or mult 1))))))
+    :else nil))
+
+(def ^:private run-value-flags
+  #{"-p" "--publish" "-v" "--volume" "--mount" "-e" "--env" "--name"
+    "--network" "--net" "--pod" "-m" "--memory" "--cpus" "--restart"
+    "-w" "--workdir" "-u" "--user" "-l" "--label" "--cap-add" "--cap-drop"
+    "--depends-on"})
+
+(def ^:private ec-bool-flags
+  #{"--ec-dry-run" "--ec-why" "--ec-blast-radius" "--ec-prove"
+    "--ec-restarts" "--ec-edn" "--ec-nav"})
+
+(def ^:private ec-value-flags
+  #{"--ec-as-of" "--ec-token" "--ec-policy" "--ec-eject"})
+
+(defn- expand-combined-short [arg]
+  (if (and (str/starts-with? arg "-")
+           (not (str/starts-with? arg "--"))
+           (> (count arg) 2))
+    (let [chars (subs arg 1)
+          all-bool? (every? (fn [i] (contains? #{"d" "i" "t" "P" "a" "q" "f"} (subs chars i (inc i))))
+                            (range (count chars)))]
+      (if all-bool?
+        (mapv (fn [i] (str "-" (subs chars i (inc i)))) (range (count chars)))
+        [arg]))
+    [arg]))
+
+(defn- split-eq-flag [arg]
+  (let [idx (str/index-of arg "=")]
+    (when (and idx (str/starts-with? arg "-"))
+      [(subs arg 0 idx) (subs arg (inc idx))])))
+
+(defn parse-argv
+  "Losslessly parse a Podman CLI argv vector into canonical AST + `:passthrough-argv`."
+  [argv]
+  (let [v (vec argv)
+        n (count v)
+        cmd (first v)
+        rest-v (if (> n 1) (subvec v 1) [])]
+    (if-not (or (= cmd "run") (= cmd "create"))
+      {:cmd cmd :raw-argv v :passthrough-argv v :args rest-v :ec-opts {}}
+      (loop [i 0
+             m (count rest-v)
+             spec {:ports [] :mounts [] :env {} :labels {} :networks []
+                   :caps-add [] :caps-drop [] :depends-on []
+                   :detach? false :interactive? false :tty? false :rm? false
+                   :privileged? false :read-only? false
+                   :image nil :cmd [] :unknown-flags []}
+             ec-opts {}
+             pass [cmd]]
+        (if (>= i m)
+          {:cmd cmd :spec spec :ec-opts ec-opts :raw-argv v :passthrough-argv pass}
+          (let [tok (nth rest-v i)]
+            (cond
+              (some? (:image spec))
+              (recur (inc i) m (update spec :cmd conj tok) ec-opts (conj pass tok))
+
+              (= tok "--")
+              (let [tail (subvec rest-v (inc i))]
+                {:cmd cmd
+                 :spec (assoc spec :image (first tail) :cmd (if (> (count tail) 1) (subvec tail 1) []))
+                 :ec-opts ec-opts
+                 :raw-argv v
+                 :passthrough-argv (into (conj pass "--") tail)})
+
+              (contains? ec-bool-flags tok)
+              (recur (inc i) m spec (assoc ec-opts (keyword (subs tok 2)) true) pass)
+
+              (contains? ec-value-flags tok)
+              (recur (+ i 2) m spec
+                     (assoc ec-opts (keyword (subs tok 2)) (when (< (inc i) m) (nth rest-v (inc i))))
+                     pass)
+
+              (str/starts-with? tok "-")
+              (let [eq (split-eq-flag tok)
+                    exp (if eq [tok] (expand-combined-short tok))]
+                (if (> (count exp) 1)
+                  (let [s2 (reduce (fn [s f]
+                                     (case f
+                                       "-d" (assoc s :detach? true)
+                                       "-i" (assoc s :interactive? true)
+                                       "-t" (assoc s :tty? true)
+                                       "-P" (assoc s :publish-all? true)
+                                       s))
+                                   spec exp)]
+                    (recur (inc i) m s2 ec-opts (conj pass tok)))
+                  (let [flag (if eq (first eq) tok)
+                        takes-val? (contains? run-value-flags flag)
+                        val (cond eq (second eq)
+                                  (and takes-val? (< (inc i) m)) (nth rest-v (inc i))
+                                  :else nil)
+                        next-i (if (and takes-val? (not eq)) (+ i 2) (inc i))
+                        pass2 (if (and takes-val? (not eq) (< (inc i) m))
+                                (conj pass tok val)
+                                (conj pass tok))
+                        s2 (case flag
+                             ("--name") (assoc spec :name val)
+                             ("-p" "--publish") (update spec :ports conj (parse-port-spec val))
+                             ("-v" "--volume") (update spec :mounts conj (parse-volume-spec val))
+                             ("-e" "--env") (let [[ek ev] (str/split (str val) #"=" 2)]
+                                              (assoc-in spec [:env ek] (or ev "")))
+                             ("-l" "--label") (let [[lk lv] (str/split (str val) #"=" 2)]
+                                                (assoc-in spec [:labels lk] (or lv "")))
+                             ("--network" "--net") (update spec :networks conj val)
+                             ("--pod") (assoc spec :pod val)
+                             ("-m" "--memory") (assoc spec :memory (parse-memory-bytes val))
+                             ("--cap-add") (update spec :caps-add conj (str/upper-case (str val)))
+                             ("--cap-drop") (update spec :caps-drop conj (str/upper-case (str val)))
+                             ("--depends-on") (update spec :depends-on conj val)
+                             ("-d" "--detach") (assoc spec :detach? true)
+                             ("-i" "--interactive") (assoc spec :interactive? true)
+                             ("-t" "--tty") (assoc spec :tty? true)
+                             ("--rm") (assoc spec :rm? true)
+                             ("--privileged") (assoc spec :privileged? true)
+                             ("--read-only") (assoc spec :read-only? true)
+                             (update spec :unknown-flags conj tok))]
+                    (recur next-i m s2 ec-opts pass2))))
+
+              :else
+              (recur (inc i) m (assoc spec :image tok) ec-opts (conj pass tok)))))))))
+
+;; ---------------------------------------------------------------------------
+;; 2. `:kind :podman` Blueprint Compiler & Graduation Ejectors
+;; ---------------------------------------------------------------------------
+
+(defn sanitize-name [s]
+  (str/replace (str s) #"[^A-Za-z0-9_.-]" "_"))
+
+(defn managed-container-name
+  "Deterministic, generation-scoped container name owned by a `rig` instance."
+  [token k gen]
+  (str "rig-" token "-" (sanitize-name (if (keyword? k) (name k) (str k))) "-" gen))
+
+(defn run-argv
+  "Compile a `:kind :podman` component spec into an exact `podman run` argv vector
+   suitable for `rig`'s `ec.os/clone-exec` owner loop. If `:argv` is supplied directly
+   on `spec`, it is honored (useful for custom wrappers or deterministic tests)."
+  [token k gen spec]
+  (if (seq (:argv spec))
+    (vec (:argv spec))
+    (let [bin (or (:podman-bin spec) "podman")
+          cname (or (:container-name spec) (managed-container-name token k gen))
+          ports (or (:ports spec) [])
+          mounts (or (:mounts spec) [])
+          nets (or (:networks spec) [])
+          env (or (:env spec) {})
+          mem (:memory spec)
+          img (or (:image spec)
+                  (throw (ex-info ":kind :podman spec requires :image (or explicit :argv)"
+                                  {:key k :spec spec})))]
+      (vec
+       (concat
+        [bin "run" "--rm" "--name" cname
+         "--label" (str "enchant.rig.key=" (if (keyword? k) (name k) (str k)))
+         "--label" (str "enchant.rig.gen=" gen)]
+        (when (:privileged? spec) ["--privileged"])
+        (when (:read-only? spec) ["--read-only"])
+        (when mem ["-m" (str mem)])
+        (mapcat (fn [p]
+                  (if (map? p)
+                    ["-p" (or (:raw p) (str (:host p) ":" (or (:container p) (:host p))))]
+                    ["-p" (str p ":" p)]))
+                ports)
+        (mapcat (fn [m]
+                  ["-v" (if (map? m) (or (:raw m) (str (:source m) ":" (:target m))) (str m))])
+                mounts)
+        (mapcat (fn [n] ["--network" (str n)]) nets)
+        (mapcat (fn [[ek ev]] ["-e" (str ek "=" ev)]) (sort-by #(str (first %)) env))
+        [img]
+        (or (:cmd spec) []))))))
+
+(defn stop-argv
+  "Command to cleanly stop a managed `:kind :podman` container by name."
+  ([spec cname] (stop-argv spec cname false))
+  ([spec cname force?]
+   (let [bin (or (:podman-bin spec) "podman")]
+     (if force?
+       [bin "rm" "-f" cname]
+       [bin "stop" "-t" "2" cname]))))
+
+(defn eject->rig-entry
+  "Translate a reified container map into a `rig` blueprint entry at the chosen
+   graduation tier (`:podman`, `:proc`, or `:value`)."
+  [ctr mode]
+  (let [cname (or (:ctr/name ctr) (:name ctr))
+        deps (mapv keyword (or (:ctr/depends-on ctr) (:depends-on ctr) []))
+        ports (vec (or (:ctr/host-port ctr) (:ports ctr) []))
+        mem (or (:ctr/memory ctr) (:memory ctr) 0)
+        env (or (:ctr/env-edn ctr) (:env ctr) {})
+        img (or (:ctr/image ctr) (:image ctr))]
+    (case mode
+      :podman (cond-> {:kind :podman :image img :needs deps :env env}
+                (pos? mem) (assoc :memory mem)
+                (seq ports) (assoc :ports ports))
+      :proc   (cond-> {:kind :proc :argv ["ec" "run" (str "services/" cname ".ec")] :needs deps :env env}
+                (pos? mem) (assoc :memory mem)
+                (seq ports) (assoc :ports ports))
+      :value  (cond-> {:kind :value
+                       :start (symbol (str "app." cname "/start!"))
+                       :stop  (symbol (str "app." cname "/stop!"))
+                       :needs deps :env env}
+                (pos? mem) (assoc :memory mem)
+                (seq ports) (assoc :ports ports)))))
+
+(defn eject->ecvm-spec
+  "Compile a container map into a hardware-isolated `ecvm` KVM microVM profile."
+  [ctr]
+  (let [mem-bytes (or (:ctr/memory ctr) (:memory ctr) (* 256 1048576))
+        mem-mib (max 64 (quot mem-bytes 1048576))]
+    {:target :ecvm/microvm
+     :name (or (:ctr/name ctr) (:name ctr))
+     :mem-mib mem-mib
+     :vcpus 1
+     :rootfs {:format :erofs :from-oci (or (:ctr/image ctr) (:image ctr)) :read-only? true}
+     :isolation {:hypervisor :kvm :jail :seccomp+landlock :shared-host-kernel? false}
+     :network {:mode :ecvm.network.proxy
+               :expose-ports (vec (or (:ctr/host-port ctr) (:ports ctr) []))
+               :egress-allow (vec (or (:ctr/depends-on ctr) (:depends-on ctr) []))}
+     :snapshot {:enabled? true :resume-target-ms 15}}))
+
+(defn eject->realm-spec
+  "Compile a container map into a Biscuit-sandboxed native Enchant Realm spec."
+  [ctr]
+  {:target :enchant/sandbox-realm
+   :name (or (:ctr/name ctr) (:name ctr))
+   :origin-image (or (:ctr/image ctr) (:image ctr))
+   :isolation {:mechanism :auth.boundary.sandbox/sandbox-fork
+               :capability-token :biscuit/ed25519
+               :ambient-fs? false
+               :ambient-net? false}
+   :granted-caps (cond-> ["ec.core" "datom"]
+                   (seq (or (:ctr/host-port ctr) (:ports ctr))) (conj "gateway.http"))
+   :hot-reload? true})
+
+;; ---------------------------------------------------------------------------
+;; 3. Bitemporal Datom Mirror, Speculative Dry-Run & DBSP Reachability
+;; ---------------------------------------------------------------------------
+
+(def schema
+  [{:db/ident :ctr/name        :db/valueType :db.type/string  :db/unique :db.unique/identity}
+   {:db/ident :ctr/id          :db/valueType :db.type/string}
+   {:db/ident :ctr/image       :db/valueType :db.type/string}
+   {:db/ident :ctr/status      :db/valueType :db.type/keyword :db/index true}
+   {:db/ident :ctr/memory      :db/valueType :db.type/long}
+   {:db/ident :ctr/privileged? :db/valueType :db.type/boolean}
+   {:db/ident :ctr/host-port   :db/valueType :db.type/long    :db/cardinality :db.cardinality/many}
+   {:db/ident :ctr/network     :db/valueType :db.type/string  :db/cardinality :db.cardinality/many}
+   {:db/ident :ctr/depends-on  :db/valueType :db.type/string  :db/cardinality :db.cardinality/many}
+   {:db/ident :ctr/mount-src   :db/valueType :db.type/string  :db/cardinality :db.cardinality/many}
+   {:db/ident :ctr/env-edn     :db/valueType :db.type/term}
+   {:db/ident :net/name        :db/valueType :db.type/string  :db/unique :db.unique/identity}
+   {:db/ident :net/internal?   :db/valueType :db.type/boolean}
+   {:db/ident :vol/name        :db/valueType :db.type/string  :db/unique :db.unique/identity}])
+
+(defn open-world
+  "Create a bitemporal Datom + DBSP reachability world tracking Podman state."
+  ([] (open-world {}))
+  ([{:keys [limits] :or {limits {:memory (* 2 1024 1024 1024)}}}]
+   (let [conn (d/connect schema)]
+     (d/transact! conn [{:db/id -1 :net/name "podman" :net/internal? false}])
+     {:conn conn
+      :limits limits
+      :reach (atom nil)
+      :reach-basis (atom 0)
+      :events (atom [])})))
+
+(defn- advance-reach! [world added removed]
+  (let [prev @(:reach world)
+        prev-b (when prev (:basis prev))
+        next-b (swap! (:reach-basis world) inc)
+        st (reach/advance prev {:query :rig.podman/deps
+                                :previous prev-b
+                                :basis next-b
+                                :added (set added)
+                                :removed (set removed)})]
+    (reset! (:reach world) st)
+    st))
+
+(defn record-container!
+  "Commit an observed container into the bitemporal Datom world and update DBSP reachability."
+  [world {:keys [name id image status memory privileged? ports networks depends-on mounts env]}]
+  (let [ports-v (vec (keep (fn [p] (if (map? p) (:host p) (when (int? p) p))) (or ports [])))
+        nets-v (vec (if (seq networks) networks ["podman"]))
+        deps-v (vec (or depends-on []))
+        mnt-v (vec (map (fn [m] (if (map? m) (:source m) (str m))) (or mounts [])))
+        ent (cond-> {:db/id -1
+                     :ctr/name (str name)
+                     :ctr/id (str (or id name))
+                     :ctr/image (str (or image ""))
+                     :ctr/status (or status :created)
+                     :ctr/memory (or memory 0)
+                     :ctr/privileged? (boolean privileged?)
+                     :ctr/env-edn (or env {})}
+              (seq ports-v) (assoc :ctr/host-port ports-v)
+              (seq nets-v)  (assoc :ctr/network nets-v)
+              (seq deps-v)  (assoc :ctr/depends-on deps-v)
+              (seq mnt-v)   (assoc :ctr/mount-src mnt-v))
+        rep (d/transact! (:conn world) [ent])]
+    (when (seq deps-v)
+      (advance-reach! world (mapv (fn [dep] [(str name) (str dep)]) deps-v) []))
+    (swap! (:events world) conj {:tx (:tx rep) :op :record :name name :status (or status :created)})
+    rep))
+
+(defn record-status!
+  "Update a container's observed lifecycle status (`:running`, `:exited`, `:removed`)."
+  [world cname new-status]
+  (let [db (d/db (:conn world))
+        ent (d/entity db [:ctr/name (str cname)])]
+    (when ent
+      (let [rep (if (= new-status :removed)
+                  (d/transact! (:conn world) [[:db/retractEntity (:db/id ent)]])
+                  (d/transact! (:conn world) [[:db/add (:db/id ent) :ctr/status new-status]]))]
+        (swap! (:events world) conj {:tx (:tx rep) :op :status :name cname :status new-status})
+        rep))))
+
+(defn dangerous-mount? [src]
+  (let [s (str src)]
+    (or (= s "/")
+        (str/starts-with? s "/etc")
+        (str/starts-with? s "/var/run")
+        (str/includes? s "podman.sock")
+        (str/includes? s "docker.sock"))))
+
+(defn speculate-create
+  "O(Δ) zero-side-effect dry-run via `datom/with` BEFORE calling Podman.
+   Checks port clashes, host memory budget, missing networks, and security lint."
+  [world {:keys [name image memory privileged? ports networks mounts]}]
+  (let [ports-v (vec (keep (fn [p] (if (map? p) (:host p) (when (int? p) p))) (or ports [])))
+        nets-v (vec (if (seq networks) networks ["podman"]))
+        mnt-v (vec (map (fn [m] (if (map? m) (:source m) (str m))) (or mounts [])))
+        tx-op (cond-> {:db/id -1
+                       :ctr/name (str (or name "speculative"))
+                       :ctr/image (str (or image ""))
+                       :ctr/status :running
+                       :ctr/memory (or memory 0)
+                       :ctr/privileged? (boolean privileged?)}
+                (seq ports-v) (assoc :ctr/host-port ports-v)
+                (seq nets-v)  (assoc :ctr/network nets-v)
+                (seq mnt-v)   (assoc :ctr/mount-src mnt-v))
+        rep (d/with (:conn world) [tx-op])
+        sb-db (:db-after rep)
+        port-clashes (vec (for [[p na nb] (d/q '[:find ?p ?na ?nb
+                                                 :where [?a :ctr/status :running]
+                                                        [?b :ctr/status :running]
+                                                        [?a :ctr/host-port ?p]
+                                                        [?b :ctr/host-port ?p]
+                                                        [?a :ctr/name ?na]
+                                                        [?b :ctr/name ?nb]
+                                                        [(< ?a ?b)]]
+                                               sb-db)]
+                            {:problem :port-clash :port p :containers [na nb]}))
+        total-mem (or (ffirst (d/q '[:find (sum ?m) :with ?e
+                                     :where [?e :ctr/status :running]
+                                            [?e :ctr/memory ?m]]
+                                   sb-db))
+                      0)
+        mem-limit (get-in world [:limits :memory])
+        mem-over (when (and mem-limit (> total-mem mem-limit))
+                   [{:problem :memory-over :projected-bytes total-mem :limit-bytes mem-limit}])
+        sec (vec (concat
+                  (when privileged? [{:problem :privileged-container :severity :high}])
+                  (for [m mnt-v :when (dangerous-mount? m)]
+                    {:problem :dangerous-host-mount :source m :severity :critical})))
+        problems (vec (concat port-clashes mem-over sec))]
+    {:safe? (empty? problems)
+     :problems problems
+     :projected-memory-bytes total-mem}))
+
+(defn blast-radius
+  "Transitive downstream dependents of `cname` from the live DBSP reachability state."
+  [world cname]
+  (let [db (d/db (:conn world))
+        rst @(:reach world)
+        deps (vec (sort (keep (fn [[from to]] (when (= to cname) from))
+                              (or (:rows rst) #{}))))
+        affected-set (into #{cname} deps)
+        all-ports (d/q '[:find ?nm ?p :where [?e :ctr/name ?nm] [?e :ctr/host-port ?p]] db)
+        ports (vec (sort (keep (fn [[nm p]] (when (contains? affected-set nm) p)) all-ports)))]
+    {:target cname
+     :dependents deps
+     :affected-count (count deps)
+     :exposed-ports-impacted ports}))
+
+(defn datafy-container
+  "4-axis Moldable Datafiable / Navigable container handle."
+  [world cname]
+  (let [db (d/db (:conn world))
+        ent (d/entity db [:ctr/name cname])
+        pulled (when ent (d/pull db '[*] (:db/id ent)))
+        br (blast-radius world cname)
+        data {:datom.inspect/kind :podman/container
+              :name cname
+              :id (:ctr/id pulled)
+              :image (:ctr/image pulled)
+              :status (:ctr/status pulled)
+              :memory (:ctr/memory pulled)
+              :privileged? (:ctr/privileged? pulled)
+              :ports (vec (or (:ctr/host-port pulled) []))
+              :networks (vec (or (:ctr/network pulled) []))
+              :depends-on (vec (or (:ctr/depends-on pulled) []))
+              :blast-radius br}
+        nav-fn (fn [_coll k v]
+                 (cond
+                   (= k :blast-radius) br
+                   (= k :dependents) (:dependents br)
+                   (and (vector? k) (= :as-of (first k)))
+                   (let [db-t (d/as-of db (second k))
+                         e-t (d/entity db-t [:ctr/name cname])]
+                     (when e-t (d/pull db-t '[*] (:db/id e-t))))
+                   :else v))]
+    (with-meta data
+      {'clojure.core.protocols/datafy (fn [_] data)
+       'clojure.core.protocols/nav nav-fn
+       :ec.inspect/views [:summary :blast-radius]
+       :ec.inspect/view (fn [vw _opts] (if (= vw :blast-radius) br data))})))
+
+;; ---------------------------------------------------------------------------
+;; 4. Offline-Attenuable Biscuit Capability Gate (`auth`)
+;; ---------------------------------------------------------------------------
+
+(defn- pred [nm & terms] {:name nm :terms (vec terms)})
+
+(defn- image-repo-prefix [image]
+  (let [parts (str/split (str (or image "")) #"/")]
+    (if (>= (count parts) 2)
+      (str (nth parts 0) "/" (nth parts 1))
+      (str (or image "")))))
+
+(defn mint-ops-token
+  "Mint a root operator Biscuit token granting container rights for `allowed-repo`."
+  [root-kp allowed-repo]
+  (auth/issue root-kp
+              [["org" "enchant"]
+               ["right" "container" "create"]
+               ["right" "container" "run"]
+               ["right" "container" "start"]
+               ["right" "container" "stop"]
+               ["right" "container" "ps"]
+               ["right" "container" "logs"]
+               ["right" "container" "attach"]
+               ["allowed_repo" allowed-repo]]))
+
+(defn attenuate-for-agent
+  "Offline-attenuate a token for an AI agent / CI worker: TTL + non-privileged + no host mount."
+  [token expiry-unix]
+  (auth/attenuate
+   token
+   {:facts [["actor" "agent"]]
+    :checks [(auth/ttl-check "t" {:date expiry-unix})
+             (auth/check [{:body [["privileged" "false"]]}])
+             (auth/check [{:body [["host_mount" "false"]]}])]}))
+
+(defn authorize-spec
+  "Authorize a container action `{:op \"create\"|\"run\"|\"ps\" :image ... :privileged? ... :mounts [...]}`
+   against a Biscuit `token` under `root-pub` at `now-unix`."
+  [root-pub token {:keys [op image privileged? mounts]} now-unix]
+  (let [op-s (str (or op ""))
+        priv-s (if privileged? "true" "false")
+        mnt-s (if (some (fn [m] (dangerous-mount? (if (map? m) (:source m) m))) (or mounts []))
+                "true" "false")
+        repo (image-repo-prefix image)
+        facts (cond-> [["time" {:date now-unix}]
+                       ["op" op-s]
+                       ["privileged" priv-s]
+                       ["host_mount" mnt-s]]
+                (seq (str image)) (conj ["req_repo" repo]))
+        policies (if (or (= op-s "run") (= op-s "create"))
+                   [(auth/deny [(pred "privileged" "true")])
+                    (auth/deny [(pred "host_mount" "true")])
+                    (auth/allow [(pred "right" "container" op-s)
+                                 (pred "allowed_repo" {:var "r"})
+                                 (pred "req_repo" {:var "r"})])]
+                   [(auth/allow [(pred "right" "container" {:var "op"})
+                                 (pred "op" {:var "op"})])])
+        ctx (auth/context {:facts facts :policies policies})]
+    (auth/authorize root-pub token ctx)))
+
+;; ---------------------------------------------------------------------------
+;; 5. Plane B: Pure-Enchant `podman.sock` Unix-Socket HTTP/1.1 + Hijack Proxy
+;; ---------------------------------------------------------------------------
+
+(defn- unwrap-ok [res label]
+  (if (and (tuple? res) (= :ok (elem res 0)))
+    (elem res 1)
+    (throw (ex-info (str "rig.podman socket error (" label "): " (pr-str res)) {:result res}))))
+
+(defn- header-get [headers k]
+  (get headers (str/lower-case (str k))))
+
+(defn- parse-http-message
+  "Parse raw HTTP/1.1 request or response bytes into `{:start-line :headers :body :raw}`."
+  [raw]
+  (let [sep (str/index-of raw "\r\n\r\n")]
+    (when sep
+      (let [head (subs raw 0 sep)
+            body (subs raw (+ sep 4))
+            lines (str/split head #"\r\n")
+            start-line (first lines)
+            headers (reduce (fn [m line]
+                              (let [ci (str/index-of line ":")]
+                                (if ci
+                                  (assoc m (str/lower-case (str/trim (subs line 0 ci)))
+                                           (str/trim (subs line (inc ci))))
+                                  m)))
+                            {}
+                            (rest lines))]
+        {:start-line start-line
+         :headers headers
+         :body body
+         :head-len (+ sep 4)
+         :raw raw}))))
+
+(defn- read-http-frame
+  "Read one complete HTTP/1.1 request or response (headers + full Content-Length body)
+   from a `:raw` Unix socket."
+  [sock timeout-ms]
+  (loop [buf "" rounds 0]
+    (if (> rounds 200)
+      (parse-http-message buf)
+      (let [parsed (parse-http-message buf)
+            cl (when parsed (parse-int (or (header-get (:headers parsed) "content-length") "0")))]
+        (if (and parsed (>= (count (:body parsed)) (or cl 0)))
+          parsed
+          (let [r (try (ec.io.net/recv sock 0 timeout-ms) (catch _ nil))]
+            (if (and (tuple? r) (= :ok (elem r 0)) (string? (elem r 1)) (pos? (count (elem r 1))))
+              (recur (str buf (elem r 1)) (inc rounds))
+              (parse-http-message buf))))))))
+
+(defn- parse-request-line [line]
+  (let [parts (str/split (str line) #" ")
+        method (nth parts 0 "")
+        target (nth parts 1 "/")
+        q-idx (str/index-of target "?")
+        path (if q-idx (subs target 0 q-idx) target)
+        query-str (if q-idx (subs target (inc q-idx)) "")
+        query (if (seq query-str)
+                (reduce (fn [m pair]
+                          (let [[k v] (str/split pair #"=" 2)]
+                            (assoc m k (or v ""))))
+                        {} (str/split query-str #"&"))
+                {})]
+    {:method method :target target :path path :query query :version (nth parts 2 "HTTP/1.1")}))
+
+(defn- http-json-response [status reason payload]
+  (let [body (str (ec.data.json/encode payload) "\n")]
+    (str "HTTP/1.1 " status " " reason "\r\n"
+         "Content-Type: application/json\r\n"
+         "Content-Length: " (count body) "\r\n"
+         "Connection: close\r\n\r\n"
+         body)))
+
+(defn- extract-create-spec
+  "Normalize Docker Engine / Libpod `POST /containers/create` JSON body into a canonical spec."
+  [req-line body-str]
+  (let [j (try (ec.data.json/decode body-str) (catch _ {}))
+        hc (or (get j "HostConfig") {})
+        binds (or (get hc "Binds") [])
+        pb (or (get hc "PortBindings") {})
+        ports (vec (keep (fn [[_ bindings]]
+                           (when (and (sequential? bindings) (seq bindings))
+                             (parse-int (get (first bindings) "HostPort"))))
+                         pb))
+        mounts (mapv (fn [b] (parse-volume-spec (str b))) binds)
+        net-mode (get hc "NetworkMode")
+        nets (if (and (string? net-mode) (seq net-mode)) [net-mode] ["podman"])
+        labels (or (get j "Labels") {})
+        dep-str (get labels "enchant.depends-on")
+        deps (if (and (string? dep-str) (seq dep-str))
+               (vec (remove str/blank? (str/split dep-str #",")))
+               [])]
+    {:op "create"
+     :name (or (get (:query req-line) "name") (get j "name") (get j "Name") "unnamed")
+     :image (or (get j "Image") (get j "image") "")
+     :memory (or (get hc "Memory") 0)
+     :privileged? (boolean (get hc "Privileged"))
+     :ports ports
+     :networks nets
+     :mounts mounts
+     :depends-on deps}))
+
+(defn- container-create-path? [method path]
+  (and (= method "POST")
+       (or (str/ends-with? path "/containers/create")
+           (= path "/containers/create"))))
+
+(defn- container-action-path
+  "Match `/.../containers/{id}/(start|stop|kill)` or `DELETE /.../containers/{id}`."
+  [method path]
+  (let [parts (vec (remove str/blank? (str/split path #"/")))
+        idx (first (keep-indexed (fn [i seg] (when (= seg "containers") i)) parts))]
+    (when (and (int? idx) (< (inc idx) (count parts)))
+      (let [cid (nth parts (inc idx))
+            act (when (< (+ idx 2) (count parts)) (nth parts (+ idx 2)))]
+        (cond
+          (and (= method "POST") (= act "start")) {:op :start :id cid}
+          (and (= method "POST") (or (= act "stop") (= act "kill"))) {:op :stop :id cid}
+          (and (= method "DELETE") (nil? act)) {:op :remove :id cid}
+          :else nil)))))
+
+(defn- splice-hijack!
+  "Bidirectionally splice raw bytes between client and upstream Unix sockets
+   after HTTP `101 Switching Protocols` (`Upgrade: tcp`) hijack."
+  [cli-sock up-sock done-atom]
+  (let [pump (fn [src dst]
+               (try
+                 (loop []
+                   (when-not @done-atom
+                     (let [r (try (ec.io.net/recv src 0 300) (catch _ nil))]
+                       (cond
+                         (and (tuple? r) (= :ok (elem r 0)) (string? (elem r 1)) (pos? (count (elem r 1))))
+                         (do (ec.io.net/send dst (elem r 1))
+                             (recur))
+                         (and (tuple? r) (= :error (elem r 0)) (= :timeout (elem r 1)))
+                         (recur)
+                         :else
+                         (reset! done-atom true)))))
+                 (catch _ (reset! done-atom true))))
+        f1 (spawn (fn [] (pump cli-sock up-sock)))]
+    (pump up-sock cli-sock)
+    (reset! done-atom true)
+    f1))
+
+(defn- http-op-for-auth [method path create? upgrade?]
+  (cond
+    create? "create"
+    upgrade? "attach"
+    :else
+    (if-let [act (container-action-path method path)]
+      (name (:op act))
+      (if (= method "GET") "ps" "run"))))
+
+(defn- handle-proxy-conn!
+  [cli-sock {:keys [upstream-sock world root-pub token-fn now-fn strict-speculate? stats]}]
+  (try
+    (when-let [req (read-http-frame cli-sock 5000)]
+      (let [rline (parse-request-line (:start-line req))
+            method (:method rline)
+            path (:path rline)
+            upgrade? (some? (header-get (:headers req) "upgrade"))
+            create? (container-create-path? method path)
+            spec (when create? (extract-create-spec rline (:body req)))
+            ;; 1. Biscuit capability gate (when root-pub + token configured)
+            tok (when token-fn (token-fn req))
+            auth-verdict (when (and root-pub tok)
+                           (authorize-spec root-pub tok
+                                           (or spec {:op (http-op-for-auth method path create? upgrade?)})
+                                           (if now-fn (now-fn) (ec.core.time/system-time :second))))
+            ;; 2. Speculative Datom dry-run BEFORE touching upstream podman.sock!
+            spec-check (when (and world create? strict-speculate?)
+                         (speculate-create world spec))]
+        (swap! stats update :requests inc)
+        (cond
+          (and auth-verdict (not= :allow (:verdict auth-verdict)))
+          (do
+            (swap! stats update :blocked-auth inc)
+            (ec.io.net/send cli-sock
+              (http-json-response 403 "Forbidden"
+                {:error "blocked by Enchant Biscuit capability gate"
+                 :reason (name (or (:reason auth-verdict) :denied))
+                 :path path})))
+
+          (and spec-check (not (:safe? spec-check)))
+          (do
+            (swap! stats update :blocked-speculate inc)
+            (ec.io.net/send cli-sock
+              (http-json-response 409 "Conflict"
+                {:error "blocked by Enchant speculative Datom dry-run"
+                 :problems (:problems spec-check)
+                 :projected_memory_bytes (:projected-memory-bytes spec-check)})))
+
+          :else
+          (let [up-sock (unwrap-ok (ec.io.net/connect-unix upstream-sock :raw) "connect-upstream")]
+            (try
+              (ec.io.net/send up-sock (:raw req))
+              (if upgrade?
+                ;; Read 101 Switching Protocols header & splice raw streams bidirectionally!
+                (let [r-init (ec.io.net/recv up-sock 0 5000)]
+                  (when (and (tuple? r-init) (= :ok (elem r-init 0)))
+                    (swap! stats update :hijacks inc)
+                    (ec.io.net/send cli-sock (elem r-init 1))
+                    (splice-hijack! cli-sock up-sock (atom false))))
+                ;; Standard HTTP/1.1 request/response with linearizable Datom commit BEFORE reply!
+                (when-let [resp (read-http-frame up-sock 5000)]
+                  (let [status-code (parse-int (nth (str/split (:start-line resp) #" ") 1 "500"))]
+                    (when (and world (int? status-code) (< status-code 300))
+                      (cond
+                        create?
+                        (let [rj (try (ec.data.json/decode (:body resp)) (catch _ {}))
+                              cid (or (get rj "Id") (:name spec))]
+                          (record-container! world (assoc spec :id cid :status :created)))
+
+                        :else
+                        (when-let [act (container-action-path method path)]
+                          (case (:op act)
+                            :start  (record-status! world (:id act) :running)
+                            :stop   (record-status! world (:id act) :exited)
+                            :remove (record-status! world (:id act) :removed)
+                            nil)))))
+                  (ec.io.net/send cli-sock (:raw resp))))
+              (finally
+                (try (ec.io.net/close up-sock) (catch _ nil))))))))
+    (catch e
+      (try
+        (ec.io.net/send cli-sock (http-json-response 502 "Bad Gateway" {:error (str e)}))
+        (catch _ nil)))
+    (finally
+      (try (ec.io.net/close cli-sock) (catch _ nil)))))
+
+(defn start-socket-proxy!
+  "Start a live Pure-Enchant `podman.sock` Unix-socket HTTP/1.1 + hijack proxy on
+   `listen-sock` forwarding to `upstream-sock`.
+
+   opts:
+     :listen-sock       path for Enchant proxy Unix socket (e.g. /tmp/enchant-podman.sock)
+     :upstream-sock     path for real (or mock) Podman Unix socket
+     :world             optional `rig.podman/open-world` Datom mirror
+     :root-pub          optional Biscuit root public key
+     :token-fn          optional `(fn [http-req] biscuit-token)`
+     :now-fn            optional `(fn [] unix-seconds)`
+     :strict-speculate? when true, rejects port clashes & memory overruns with HTTP 409"
+  [{:keys [listen-sock upstream-sock] :as opts}]
+  (when (ec.io.files/exists? listen-sock)
+    (ec.io.files/rm listen-sock))
+  (let [srv (unwrap-ok (ec.io.net/listen-unix listen-sock :raw) "listen-proxy")
+        stop? (atom false)
+        stats (atom {:requests 0 :blocked-auth 0 :blocked-speculate 0 :hijacks 0})
+        opts2 (assoc opts :stats stats)
+        fiber (spawn
+               (fn []
+                 (try
+                   (loop []
+                     (when-not @stop?
+                       (let [acc (try (ec.io.net/accept srv) (catch _ nil))
+                             conn (when (and (tuple? acc) (= :ok (elem acc 0))) (elem acc 1))]
+                         (when conn
+                           (if @stop?
+                             (try (ec.io.net/close conn) (catch _ nil))
+                             (spawn (fn [] (handle-proxy-conn! conn opts2)))))
+                         (when-not @stop?
+                           (recur)))))
+                   (finally
+                     (try (ec.io.net/close srv) (catch _ nil))))))]
+    {:listen-sock listen-sock
+     :upstream-sock upstream-sock
+     :server srv
+     :stop? stop?
+     :stats stats
+     :fiber fiber}))
+
+(defn stop-socket-proxy!
+  "Cleanly stop a running Pure-Enchant `podman.sock` proxy and remove its socket file."
+  [h]
+  (reset! (:stop? h) true)
+  ;; Poke accept loop once so the listener fiber wakes and exits promptly
+  (try
+    (let [c (ec.io.net/connect-unix (:listen-sock h) :raw)]
+      (when (and (tuple? c) (= :ok (elem c 0)))
+        (ec.io.net/close (elem c 1))))
+    (catch _ nil))
+  (try (ec.io.net/close (:server h)) (catch _ nil))
+  (ec.system.process/sleep 20)
+  (when (ec.io.files/exists? (:listen-sock h))
+    (try (ec.io.files/rm (:listen-sock h)) (catch _ nil)))
+  :ok)
+
+(defn unix-http-request
+  "Send one HTTP/1.1 request over a Unix socket in Pure Enchant and return
+   `{:status int :headers {...} :body string :start-line string}`."
+  ([sock-path method path] (unix-http-request sock-path method path nil {}))
+  ([sock-path method path body-str headers]
+   (let [sock (unwrap-ok (ec.io.net/connect-unix sock-path :raw) "client-connect")]
+     (try
+       (let [b (or body-str "")
+             hdr-lines (concat
+                        [(str method " " path " HTTP/1.1")
+                         "Host: localhost"
+                         (str "Content-Length: " (count b))]
+                        (map (fn [[k v]] (str k ": " v)) headers))
+             raw-req (str (str/join "\r\n" hdr-lines) "\r\n\r\n" b)]
+         (ec.io.net/send sock raw-req)
+         (let [resp (read-http-frame sock 5000)
+               code (when resp (parse-int (nth (str/split (:start-line resp) #" ") 1 "0")))]
+           (assoc resp :status code)))
+       (finally
+         (try (ec.io.net/close sock) (catch _ nil)))))))

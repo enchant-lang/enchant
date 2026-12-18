@@ -37,9 +37,11 @@ owner fiber, and a Datom-backed world.
   port clashes, memory budget) as queries and committed only if they pass.
   History, =as-of= and downstream impact are plain queries. Passing =:dir=
   makes the world durable so a new OS process can reopen and =(rig/resume! h)=.
-- *Whole process trees.* =:proc= components run in their own cgroup v2 when
-  available (else their own process group), so stopping a component kills
-  every descendant it spawned.
+- *Whole process trees & Podman containers.* =:proc= components run in their
+  own cgroup v2 when available (else their own process group), so stopping a
+  component kills every descendant it spawned. =:podman= components compile
+  through =rig.podman/run-argv= with generation-scoped names and labels and are
+  supervised alongside =:proc= and =:value= components in one reconciler.
 - *ecinit compatibility (=rig.ecinit=).* =(rig.ecinit/blueprint svc)=
   translates an ecinit service map (=after=, =memoryMax=, =listenPorts=) into
   a =rig= blueprint.
@@ -52,6 +54,7 @@ owner fiber, and a Datom-backed world.
 | =rig.core= | Pure blueprint & reconciler step | =canon=, =spec-hash=, =normalize=, =problems=, =stale=, =step=, =why=, =settled?=, =plan= |
 | =rig.store= | Datom-backed world & queries | =open=, =world=, =db-problems=, =preview=, =commit-want!=, =record!=, =downstream=, =timeline= |
 | =rig.ecinit= | ecinit service translator | =blueprint= |
+| =rig.podman= | Pure-Enchant Podman shim, =:kind :podman= compiler, Biscuit gate & =podman.sock= proxy | =parse-argv=, =run-argv=, =open-world=, =speculate-create=, =blast-radius=, =datafy-container=, =authorize-spec=, =start-socket-proxy!=, =stop-socket-proxy!=, =eject->ecvm-spec=, =eject->realm-spec= |
 | =rig.mesh= | Distributed Datom topology driver | =blueprint=, =start!=, =status=, =db=, =read-db=, =q=, =transact!=, =acquire-lease!=, =handoff-lease!=, =transact-fenced!=, =import-stage!=, =put-register!=, =sync-register!=, =sync-all!=, =step-process!=, =fire-deadlines!=, =dispatch-obligations!=, =serve-register-unix!=, =pull-register-unix!=, =close!= |
 | =rig.mesh.process= | Durable processes & outbox obligations | =schema=, =step!=, =read-process=, =read-receipt=, =fire-deadlines!=, =list-obligations=, =dispatch-pending!= |
 | =rig.mesh.agent= | Self-correcting agents over certified beliefs | =schema=, =commit-belief-step!=, =reconcile-beliefs!=, =dispatch-verified-actions!= |
