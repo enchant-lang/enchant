@@ -24,7 +24,7 @@
 (defn- run-repl
   "Run `ec repl` with `input` piped on stdin. Returns {:out stdout :code exit}."
   [input]
-  (let [dir (str (ec.sys/tmp-dir) "/ec-repl-piped-" (ec.sys/unique-id))]
+  (let [dir (str (ec.sys/tmp-dir) "/ec-repl-piped-" (ec.sys/env "USER") "-" (ec.sys/unique-id))]
     (ec.io.files/mkdir-p dir)
     (let [[out code] (ec.sys/cmd ec-bin ["repl"] {:cd dir :stdin input
                                                   :env {"ENCHANT_NATIVE_BIN" nil}})]
