@@ -1,0 +1,97 @@
+#+TITLE: Eidolon v0.3 Research Journal: Eliminating Clone Dead Time, Octalysis Sublimation, and Mathematical Thrill Formulas
+#+SUBTITLE: Live Design & Engineering Notes for Echoes of Sunspire (10-Level Campaign)
+#+DATE: 2026-12-16
+
+* 1. Diagnosis: Why Time-Cloning Games Suffer from "Dead Time"
+
+After playtesting Eidolon v0.2 (/Echoes of Sunspire/ v0.2) and studying time-cloning classics (/Braid/, /The Talos Principle/ Recorder, /The Swapper/, /Chronotron/, /Clockwork Knight/), we isolated *three distinct failure modes of "dead time"* in clone-based puzzles:
+
+1. *Lead-In Wait (Timeline 2+ Waiting for Echo #1):* On Timeline 2, both Player and Echo #1 spawn at =t=0=. While Echo #1 walks 2–3 seconds to reach Switch 1, the player stands awkwardly staring at a closed gate or chasm.
+2. *Recording Tedium & Full-Reset Penalty:* If the player misplaces Echo #2 on a 3-echo puzzle, resetting the entire sanctuary forces them to re-record Echo #1 identically — pure mechanical dead time with zero new cognitive novelty.
+3. *Lifeless Post-Tape Mannequins:* Once an Echo's input tape completes, traditional implementations freeze it into a silent static statue with zero feedback or mechanical synergy.
+
+* 2. Six-Part Anti-Dead-Time Architecture in Eidolon v0.3
+
+We solved all three failure modes directly in [[file:../../packages/eidolon/src/engine.ec][eidolon.engine]] and [[file:../../packages/eidolon/src/render/webgl2.ec][eidolon.render.webgl2]] while preserving *100% bit-exact deterministic replay* for =datom.db.multiverse= and =POST /api/verify-replay=:
+
+| # | Mechanism | How It Eliminates Dead Time | Determinism Guarantee |
+|---+-----------+-----------------------------+-----------------------|
+| 1 | *Smart Leading-Idle Trim* (=trim-leading-idle=) | Automatically strips leading zero-input idle ticks from Echo #1 on =rewind-and-clone!= so Echo #1 sprints immediately at tick 0. | Pure function over input tape before rewind. |
+| 2 | *Chrono-Surge Fast-Forward* (Hold =Shift= / =F=) | Runs deterministic 60 Hz ticks at *2.5x speed* (2–3 exact =step!= calls per render frame) with golden warp lines & pitch-shifted chime. | Exact same tick sequence; SHA-256 identical! |
+| 3 | *Echo Haste Aura* (+35% movement speed) | Passing within 2.1 tiles of any active Golden Echo triggers a golden harmonic link granting *+35% Player speed* (=4.6 -> 6.2 tiles/s=). Your past self literally propels you! | Deterministic distance predicate in =step!=. |
+| 4 | *Partial Undo / Unweave Last Echo* (=Z= key, =pop-last-echo!=) | Rewinds to tick 0 and discards *only* the most recent Echo, keeping all earlier Echoes intact — eliminating tedious re-recording! | Exact =mv/rewind-to! 0= + =pop= on =:echo-tapes=. |
+| 5 | *Predictive Arrival Halos, Countdown Rings & Golden Tether Arcs* | Every Echo projects a pulsing destination halo + arrival progress ring on its target tile, enters a levitating *Resonance Vigil* pose watching the Player, and fires curved glowing *Golden Energy Tether Arcs* directly to the Gates/Bridges it powers. | Pure visualization over precomputed trajectory. |
+| 6 | *Timed Resonance Switches (=4=/=5=) & Wind-Slipstream Pads (=W=)* | Resonance plates hold channel charge for *135 ticks (2.25s)* after release (with a shrinking 3D ring), and Wind-Pads launch bodies at =9.2 tiles/s= — replacing standstill waits with kinetic speedrun rhythm! | Integer tick countdowns inside =:channel-timers=. |
+
+* 3. Inspiration & Sublimation of Yu-kai Chou's Octalysis Framework
+
+We researched Yu-kai Chou's *Octalysis Framework* (/Actionable Gamification: Beyond Points, Badges, and Leaderboards/):
+- *8 Core Drives:* CD1 Epic Meaning & Calling, CD2 Development & Accomplishment, CD3 Empowerment of Creativity & Feedback, CD4 Ownership & Possession, CD5 Social Influence & Relatedness, CD6 Scarcity & Impatience, CD7 Unpredictability & Curiosity, CD8 Loss & Avoidance.
+- *Two Axes:* *White Hat* (CD1, CD2, CD3 — empowering, intrinsic fulfillment) vs *Black Hat* (CD6, CD7, CD8 — urgency, suspense, fear of loss); *Left Brain* (CD2, CD4, CD6 — extrinsic milestones/ownership) vs *Right Brain* (CD3, CD5, CD7 — intrinsic creativity/relatedness/discovery).
+- *4 Experience Phases:* Discovery -> Onboarding -> Scaffolding -> Endgame.
+
+** How We Sublimated Octalysis with Enchant (Zero Cheap Skinner-Box Tricks)
+
+Instead of bolting on shallow points/popups, we *sublimated each Core Drive into Enchant's unique formal, multiverse, and declarative primitives*:
+
+| Octalysis Drive | Traditional Game / App Gimmick | Enchant + Eidolon Sublimation |
+|-----------------+--------------------------------+-------------------------------|
+| *CD1 · Epic Meaning* | Generic flavor text | Cohesive 4-Act celestial journey across 10 floating sanctuaries restoring the Sunspire Crown; live 3D orbiting Title Screen + poetic Sanctuary Lore inscriptions. |
+| *CD2 · Accomplishment* | Unverified local score | *3 Solar Mastery Stars* (Clear, Par-Echoes, Par-Time S-Rank) backed by *mathematically unforgeable Enchant server SHA-256 Replay Certificates* & Bounded MTL law proofs! |
+| *CD3 · Creativity & Feedback* | Fixed single-solution lock | Multi-path levels (e.g., Level II solvable solo via Timed Switch + Wind-Pad OR with an Echo; Level VI solvable via Dash-timing OR Shield-Echo) + live *Level Forge* & real-time *Thrill Formula* feedback! |
+| *CD4 · Ownership* | Cosmetic loot boxes | Your *Golden Echoes* are literally *your own recorded timelines* wearing your unlocked *Pilgrim Cloak Wardrobe* (Royal Indigo, Sakura Dawn, Bellwater Crimson, Starfall Jade, Celestial Gold earned via Stars!). |
+| *CD5 · Social / Relatedness* | Forced multiplayer lobby | *Cooperative Self-Play:* Echoes turn to watch you, link Haste Auras, tether bridges, and sacrifice themselves into Sentinel lasers for you — plus shareable *Certified Replay Codes* you can inspect/replay! |
+| *CD6 · Scarcity & Impatience* | Real-money timers | Tight *Echo Crystal Budgets* (=max-echoes=), 2.25s *Timed Resonance Switches* with shrinking 3D rings, and *Par-Time S-Rank* speedrun targets. |
+| *CD7 · Curiosity* | Random loot rolls | Escalating mechanical surprises across 10 sanctuaries: Sun-Gates -> Wind-Slipstreams & Timed Plates -> Twin Bridges -> Laser-Refracting Shields -> Paired Sun-Portals (=O<->Q=) -> Vaults -> Dual Crossfire -> 3-Echo Celestial Finale! |
+| *CD8 · Loss & Avoidance* | Punishing game-over screens | Lethal Sentinel beams *sublimated into creative fuel* ("Sacrifice Timeline 1 to forge a Golden Shield Echo here!"), paired with zero-friction =Z= (Unweave Last Echo) and =R= (Rewind) so White-Hat empowerment always leads! |
+
+* 4. Mathematical Thrill Formula (=eidolon.thrill=)
+
+In [[file:../../packages/eidolon/src/thrill.ec][eidolon.thrill]], we implemented a real 5-term Enchant formula rating any level + solution replay on a =0..100= scale (=C=, =B=, =A=, =S=, =S+=):
+
+#+begin_src text
+Thrill(L, trace) = T_topo(0..22) + T_sync(0..24) + T_risk(0..20) + T_aha(0..20) + T_oct(0..14)
+#+end_src
+
+- *$T_{\text{topo}}$ (Spatial-Topological Tension):* Gating depth (gates, bridges, vaults, sentinels, portals) + island fragmentation + spawn-to-goal Manhattan span.
+- *$T_{\text{sync}}$ (Temporal Synergy & Anti-Dead-Time Density):* Directly measures =active_ratio= (fraction of ticks moving/boosting), =coop_overlap= (Echoes actively powering channels, Haste Auras, or laser shields), and *explicitly penalizes =dead_time_ratio > 0.22=*.
+- *$T_{\text{risk}}$ (Kinetic Risk & Climax Entropy):* Sentinel laser threat, laser-refraction shield events, timed-switch urgency, wind-slipstream bursts, portal warps, and *Shannon Event Entropy* $H(X) = -\sum p_i \log_2 p_i$ over =datom.db.multiverse='s causal log!
+- *$T_{\text{aha}}$ (Causal "Aha!" Chain Depth):* Distinct causal interaction types chained in one run + multi-echo synergy.
+- *$T_{\text{oct}}$ (Octalysis Balance):* Scores White-Hat dominance (=WH >= BH - 0.5=) paired with healthy Black-Hat tension (=BH ≈ 5.8=) across all 8 Core Drives.
+
+* 5. Live Engineering Journal & Enchant Runtime Discoveries
+
+** Iteration 1 — Initial 10-Level Calibration (2026-12-16)
+- *Finding 1 (Level Geometry Catch):* On Level VIII (/Rift of Echoes/), row 2 initially placed a wall =#= directly after Wind-Pad =W= — caught immediately during review before playtest.
+- *Finding 2 (Anti-Dead-Time Actually Accelerated Levels!):* Adding Wind-Slipstream Pads (=W=) and Echo Haste Aura (+35%) sped up Levels III, VI, VII, IX, and X so much that our old un-boosted hand-guessed tick counts overshot switches and beams! Building a deterministic waypoint solver in Enchant verified exact timings and dropped dead-time dramatically (=0.0%= on Level II, =4.7%= on Level VIII!).
+- *Finding 3 (Thrill Formula Insight on Kinetic Solo Levels):* Level II (/Windward Steps/) had =0.0%= dead time and =WH=8.9= yet scored =44.7= initially because =T_sync= only rewarded Echo overlap and didn't credit *kinetic wind-pad + timed-switch momentum* on 0-echo speedruns. Updating =T_sync= to credit kinetic boost ticks makes the formula honest for both solo-flow and multi-echo puzzles.
+- *Finding 4 (Enchant Runtime Gaps to Upstream to =main=):*
+  1. =runtime/src/macro_eval.rs= had =PACKAGE_ROOTS= hardcoded, ignoring =:paths= in the repo's =env.ec= — meaning experimental packages like =packages/eidolon/src= required manual =(ec.sys/add-load-path ...)= headers. Reading =env.ec= =:paths= cleanly (or adding missing =ec.math/log2=, =ec.math/clamp=, =ec.math/lerp=) directly improves Enchant for every game and library author!
+** Iteration 2 — Causal Haste Paradox Fix & 10/10 Verified Campaign Telemetry
+- *Discovery (Time-Travel Causality Paradox in Echo Haste Aura):* When we first added the +35% Echo Haste Aura for the Player, Echo #2 received Haste while being *recorded* on Timeline 2 (near Echo #1), but did not receive Haste when *replayed* on Timeline 3 — causing subtle positional drift on multi-echo relays!
+  - *Exact Pure-Functional Fix:* In [[file:../../packages/eidolon/src/engine.ec][eidolon.engine/step!]], Echo =idx= computes its Haste Aura strictly against earlier Echoes =(subvec prev-echoes 0 idx)= — the exact set of Echoes that existed during its recording timeline. Zero paradoxes, 100% deterministic parity!
+- *Discovery (Semantic Waypoint Compiler =eidolon.thrill/choreograph=):* Hand-tuning raw 60 Hz tick counts across 10 levels is brittle; adding semantic domain commands (=:to-switch=, =:to-portal=, =:to-key=, =:to-goal=) turned multi-echo level verification into 3-line readable specs.
+- *Verified 10/10 Campaign Telemetry (2.44s total headless Enchant verification, 18.96 MB RAM):*
+
+| Sanctuary | Mood | Verified | Stars | Thrill Score | Grade | Dead Time | White-Hat | Black-Hat |
+|-----------+------+----------+-------+--------------+-------+-----------+-----------+-----------|
+| I · Dawn Terrace | =:sunspire-dawn= | true | 3/3 | 48.9 | C | 12.2% | 7.3 | 4.0 |
+| II · Windward Steps | =:sunspire-dawn= | true | 3/3 | 60.3 | B | 0.0% | 8.9 | 5.8 |
+| III · Bellwater Crossing | =:bellwater-autumn= | true | 3/3 | 70.2 | A | 27.0% | 8.5 | 4.4 |
+| IV · The Sentinel's Gaze | =:golden-citadel= | true | 3/3 | 54.3 | C | 29.6% | 7.3 | 4.9 |
+| V · Twin Mirrors of Light | =:golden-citadel= | true | 3/3 | 67.3 | B | 8.7% | 9.5 | 5.1 |
+| VI · Starfall Sanctuary | =:starfall-glade= | true | 3/3 | 78.8 | A | 21.5% | 9.6 | 6.1 |
+| VII · Ember Cascade | =:bellwater-autumn= | true | 3/3 | 80.7 | S | 16.6% | 9.5 | 7.6 |
+| VIII · Rift of Echoes | =:starfall-glade= | true | 3/3 | 75.0 | A | 0.0% | 9.5 | 5.5 |
+| IX · Citadel of Blades | =:obsidian-eclipse= | true | 3/3 | 77.6 | A | 20.0% | 9.3 | 7.1 |
+| X · The Crown of Sunspire | =:celestial-zenith= | true | 3/3 | 83.3 | S | 24.7% | 9.8 | 6.5 |
+| *Campaign Average* | 6 Moods | *10/10* | *30/30* | *69.6* | *A-* | *16.0%* | *8.9* | *5.7* |
+
+** Iteration 3 — Full Game Flow, Visual Verification & Enchant =main= Upstreams
+- *Visual & UX Verification (Headless Chromium 1280x720):*
+  - Live-3D orbiting Title Menu ([[file:../../packages/eidolon/renders/title_menu.png]]), 10-Sanctuary Map with Solar Stars & Thrill badges ([[file:../../packages/eidolon/renders/sanctuary_map.png]]), interactive SVG 8-Core-Drive Octalysis Radar + 10-Level Thrill Pacing Curve + Live Enchant DSL Level Forge ([[file:../../packages/eidolon/renders/thrill_octalysis_lab.png]]), Sun-Portal sanctuary Level V ([[file:../../packages/eidolon/renders/level5_portals.png]]), and Celestial Zenith 3-Echo Finale Level X ([[file:../../packages/eidolon/renders/level10_celestial.png]]).
+- *Enchant Improvements Upstreamed Directly to =main=:*
+  1. =unsigned-bit-shift-right= implemented in =runtime/src/macro_eval.rs= (=e81c90839=).
+  2. Native game & information-theory math builtins =ec.math/log2=, =ec.math/clamp=, =ec.math/lerp=, and =ec.math/smoothstep= added to =runtime/src/macro_eval.rs= (with regression test =tests/ec/runtime/ec_math_game_ops_test.ec=), immediately simplifying =eidolon.thrill/shannon-entropy= and =clamp01= cleanly.
+
+

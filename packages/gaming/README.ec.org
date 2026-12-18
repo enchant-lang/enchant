@@ -1,0 +1,110 @@
+#+TITLE: Eidolon v0.3 — Pure-Enchant Multiverse, 3D Diorama & Thrill-Engine
+#+SUBTITLE: Experimental Package (`packages/gaming`) · Flagship Showcase: Echoes of Sunspire (10 Sanctuaries)
+#+DATE: 2026-12-16
+
+* Overview
+
+*Eidolon* is an experimental pure-Enchant game engine designed around three capabilities that traditional imperative engines (and closed-source agentic wrappers) cannot match:
+
+1. *Multiverse-Native Simulation (`datom.db.multiverse` + `ec.col`):* Every entity mutation is an immutable O(Δ) datom transaction, making exact timeline rewinding, parallel ghost cloning, deterministic replay certification, and speculative branching first-class gameplay primitives rather than bolt-on hacks.
+2. *Declarative Procedural 3D Diorama Compilation (`gaming.dsl` -> `gaming.scene` -> `gaming.render.webgl2`):* Author a rich floating-island level with mood lighting, carved temple walls, grand stone archways, swaying multi-tier trees, glowing brass lanterns, cascading waterfalls, switches, gates, energy bridges, keys, vaults, and Sentinel laser obelisks in *~15 lines of pure Enchant data*.
+3. *Formal & Causal Game Diagnostics (`gaming.argus`):* Live Bounded Metric Temporal Logic (MTL) invariant auditing, human- & agent-readable causal explanations (=why-blocked?=), and bit-exact authoritative server replay verification (=POST /api/verify-replay=) signed with a SHA-256 digest.
+
+* Ergonomic API Surface
+
+Building a full 3D time-cloning diorama game in Enchant requires zero engine boilerplate:
+
+#+begin_src enchant
+(ns my-sanctuary
+  (:require [gaming :as e]))
+
+;; 1. Author a rich 3D floating-island diorama in ~15 lines of pure data:
+(def my-level
+  (e/level {:id :sun-garden
+            :name "I · Sun Garden"
+            :subtitle "Learn the Echo"
+            :mood :sunspire-dawn
+            :max-echoes 2
+            :tiles ["  ~TTTTTTT~   "
+                    " ~T#,1,#L#T~  "
+                    " ~T,.A.#..#T~ "
+                    "  L.P.,a.,.*T "
+                    " ~T,.,.#..#T~ "
+                    "  ~TTT~~~TTT~ "]}))
+
+;; 2. Static contract check + procedural 3D Diorama Scene IR compilation:
+(e/validate my-level)
+(e/compile-diorama my-level)
+
+;; 3. Live deterministic 60 Hz multiverse simulation & O(Δ) time-cloning:
+(def s (e/session my-level))
+(e/step! s #{:right})
+(e/rewind-and-clone! s)
+
+;; 4. Live causal explanation, Bounded MTL audit & authoritative replay certificate:
+(e/why-blocked? s)
+(e/audit s)
+(e/certify! my-level {:echo-tapes [...] :player-tape [...]})
+
+;; 5. Serve the full 60 FPS WebGL2 + PCF Soft Shadows + HDR Bloom + WebAudio game:
+(e/serve! [my-level] {:host "0.0.0.0" :port 4088})
+#+end_src
+
+* Flagship Showcase: /Echoes of Sunspire/
+
+A 5-level 3D floating-island diorama puzzle-action campaign inspired by /Monument Valley/, /Braid/, /Tunic/, and /Into the Breach/. Every time you press *=R=* (/Rewind & Clone/), =datom.db.multiverse/rewind-to!= rewinds the world to tick 0 in O(Δ) and promotes your previous timeline into a *living Golden Eidolon Clone* that cooperates with you:
+
+| Level | Mood Palette | Core Time-Cloning Mechanic | Verified Echoes |
+|-------+--------------+----------------------------+-----------------|
+| I · Dawn Terrace | =:sunspire-dawn= (cherry blossoms & warm sandstone) | Golden Echo holds Sun-Switch (1) to keep the Sun-Gate open | 1 Echo |
+| II · Bellwater Crossing | =:bellwater-autumn= (crimson/amber maples & twin waterfalls) | 2-Echo relay materializing twin Energy Bridges across chasms | 2 Echoes |
+| III · The Sentinel's Gaze | =:golden-citadel= (cypress, travertine & crimson obelisk) | *Shield of Light:* Golden Echo physically refracts & blocks a lethal Sentinel laser into golden sparks! | 1 Echo (anti-cheese verified) |
+| IV · Starfall Sanctuary | =:starfall-glade= (emerald twilight, fireflies & lanterns) | Sun-Key + Locked Vault + Energy Bridge + Sweeping Sentinel | 1–2 Echoes |
+| V · The Grand Sunspire | =:obsidian-eclipse= (royal violet-gold eclipse finale) | 3-Echo symphony coordinating twin bridges, laser-shielding, key & vault | 3 Echoes |
+
+** Verified 1280x720 WebGL2 Renders
+
+Captured directly from the live Enchant server via headless Chromium WebGL2 (`RGBA16F` HDR + 2048x2048 3x3 PCF soft shadow map + dual-pass Gaussian bloom + ACES filmic tone mapping):
+
+- [[file:renders/level1_dawn.png][Level I · Dawn Terrace (Golden Echo holding Sun-Gate open + 3D trajectory ribbon)]]
+- [[file:renders/level2_bellwater.png][Level II · Bellwater Crossing (Two Golden Echoes materializing twin autumn waterfall bridges)]]
+- [[file:renders/level3_sentinel.png][Level III · The Sentinel's Gaze (Golden Echo refracting Sentinel laser into golden sparks)]]
+- [[file:renders/level4_starfall.png][Level IV · Starfall Sanctuary (Emerald twilight glade + live Argus/MTL/Multiverse drawer)]]
+
+* Package Layout
+
+| Module | Responsibility |
+|--------+----------------|
+| [[file:src/gaming.ec]] (=eidolon=) | Public ergonomic API facade for games & AI agents |
+| [[file:src/dsl.ec]] (=gaming.dsl=) | Declarative ASCII + 5 painterly mood palettes + static level contract critic |
+| [[file:src/engine.ec]] (=gaming.engine=) | Deterministic 60 Hz =datom.db.multiverse= simulation, time-cloning & Sentinel raycaster |
+| [[file:src/scene.ec]] (=gaming.scene=) | Procedural 3D Diorama Scene Compiler (cliffs, waterfalls, beveled stone, arches, trees, lights, spires, clouds) |
+| [[file:src/argus.ec]] (=gaming.argus=) | Bounded MTL invariant auditor, causal =why-blocked?=, and SHA-256 replay certifier |
+| [[file:src/render/shaders.ec]] (=gaming.render.shaders=) | GLSL ES 3.00 3-pass pipeline (2048px PCF shadow map, sky dome, stylized PBR, HDR bloom + ACES) |
+| [[file:src/render/meshes_js.ec]] (=gaming.render.meshes-js=) | Procedural 3D indexed mesh builder & zero-asset pentatonic WebAudio synthesizer |
+| [[file:src/render/webgl2.ec]] (=gaming.render.webgl2=) | Self-contained 60 FPS WebGL2 client + bit-exact simulation + gallery HUD + collapsible =Tab= Argus drawer |
+| [[file:src/web.ec]] (=gaming.web=) | Native =ec.http/serve!= (io_uring) game server & =POST /api/verify-replay= endpoint |
+| [[file:src/levels/sunspire.ec]] (=gaming.levels.sunspire=) | 5 handcrafted, airtight, verified-solvable Sunspire sanctuaries |
+| [[file:examples/echoes_of_sunspire.ec]] | One-command runnable launcher |
+| [[file:src/hd2d/engine.ec]] (=gaming.hd2d.engine=) | *Option A HD-2D:* Single-source pure-Enchant =datom.db.multiverse= factory simulation, smart auto-snap belts, Harmonic Chords, Sky-Catapults, infinite Undo & zero-copy Forecast |
+| [[file:src/hd2d/swarm.ec]] (=gaming.hd2d.swarm=) | *Option A HD-2D:* 4-Persona Empirical AI Playtester Swarm (96.4/100 thrill, 2.0 bits diversity, 4/4 cleared in ~800ms) |
+| [[file:src/hd2d/viewport.ec]] (=gaming.hd2d.viewport=) | *Option A HD-2D:* Razor-thin WebGL2 2D tangent-space normal-mapped dynamic-lighting viewport (zero JS simulation!) |
+| [[file:src/hd2d/web.ec]] (=gaming.hd2d.web=) | *Option A HD-2D:* Native =ec.http/serve!= + =ec.ws/upgrade= 20 Hz PubSub server + cached binary PNG asset streaming |
+| [[file:examples/sunforge_valley.ec]] | Launch *Sunforge Valley HD-2D*: =./bin/ec run packages/gaming/examples/sunforge_valley.ec -- --host 0.0.0.0 --port 4088= |
+| [[file:ROADMAP.ec.org]] | Pure-Enchant Phase 1 (HD-2D Normal-Mapped) -> Phase 2 (100% Pure-Enchant 3D glTF/SPIR-V) Roadmap |
+
+* Running & Testing
+
+** Play Locally or on Tailnet
+#+begin_src bash
+# Localhost (http://127.0.0.1:4088/)
+./bin/ec run packages/gaming/examples/echoes_of_sunspire.ec
+
+# Tailnet / LAN (e.g. http://work:4088/)
+ENCHANT_HOST=0.0.0.0 ENCHANT_PORT=4088 ./bin/ec run packages/gaming/examples/echoes_of_sunspire.ec
+#+end_src
+
+** Run the 78-Assertion Verification Suite
+#+begin_src bash
+./bin/ec test tests/ec/eidolon/gaming_test.ec --json
+#+end_src

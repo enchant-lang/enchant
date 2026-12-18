@@ -30,8 +30,10 @@
          "packages/scenario/src"
          "packages/gateway/src"
          "packages/rig/src"
+         "packages/gaming/src"
          "apps/editor/src"
          "apps/design/src"
+         "apps/noctiluca/src"
          "runtime/bootstrap"]
  :aliases
  {:examples {:extra-paths ["examples"]}

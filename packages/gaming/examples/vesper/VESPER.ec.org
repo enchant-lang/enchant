@@ -1,0 +1,124 @@
+#+title: Vesper • A factory for the way home
+#+subtitle: A playable direction for Leyforge and Enchant Gaming
+
+* The bell of Fellwater
+A factory you can hear with your eyes closed. A road that exists only while it runs.
+
+** The promise
+At first you make a star. A minute later, you can walk away from the foundry and hear it making stars without you. Across the valley a file of lamps begins to move.
+
+** The player
+You are the apprentice bellfounder. You lay the threads, choose the sites and set the timing. Every spell is a piece of infrastructure somebody has come to rely on.
+
+** The question
+Can I keep two places connected with the same handful of machines? That question should survive a hundred hours of play. The first crossing is a short test of its smallest parts.
+
+* Why start again?
+The first satisfying moment in an automation game is recognizing your own work running without your hand on it.
+
+** Give back the first success
+Leyforge’s starter places the extractor, bends, crucible, pylon and exit for you. Its first instruction asks you to light that crucible. Keep a single running belt as a worked example and leave the decisive joint open.
+
+** Give the eye a path
+In the dawn render, the grid, banks, roofs and ore have similar brightness. The cyan water competes with the belts. Quiet the land, group the roofs into four silhouettes and give the brightest moving marks to cargo.
+
+** Ask one question
+Ten tools, a forecast and a proof compete with the first order. The browser still showed 0/12 after 15 seconds in one run. A motionless counter explains very little. Put “Needs dew” on the exact building that can’t work.
+
+* The valley at blue hour
+Look through a dark stand of firs into an inhabited valley. The human scale lives at the edges. Keep the meadow quiet enough to read every moving piece.
+
+[[file:glen.webp]]
+[[file:works.webp]]
+
+** Light
+Ink #071921 and spruce #103941 hold the ground. Windows use honey #FFBF48. Dew alone gets glacier #71EFFF. The finished star gets bone #FFF3B8. Reserve the hottest white for the instant two stars meet.
+
+** Material
+A chipped slate roof, a brass rim and a pale stone footing tie the works together. A crystal, crescent, dome and spire distinguish them. Check each as a black silhouette at 48 pixels before painting another rivet.
+
+** Motion
+Keep the camera still during a build. Move cargo along a solid track. Let smoke drift slowly and let the bell flash once at impact. At map scale, hide the roofs before hiding a stalled load.
+
+* Seventeen lamps
+Mara reads the opening as if she were leaving a kitchen note. Save the wide shot of the pass for the first strike.
+
+[[file:pass.webp]]
+
+** Before the first shift
+“Leave the door on the latch. The pass has gone white. Seventeen people are up there, and your brother has the only lamp. I left the amber running. Draw a thread from the well. Quench a star for me.”
+
+** As the bell takes hold
+“Do you hear the gap after every note? That’s how long the road stays dark. There’s a second mould under my bench. Take it. When the two stars strike together, the iron in the bridge remembers where it belongs.”
+
+** The last light
+“I counted them twice. All seventeen. Your brother was last, of course. He’d gone back for a dog. He says there’s a light answering us across the lake. I think we ought to build a boat.”
+
+* One line teaches the next
+The lesson is in the factory. Show the missing ingredient, make the queue visible, then let the player fix it without opening a recipe book.
+
+** I   •   Join
+Select the well and foundry in either order. Link the foundry to the bell. Each thread holds one piece per slot. Leave the exit closed and both routes fill. Open it and the waiting cargo drains into a steady rhythm.
+
+** II   •   Multiply
+After three strikes, choose one of four sites. Each source supplies one piece every two beats. A foundry consumes a pair every four. One line can make three stars in twelve beats. A target of five makes a second line useful.
+
+** III   •   Tune
+The sources alternate between available branches. Two lines sustain six stars per twelve beats. Their gates release on different beats. Align them for two double strikes. The walkers reach home. Leave the factory running.
+
+* The game beyond the pass
+A larger game needs conflicts that survive a solved recipe. Make time, distance and shared capacity the materials the player sculpts.
+
+[[file:lake.webp]]
+
+** The lake   /   10–30 min
+The ferry takes four stars at once. The bridge still needs pairs. Offer a reservoir or a priority fork, then give both jobs to the same mine. A short direct line wins the first departure. A buffered one survives a late boat.
+
+** The orchard   /   30–90 min
+Dew runs only at night. Store it in shaded cisterns or reroute moonlight through mirrors. A player who times production to the tide saves land. A player who builds storage can ignore the clock. Both should work.
+
+** The return   /   long play
+Revisit the first valley from the far ridge. Each route has become a voice in the evening bell. Choose which settlements share a clock. Save a successful little factory as a stamp and fit it around a different river.
+
+* What the hands learn
+Production target. Free placement and hand-routed belts come next. The current study uses fixed sites and curved automatic connections.
+
+** Build and revise
+Drag from a port to lay orthogonal thread. Preview bends, travel beats and the first occupied tile. Crossings need a bridge. Drag a corner to reroute. Refund the full path. Undo restores queued cargo and timing too.
+
+** Read and repair
+Click a stalled mill to trace one missing input upstream to the first actionable break. Show the ghost of the next eight beats while hovering a repair. Every forecast must start at the live tick and use the same rules as play.
+
+** Listen and look
+The mine knocks on wood, dew ticks on glass and the bell sustains. Keep pitches in one scale. At distance mix each district down to its pulse. Repeat timing as light and shape. Pause must still allow inspection and edits.
+
+* Where Enchant earns its place
+One model should answer what happened, what is stuck and what would change if I moved this belt.
+
+** Keep one clock
+Leyforge’s browser starts at 120 essence. Its Enchant factory starts at 80. The page runs stepFactory while forecast builds another factory. Replace the split with one Enchant step over ordered commands and integer ticks. Replay a recorded session against it.
+
+** Put history to work
+Use the existing multiverse for snapshots at edit boundaries. Fork the current tick for a placement preview. Feed the accepted command to the live world. Compare actual and predicted deliveries in a regression test. Keep proof reports in developer tools.
+
+** Draw from events
+Publish changed slots, port states and strike events. The renderer owns interpolation, hit areas, particles and audio. Give each event a tick and an ID so rewind can silence old strikes. A headless run should know nothing about pixels.
+
+* How we decide
+The prototype tests comprehension and rhythm. The next investment depends on what a stranger actually does at the keyboard.
+
+** Watch five first plays
+Stay silent. Record time to the first intentional link, first delivery and first correct explanation of a jam. Aim for four of five connecting unaided in 30 seconds. If a player waits for a scripted rescue, revise the invitation.
+
+** Try to break it
+Close the exit for forty beats. Check both inputs stop without loss. Reopen and replay. Shuffle commands across all sites. Verify that a single mill never meets the five-star target. Test muted, in grayscale and with motion reduced.
+
+** Make a cut
+If every player picks the cheapest site, add a real tradeoff before adding another machine. If tuning feels like copying a number, replace the instruction with an audible and visible phase preview. Ask who they brought home.
+
+* Working notes
+Build from the repository root with =node packages/gaming/examples/vesper/build.mjs= and open =/tmp/Vesper.html=. An optional absolute output path overrides the default. Run =node packages/gaming/examples/vesper/test.mjs= for the deterministic checks. The build uses Node and the checkout’s =bin/ec=. The generated HTML needs only a browser. =play.html= is a template.
+
+The study compiles foundry transitions and scenario data from =score.ec=. =loom.js= owns the offline conveyor simulation and =view.js= presents it. A tick is 480 ms at normal speed. Undo restores a snapshot before the last edit. Restart is undoable. Refresh clears progress. Routes may cross and their Manhattan lengths set their slot counts. Sites affect cost in slots and time to fill. There is no construction budget. The walkers are lights. The bridge is narrated. The lake, orchard, free building and Enchant replay architecture are proposals.
+
+The environment, building sheet and narrative panels are original generated concept images. EB Garamond is bundled under the SIL Open Font License in =EB-Garamond-LICENSE.txt=. Inspection references are [[file:../../src/leyforge/sim.ec][factory]], [[file:../../src/leyforge/render_webgl2.ec][browser]], [[file:../../src/leyforge/web.ec][forecast]] and [[file:../../renders/leyforge_dawn.png][dawn render]].

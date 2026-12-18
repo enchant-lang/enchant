@@ -1,0 +1,48 @@
+#+TITLE: Gaming Engine Roadmap (`packages/gaming`)
+#+SUBTITLE: Pure-Enchant Game Substrate: HD-2D Normal-Mapped Engine (Now) -> Pure-Enchant 3D glTF/SPIR-V Engine (Next)
+#+DATE: 2026-12-16
+
+* Architectural Principle: Pure Enchant All The Way Down
+
+The =gaming= package exists to prove that *Enchant* (=datom.db.multiverse= + =ec.col= + =ec.ws= + pure-Enchant SPIR-V / shader compilers + Z3/MTL formal verification + live REPL-first hot-reload) can power genuinely stunning, studio-grade games *without* dragging in Unity, Unreal, or bloated C++ game-engine runtimes.
+
+- *Single Source of Truth:* 100% of simulation state, recipes, routing, AI agents, undo/rewind (=mv/rewind-to!=), and causal debugging live in *pure Enchant*. Viewports (Browser WebGL2/WebGPU or Native Wayland/Vulkan) stay razor-thin, stateless delta consumers.
+- *Authored Art Over Procedural Primitives:* Never settle for cube-stacking programmer art. Every game built on =gaming= uses real painted sprite atlases + tangent-space normal maps (Option A) or real authored glTF 2.0 =.glb= models & textures (Option B).
+- *Empirical Thrill Proving:* Never prove hand-authored spreadsheet numbers. Run bounded AI playtester swarms on zero-copy =datom.db.multiverse= forks over the *actual* simulation rules to measure real emergent pacing, softlocks, layout entropy, and Flow-channel invariants.
+
+* Phase 1 (Active — Option A): Pure-Enchant HD-2D Normal-Mapped Sprite Engine
+
+Flagship Vertical Slice: */Sunforge Valley/* (=packages/gaming/src/hd2d/=)
+
+- [X] *Painted Gouache / Ghibli Isometric Asset Pipeline* (=packages/gaming/src/hd2d/assets.ec=):
+  - Hand-painted transparent PNG sprite atlases (Spire, Extractor, Crucible, Tuning Fork Pylon, Sky-Catapult, Catcher Chalice, Storybook Oak, Sunstone & Mooniron Veins)
+  - *Pure-Enchant / Automated Tangent-Space Normal-Map Generator* deriving crisp per-pixel 3D surface normals directly from painted sprite heightfields & shading!
+- [X] *Single-Source Pure-Enchant Multiverse Server + WebSocket Delta Stream* (=ec.http/serve!= + =ec.ws/upgrade=):
+  - Zero duplicate simulation in JavaScript!
+  - Smart click-drag auto-cornering Rune-Belts, physical swinging Brass Manipulator Arms, Harmonic Resonance Chords (+75% speed), parabolic Sky-Catapult river arcs, and *infinite `Ctrl+Z` Multiverse Undo* powered directly by =datom.db.multiverse=!
+  - Live REPL-first tuning: tweak speeds, recipes, or spawn veins live without restarting the browser.
+- [X] *Thin HD-2D WebGL2 Dynamic-Lighting Viewport:*
+  - Renders painted isometric sprites with *real-time 2D normal-mapped sunlight + 16 dynamic flickering point lights* (crucible hearth embers, tuning-fork turquoise glow, Ley-Spire golden beacon, flying crystal trails!) + soft isometric contact shadows + subtle HDR bloom + dust motes + crisp WebAudio foley.
+- [X] *Empirical AI Playtester Swarm* (=packages/gaming/src/hd2d/swarm.ec=):
+  - Zero-copy =datom.db.multiverse= forks running 4 distinct bounded player personas (*Beginner*, *Optimizer*, *Speedrunner*, *Resonance Architect*) playing the actual vertical slice to measure real emergent thrill, decisions/min, bottleneck recovery, layout entropy, and Flow invariants!
+
+* Phase 2 (Planned — Option B): 100% Pure-Enchant 3D Asset & Rendering Engine
+
+When stepping from HD-2D into full 3D worlds, *keep the entire stack pure Enchant* — no Unity/Unreal/Three.js sprawl and minimal native kernel surface:
+
+1. *Pure-Enchant glTF 2.0 / =.glb= Binary Parser (=gaming.assets.gltf=):*
+   - Zero-dependency pure-Enchant binary chunk reader (=ec.data.bytes=) decoding JSON scene graphs, accessor buffers, vertex positions/normals/UVs/tangents, PBR metallic-roughness materials, and skeletal skinning weights directly into native =ec.col= columnar buffers!
+2. *Pure-Enchant Skeletal Animation & Blend Tree (=gaming.anim=):*
+   - Quaternion SLERP keyframe interpolation, inverse kinematics (IK) for character feet & mechanical factory arms, and additive blend trees written in pure Enchant over =ec.math= + =ec.col=.
+3. *Pure-Enchant SPIR-V 1.3 Shader Graph & Material Compiler (=gaming.gpu.spirv=):*
+   - Building directly on our proven pure-Enchant SPIR-V compiler (=research/2612-talos-engine/proto/spirv_dsl.ec=, already verified at *386.9 FPS* at 1280x720 on NVIDIA Vulkan!), compile declarative Enchant material graphs (PBR, 3-band Cel-Toon with real Depth-Normal Sobel ink outlines, SSAO, volumetric clouds, water caustics) straight to SPIR-V (Vulkan native) and WGSL (WebGPU browser) from a *single pure-Enchant IR*!
+4. *Minimal Native Wayland + Vulkan / WebGPU Presenter:*
+   - Thin GPU command-buffer submission via =compute.gpu= (native) and thin WebGPU delta consumer (browser), driven identically by the same pure-Enchant =datom.db.multiverse= simulation & live REPL!
+5. *Pure-Enchant Spatial Physics & Formal Collision Verification:*
+   - Continuous Interval-Arithmetic sweep-and-prune collision proofs + Dual-Number AutoDiff camera/lighting calibration + Z3/BMC reachability verification over real 3D navmeshes!
+
+* Musical gardens
+[[file:../../apps/noctiluca/README.ec.org][Noctiluca]] exercises rooted hex connectivity in =gaming.hd2d.reef=,
+beat-driven water refraction in =hd2d/water.js= and harmonic event compilation
+in =gaming.music=. Browser playback and offline stereo rendering share
+=sound.js=. Future work could add a native audio consumer of the same events.

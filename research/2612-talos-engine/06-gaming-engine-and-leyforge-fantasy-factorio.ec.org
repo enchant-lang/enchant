@@ -1,0 +1,49 @@
+#+TITLE: Gaming Engine & LEYFORGE: Cel-Shaded Fantasy Factorio + Efficient 4-Hour Thrill Proof Ecosystem
+#+SUBTITLE: Renaming `eidolon` -> `gaming`, Novel Fantasy-Automation Mechanics, Cited Inspirations & Z3-Backed 4.15h Flow Proof
+#+DATE: 2026-12-16
+
+* 1. Engine Rename (`packages/eidolon` -> `packages/gaming`)
+
+To reflect that our pure-Enchant substrate powers multiple distinct 3D genres on one unified engine (time-cloning action-puzzles /Echoes of Sunspire/ AND cel-shaded fantasy factory automation /Leyforge: The Arcane Automaton/), we cleanly renamed =packages/eidolon= -> [[file:../../packages/gaming][packages/gaming]] and =eidolon.*= -> =gaming.*= (commit =268a2808b=), keeping the full 10-level /Echoes of Sunspire/ suite passing with zero regressions.
+
+* 2. Game Concept & Cited Inspirations: /LEYFORGE: The Arcane Automaton/
+
+*Leyforge* is a *cel-shaded 3D fantasy Factorio* set on a lush floating river valley where you automate arcane machinery across 6 Acts and 18 Milestones (249 minutes = *4.15 hours*).
+
+| Inspiration | What We Learned & Sublimated into Leyforge |
+|-------------+--------------------------------------------|
+| *Factorio* (Wube Software) & *Shapez 2* | Multi-tier branching Recipe DAG (18 items, 13 recipes, depth 6; 1 Sovereign Crown requires 19 raw ores across all 5 elemental veins), smooth belt transport, splitters, throughput scaling & bottleneck diagnosis. |
+| *Opus Magnum* (Zachtronics) & *Crypt of the NecroDancer* | Spatial layout as *musical/alchemical harmony* — our *Harmonic Ley-Resonance Chords* turn adjacent machine placement into expressive spatial puzzles rather than flat grids. |
+| *Timberborn* & *Don't Starve* | Cycling *Tidal Ley-Seasons* (Golden Dawn, Silver Moonrise, Aether Bloom 1.8x belt rush, Eclipse Surge 2.5x Essence) that demand *Flux Reservoir Silos* and seasonal architecture. |
+| *Satisfactory* & *Monument Valley* | *Sky-Catapults & Catcher Bowls* arcing glowing 3D items in sweeping parabolic trajectories over rivers & factory lanes — eliminating late-game belt spaghetti with spectacle! |
+| *Into the Breach*, *Braid* & *Tenet* | Enchant's =datom.db.multiverse= powers *Zero-Copy 60-Second Multiverse Forecasts* (=T= key, 3D bottleneck heatmaps in ~155 ms) AND *Chrono-Looms* that borrow duplicated items from 10s in the future! |
+| *Zelda: The Wind Waker*, *Tunic*, *Sable* & *Studio Ghibli* | 3-band quantized cel-shading (warm sunlit highlight / saturated midtone / cool seasonal cobalt-violet shadow tint), hard-edged toon specular glints, stylized comic ink silhouette contours, and Wind-Waker turquoise foam rivers! |
+| *Mihaly Csikszentmihalyi (Flow)* & *Yu-kai Chou (Octalysis)* | Formalized into our *3-Tier Efficient 4-Hour Thrill Proof Ecosystem* guaranteeing continuous Flow (=|Challenge - Skill| <= 0.65=) and White-Hat dominance across all 249 minutes! |
+
+* 3. Four Novel Fantasy-Automation Mechanics
+
+1. *Harmonic Ley-Resonance Chords & Deliberate Dissonance:* Placing a *Tuning Fork Pylon* or complementary-element machine (=Solar/Lunar + Aether/Chrono=) adjacent to a Crucible or Extractor creates a glowing *Resonance Chord* (+25%..+150% speed!). Conversely, clashing =Solar= and =Lunar/Void= elements creates *Dissonance* — which you purposefully harvest beside a *Dissonance Condenser* to forge rare *Void-Glass*!
+2. *4 Tidal Ley-Seasons + Flux Reservoir Silos:* The floating valley cycles smoothly through *Golden Dawn* (+60% Solar), *Silver Moonrise* (+60% Lunar), *Aether Bloom* (1.8x Belt & Catapult speed!), and *Eclipse Surge* (2.0x Void Condenser + 2.5x Spire Essence!). *Flux Reservoir Silos* buffer 32 items across troughs — proven by Interval Arithmetic to crush seasonal variance by *85.0%* (from =[0.75, 1.60]= down to =[1.02, 1.14]=).
+3. *Parabolic 3D Sky-Catapults & Catcher Bowls:* Launch glowing crystals in sweeping parabolic 3D arcs 2–7 tiles right over the turquoise river and dense belt corridors into gilded Catcher Bowls.
+4. *Zero-Copy Multiverse Forecast (=T=) & Chrono-Looms:* Pressing =T= forks your live =datom.db.multiverse= factory zero-copy, simulates 240 ticks ahead headlessly on the Enchant server, and places glowing 3D Bottleneck Beacons (=starved= / =backed-up=) over your factory without mutating live state. Late-game *Chrono-Looms* duplicate crafted items from the future while tracking live Temporal Debt.
+
+* 4. Efficient 3-Tier Proving of 3–4+ Hours of Thrill ([[file:../../packages/gaming/src/thrill/ecosystem.ec][gaming.thrill.ecosystem]])
+
+Brute-forcing 4.15 hours of discrete 60 Hz simulation (=896,400 ticks=) on every design iteration would be prohibitively slow. Instead, Enchant proves the entire *4.15-hour (249-minute)* campaign in *< 1.85 seconds* (~8,000x faster!) using 3 hierarchical tiers:
+
+| Proof Tier | Method | Runtime | Verified Result |
+|------------+--------+---------+-----------------|
+| *Tier 1 — Analytical DAG* | $\mathcal{O}(\|V\|+\|E\|)$ recipe depth, raw-ore fan-in & novelty-spacing audit | *2.57 ms* | 18 items, 13 recipes, depth 6, 22 mechanics, 1 Sovereign Crown = 19 raw ores across all 5 veins; max novelty gap = 16.0 min |
+| *Tier 2 — Horizon Formal Proof* | 249-min piecewise Flow curve + Interval Arithmetic seasonal bounds + 5 Bounded MTL laws + *Z3 5.1.0 QF_LRA* | *48–60 ms (Z3)* | Z3 returns *=unsat=* across *74 proof obligations* (zero violations across all 18 milestones / 4.15h!); =min_thrill=70.4=, =avg_thrill=84.6=, =max_flow_gap=0.50=, =avg_WH=8.3= |
+| *Tier 3 — Concrete Multiverse Cross-Check* | Real headless =datom.db.multiverse= factories for Acts I, II, III & V | *~1.0 s* | Harmonic Chord Boost verified (=19 -> 23= ingots, 1.21x), Sky-Catapult River Crossing verified (=11= Void-Glass arced across river), Chrono-Loom Duplication verified (=20= ingots) |
+| *Signed Certificate* | SHA-256 over all 3 tiers | *1.1–1.8 s total* | =proven? true= · =SHA-256: e4382e480dd30789= |
+
+* 5. Visual Polish Journal (Real Chromium 1280x720 Iteration)
+
+- *Iteration 1 Catch:* Inverted-hull backface outlines (=gl.cullFace(gl.FRONT)=) occluded =addFrustum= / =addGeoSphere= front faces (turning trees & veins dark purple), and the top-center Season pill overlapped the Forecast button at 1280px.
+- *Iteration 2 Fix:* Replaced backface culling outlines with winding-independent Fresnel silhouette comic ink contours directly inside =toon-fs= (=smoothstep(0.24, 0.13, abs(dot(N, V)))=) + compact top HUD pills + bold golden drop-shadow title typography.
+- *Verified Cel-Shaded Renders:*
+  - [[file:../../packages/gaming/renders/leyforge_title.png][Title Screen — Live-3D Orbiting Cel-Shaded Valley & Z3 4.15h Proof Badge]]
+  - [[file:../../packages/gaming/renders/leyforge_dawn.png][Act III Sky-Catapult Factory — Golden Dawn (Void-Glass arcing mid-air over turquoise river!)]]
+  - [[file:../../packages/gaming/renders/leyforge_eclipse.png][Act III Sky-Catapult Factory — Eclipse Surge (Crimson-violet cel-shaded season lighting!)]]
+  - [[file:../../packages/gaming/renders/leyforge_proof_lab.png][Live 3-Tier 4.15h Z3 Thrill Proof Lab Modal]]

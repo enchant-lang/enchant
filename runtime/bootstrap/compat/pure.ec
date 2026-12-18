@@ -238,7 +238,7 @@
 (ns ec.core)
 (defn disj
   ([s] s)
-  ([s k] (if (nil? s) nil (set (remove #(= % k) s))))
+  ([s k] (if (nil? s) nil (ec.coll/set-disj s k)))
   ([s k & ks] (reduce disj (disj s k) ks)))
 
 (defn repeat

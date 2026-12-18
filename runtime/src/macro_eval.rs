@@ -63,8 +63,10 @@ pub const PACKAGE_ROOTS: &[&str] = &[
     "packages/scenario/src",
     "packages/gateway/src",
     "packages/rig/src",
+    "packages/gaming/src",
     "apps/editor/src",
     "apps/design/src",
+    "apps/noctiluca/src",
 ];
 
 pub fn builtin_paths(runtime: &Path, include_build: bool) -> impl DoubleEndedIterator<Item = PathBuf> + '_ {
@@ -7248,6 +7250,16 @@ impl EvalRuntime {
                 let elems = self.seq_to_vec_forced(&args[0])?;
                 let cmp = args.get(1).filter(|v| !v.is_nil()).cloned();
                 Ok(Value::sorted_set(elems, cmp))
+            }
+            "ec.coll/set-disj" => {
+                if args.len() < 2 {
+                    return Ok(args.first().cloned().unwrap_or_else(Value::nil));
+                }
+                let mut out = args[0].clone();
+                for k in &args[1..] {
+                    out = out.set_disj(k);
+                }
+                Ok(out)
             }
             "ensure-reduced" => {
                 let x = args.first().cloned().unwrap_or_else(Value::nil);
