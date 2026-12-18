@@ -1,0 +1,94 @@
+#+title: Building Zero-CSS Apps with Enchant UI
+
+You can build a crisp, responsive Enchant app without writing a single =.css=
+file or inline =:style= string. Here is the whole loop in four short steps.
+
+* 1. Check Your Colors First
+
+Pick your colors in OKLCH and let =ui.style.color= check perceptual contrast
+with APCA (=|Lc| >= 60= for body text). If a light or dark pair is hard to
+read, you find out immediately.
+
+#+begin_src enchant
+(ns my-app.theme
+  (:require [ui.style.color :as color]
+            [ui.style :as look]))
+
+(assert (color/apca-passes? [0.22 0.01 110] [0.97 0.01 88] :body)
+        "Light mode body text needs stronger contrast")
+(assert (color/apca-passes? [0.95 0.01 100] [0.19 0.01 88] :body)
+        "Dark mode body text needs stronger contrast")
+#+end_src
+
+* 2. Write Styles as Checked Data
+
+Instead of a raw stylesheet, pass a plain map to =ui.style/css-for=. Every key
+is checked at load time—typos throw right away instead of breaking your layout
+silently.
+
+#+begin_src enchant
+(def app-styles
+  {".ws-shell"  {:flow :stack :h :viewport :overflow :hidden}
+   ".ws-header" {:flow :row :align :center :justify :between :pad [3 4]
+                 :surface :surface :line-b {:w 1 :color :subtle} :shrink 0}
+   ".ws-scroll" {:grow 1 :min-h 0 :overflow-y :auto :overscroll-y :contain :pad 4}
+   ".ws-title"  {:truncate true :font-weight 700 :ink :text}
+   ".ws-pill"   {:flow :inline :align :center :gap :tight :pad [1 2.5]
+                 :radius :pill :surface :sunken :line {:w 1 :color :subtle}
+                 :min-h "44px" :cursor :pointer :appearance :none}})
+
+(defn stylesheet []
+  (str ":root{--u:4px}\n" (look/css-for app-styles)))
+#+end_src
+
+Unit numbers like =:pad [3 4]= scale off =--u= (=4px= by default). Adding
+=:root{--u:4px}= keeps standalone pages consistent even without a full theme
+sheet.
+
+* 3. Snap Together Ready-Made Patterns
+
+Use the built-in patterns for shells, live feeds, sheets, and prose so you get
+safe-area spacing, scroll anchoring, and clean typography for free.
+
+#+begin_src enchant
+(ns my-app.view
+  (:require [ui.patterns.shell :as shell]
+            [ui.patterns.sheet :as sheet]
+            [ui.patterns.feed :as feed]
+            [ui.components.prose :as prose]))
+
+(defn view [{:keys [tab messages sheet-open?]}]
+  (shell/app-shell
+    {:title "Workspace"
+     :tabs [{:id :feed  :label "Feed"  :active? (= tab :feed)}
+            {:id :inbox :label "Inbox" :active? (= tab :inbox)}]
+     :body
+     [:div
+      (feed/live-feed
+        {:id "mainFeed"
+         :items (mapv (fn [m]
+                        {:id (:id m)
+                         :node (prose/callout {:tone :info :title (:author m) :body (:text m)})})
+                      messages)})
+      (prose/composer {:id "replyBox" :placeholder "Write a reply..." :submit-label "Send"})
+      (when sheet-open?
+        (sheet/mobile-sheet
+          {:id "renameSheet" :title "Rename"
+           :body [:input {:id "renameIn" :type "text" :aria-label "New name"}]}))]}))
+#+end_src
+
+=feed/live-feed= automatically adds =:data-scroll-guard "anchor"= and stable
+=:data-bid= keys so live updates keep the reader's place.
+
+* 4. Lock In Zero Drift
+
+Drop a 3-line check into your test suite so inline =:style= strings and raw
+=<style>= tags never sneak back in:
+
+#+begin_src enchant
+(require '[ui.catalog.audit :as audit])
+
+(let [report (audit/audit-design-adherence (view {:tab :feed :messages []}))]
+  (assert (>= (:score report) 90)
+          (str "Design adherence dropped: " (pr-str report))))
+#+end_src

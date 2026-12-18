@@ -1,0 +1,110 @@
+#+title: The UI Aspect Algebra
+
+A user interface is data, not a string of CSS. In Enchant, =ui.style= replaces
+untyped stylesheets with a closed, checked algebra of visual and layout aspects.
+Every rule is a plain map validated at load time, compiled to deterministic,
+zero-specificity CSS, and paired with perceptual color math and reusable layout
+patterns.
+
+* Why a Closed Aspect Algebra
+
+Raw CSS fails silently. A misspelled property name, an undefined custom
+property, or a specificity collision produces no error—only subtle visual drift
+that accumulates until no one dares delete a line.
+
+=ui.style= takes the opposite stance:
+
+- *Closed vocabulary:* Every key in a look map must exist in =ui.style/aspects=.
+  Writing =:bg= instead of =:surface=, or =:fg= instead of =:ink=, throws
+  immediately with the full list of valid aspects.
+- *Semantic values:* Spacing, color, typography, and motion are expressed in
+  design relationships (=:tight=, =:related=, =:group=, =:section=, =:surface=,
+  =:raised=, =:sunken=, =:text=, =:text-2=, =:accent=) rather than ad-hoc pixel
+  or hex literals.
+- *Zero-specificity emission:* =ui.style/css-for= compiles selectors into
+  =:where(...)= blocks so local overrides and state classes always win cleanly
+  without =!important= wars.
+
+* The Seven Families of =ui.style/aspects=
+
+A complete UI algebra covers every real ergonomic requirement so authors never
+need to drop out to raw CSS strings:
+
+| Family | Checked Aspects | Purpose |
+| --- | --- | --- |
+| *Layout & Flow* | =:flow=, =:align=, =:justify=, =:place=, =:align-self=, =:justify-self=, =:cols=, =:rows=, =:col-span=, =:gap=, =:grow=, =:shrink=, =:flex-none= | Flex and grid composition with zero boilerplate |
+| *Geometry & Viewport* | =:w=, =:h=, =:min-w=, =:max-w=, =:min-h=, =:max-h=, =:pad=, =:margin=, =:inset=, =:top/right/bottom/left=, =:aspect=, =:box-sizing=, =:z= | Unit-scaled sizing (=--u=), =:viewport= (=100dvh=), =:safe-pad=, and fluid math (=[:clamp ...]=, =[:min ...]=, =[:max ...]=, =[:calc ...]=) |
+| *Scroll & Touch Physics* | =:overflow=, =:overflow-x=, =:overflow-y=, =:overscroll=, =:overscroll-y=, =:scroll-behavior=, =:scrollbar=, =:touch-action=, =:scroll-snap= | Predictable scrolling, momentum containment, and touch ergonomics on mobile and desktop |
+| *Surface, Ink & Line* | =:surface=, =:ink=, =:paint=, =:tone=, =:line=, =:line-t/r/b/l=, =:radius=, =:depth=, =:material=, =:opacity=, =:gradient= | Theme-aware surfaces, borders, elevation, and glass/frosted materials |
+| *Typography* | =:type=, =:font-family=, =:font-weight=, =:font-style=, =:letter-spacing=, =:text-transform=, =:text-decoration=, =:text-align=, =:text-wrap=, =:tabular-nums=, =:truncate=, =:line-clamp= | Readable prose, numeric alignment, and clean overflow |
+| *Controls & Interaction* | =:appearance=, =:resize=, =:user-select=, =:pointer-events=, =:cursor=, =:caret=, =:ring=, =:fade= | Native control resets, focus rings, and selection hygiene |
+| *Motion & Animation* | =:motion=, =:animate= | Tokenized transitions (=:fast=, =:slow=, =:spring=) and named keyframe animations (=:rise=, =:pop=, =:pulse=, =:spin=, =:shimmer=) |
+
+* Global Kinds vs. Scoped Rules
+
+Enchant offers two complementary ways to attach looks to markup:
+
+1. *Global component kinds (=ui.style/deflook=):* Register a named kind (such as
+   =:button=, =:card=, or =:sheet=) with inheritance, state conditions
+   (=[:on :hover]=, =[:on :pressed]=, =[:at 760]=), and theme-wide compilation
+   via =ui.style/scoped-sheet=.
+2. *Scoped local rules (=ui.style/look= and =ui.style/css-for=):* Compile a
+   plain map of ={selector look-map}= directly into a standalone =:where()= CSS
+   block without registering global kinds.
+
+#+begin_src enchant
+(require '[ui.style :as look])
+
+(def layout-rules
+  {".app-shell" {:flow :stack :h :viewport :overflow :hidden}
+   ".app-bar"   {:flow :row :align :center :justify :between :pad [3 4]
+                 :surface :surface :line-b {:w 1 :color :subtle} :shrink 0}
+   ".app-body"  {:grow 1 :min-h 0 :overflow-y :auto :overscroll-y :contain :pad 4}
+   ".app-title" {:truncate true :font-weight 700 :ink :text}})
+
+(look/css-for layout-rules)
+#+end_src
+
+Numeric lengths in =ui.style= compile to multiples of =var(--u)= (default
+=4px=). Standalone pages that emit =look/css-for= without a full
+=look/scoped-sheet= define =:root{--u:4px}= so every unit-scaled dimension
+resolves identically across environments.
+
+* Perceptual Color and APCA Contrast
+
+=ui.style.color= works in OKLCH—a perceptually uniform color space where equal
+steps in lightness feel equal to the human eye. Alongside WCAG 2.1 contrast
+ratios, it provides polarity-aware APCA perceptual lightness contrast (=Lc=):
+
+- =apca-lc-lum= computes signed =Lc= from relative luminances (positive for dark
+  text on light surfaces, negative for light text on dark surfaces).
+- =apca-lc= computes =Lc= directly from two OKLCH triples =[L C H]=.
+- =apca-passes?= checks perceptual contrast floors (=|Lc| >= 60= for =:body=,
+  =45= for =:large=, =30= for =:ui=).
+
+Because APCA accounts for polarity, it catches dark-mode text combinations that
+pass older ratio formulas yet feel dim or muddy on real screens.
+
+* Canonical Structural Patterns
+
+To keep applications from reinventing the same chrome, =packages/ui= ships
+composable patterns built directly on the aspect algebra:
+
+- =ui.patterns.shell/app-shell=: Full-viewport shell (=100dvh=) with fixed
+  header, scrollable main region, and safe-area-aware bottom or side navigation.
+- =ui.patterns.sheet/mobile-sheet= and =popover=: Modal sheets and anchored
+  popovers with backdrop blur and keyboard dismissal structure.
+- =ui.patterns.feed/live-feed=: Scrollable message or event stream annotated
+  with =:data-scroll-guard "anchor"= and stable =:data-bid= item keys so live
+  updates preserve reading position.
+- =ui.components.prose=: Rich reading and authoring primitives—=prose-table=,
+  =callout=, =code-card=, =diff-card=, =composer=, =avatar=, and =key-hint-bar=.
+- =ui.layout/scroll=: First-class scrollable container primitive aligned with
+  =ui.style= spacing roles.
+
+* Automated Design Adherence
+
+A design system stays clean when adherence is checked automatically.
+=ui.catalog.audit/audit-design-adherence= walks any Hiccup tree and scores how
+faithfully it stays inside the checked UI algebra, flagging inline =:style=
+strings, raw =<style>= tags, and hardcoded color literals before they spread.
