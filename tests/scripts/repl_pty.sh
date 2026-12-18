@@ -50,7 +50,7 @@ start_repl() {
   # "never"/"auto" and a non-tty stdin, script turns kernel echo off). Everything
   # in the transcript was written by the pty: kernel echo in cooked mode, or the
   # REPL's own drawing in raw mode.
-  ( cd "$DIR/root" && exec "$SCRIPT_BIN" -q -f -e -E always -c "$(printf '%q repl' "$EC_BIN")" /dev/null ) \
+  ( cd "$DIR/root" && TERM=xterm-256color exec "$SCRIPT_BIN" -q -f -e -E always -c "$(printf '%q repl' "$EC_BIN")" /dev/null ) \
     <"$DIR/in" >"$OUT" 2>&1 &
   PTY_PID=$!
   exec 3>"$DIR/in"
