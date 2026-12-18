@@ -29,7 +29,11 @@
             [gaming.leyforge.web :as lf-web]
             [gaming.hd2d.engine :as hd2d-eng]
             [gaming.hd2d.swarm :as hd2d-swarm]
-            [gaming.hd2d.web :as hd2d-web]))
+            [gaming.hd2d.web :as hd2d-web]
+            [gaming.gpu :as gpu]
+            [gaming.ledger :as ledger]
+            [gaming.proof :as proof]
+            [gaming.ux :as gux]))
 
 (def moods dsl/moods)
 (def level dsl/parse-level)
@@ -74,3 +78,10 @@
 (def sunforge-forecast! hd2d-eng/forecast!)
 (def sunforge-swarm! hd2d-swarm/run-playtester-swarm!)
 (def sunforge-serve! hd2d-web/serve!)
+
+;; Enchant v0.98 Native GPU, Datom Ledger, DBSP, Formal Proofs & `scenario.ux`
+(def verify-gpu-frame! gpu/compile-and-verify-gpu-frame!)
+(def open-ledger! ledger/open-ledger!)
+(def inspect-world ledger/inspect-world)
+(def prove-all! proof/prove-all-games!)
+(def evaluate-suite-ux gux/evaluate-gaming-suite-app)

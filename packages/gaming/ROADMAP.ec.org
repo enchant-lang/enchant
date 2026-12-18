@@ -41,6 +41,29 @@ When stepping from HD-2D into full 3D worlds, *keep the entire stack pure Enchan
 5. *Pure-Enchant Spatial Physics & Formal Collision Verification:*
    - Continuous Interval-Arithmetic sweep-and-prune collision proofs + Dual-Number AutoDiff camera/lighting calibration + Z3/BMC reachability verification over real 3D navmeshes!
 
+* Enchant v0.98 Native Modernization (Shipped)
+- *Unified Pure-Enchant GPU Shaders & Display List IR (=gaming.gpu=)*: Compiles
+  =compute.shader= GLSL ES 3.00 (=hd2d-sprite-shader=, =water-refraction-shader=,
+  =cel-toon-shader=, =lagoon-biolum-shader=, =diorama-sky-shader=) + SPIR-V 1.3
+  quad compositor + =ui.render.engine.scene/gl-frame= Display Lists + offscreen
+  =:render-target= FBOs across all 5 games (Sunforge Valley, Echoes of Sunspire,
+  Leyforge, Noctiluca, Vesper) with verified Native GL, Web, TUI, and headless
+  framebuffer parity.
+- *Pure Datom =deftx= Ledger + K10 Proofs + M25 Moldable Inspection (=gaming.ledger=)*:
+  5 capability-pure (=:caps #{}=) =deftx= functions certified via
+  =datom.tx/prove-tx-fn!= (=logic.kernel/replay= =:verified=), living M25
+  =:mesh.view/*= queries, and 4-axis =inspect-world= / =inspect-ledger-tx=
+  navigation.
+- *Incremental O(Δ) DBSP Layer (=gaming.dbsp=)*: Live =datom.change.dbsp.reach=
+  connectivity for Noctiluca's hex reef (exact parity with =gaming.hd2d.reef=),
+  Leyforge/Sunforge logistics flow, and Sunspire gate/bridge reachability.
+- *Unified Formal Verification (=gaming.proof=)*: K10 Lean kernel replay +
+  6 =dev.verify.affine= / =ec prove= laws + =logic/run= relational proofs across
+  Sunspire, Leyforge, and Noctiluca + Argus replay + 3-tier 4h Thrill proof.
+- *Page, Whole-Journey & Whole-App UX Verification (=gaming.ux=)*: Scores all 6
+  Studio screens and 4 live engine journeys via =scenario= + =scenario.ux= +
+  =logic/run= navigation and consistency proofs.
+
 * Musical gardens
 [[file:../../apps/noctiluca/README.ec.org][Noctiluca]] exercises rooted hex connectivity in =gaming.hd2d.reef=,
 beat-driven water refraction in =hd2d/water.js= and harmonic event compilation

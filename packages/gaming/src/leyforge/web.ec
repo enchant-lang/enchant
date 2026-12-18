@@ -10,7 +10,8 @@
             [gaming.leyforge.world :as lw]
             [gaming.leyforge.sim :as lsim]
             [gaming.leyforge.render-webgl2 :as rgl]
-            [gaming.thrill.ecosystem :as eco]))
+            [gaming.thrill.ecosystem :as eco]
+            [ec.data.json :as json]))
 
 (def ^:private json-resp gweb/json-resp)
 (def ^:private norm-method gweb/norm-method)
@@ -40,6 +41,10 @@
 
           (and (= meth :get) (= path "/api/proof"))
           (json-resp 200 proof)
+
+          (or (= path "/api/v98/status") (= path "/api/v98/ux"))
+          (or (gweb/v98-route meth path :leyforge #(lsim/create-factory world-map))
+              (json-resp 404 {:error "Not found" :path path}))
 
           (and (= meth :post) (= path "/api/forecast"))
           (try
