@@ -15,7 +15,21 @@
         brass manipulator arms, parabolic Sky-Catapult arcs, Harmonic Chords, and
         ambient pollen/embers/fireflies.
      4. Forwards thin user intents (`place`, `drag-belt`, `remove`, `undo`,
-        `forecast`, `swarm`, `load-preset`, `set-sun`) to Pure Enchant.")
+        `forecast`, `swarm`, `load-preset`, `set-sun`) to Pure Enchant."
+  (:require [ui.style :as look]))
+
+(def ^:private hd2d-hud-rules
+  {"#gl" {:position :fixed :inset 0 :w :screen-w :h :viewport :flow :block :cursor :crosshair}
+   ".hud" {:position :fixed :inset 0 :pointer-events :none :flow :stack :justify :between :pad [3.5 4]}
+   ".top-row" {:flow :row :align :start :justify :between :gap 3}
+   ".card" {:pointer-events :auto :line {:w 1 :color "rgba(224,180,104,0.42)"} :radius 14 :material :frosted-glass
+            :css "background:linear-gradient(160deg,rgba(32,25,29,0.88),rgba(20,17,23,0.92));box-shadow:var(--shadow),inset 0 1px 0 rgba(255,236,194,0.14)"}
+   ".contract-card" {:w 78 :pad [3 3.5]}
+   ".kicker" {:flow :row :align :center :justify :between :font-weight 700 :letter-spacing "0.12em"
+              :text-transform :uppercase :ink "var(--brass-hi)" :margin [0 0 1 0] :css "font-size:10px"}
+   ".contract-title" {:font-family "Georgia,'Times New Roman',serif" :font-weight 700 :ink "#fff8ea" :margin [0 0 1 0] :css "font-size:16px"}
+   ".contract-desc" {:ink "rgba(246,236,218,0.80)" :margin [0 0 2.25 0] :css "font-size:12px;line-height:1.38"}
+   ".req-row" {:flow :wrap :gap 1.5}})
 
 (def ^:private css-source
   "
@@ -36,43 +50,7 @@
     font-family: 'Inter', 'Segoe UI', system-ui, -apple-system, sans-serif;
     color: #f8f2e6;
   }
-  #gl {
-    position: fixed; inset: 0; width: 100vw; height: 100vh; display: block;
-    cursor: crosshair;
-  }
-  .hud {
-    position: fixed; inset: 0; pointer-events: none;
-    display: flex; flex-direction: column; justify-content: space-between;
-    padding: 14px 16px;
-  }
-  .top-row {
-    display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-  }
-  .card {
-    pointer-events: auto;
-    background: linear-gradient(160deg, rgba(32, 25, 29, 0.88), rgba(20, 17, 23, 0.92));
-    border: 1px solid rgba(224, 180, 104, 0.42);
-    border-radius: 14px;
-    box-shadow: var(--shadow), inset 0 1px 0 rgba(255, 236, 194, 0.14);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-  }
-  .contract-card {
-    width: 312px; padding: 12px 14px;
-  }
-  .kicker {
-    display: flex; align-items: center; justify-content: space-between;
-    font-size: 10px; font-weight: 700; letter-spacing: 0.12em; text-transform: uppercase;
-    color: var(--brass-hi); margin-bottom: 4px;
-  }
-  .contract-title {
-    font-family: Georgia, 'Times New Roman', serif;
-    font-size: 16px; font-weight: 700; color: #fff8ea; margin: 0 0 4px 0;
-  }
-  .contract-desc {
-    font-size: 12px; line-height: 1.38; color: rgba(246, 236, 218, 0.80); margin: 0 0 9px 0;
-  }
-  .req-row { display: flex; flex-wrap: wrap; gap: 6px; }
+  #gl, .hud, .top-row, .card, .contract-card, .kicker, .contract-title, .contract-desc, .req-row { box-sizing: border-box; }
   .pill {
     display: inline-flex; align-items: center; gap: 6px;
     padding: 4px 9px; border-radius: 999px; font-size: 11px; font-weight: 700;
@@ -1721,7 +1699,7 @@
        "<meta charset=\"utf-8\">"
        "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
        "<title>Sunforge Valley — Pure-Enchant HD-2D</title>"
-       "<style>" css-source "</style>"
+       "<style>" (look/css-for hd2d-hud-rules) "\n" css-source "</style>"
        "</head><body>"
        html-body
        "<script>" client-js "</script>"

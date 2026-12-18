@@ -423,6 +423,7 @@
 
         ;; 10. Structural & Perceptual Craft (`ui.catalog.audit`)
         ast-audit (audit/audit-hiccup landing-tree)
+        adherence (audit/audit-design-adherence landing-tree)
         craft-score (clamp01 (+ (if (:no_xss ast-audit) 0.25 0.0)
                                 (if (:no_leaks ast-audit) 0.25 0.0)
                                 (if (:semantic ast-audit) 0.20 0.0)
@@ -488,6 +489,7 @@
                :broken-glyphs (count broken-glyphs)
                :duplicate-controls dup-count}
      :scenario-proof scen-proof
+     :design-adherence adherence
      :diagnostics diagnostics}))
 
 ;; ── Page, Whole-Journey & Whole-App UX Metrics (Bridged with `scenario.ux`) ─
@@ -588,5 +590,14 @@
                                    :terminal-pages terminal-pages
                                    :journeys resolved-journeys
                                    :global-semantics global-semantics
-                                   :min-app-score (or min-app-score 82)})]
-    app-report))
+                                   :min-app-score (or min-app-score 82)})
+        one-place-app (sux/prove-one-place-app resolved-pages)
+        adherence-by-page (into {} (map (fn [[k tree]] [k (audit/audit-design-adherence tree)]) resolved-pages))
+        scale-report (when (>= (count resolved-pages) 2)
+                       (sux/score-scales (into {} (map (fn [[k tree]] [k {:hiccup tree :view-name (name k)}])
+                                                       resolved-pages))
+                                         {:jargon-terms JARGON-TERMS}))]
+    (assoc app-report
+           :one-place-app one-place-app
+           :design-adherence adherence-by-page
+           :scale-report scale-report)))

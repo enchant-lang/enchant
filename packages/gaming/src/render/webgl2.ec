@@ -10,7 +10,34 @@
      and Partial Undo (Z Unweave Last Echo) — 100% bit-exact with `gaming.engine`!"
   (:require [gaming.render.shaders :as sh]
             [gaming.render.meshes-js :as mjs]
+            [ui.style :as look]
             [ec.data.json :as json]))
+
+(def ^:private sunspire-hud-rules
+  {".hud" {:motion {:props ["opacity"] :speed :slow}}
+   ".hud.hidden" {:opacity 0 :pointer-events :none}
+   ".hud-tl" {:position :fixed :top 18 :left 22 :z 10 :pointer-events :auto}
+   ".lvl-meta" {:flow :wrap :align :center :gap 2 :margin [2.25 0 0]}
+   ".thrill-chip" {:pad [1 2.5] :radius :pill :surface "rgba(12,18,34,0.58)" :material :frosted-glass
+                   :line {:w 1 :color "rgba(255,216,120,0.38)"} :font-weight 700 :ink "#ffe294" :cursor :pointer :css "font-size:11px"}
+   ".hud-tr" {:position :fixed :top 18 :right 22 :z 10 :flow :wrap :align :center :gap 2 :justify :end}
+   ".echo-box" {:flow :row :align :center :gap 1.75 :pad [1.5 3.25] :radius :pill :surface "rgba(14,20,36,0.52)"
+                :material :frosted-glass :line {:w 1 :color "rgba(255,228,164,0.28)"}}
+   ".btn-chip" {:line {:w 1 :color "rgba(255,244,218,0.26)"} :surface "rgba(14,20,36,0.52)" :material :frosted-glass
+                :ink "#f7f2e8" :font-weight 700 :pad [1.75 3] :radius :pill :cursor :pointer :motion ["all"] :css "font-size:11px"}
+   ".hud-bot" {:position :fixed :bottom 16 :left "50%" :z 10 :flow :stack :align :center :gap 1.75
+               :pointer-events :none :max-w "94vw" :css "transform:translateX(-50%)"}
+   ".hint-bar" {:pad [2 4.5] :radius :pill :surface "rgba(12,18,32,0.62)" :material :frosted-glass
+                :line {:w 1 :color "rgba(255,232,184,0.26)"} :ink "#fff8ec" :text-align :center
+                :css "font-size:12.5px;box-shadow:0 8px 28px rgba(0,0,0,0.36)"}
+   ".keys-bar" {:flow :wrap :gap 2.5 :justify :center :ink "rgba(255,246,230,0.82)" :css "font-size:10.5px;text-shadow:0 2px 8px rgba(0,0,0,0.65)"}
+   ".title-overlay" {:position :fixed :inset 0 :z 25 :flow :stack :align :center :justify :center :motion {:props ["opacity"] :speed :slow}
+                     :css "background:radial-gradient(circle at 50% 45%,rgba(10,16,32,0.16),rgba(6,10,22,0.66))"}
+   ".title-overlay.hidden" {:opacity 0 :pointer-events :none}
+   ".t-btns" {:flow :stack :gap 2.5 :margin [6.5 0 0] :w 72.5}
+   ".t-btn" {:pad [3.25 5.5] :radius :pill :font-weight 800 :letter-spacing "0.04em" :cursor :pointer
+             :line {:w 1 :color "rgba(255,236,192,0.28)"} :surface "rgba(14,20,36,0.66)" :material :frosted-glass
+             :ink "#fff8ec" :motion ["all"] :css "font-size:14px"}})
 
 (defn- js-str [s] (json/encode s))
 
@@ -28,41 +55,25 @@
       "html,body{width:100%;height:100%;overflow:hidden;background:#090f1d;font-family:'Inter',system-ui,-apple-system,sans-serif;color:#f7f2e8}"
       "canvas{position:fixed;inset:0;width:100vw;height:100vh;display:block;cursor:grab}"
       "canvas:active{cursor:grabbing}"
-      ""
-      ".hud{transition:opacity .35s ease}"
-      ".hud.hidden{opacity:0;pointer-events:none}"
-      ".hud-tl{position:fixed;top:18px;left:22px;z-index:10;pointer-events:auto}"
+      (look/css-for sunspire-hud-rules)
       ".brand{font-size:10px;letter-spacing:0.26em;text-transform:uppercase;color:rgba(255,232,178,0.85);font-weight:700;text-shadow:0 2px 10px rgba(0,0,0,0.5)}"
       ".lvl-title{font-size:26px;font-weight:800;letter-spacing:-0.02em;margin-top:2px;color:#fffdf8;text-shadow:0 3px 18px rgba(10,14,28,0.65)}"
       ".lvl-sub{font-size:12px;color:rgba(255,244,224,0.84);margin-top:2px;text-shadow:0 2px 10px rgba(0,0,0,0.55)}"
-      ".lvl-meta{display:flex;align-items:center;gap:8px;margin-top:9px;flex-wrap:wrap}"
-      ".thrill-chip{padding:4px 10px;border-radius:999px;background:rgba(12,18,34,0.58);backdrop-filter:blur(10px);border:1px solid rgba(255,216,120,0.38);font-size:11px;font-weight:700;color:#ffe294;cursor:pointer}"
       ".thrill-chip:hover{background:rgba(255,212,120,0.22)}"
       ".status-chip{padding:4px 10px;border-radius:999px;font-size:11px;font-weight:800;letter-spacing:0.06em;display:none}"
       ".status-chip.show{display:inline-flex;align-items:center;gap:4px}"
       ".status-chip.warp{background:linear-gradient(135deg,#f6c65b,#e8832c);color:#1a1004;box-shadow:0 0 18px rgba(246,198,91,0.55)}"
       ".status-chip.haste{background:rgba(56,189,248,0.26);border:1px solid #7dd3fc;color:#e0f2fe;box-shadow:0 0 14px rgba(56,189,248,0.35)}"
-      ".hud-tr{position:fixed;top:18px;right:22px;z-index:10;display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}"
-      ".echo-box{display:flex;align-items:center;gap:7px;padding:6px 13px;border-radius:999px;background:rgba(14,20,36,0.52);backdrop-filter:blur(12px);border:1px solid rgba(255,228,164,0.28)}"
       ".echo-lbl{font-size:10px;letter-spacing:0.14em;text-transform:uppercase;color:rgba(255,232,178,0.85);font-weight:700}"
       ".pip{width:12px;height:12px;border-radius:3px;transform:rotate(45deg);border:1.5px solid rgba(255,214,120,0.7);background:rgba(255,214,120,0.12);transition:all .25s}"
       ".pip.used{background:linear-gradient(135deg,#fff0b3,#f5a623);box-shadow:0 0 12px rgba(255,204,92,0.85);border-color:#fff8dc}"
-      ".btn-chip{border:1px solid rgba(255,244,218,0.26);background:rgba(14,20,36,0.52);backdrop-filter:blur(12px);color:#f7f2e8;font-size:11px;font-weight:700;padding:7px 12px;border-radius:999px;cursor:pointer;transition:all .16s}"
       ".btn-chip:hover{background:rgba(255,255,255,0.16);border-color:rgba(255,228,164,0.55)}"
-      ".hud-bot{position:fixed;bottom:16px;left:50%;transform:translateX(-50%);z-index:10;display:flex;flex-direction:column;align-items:center;gap:7px;pointer-events:none;max-width:94vw}"
-      ".hint-bar{padding:8px 18px;border-radius:999px;background:rgba(12,18,32,0.62);backdrop-filter:blur(14px);border:1px solid rgba(255,232,184,0.26);font-size:12.5px;color:#fff8ec;text-align:center;box-shadow:0 8px 28px rgba(0,0,0,0.36)}"
       ".hint-bar.alert{background:rgba(140,24,36,0.78);border-color:rgba(255,150,150,0.72);color:#fff2f2}"
-      ".keys-bar{display:flex;gap:10px;flex-wrap:wrap;justify-content:center;font-size:10.5px;color:rgba(255,246,230,0.82);text-shadow:0 2px 8px rgba(0,0,0,0.65)}"
       ".kcap{display:inline-block;padding:2px 6px;border-radius:5px;background:rgba(16,22,38,0.68);border:1px solid rgba(255,236,196,0.34);font-weight:700;color:#ffe6a8;margin-right:3px}"
-      ""
-      ".title-overlay{position:fixed;inset:0;z-index:25;display:flex;flex-direction:column;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 45%,rgba(10,16,32,0.16),rgba(6,10,22,0.66));transition:opacity .4s ease}"
-      ".title-overlay.hidden{opacity:0;pointer-events:none}"
       ".t-eyebrow{font-size:11px;letter-spacing:0.34em;text-transform:uppercase;color:#ffe094;font-weight:700;margin-bottom:8px;text-shadow:0 2px 12px rgba(0,0,0,0.6)}"
       ".t-logo{font-size:56px;font-weight:900;letter-spacing:-0.03em;text-align:center;background:linear-gradient(180deg,#fffef8 0%,#ffe39a 58%,#e79b3c 100%);-webkit-background-clip:text;-webkit-text-fill-color:transparent;filter:drop-shadow(0 6px 26px rgba(0,0,0,0.55))}"
       ".t-tag{font-size:15px;color:rgba(255,245,226,0.88);margin-top:8px;text-shadow:0 2px 14px rgba(0,0,0,0.65);max-width:560px;text-align:center}"
       ".t-progress{margin-top:18px;padding:7px 16px;border-radius:999px;background:rgba(12,18,34,0.62);backdrop-filter:blur(12px);border:1px solid rgba(255,224,148,0.32);font-size:12px;color:#ffe7a8;font-weight:600}"
-      ".t-btns{display:flex;flex-direction:column;gap:10px;margin-top:26px;width:290px}"
-      ".t-btn{padding:13px 22px;border-radius:999px;font-weight:800;font-size:14px;letter-spacing:0.04em;cursor:pointer;border:1px solid rgba(255,236,192,0.28);background:rgba(14,20,36,0.66);backdrop-filter:blur(14px);color:#fff8ec;transition:all .18s}"
       ".t-btn:hover{transform:translateY(-2px);border-color:rgba(255,224,148,0.7);background:rgba(28,36,60,0.82)}"
       ".t-btn.pri{background:linear-gradient(135deg,#ffdf85,#eb9431);color:#1d1105;border-color:#fff2c6;box-shadow:0 10px 30px rgba(246,180,68,0.42)}"
       ".t-btn.pri:hover{box-shadow:0 12px 36px rgba(246,180,68,0.62)}"

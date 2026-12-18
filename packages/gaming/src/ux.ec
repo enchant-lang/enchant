@@ -17,7 +17,9 @@
             [gaming.levels.sunspire :as sunspire]
             [gaming.leyforge.sim :as lsim]
             [scenario :as s]
-            [scenario.ux :as ux]))
+            [scenario.ux :as ux]
+            [ui.catalog.audit :as audit]
+            [ui.style.color :as color]))
 
 (def ^:private gaming-global-semantics
   {"hasNavAriaLabel" true
@@ -343,7 +345,23 @@
                                  :pages pages
                                  :nav-edges nav-edges
                                  :journeys journeys
-                                 :global-semantics gaming-global-semantics})]
+                                 :global-semantics gaming-global-semantics})
+        one-place-app (ux/prove-one-place-app pages)
+        scale-report (ux/score-scales
+                       {:empty  {:hiccup (game-page-hiccup :hub {:status-text ""}) :view-name "Hub Empty"}
+                        :real   {:hiccup (game-page-hiccup :hub) :view-name "Hub Real"}
+                        :stress {:hiccup (game-page-hiccup :leyforge
+                                           {:status-text "Peak season: 48 extractors, 12 sky-catapults, 4 harmonic pylons, 180 items/min flowing across all 4 wards."})
+                                 :view-name "Leyforge Stress"}}
+                       {:global-semantics gaming-global-semantics})
+        adherence (into {} (map (fn [[k tree]] [k (audit/audit-design-adherence tree)]) pages))
+        ;; Verify APCA perceptual contrast for Enchant Games Studio HUD OKLCH pairs
+        apca-checks {:hud-body   {:lc (color/apca-lc [0.96 0.015 80] [0.21 0.03 260])
+                                  :pass? (color/apca-passes? [0.96 0.015 80] [0.21 0.03 260] :body)}
+                     :hud-accent {:lc (color/apca-lc [0.92 0.11 90] [0.20 0.035 260])
+                                  :pass? (color/apca-passes? [0.92 0.11 90] [0.20 0.035 260] :body)}
+                     :hud-cta    {:lc (color/apca-lc [0.19 0.04 55] [0.90 0.12 88])
+                                  :pass? (color/apca-passes? [0.19 0.04 55] [0.90 0.12 88] :body)}}]
     (when conn
       (ledger/record-game-ux! conn
         {:id "ux-app-enchant-games" :scope :app :game "Enchant Games Studio"
@@ -353,4 +371,8 @@
           (ledger/record-game-ux! conn
             {:id (str "ux-journey-" (:name j)) :scope :journey :game (str (:name j))
              :score (:overall jux) :grade (:grade jux) :pass? (:pass? jux)}))))
-    app-score))
+    (assoc app-score
+           :one-place-app one-place-app
+           :scale-report scale-report
+           :design-adherence adherence
+           :apca-checks apca-checks)))
