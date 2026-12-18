@@ -1,4 +1,4 @@
-(ns browser.headless-test (:require [browser.page :as page] [browser.port :as port]))
+(ns browser.headless-test (:require [clojure.test :refer [deftest is run-ns-report]] [browser.page :as page] [browser.port :as port]))
 
 (deftest headless-needs-no-display-tools-and-closes-its-profile-cleanly
   (let [root (str (System/tmp_dir!) "/bl-headless-" (ec.system/unique-id (list :positive)))
@@ -15,3 +15,8 @@
       (is (File/exists? (str root "/profile/.bl-saved")))
       (is (not (File/exists? (str root "/runtime/vnc.sock"))))
       (finally (page/close! p) (File/rm_rf! root)))))
+
+(let [r (run-ns-report "browser.headless-test")]
+  (println (str "__EC_TEST_DETAIL__\t" (count (:passed r)) " deftests, " (:assertions r) " asserts"))
+  (assert (= 0 (count (:failed r))))
+  (assert (= 1 (count (:passed r)))))

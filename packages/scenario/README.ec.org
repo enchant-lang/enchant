@@ -2,12 +2,18 @@
 
 A scenario describes actors, actions and expected observations. Run it
 against a model world or a live implementation. =scenario.certificate=
-handles evidence. =scenario.runner= contains the playback UI, and
-=scenario.film= and =scenario.demo= prepare demonstrations.
+handles evidence, =scenario.ux= provides quantitative 7-dimension UX,
+Gestalt and semantic HTML5/WAI-ARIA probes and verdict gates,
+=scenario.runner= contains the playback UI, and =scenario.film= and
+=scenario.demo= prepare demonstrations.
 
 #+begin_src enchant
-(require '[scenario :as s])
-(s/scenario "save" {} [(s/does :editor [:save])])
+(require '[scenario :as s] '[scenario.ux :as ux] '[scenario.certificate :as cert])
+(def story
+  (s/scenario "mobile ux" {:phone {:role :mobile}}
+    [(s/does :phone [:navigate "http://127.0.0.1:7744/"])
+     (ux/audit :phone "Sessions")
+     (ux/audit-semantics :phone)]))
 #+end_src
 
 A model scenario can run without launching a browser. For browser automation

@@ -20,7 +20,8 @@
 ; print shop (domain-neutral).
 
 (ns scenario.certificate
-  (:require [scenario :as s]))
+  (:require [scenario :as s]
+            [scenario.ux :as ux]))
 
 ;; ── escaping: content is data; never markup ─────────────────────────
 
@@ -85,6 +86,54 @@
       " · claims: " n-proven " proven, " n-wit " witnessed, "
       n-ref " refuted, " n-unk " unknown</p>"
 
+      (let [ux-score (or (:ux-score result)
+                         (when (some (fn [[k _]] (and (keyword? k) (= "ux" (namespace k)))) (seq (:witnesses result)))
+                           (ux/score-run result)))]
+        (if-not ux-score
+          ""
+          (let [dims [["Ergonomics" (:ergonomics ux-score)
+                       (str "Fitts " (:mean-fitts (:ergonomics ux-score)) " · <44px: " (:under44 (:ergonomics ux-score)) " · overlaps: " (:overlaps (:ergonomics ux-score)))]
+                      ["Cognitive" (:cognitive ux-score)
+                       (str "Hick " (:mean-hick-bits (:cognitive ux-score)) "b · SNR " (int (* 100 (:mean-snr (:cognitive ux-score)))) "%")]
+                      ["Intuitiveness" (:intuitiveness ux-score)
+                       (str "unlabeled: " (:unlabeled (:intuitiveness ux-score)) " · jargon: " (:jargon-count (:intuitiveness ux-score)))]
+                      ["Efficiency" (:efficiency ux-score)
+                       (str "KLM-GOMS " (:klm-sec (:efficiency ux-score)) "s (" (:actions (:efficiency ux-score)) " acts, " (:measured-act-ms (:efficiency ux-score)) "ms real)")]
+                      ["Delight" (:delight ux-score)
+                       (str "contrast fails: " (:contrast-fails (:delight ux-score))
+                            (when (number? (:doherty-ms (:delight ux-score)))
+                              (str " · Doherty " (:doherty-ms (:delight ux-score)) "ms")))]
+                      ["Gestalt" (:gestalt ux-score)
+                       (str "proxViol: " (:prox-violations (:gestalt ux-score)) " · grpGap: " (:min-group-gap (:gestalt ux-score)) "px · region: " (:common-region-pct (:gestalt ux-score)) "% · fg: " (:figure-ground-pct (:gestalt ux-score)) "%")]
+                      ["Semantics" (:semantics ux-score)
+                       (str "divClick: " (:div-span-onclick (:semantics ux-score)) " · nested: " (:nested-interactive (:semantics ux-score)) " · dialogFails: " (:dialog-fails (:semantics ux-score)) " · globalFails: " (:global-fails (:semantics ux-score)))]]]
+            (str "<h2>quantitative ux, gestalt &amp; semantic scorecard — " (:overall ux-score) " / 100</h2>"
+                 "<table><tr><th>dimension</th><th>score</th><th>signals</th></tr>"
+                 (apply str (map (fn [[lbl m detail]]
+                                   (str "<tr><td>" (esc-plain lbl) "</td><td><strong>" (:score m) " / 100</strong></td><td>" (esc-plain detail) "</td></tr>"))
+                                 dims))
+                 "</table>"))))
+
+      (if-let [jux (:journey-ux result)]
+        (str "<h2>whole-journey ux scorecard — " (:overall jux) " / 100 (" (esc-plain (:grade jux)) ")</h2>"
+             "<table><tr><th>metric</th><th>value</th></tr>"
+             "<tr><td>steps probed</td><td>" (:step-count jux) "</td></tr>"
+             "<tr><td>mean / min / final page score</td><td>" (:mean-page-score jux) " / " (:min-page-score jux) " / " (:final-page-score jux) "</td></tr>"
+             "<tr><td>continuity score</td><td>" (get-in jux [:continuity :score]) " / 100 (regressions: " (count (get-in jux [:continuity :regressions])) ")</td></tr>"
+             "<tr><td>logic proof (goal &amp; zero dead-ends)</td><td>" (if (get-in jux [:logic-proof :proven?]) "proven" "refuted") "</td></tr>"
+             "</table>")
+        "")
+
+      (if-let [aux (:app-ux result)]
+        (str "<h2>whole-app ux scorecard — " (:overall aux) " / 100 (" (esc-plain (:grade aux)) ")</h2>"
+             "<table><tr><th>metric</th><th>value</th></tr>"
+             "<tr><td>pages (mean / min)</td><td>" (get-in aux [:summary :page-count]) " (" (get-in aux [:summary :mean-page-score]) " / " (get-in aux [:summary :min-page-score]) ")</td></tr>"
+             "<tr><td>journeys (mean / min)</td><td>" (get-in aux [:summary :journey-count]) " (" (get-in aux [:summary :mean-journey-score]) " / " (get-in aux [:summary :min-journey-score]) ")</td></tr>"
+             "<tr><td>navigation reachability</td><td>" (get-in aux [:app-proof :navigation-score]) " / 100</td></tr>"
+             "<tr><td>cross-page consistency</td><td>" (get-in aux [:app-proof :consistency-score]) " / 100</td></tr>"
+             "</table>")
+        "")
+
       ;; ── the claims ──
       "<h2>claims</h2><table><tr><th>verdict</th><th>actor</th><th>claim</th>"
       "<th>step</th></tr>"
@@ -118,6 +167,7 @@
                            (esc-plain (first (:action t)))
                            " → " (name (:outcome t))
                            (if (:verdict t) (str " / " (name (:verdict t))) "")
+                           (if (some? (:duration-ms t)) (str " · " (:duration-ms t) "ms") "")
                            "</summary>"
                            (when (:because t)
                              (str "<div>claim: “" (esc-plain (:because t)) "”</div>"))
