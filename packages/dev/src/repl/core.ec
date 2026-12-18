@@ -297,6 +297,51 @@
       :index-ask    idx-hits
       :index-syms   idx-syms})))
 
+(def ^:private special-forms
+  ;; Evaluator forms that are not vars (runtime/src/macro_eval.rs SpecialAtoms).
+  ["ns" "comment" "declare" "quote" "do" "if" "when" "when-not" "and" "or"
+   "cond" "case" "let" "if-let" "when-let" "loop" "recur" "lazy-seq" "try"
+   "catch" "finally" "throw" "fn" "def" "defn" "defn-" "defmacro" "defprotocol"
+   "defrecord" "deftype" "reify" "extend-type" "extend-protocol" "require"
+   "receive" "set!" "var" "->" "->>"])
+
+(defn- ns-var-names [ns-s]
+  (try (vec (or (ec.env/ns-vars ns-s) [])) (catch _ [])))
+
+(defn completions
+  "Sorted names that start with `prefix` and can be typed in the current
+  namespace, for Tab completion in `ec repl`.
+  - `alias/part` or `some.ns/part` completes vars of that namespace, plus
+    qualified builtins such as `ec.anf/inspect`.
+  - A bare prefix completes the current namespace's vars and refers, core vars,
+    builtins, special forms, and aliases / namespace names followed by `/`."
+  [prefix]
+  (let [p       (str prefix)
+        cur     (active-ns)
+        aliases (into {} (map vec (or (ec.env/ns-aliases cur) [])))
+        slash   (ec.str/index-of p "/")
+        starts? (fn [part] (fn [s] (ec.str/starts-with? (str s) part)))]
+    (->> (if (and (some? slash) (pos? slash))
+           (let [q    (subs p 0 slash)
+                 part (subs p (inc slash))]
+             (concat (map #(str q "/" %) (filter (starts? part) (ns-var-names (get aliases q q))))
+                     (filter (starts? p) (ec.env/builtins))))
+           (filter (starts? p)
+                   (concat (ns-var-names cur)
+                           (map #(if (sequential? %) (str (first %)) (str %))
+                                (or (try (ec.env/ns-refers cur) (catch _ nil)) []))
+                           (ns-var-names "core")
+                           (ns-var-names "ec.core")
+                           (remove #(ec.str/contains? % "/") (ec.env/builtins))
+                           special-forms
+                           (map #(str % "/") (keys aliases))
+                           (when (ec.str/contains? p ".")
+                             (map #(str % "/") (ec.env/namespaces))))))
+         (map str)
+         distinct
+         sort
+         vec)))
+
 (defn senders
   "Smalltalk Ctrl+N (Senders): find callers of `sym` across `ecidx` AND live REPL-defined fns."
   [sym]

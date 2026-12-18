@@ -220,7 +220,32 @@ case_up_arrow_history() {
   [ "$CASE_FAILED" = 1 ] && show
 }
 
-ALL=(prompt-before-input blank-lines-one-prompt-each debugger-prompt-before-input left-arrow-insert up-arrow-history)
+case_tab_complete() {
+  boot tab-complete || return
+  wait_short "$PROMPT" 1 || true
+  send '(def zzq-only 41)'$'\r'
+  TIMEOUT="$RESULT_WAIT" wait_lines '[^(]*zzq-only[^)]*' 1 || true   # the def's printed value
+  sleep 0.3
+  send '(inc zzq-o'; sleep 0.3; send $'\t'; sleep 0.5; send ')'$'\r'
+  TIMEOUT="$RESULT_WAIT" wait_lines '(user=> )*42' 1 || fail "Tab did not complete zzq-o to zzq-only: (inc zzq-only) should print 42"
+  send ":quit"$'\r'
+  stop_repl
+  [ "$CASE_FAILED" = 1 ] && show
+}
+
+case_tab_lists_matches() {
+  boot tab-lists-matches || return
+  wait_short "$PROMPT" 1 || true
+  send '(ma'; sleep 0.3; send $'\t'
+  TIMEOUT="$RESULT_WAIT" wait_lines '.*mapv.*' 1 || fail "Tab on (ma did not list candidates such as mapv"
+  send $'\003'; sleep 0.3
+  send ":quit"$'\r'
+  stop_repl
+  screen | grep -E 'mapv' | grep -qE '(^|[[:space:]])max([[:space:]]|$)' || fail "candidate list should show map/mapv/max side by side"
+  [ "$CASE_FAILED" = 1 ] && show
+}
+
+ALL=(prompt-before-input blank-lines-one-prompt-each debugger-prompt-before-input left-arrow-insert up-arrow-history tab-complete tab-lists-matches)
 CASES=("$@"); [ ${#CASES[@]} -eq 0 ] && CASES=("${ALL[@]}")
 for c in "${CASES[@]}"; do
   CASE_FAILED=0
@@ -230,6 +255,8 @@ for c in "${CASES[@]}"; do
     debugger-prompt-before-input) case_debugger_prompt_before_input ;;
     left-arrow-insert)            case_left_arrow_insert ;;
     up-arrow-history)             case_up_arrow_history ;;
+    tab-complete)                 case_tab_complete ;;
+    tab-lists-matches)            case_tab_lists_matches ;;
     *) echo "unknown case: $c"; FAILED=1; continue ;;
   esac
   if [ "$CASE_FAILED" = 1 ]; then echo "FAIL $c"; else echo "PASS $c"; fi
