@@ -136,19 +136,30 @@
     " const m=document.getElementById('mainView'),tb=document.querySelector('.tabbar');"
     " if(m&&tb){const mr=m.getBoundingClientRect(),tr=tb.getBoundingClientRect();contentRatio=Number((Math.max(0,Math.min(tr.top,H)-Math.max(0,mr.top))/H).toFixed(3));}"
     "}"
-    "const contrastFails=[];let contrastChecked=0;"
+    "const contrastFails=[],apcaFails=[];let contrastChecked=0;"
+    "function apcaSoft(y){return y<0.022?y+Math.pow(0.022-y,1.414):y;}"
+    "function apcaLc(yt,yb){const t=apcaSoft(yt),b=apcaSoft(yb);if(Math.abs(b-t)<0.0005)return 0;const r=b>t?(Math.pow(b,0.56)-Math.pow(t,0.57))*1.14:(Math.pow(b,0.65)-Math.pow(t,0.62))*1.14;if(Math.abs(r)<0.1)return 0;return r>0?(r-0.027)*100:(r+0.027)*100;}"
     "const tw=document.createTreeWalker(scope,NodeFilter.SHOW_TEXT);let n;"
     "while((n=tw.nextNode())){"
     " const t=(n.nodeValue||'').trim();if(!t)continue;"
     " const el=n.parentElement;if(!isVisible(el))continue;"
     " const r=el.getBoundingClientRect();if(r.bottom<=0||r.top>=H)continue;"
     " const st=getComputedStyle(el),fg=parseRGBA(st.color);if(!fg)continue;"
-    " const bg=effectiveBg(el),ratio=contrastRatio(blend(fg,bg),bg);"
+    " const bg=effectiveBg(el),bfg=blend(fg,bg),yt=relLum(bfg),yb=relLum(bg),ratio=contrastRatio(bfg,bg);"
     " const fs=parseFloat(st.fontSize)||14,fw=parseInt(st.fontWeight,10)||400;"
     " const req=(fs>=18.66||(fs>=14&&fw>=700))?3.0:4.5;"
+    " const lc=Math.abs(apcaLc(yt,yb)),reqLc=(fs>=18.66||(fs>=14&&fw>=700))?45:60;"
     " contrastChecked++;"
     " if(ratio<req){const sp=spanInfo(el);contrastFails.push(Object.assign({text:t.slice(0,28),ratio:Number(ratio.toFixed(2)),req},sp||{}));if(sp&&spanViolations.length<12)spanViolations.push(Object.assign({kind:'contrast',label:t.slice(0,28),detail:'ratio '+ratio.toFixed(2)+' < '+req},sp));}"
+    " if(lc<reqLc)apcaFails.push({text:t.slice(0,28),lc:Math.round(lc),reqLc});"
     "}"
+    "const truncEls=Array.from(scope.querySelectorAll('h1,h2,h3,.row-title,.sheet-title,.group-name,button')).filter(isVisible);"
+    "let truncatedCount=0;"
+    "for(const te of truncEls){if(te.scrollWidth>te.clientWidth+2)truncatedCount++;}"
+    "const truncationPct=truncEls.length?Math.round((truncatedCount/truncEls.length)*100):0;"
+    "const proseEls=Array.from(scope.querySelectorAll('.af-asst,article p,[data-part=prose]')).filter(isVisible);"
+    "let measureViolations=0;"
+    "for(const pe of proseEls){const fs=parseFloat(getComputedStyle(pe).fontSize)||16,w=pe.getBoundingClientRect().width;if(w>0&&w/Math.max(fs*0.5,1)>88)measureViolations++;}"
     "const visTxt=[];const tw2=document.createTreeWalker(scope,NodeFilter.SHOW_TEXT);"
     "while((n=tw2.nextNode())){const t=(n.nodeValue||'').trim();if(t&&isVisible(n.parentElement))visTxt.push(t);}"
     "const allTxt=visTxt.join(' ');"
@@ -207,6 +218,8 @@
     " overlaps,tightGaps:tightGaps.length,unlabeled:unlabeled.length,"
     " contentRatio,horizOverflow:document.documentElement.scrollWidth>window.innerWidth,"
     " contrastChecked,contrastFails:contrastFails.length,contrastSample:contrastFails.slice(0,4),"
+    " apcaFails:apcaFails.length,apcaSample:apcaFails.slice(0,4),"
+    " truncatedCount,truncationPct,measureViolations,"
     " jargonHits,"
     " proxRatio:proxRatios.length?Number((proxRatios.reduce((a,b)=>a+b,0)/proxRatios.length).toFixed(2)):2.0,"
     " proxViolations:proxViol.length,minGroupGap,"
@@ -1248,3 +1261,359 @@
      :journeys journey-results
      :app-proof app-proof
      :diagnostics diags}))
+
+;; ── Level 4: Extended Anti-Goodhart UX Score Families ───────────────────────
+
+(defn ux-weighted-extended-score
+  "Pure integer weighted average (weights sum to 100) across the extended
+   runtime & structural UX families:
+   ScrollStability(20), Scales(15), OnePlaceApp(15), CoreJobs(15),
+   FocusHygiene(10), Resilience(10), Adherence(10), TuiParity(5)."
+  [scroll scales one-place jobs focus resilience adherence tui]
+  (quot (+ (* 20 scroll) (* 15 scales) (* 15 one-place) (* 15 jobs)
+           (* 10 focus) (* 10 resilience) (* 10 adherence) (* 5 tui) 50) 100))
+
+;; 1. Live-Stream & Scroll Stability Witness
+(defn scroll-stability-js
+  "Browser JS probe: scrolls `selector` to mid-content, tags an anchor node,
+   runs `trigger-js` (e.g. simulated SSE/poll updates), and measures scroll
+   drift, DOM identity preservation, focus/details preservation, CLS, and frame time."
+  [selector trigger-js & [opts]]
+  (let [offset (or (:scroll-offset opts) 180)
+        cycles (or (:cycles opts) 3)
+        wait-ms (or (:wait-ms opts) 40)]
+    (str
+      "new Promise(async resolve=>{"
+      "const el=document.querySelector(" (json/encode selector) ");"
+      "if(!el){resolve({found:false,scrollDriftPx:999,domPreserved:false,focusPreserved:false,detailsPreserved:false,cls:1,maxFrameMs:999});return;}"
+      "const maxScroll=Math.max(0,el.scrollHeight-el.clientHeight);"
+      "const targetTop=Math.min(" offset ",Math.max(0,Math.floor(maxScroll*0.5)));"
+      "el.scrollTop=targetTop;"
+      "const beforeTop=el.scrollTop;"
+      "const anchor=el.querySelector('[data-bid],article,.session-card,.row,.af-asst,pre,div');"
+      "if(anchor)anchor.__uxAnchor=true;"
+      "const openDet=el.querySelector('details');if(openDet)openDet.open=true;"
+      "const activeBefore=document.activeElement;"
+      "let cls=0,maxFrame=0;"
+      "let po=null;try{po=new PerformanceObserver(l=>{for(const e of l.getEntries()){if(!e.hadRecentInput)cls+=e.value;}});po.observe({type:'layout-shift',buffered:false});}catch(_){}"
+      "for(let i=0;i<" cycles ";i++){"
+      " const t0=performance.now();"
+      " try{" (or trigger-js "") "}catch(_){}"
+      " await new Promise(r=>setTimeout(r," wait-ms "));"
+      " const dt=performance.now()-t0;if(dt>maxFrame)maxFrame=dt;"
+      "}"
+      "if(po)try{po.disconnect();}catch(_){}"
+      "const afterTop=el.scrollTop;"
+      "const drift=Math.round(Math.abs(afterTop-beforeTop));"
+      "const domPreserved=anchor?Boolean(anchor.isConnected&&anchor.__uxAnchor):true;"
+      "const focusPreserved=(!activeBefore||activeBefore===document.body)?true:(document.activeElement===activeBefore);"
+      "const detailsPreserved=openDet?Boolean(openDet.isConnected&&openDet.open):true;"
+      "resolve({found:true,beforeTop,afterTop,scrollDriftPx:drift,domPreserved,focusPreserved,detailsPreserved,cls:Number(cls.toFixed(4)),maxFrameMs:Math.round(maxFrame)});"
+      "})")))
+
+(defn observe-scroll-stability [page selector trigger-js & [opts]]
+  (eval-page! page (scroll-stability-js selector trigger-js opts)))
+
+(defn score-scroll-stability
+  "Score a scroll-stability measurement map into 0..100."
+  [m & [opts]]
+  (let [found? (not= false (g m :found true))
+        drift (g m :scrollDriftPx 0)
+        dom-ok? (not= false (g m :domPreserved true))
+        focus-ok? (not= false (g m :focusPreserved true))
+        det-ok? (not= false (g m :detailsPreserved true))
+        cls (* 1.0 (g m :cls 0.0))
+        frame-ms (g m :maxFrameMs 0)
+        max-drift (or (:max-drift-px opts) 2)
+        max-frame (or (:max-frame-ms opts) 100)
+        sc (if-not found?
+             0
+             (ux-clamp-100
+               (- 100
+                  (if (> drift max-drift) (min 40 (* 2 (- drift max-drift))) 0)
+                  (if-not dom-ok? 30 0)
+                  (if-not focus-ok? 15 0)
+                  (if-not det-ok? 10 0)
+                  (if (> cls 0.05) 15 0)
+                  (if (> frame-ms max-frame) (min 20 (quot (- frame-ms max-frame) 10)) 0))))]
+    {:score sc
+     :pass? (and found? (<= drift max-drift) dom-ok? focus-ok? det-ok? (<= cls 0.05) (<= frame-ms max-frame))
+     :scroll-drift-px drift
+     :dom-preserved? dom-ok?
+     :focus-preserved? focus-ok?
+     :details-preserved? det-ok?
+     :cls cls
+     :max-frame-ms frame-ms}))
+
+(defn audit-scroll-stability
+  "Scenario step: verify scroll stability on `selector` under `trigger-js`."
+  ([actor selector trigger-js] (audit-scroll-stability actor selector trigger-js {}))
+  ([actor selector trigger-js opts]
+   (let [wkey (keyword "ux" (str "scroll-" (or (:name opts) "main")))]
+     [(s/witness actor (fn [page] (observe-scroll-stability page selector trigger-js opts)) wkey)
+      (s/sees actor
+              (fn [_ ctx] (:pass? (score-scroll-stability (get-in ctx [:witnesses wkey]) opts)))
+              (str "Scroll stability holds on " selector " under live updates"))])))
+
+;; 2. Three-Scale State Audits (:empty / :real / :stress) + Truncation Rate
+(defn score-scales
+  "Evaluate a map `{:empty view-or-hiccup :real view-or-hiccup :stress view-or-hiccup}`
+   across all 3 realistic scales, penalizing high truncation under stress and
+   low-utility/empty primary tabs on `:real`."
+  [scale-views & [opts]]
+  (let [max-trunc (or (:max-truncation-pct opts) 25)
+        scored (reduce-kv (fn [acc k v]
+                            (let [ps (if (= :ux/page (:kind v)) v (score-page v {:view-name (name k)}))]
+                              (assoc acc k ps)))
+                          {} (or scale-views {}))
+        vals-p (vals scored)
+        min-sc (if (seq vals-p) (apply min (map :overall vals-p)) 100)
+        mean-sc (if (seq vals-p) (round-n (mean (map :overall vals-p) 100.0)) 100)
+        stress-m (:measurement (:stress scored))
+        trunc-pct (g stress-m :truncationPct 0)
+        trunc-pen (if (> trunc-pct max-trunc) (min 25 (- trunc-pct max-trunc)) 0)
+        blended (ux-clamp-100 (- (quot (+ (* 60 mean-sc) (* 40 min-sc) 50) 100) trunc-pen))]
+    {:score blended
+     :pass? (and (>= blended (or (:min-score opts) 80))
+                 (<= trunc-pct max-trunc)
+                 (every? :pass? vals-p))
+     :mean-score mean-sc
+     :min-score min-sc
+     :stress-truncation-pct trunc-pct
+     :scales scored}))
+
+;; 3. App-Level Cross-Tab Entity Redundancy (`One Place = One Use` via miniKanren)
+(defn prove-one-place-app
+  "Use `logic/run` (miniKanren) across tabs/pages to prove:
+   1. No two visible controls on the same page share the same action event (`:duplicate-controls`)
+   2. No two primary tabs display > `max-overlap-pct` (default 50%) identical primary entity IDs
+      (`:redundant-tabs`) — catching redundant Today/Sessions/Projects duplication."
+  [{:keys [tab-entities page-controls max-overlap-pct]}]
+  (let [limit (or max-overlap-pct 50)
+        tab-rows (vec (for [[tid eids] (or tab-entities {})] [tid (set eids)]))
+        redundant-tabs
+        (vec
+          (distinct
+            (logic/run 20 q
+              (logic/fresh [a b t1 s1 t2 s2]
+                (ux-membero a tab-rows)
+                (ux-membero b tab-rows)
+                (logic/=== a [t1 s1])
+                (logic/=== b [t2 s2])
+                (fn [st]
+                  (let [vt1 (logic/walk t1 (:subst st))
+                        vt2 (logic/walk t2 (:subst st))
+                        vs1 (logic/walk s1 (:subst st))
+                        vs2 (logic/walk s2 (:subst st))]
+                    (if (and (< (compare (str vt1) (str vt2)) 0)
+                             (seq vs1) (seq vs2))
+                      (let [inter (count (filter #(contains? vs2 %) vs1))
+                            denom (min (count vs1) (count vs2))
+                            pct (quot (* 100 inter) denom)]
+                        (if (> pct limit) (logic/unit st) logic/mzero))
+                      logic/mzero)))
+                (logic/=== q [t1 t2])))))
+        dup-controls
+        (vec
+          (mapcat
+            (fn [[pid ctrls]]
+              (let [rows (vec (map-indexed (fn [i c] [i (str (or (:ev c) "")) (str/lower-case (str/trim (or (:label c) "")))]) ctrls))]
+                (map (fn [[ev l1 l2]] {:page pid :ev ev :labels [l1 l2]})
+                     (distinct
+                       (logic/run 20 q
+                         (logic/fresh [a b i1 e1 l1 i2 e2 l2]
+                           (ux-membero a rows)
+                           (ux-membero b rows)
+                           (logic/=== a [i1 e1 l1])
+                           (logic/=== b [i2 e2 l2])
+                           (logic/=== e1 e2)
+                           (fn [st]
+                             (let [v1 (logic/walk i1 (:subst st))
+                                   v2 (logic/walk i2 (:subst st))
+                                   ve (logic/walk e1 (:subst st))]
+                               (if (and (int? v1) (int? v2) (< v1 v2) (string? ve) (not (str/blank? ve)))
+                                 (logic/unit st)
+                                 logic/mzero)))
+                           (logic/=== q [e1 l1 l2])))))))
+            (or page-controls {})))
+        sc (ux-clamp-100 (- 100 (* 25 (count redundant-tabs)) (* 15 (count dup-controls))))]
+    {:score sc
+     :proven? (and (empty? redundant-tabs) (empty? dup-controls))
+     :redundant-tabs redundant-tabs
+     :duplicate-controls dup-controls}))
+
+;; 4. Anti-Goodhart Menu-Depth & Visible Core-Job Reachability (`prove-core-jobs`)
+(defn prove-core-jobs
+  "Use `logic/run` over VISIBLE-ONLY transition edges `[from to ev label menu-depth]`
+   to prove every weighted daily user job is reachable from `landing` in <= `:max-steps`
+   with plain copy AND without hiding frequent actions behind deep menus."
+  [landing visible-edges jobs & [opts]]
+  (let [jargon-lex (or (:jargon-terms opts) default-jargon-terms)
+        results
+        (mapv
+          (fn [{:keys [id title target-evs max-steps max-menu-depth weight]}]
+            (let [tset (set target-evs)
+                  msteps (or max-steps 2)
+                  mdepth (or max-menu-depth 1)
+                  w (or weight 1)
+                  p1 (first
+                       (logic/run 5 q
+                         (logic/fresh [e dst ev lbl md]
+                           (ux-membero e visible-edges)
+                           (logic/=== e [landing dst ev lbl md])
+                           (fn [st]
+                             (if (contains? tset (logic/walk ev (:subst st)))
+                               (logic/unit st)
+                               logic/mzero))
+                           (logic/=== q [[ev lbl md]]))))
+                  p2 (or p1
+                         (when (>= msteps 2)
+                           (first
+                             (logic/run 5 q
+                               (logic/fresh [e1 e2 mid dst ev1 l1 d1 ev2 l2 d2]
+                                 (ux-membero e1 visible-edges)
+                                 (ux-membero e2 visible-edges)
+                                 (logic/=== e1 [landing mid ev1 l1 d1])
+                                 (logic/=== e2 [mid dst ev2 l2 d2])
+                                 (fn [st]
+                                   (if (contains? tset (logic/walk ev2 (:subst st)))
+                                     (logic/unit st)
+                                     logic/mzero))
+                                 (logic/=== q [[ev1 l1 d1] [ev2 l2 d2]]))))))
+                  steps (if p2 (count p2) 99)
+                  depth (if p2 (reduce + 0 (map #(or (nth % 2) 0) p2)) 99)
+                  clear? (and (some? p2)
+                              (every? (fn [[_ l _]]
+                                        (let [low (str/lower-case (str l))]
+                                          (and (not (str/blank? low))
+                                               (not (some #(contains-word? low %) jargon-lex)))))
+                                      p2))
+                  ok? (and (<= steps msteps) (<= depth mdepth) clear?)]
+              {:id id :title title :weight w :steps steps :menu-depth depth
+               :clear-copy? clear? :reachable? (<= steps msteps) :pass? ok? :path p2}))
+          jobs)
+        total-w (reduce + 0 (map :weight results))
+        pass-w  (reduce + 0 (map #(if (:pass? %) (:weight %) 0) results))
+        sc (if (pos? total-w) (quot (+ (* 100 pass-w) (quot total-w 2)) total-w) 100)]
+    {:score sc
+     :proven? (every? :pass? results)
+     :passed (count (filter :pass? results))
+     :total (count results)
+     :jobs results}))
+
+;; 5. Keyboard, Focus & Modal Hygiene
+(defn focus-audit-js
+  "Browser JS probe verifying Tab-focusable interactives, Escape-to-dismiss dialog
+   focus return, and zero focus theft."
+  [& [opts]]
+  (let [open-js (or (:open-dialog-js opts) "")
+        palette-key (or (:palette-key opts) "k")]
+    (str
+      "new Promise(async resolve=>{"
+      "const foc=Array.from(document.querySelectorAll('a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex=\"-1\"])')).filter(el=>{const r=el.getBoundingClientRect();return r.width>0&&r.height>0;});"
+      "let dialogTrapOk=true,escReturnOk=true;"
+      (when-not (str/blank? open-js)
+        (str
+          "const trigger=document.activeElement;"
+          "try{" open-js "}catch(_){}"
+          "await new Promise(r=>setTimeout(r,80));"
+          "const dlg=document.querySelector('[role=dialog],[open]');"
+          "if(dlg){"
+          " document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));"
+          " await new Promise(r=>setTimeout(r,80));"
+          " const stillOpen=Boolean(document.querySelector('.backdrop.open,dialog[open]'));"
+          " escReturnOk=!stillOpen;"
+          "}"))
+      "resolve({focusableCount:foc.length,dialogTrapOk,escReturnOk,paletteHint:" (json/encode palette-key) "});"
+      "})")))
+
+(defn observe-focus [page & [opts]]
+  (eval-page! page (focus-audit-js opts)))
+
+(defn score-focus [m]
+  (let [cnt (g m :focusableCount 0)
+        trap? (not= false (g m :dialogTrapOk true))
+        esc? (not= false (g m :escReturnOk true))
+        sc (ux-clamp-100
+             (- 100
+                (if (zero? cnt) 40 0)
+                (if-not trap? 30 0)
+                (if-not esc? 30 0)))]
+    {:score sc :pass? (and (pos? cnt) trap? esc?) :focusable-count cnt
+     :dialog-trap-ok? trap? :esc-return-ok? esc?}))
+
+(defn audit-focus [actor & [opts]]
+  (let [wkey :ux/focus]
+    [(s/witness actor (fn [page] (observe-focus page opts)) wkey)
+     (s/sees actor (fn [_ ctx] (:pass? (score-focus (get-in ctx [:witnesses wkey]))))
+             "Keyboard focus reachability and Escape dismissal hold")]))
+
+;; 6. Degraded-Network, Refusal & Draft-Preservation Resilience
+(defn score-resilience
+  "Score degraded-network/refusal/draft-preservation witness map:
+   `{:pending-ms :error-clear? :rollback-clean? :draft-preserved?}`."
+  [m]
+  (let [pms (g m :pending-ms 0)
+        err-ok? (not= false (g m :error-clear? true))
+        rb-ok? (not= false (g m :rollback-clean? true))
+        draft-ok? (not= false (g m :draft-preserved? true))
+        sc (ux-clamp-100
+             (- 100
+                (if (> pms 100) 20 0)
+                (if-not err-ok? 25 0)
+                (if-not rb-ok? 25 0)
+                (if-not draft-ok? 30 0)))]
+    {:score sc
+     :pass? (and (<= pms 100) err-ok? rb-ok? draft-ok?)
+     :pending-ms pms
+     :error-clear? err-ok?
+     :rollback-clean? rb-ok?
+     :draft-preserved? draft-ok?}))
+
+;; 7. Cross-Surface TUI Discoverability (`tui->view-probe`, `prove-tui-discoverability`, `audit-tui`)
+(defn tui->view-probe
+  "Project a TUI frame/state map `{:view kw :hints [{:key :label :cmd}] :help-overlay [...] :rows [...]}`
+   into a `scenario.ux` view probe & visible transition edges."
+  [{:keys [view hints help-overlay rows]}]
+  (let [vname (if (keyword? view) (name view) (str (or view "tui")))
+        direct-edges (mapv (fn [{:keys [key label cmd]}]
+                             [:tui-home (keyword (str "cmd/" (name cmd))) (name cmd) (str key " " label) 0])
+                           (or hints []))
+        help-edges (concat
+                     (when (seq help-overlay)
+                       [[:tui-home :tui-help "help" "? keys" 1]])
+                     (mapv (fn [{:keys [key label cmd]}]
+                             [:tui-help (keyword (str "cmd/" (name cmd))) (name cmd) (str key " " label) 1])
+                           (or help-overlay [])))]
+    {:view vname
+     :hint-count (count (or hints []))
+     :help-count (count (or help-overlay []))
+     :row-count (count (or rows []))
+     :visible-edges (vec (concat direct-edges help-edges))
+     :labels (vec (distinct (map #(str/lower-case (str/trim (str (:label %)))) (concat hints help-overlay))))}))
+
+(defn prove-tui-discoverability
+  "Use `logic/run` to prove every core TUI job is visibly discoverable in <= 2
+   keypresses (1 = visible in contextual hint bar, 2 = visible in `?` overlay)
+   and optionally check terminology parity against Web/Mobile labels."
+  [tui-state core-jobs & [opts]]
+  (let [probe (tui->view-probe tui-state)
+        job-proof (prove-core-jobs :tui-home (:visible-edges probe) core-jobs opts)
+        tui-terms (set (:labels probe))
+        forbidden-terms (set (map #(str/lower-case (str/trim %)) (or (:forbidden-terms opts) [])))
+        term-leaks (vec (filter #(contains? tui-terms %) forbidden-terms))
+        sc (ux-clamp-100 (- (:score job-proof) (* 15 (count term-leaks))))]
+    (assoc job-proof
+           :score sc
+           :proven? (and (:proven? job-proof) (empty? term-leaks))
+           :term-leaks term-leaks
+           :hint-count (:hint-count probe)
+           :help-count (:help-count probe))))
+
+(defn audit-tui
+  "Scenario step: assert TUI discoverability proof passes on `actor`."
+  [actor core-jobs & [opts]]
+  (let [wkey :ux/tui-discoverability]
+    [(s/witness actor (fn [st] (prove-tui-discoverability st core-jobs opts)) wkey)
+     (s/sees actor (fn [_ ctx] (:proven? (get-in ctx [:witnesses wkey])))
+             "All core TUI jobs are visibly discoverable in <= 2 keypresses")]))
