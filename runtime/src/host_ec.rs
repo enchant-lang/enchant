@@ -7777,6 +7777,10 @@ pub fn dispatch_ec_native(
             net_connect_unix(&path, packet, self_pid)
         }
         "ec.io/read-line" => {
+            // Rust (unlike C stdio) does not flush stdout before reading stdin,
+            // so a prompt written with `print` would stay invisible until the
+            // next newline. Flush first, like C's line-buffered stdin/stdout pair.
+            let _ = std::io::stdout().flush();
             let mut line = String::new();
             match std::io::stdin().read_line(&mut line) {
                 Ok(0) => Value::keyword("eof"),
