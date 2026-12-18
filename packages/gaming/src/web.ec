@@ -14,6 +14,9 @@
             [gaming.thrill :as thr]
             [gaming.levels.sunspire :as sun]
             [gaming.render.webgl2 :as webgl2]
+            [gaming.gpu :as gpu]
+            [gaming.ledger :as ledger]
+            [gaming.ux :as gux]
             [ec.data.json :as json]))
 
 (defn json-resp [status data]
@@ -47,6 +50,29 @@
             (assoc (scene/compile-diorama lvl) :thrill tr)))
         levels))
 
+(defn v98-route
+  "Shared Enchant v0.98 inspection & UX JSON routes for all gaming HTTP servers."
+  [meth path game-id world-fn]
+  (cond
+    (and (= meth :get) (= path "/api/v98/status"))
+    (let [sh (gpu/compile-shader-suite)
+          certs (ledger/certify-gaming-tx-fns!)]
+      (json-resp 200 {:game (name game-id)
+                      :shader-count (:count sh)
+                      :spirv-words (get-in sh [:spirv-compositor :word-count])
+                      :deftx-verified (count (filter #(= :verified (:status %)) certs))
+                      :inspect (when world-fn (ledger/inspect-world game-id (world-fn)))}))
+
+    (and (= meth :get) (= path "/api/v98/ux"))
+    (let [sc (gux/evaluate-game-page game-id)]
+      (json-resp 200 {:game (name game-id)
+                      :overall (:overall sc)
+                      :grade (:grade sc)
+                      :pass? (:pass? sc)
+                      :wcag (:wcag sc)}))
+
+    :else nil))
+
 (defn make-handler
   "Build an HTTP handler compatible with both `ec.http/serve!` and Ring for a
    vector of compiled `gaming.dsl` levels."
@@ -79,6 +105,10 @@
 
           (and (= meth :get) (= path "/api/thrill"))
           (json-resp 200 thrill-summary)
+
+          (or (= path "/api/v98/status") (= path "/api/v98/ux"))
+          (or (v98-route meth path :sunspire #(eng/create-session (first levels)))
+              (json-resp 404 {:error "Not found" :path path}))
 
           (and (= meth :post) (= path "/api/verify-replay"))
           (try

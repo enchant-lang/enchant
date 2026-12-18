@@ -3,6 +3,7 @@
 (ns noctiluca.run
   "Serve an isolated garden per browser tab. The server retains no player data."
   (:require [noctiluca :as game]
+            [gaming.web :as gweb]
             [ec.data.json :as json]))
 
 (defn- response [status mime data]
@@ -25,6 +26,10 @@
       "/lagoon.png" (response 200 "image/png" (ec.io.files/read "apps/noctiluca/lagoon.png"))
       "/water.js" (response 200 "text/javascript" (ec.io.files/read "packages/gaming/src/hd2d/water.js"))
       "/sound.js" (response 200 "text/javascript" (ec.io.files/read "packages/gaming/src/sound.js"))
+      "/api/v98/status" (let [r (gweb/v98-route :get "/api/v98/status" :noctiluca #(game/frame 0 0 []))]
+                          {:status (:status r) :headers (:headers r) :resp-body (:body r)})
+      "/api/v98/ux"     (let [r (gweb/v98-route :get "/api/v98/ux" :noctiluca nil)]
+                          {:status (:status r) :headers (:headers r) :resp-body (:body r)})
       "/game.js" (response 200 "text/javascript" (ec.io.files/read "apps/noctiluca/game.js"))
       (response 404 "text/plain" "Missing asset"))))
 

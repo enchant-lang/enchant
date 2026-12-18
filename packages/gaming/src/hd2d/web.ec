@@ -19,9 +19,11 @@
          GET  /api/swarm         -> Live 4-Persona Empirical AI Playtester Swarm"
   (:require [clojure.string :as str]
             [ec.data.json :as json]
+            [gaming.dbsp :as dbsp]
             [gaming.hd2d.engine :as eng]
             [gaming.hd2d.swarm :as swarm]
-            [gaming.hd2d.viewport :as vp]))
+            [gaming.hd2d.viewport :as vp]
+            [gaming.web :as gweb]))
 
 (def ^:private asset-files
   ["spire.png" "spire_n.png"
@@ -233,6 +235,15 @@
                                 r)
                               @swarm-cache)]
                  (json-resp 200 res))
+
+               (and (= meth :get) (= path "/api/v98/logistics"))
+               (let [d (dbsp/logistics-dbsp-init @world-atom)]
+                 (json-resp 200 (dbsp/logistics-dbsp-report d)))
+
+               (or (= path "/api/v98/status") (= path "/api/v98/ux"))
+               (if-let [r (gweb/v98-route meth path :sunforge #(deref world-atom))]
+                 {:status (:status r) :headers (:headers r) :resp-body (:body r)}
+                 (json-resp 404 {:error "Not found" :path path}))
 
                :else
                (json-resp 404 {:error "Not found" :path path}))))]

@@ -1,7 +1,10 @@
 (ns noctiluca
   "A tide garden. Runs are deterministic folds over small, undoable action logs."
   (:require [gaming.hd2d.reef :as reef]
-            [gaming.music :as music]))
+            [gaming.music :as music]
+            [gaming.dbsp :as dbsp]
+            [gaming.gpu :as gpu]
+            [gaming.proof :as gproof]))
 
 (def garden
   (reef/scene [[0 0] [1 0] [0 1] [-1 1] [-1 0] [0 -1] [1 -1]
@@ -124,3 +127,34 @@
            {:gains (forecast state) :titles (mapv :title scores)
             :length (* 4 (:steps song) (count (:chords song)))
             :notes (arrange song voices)})))
+
+(defn frame-dbsp
+  "Materialize a Noctiluca replay using Enchant v0.98's incremental O(Δ) DBSP
+   hex-reef reachability (`gaming.dbsp`), returning exact frame + DBSP visited telemetry."
+  [seed track actions]
+  (let [s0 (start seed)
+        d0 (dbsp/reef-dbsp-init garden (:board s0))
+        [final-state final-dbsp]
+        (reduce (fn [[st ds] act]
+                  (let [st' (play st act)]
+                    [st' (if (= (:board st') (:board st))
+                           ds
+                           (dbsp/reef-dbsp-step ds (:board st')))]))
+                [s0 d0]
+                actions)
+        net (dbsp/reef-dbsp-network final-dbsp)
+        fr  (frame seed track actions)]
+    (assoc fr :dbsp {:visited (:visited net)
+                     :basis (:basis final-dbsp)
+                     :exact-parity? (= (select-keys net [:lit :open :links])
+                                       (select-keys fr [:lit :open :links]))})))
+
+(defn gpu-view
+  "Compile a Noctiluca frame into Enchant v0.98's native GPU Display List IR."
+  [seed track actions & [opts]]
+  (gpu/noctiluca-gpu-view (frame seed track actions) opts))
+
+(defn verify-frame
+  "Verify all hex-reef structural invariants on a Noctiluca frame via `logic/run`."
+  [seed track actions]
+  (gproof/prove-noctiluca-frame-logic (frame seed track actions)))
