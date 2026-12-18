@@ -50,8 +50,7 @@
 ; :model → :kernel is the honesty chain: the model PROVES, the browser WITNESSES,
 ; the film SHOWS the witness.
 
-(ns scenario
-  (:require [datom]))
+(ns scenario)
 
 ;; ── primitives ──────────────────────────────────────────────────────
 
@@ -174,7 +173,12 @@
       (throw (str "scenario: not an event or [actor action]: " (pr-str s))))))
 
 (defn- splice-patterns [steps]
-  (mapcat (fn [s] (if (and (ev-coll? s) (ev-coll? (first s))) s [s])) steps))
+  (reduce (fn [acc s]
+            (if (and (ev-coll? s) (ev-coll? (first s)))
+              (into acc s)
+              (conj acc s)))
+          []
+          steps))
 
 (defn scenario
   "A scenario VALUE: {:name :actors :steps :patterns}. `patterns` (optional)
@@ -191,6 +195,10 @@
 ;; :model runs the history against a datom conn — decidable, milliseconds,
 ;; no browser. Claims PROVE here; on live worlds they are WITNESSED.
 
+(defn- datom-db [conn]
+  (require '[datom])
+  ((resolve 'datom/db) conn))
+
 (defn model-world
   "conn      the shared plant store (all actors act on THIS)
    perform  (conn actor term) → outcome — how a term becomes datoms/queries
@@ -199,11 +207,11 @@
   {:kind :model
    :open (fn [_scen] {:conn conn})
    :step! (fn [h ev] (perform (:conn h) (nth ev 1) (nth ev 2)))
-   :claim! (fn [h _actor claim ctx] (claim (datom/db (:conn h)) ctx))
-   :observe (fn [h _actor lens] (lens (datom/db (:conn h))))
+   :claim! (fn [h _actor claim ctx] (claim (datom-db (:conn h)) ctx))
+   :observe (fn [h _actor lens] (lens (datom-db (:conn h))))
    :liveness (fn [_h] nil)                 ; no live plane to drop — :unknown
-   :basis (fn [h] (datom/db (:conn h)))    ; the world as it exactly was — per step
-   :close! (fn [h] (datom/db (:conn h)))
+   :basis (fn [h] (datom-db (:conn h)))    ; the world as it exactly was — per step
+   :close! (fn [h] (datom-db (:conn h)))
    :views-fn (fn [db actor] (project db actor))})
 
 ;; ── the runner ──────────────────────────────────────────────────────
@@ -226,72 +234,84 @@
     (or (empty? after)
         (every? (fn [v] (= v (first after))) after))))
 
+(defn- now-ms []
+  (try (ec.core.time/monotonic-time :millisecond) (catch _ 0)))
+
 (defn run-world
-  "Replay a scenario VALUE in `world`. Each step records the basis AFTER it, so
-   the history is inspectable and convergence between actors is visible in the
-   trace; every claim resolves to a VERDICT (:proven/:witnessed/:refuted/:unknown).
-   Returns {:ok :trace :views :witnesses :verdicts :stretches}."
+  "Replay a scenario VALUE in `world`. Each step records the basis AFTER it and
+   elapsed `:duration-ms`, so the history is inspectable, convergence between
+   actors is visible in the trace, and timing/UX metrics derive directly from it;
+   every claim resolves to a VERDICT (:proven/:witnessed/:refuted/:unknown).
+   Returns {:ok :trace :views :witnesses :verdicts :stretches :duration-ms}."
   [scen world]
-  (let [handle ((:open world) scen)
+  (let [t-start (now-ms)
+        handle ((:open world) scen)
         steps (:steps scen)
         after-last-act (last-act-n steps)
         stays-ps (filter (fn [p] (= :stays (:kind p))) (:patterns scen))
+        closed? (atom false)
         result
-        (reduce
-          (fn [acc i]
-            (let [n (inc i)
-                  ev (nth steps i)
-                  tag (first ev)
-                  ctx {:witnesses (:witnesses acc)}
-                  [outcome verdict witnesses evidence]
-                  (cond
-                    (= :witness tag)
-                    (let [v ((:observe world) handle (nth ev 1) (nth ev 2))]
-                      [:ok :witnessed (assoc (:witnesses acc) (nth ev 3) v) nil])
-                    (= :expect tag)
-                    (let [held? ((:claim! world) handle (nth ev 1) (nth ev 2) ctx)]
-                      [(if held? :ok :fail)
-                       (if held? (if (live-world? world) :witnessed :proven) :refuted)
-                       (:witnesses acc)
-                       (when (and (not held?) (:basis world))
-                         ;; refuted-with-witness: the world as it exactly was,
-                         ;; at the step where the claim was false
-                         ((:basis world) handle))])
-                    (= :refused tag)
-                    ;; act, then judge the OUTCOME: refused ⇒ proven
-                    (let [out ((:step! world) handle [:act (nth ev 1) (nth ev 2)])
-                          noop-ok? (nth ev 4 false)
-                          refused? (or (and (map? out) (contains? out :denied))
-                                       (and noop-ok? (map? out) (= false (:ok out))))]
-                      [(if refused? :ok :fail) (if refused? :proven :refuted) (:witnesses acc)
-                       (when (and (not refused?) (:basis world)) ((:basis world) handle))])
-                    :else                                       ; :act / :beat
-                    [((:step! world) handle ev) :n/a (:witnesses acc) nil])
-                  action-failed? (and (= :act tag)
-                                      (map? outcome)
-                                      (or (contains? outcome :denied)
-                                          (contains? outcome :refused)
-                                          (= false (:ok outcome))))
-                  entry {:step n
-                         :actor (when (not= :beat tag) (nth ev 1 nil))
-                         :action ev
-                         :outcome outcome
-                         :verdict (if action-failed? :refuted verdict)
-                         :because (when (contains? #{:expect :refused} tag) (nth ev 3 nil))
-                         :evidence evidence}]
-              {:n n
-               :ok (and (:ok acc) (not= :fail outcome) (not action-failed?))
-               :trace (conj (:trace acc) entry)
-               :witnesses witnesses
-               :bases (conj (:bases acc) (when (:basis world) ((:basis world) handle)))
-               :stays-snapshots
-               (into (:stays-snapshots acc)
-                     (map (fn [p] {:pattern p :n n
-                                   :value ((:observe world) handle (:actor p) (:lens p))}))
-                     stays-ps)}))
-          {:n 0 :ok true :trace [] :witnesses {} :bases [] :stays-snapshots []}
-          (range (count steps)))
-        final-db ((:close! world) handle)
+        (try
+          (reduce
+            (fn [acc i]
+              (let [n (inc i)
+                    ev (nth steps i)
+                    tag (first ev)
+                    ctx {:witnesses (:witnesses acc)}
+                    t0 (now-ms)
+                    [outcome verdict witnesses evidence]
+                    (cond
+                      (= :witness tag)
+                      (let [v ((:observe world) handle (nth ev 1) (nth ev 2))]
+                        [:ok :witnessed (assoc (:witnesses acc) (nth ev 3) v) nil])
+                      (= :expect tag)
+                      (let [held? ((:claim! world) handle (nth ev 1) (nth ev 2) ctx)]
+                        [(if held? :ok :fail)
+                         (if held? (if (live-world? world) :witnessed :proven) :refuted)
+                         (:witnesses acc)
+                         (when (and (not held?) (:basis world))
+                           ((:basis world) handle))])
+                      (= :refused tag)
+                      (let [out ((:step! world) handle [:act (nth ev 1) (nth ev 2)])
+                            noop-ok? (nth ev 4 false)
+                            refused? (or (and (map? out) (contains? out :denied))
+                                         (and noop-ok? (map? out) (= false (:ok out))))]
+                        [(if refused? :ok :fail) (if refused? :proven :refuted) (:witnesses acc)
+                         (when (and (not refused?) (:basis world)) ((:basis world) handle))])
+                      :else                                       ; :act / :beat
+                      [((:step! world) handle ev) :n/a (:witnesses acc) nil])
+                    dt (- (now-ms) t0)
+                    action-failed? (and (= :act tag)
+                                        (map? outcome)
+                                        (or (contains? outcome :denied)
+                                            (contains? outcome :refused)
+                                            (= false (:ok outcome))))
+                    entry {:step n
+                           :actor (when (not= :beat tag) (nth ev 1 nil))
+                           :action ev
+                           :outcome outcome
+                           :duration-ms dt
+                           :verdict (if action-failed? :refuted verdict)
+                           :because (when (contains? #{:expect :refused} tag) (nth ev 3 nil))
+                           :evidence evidence}]
+                {:n n
+                 :ok (and (:ok acc) (not= :fail outcome) (not action-failed?))
+                 :trace (conj (:trace acc) entry)
+                 :witnesses witnesses
+                 :bases (conj (:bases acc) (when (:basis world) ((:basis world) handle)))
+                 :stays-snapshots
+                 (into (:stays-snapshots acc)
+                       (map (fn [p] {:pattern p :n n
+                                     :value ((:observe world) handle (:actor p) (:lens p))}))
+                       stays-ps)}))
+            {:n 0 :ok true :trace [] :witnesses {} :bases [] :stays-snapshots []}
+            (range (count steps)))
+          (catch e
+            (when (and (not @closed?) (:dispose! world))
+              (reset! closed? true)
+              (try ((:dispose! world)) (catch _ nil)))
+            (throw e)))
+        final-db (do (reset! closed? true) ((:close! world) handle))
         verdicts (mapv (fn [t] {:msg (:because t) :verdict (:verdict t)
                                 :step (:step t) :actor (:actor t)
                                 :evidence (:evidence t)})
@@ -332,6 +352,7 @@
      :projector (:views-fn world)
      :world (:kind world)
      :name (:name scen)
+     :duration-ms (- (now-ms) t-start)
      :final-db final-db}))
 
 ;; ── the v1 driver — model world, same signature and result shape ────

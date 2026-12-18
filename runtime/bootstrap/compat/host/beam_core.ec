@@ -529,6 +529,7 @@
 (ns interop)
 (defn ->json [v] (ec.data.json/encode v))
 (defn from-json [s] (ec.data.json/decode s))
+(defn json-> [s] (ec.data.json/decode s))
 
 (ns BeamLisp.Record)
 (defn record? [x] (and (map? x) (some? (:__type x))))

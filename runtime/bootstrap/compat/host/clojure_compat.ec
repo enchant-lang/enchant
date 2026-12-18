@@ -946,7 +946,7 @@
   ([f] (comp (map f) cat))
   ([f & colls]
    (let [mapped (apply map f colls)]
-     (if (some ec.val/lazy-seq? colls)
+     (if (some (fn [c] (ec.val/lazy-seq? c)) colls)
        (letfn [(step [s]
                  (lazy-seq
                    (when-let [s (seq s)]

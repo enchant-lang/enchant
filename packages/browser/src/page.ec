@@ -1,5 +1,5 @@
 (ns browser.page
-  (:require [browser.port :as port] [interop]))
+  (:require [browser.port :as port] [ec.data.json :as json]))
 
 (defn cdp! [page method params]
   (port/request (:port page) {"op" "cdp" "sessionId" (:session page)
@@ -19,12 +19,21 @@
             page {:port p :session (get attached "sessionId")
                   :target (get target "targetId")
                   :width (or (:width opts) 1440) :height (or (:height opts) 900)
+                  :mobile? (boolean (:mobile? opts))
+                  :device-scale-factor (or (:device-scale-factor opts) 1)
                   :started (ec.core.time/monotonic-time :millisecond) :gestures (atom [])
                   :pointer (atom {"x" 0 "y" 0})}]
         (cdp! page "Page.enable" {})
         (cdp! page "Emulation.setDeviceMetricsOverride"
-              {"width" (:width page) "height" (:height page) "deviceScaleFactor" 1 "mobile" false})
-        page)
+              {"width" (:width page) "height" (:height page)
+               "deviceScaleFactor" (:device-scale-factor page)
+               "mobile" (:mobile? page)})
+        (when (or (:has-touch? opts) (:mobile? opts))
+          (cdp! page "Emulation.setTouchEmulationEnabled" {"enabled" true "maxTouchPoints" 5}))
+        (when-let [scheme (:color-scheme opts)]
+          (cdp! page "Emulation.setEmulatedMedia"
+                {"features" [{"name" "prefers-color-scheme" "value" (name scheme)}]}))
+        (assoc page :evaluate! (fn [script] (evaluate! page script))))
       (catch error (port/close p) (throw error)))))
 
 (defn close!
@@ -74,6 +83,26 @@
   (let [script "(()=>{if(window.__blInputCursor)return;window.__blInputCursor=true;let e;const mount=()=>{if(!document.documentElement)return;e=document.createElement('div');e.dataset.browserInputCursor='true';e.setAttribute('aria-hidden','true');e.style.cssText='position:fixed;left:0;top:0;width:24px;height:30px;z-index:2147483647;pointer-events:none;display:none;filter:drop-shadow(0 1px 2px #0008)';e.innerHTML='<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 30\"><path d=\"M2 2 L2 24 L8 18 L13 28 L17 26 L12 16 L21 16 Z\" fill=\"white\" stroke=\"#151515\" stroke-width=\"2\"/></svg>';document.documentElement.appendChild(e)};const move=v=>{if(!v.isTrusted)return;if(!e||!e.isConnected)mount();if(e){e.style.display='block';e.style.transform='translate('+v.clientX+'px,'+v.clientY+'px)';e.style.opacity=v.buttons?'0.72':'1'}};for(const n of ['pointermove','pointerdown','pointerup','dragover'])document.addEventListener(n,move,true);if(document.documentElement)mount();else document.addEventListener('DOMContentLoaded',mount,{once:true});})()"]
     (cdp! page "Page.addScriptToEvaluateOnNewDocument" {"source" script})
     (evaluate! page script)))
+
+(defn set-viewport!
+  "Resize the emulated viewport dynamically (for responsive mobile/desktop checks)."
+  [page width height & [opts]]
+  (let [mobile? (if (contains? (or opts {}) :mobile?) (boolean (:mobile? opts)) (boolean (:mobile? page)))
+        dpr (or (:device-scale-factor opts) (:device-scale-factor page) 1)]
+    (cdp! page "Emulation.setDeviceMetricsOverride"
+          {"width" width "height" height "deviceScaleFactor" dpr "mobile" mobile?})
+    (when (contains? (or opts {}) :has-touch?)
+      (cdp! page "Emulation.setTouchEmulationEnabled" {"enabled" (boolean (:has-touch? opts)) "maxTouchPoints" 5}))
+    :ok))
+
+(defn emulate-media!
+  "Set emulated CSS media features such as {:color-scheme :dark :reduced-motion :reduce}."
+  [page opts]
+  (let [features (cond-> []
+                   (:color-scheme opts) (conj {"name" "prefers-color-scheme" "value" (name (:color-scheme opts))})
+                   (:reduced-motion opts) (conj {"name" "prefers-reduced-motion" "value" (name (:reduced-motion opts))}))]
+    (cdp! page "Emulation.setEmulatedMedia" {"features" features})
+    :ok))
 
 (defn evaluate! [page script]
   (let [response (cdp! page "Runtime.evaluate" {"expression" script "returnByValue" true "awaitPromise" true})]
@@ -144,10 +173,10 @@
          marker (str "__blDepartingDocument" (ec.system/unique-id (list :positive)))
          remaining (fn [] (let [ms (- deadline (ec.core.time/monotonic-time :millisecond))]
                            (when-not (pos? ms) (throw (ex-info "Browser document navigation timed out" {}))) ms))]
-    (evaluate! page (str "(()=>{window[" (interop/->json marker) "]=true;setTimeout(()=>location.assign("
-                         (interop/->json url) "),0);return true})()"))
+    (evaluate! page (str "(()=>{window[" (json/encode marker) "]=true;setTimeout(()=>location.assign("
+                         (json/encode url) "),0);return true})()"))
     (wait-url! page #(= expected-url %) (remaining))
-    (wait! page (str "location.href===" (interop/->json expected-url) "&&window[" (interop/->json marker)
+    (wait! page (str "location.href===" (json/encode expected-url) "&&window[" (json/encode marker)
                      "]!==true&&document.readyState!=='loading'") (remaining))
     (let [_before (remaining) document (evaluate! page "({url:location.href,ready:document.readyState})")
           _after (remaining)]
@@ -160,26 +189,26 @@
   "Click a visible CSS target through real CDP input. Return normalized source
    coordinates for a film cursor keyframe; retain the gesture in :gestures."
   [page selector]
-  (let [point (evaluate! page (str "(async()=>{const selector=" (interop/->json selector) ";"
+  (let [point (evaluate! page (str "(async()=>{const selector=" (json/encode selector) ";"
        "const target=()=>{const e=document.querySelector(selector);if(!e||e.disabled)throw Error('Target unavailable');return e};"
        "const paint=()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));"
        "const point=()=>{const e=target();for(const r of e.getClientRects()){const l=Math.max(0,r.left),t=Math.max(0,r.top),right=Math.min(innerWidth,r.right),bottom=Math.min(innerHeight,r.bottom);if(right<=l||bottom<=t)continue;const p={x:(l+right)/2,y:(t+bottom)/2};if(e.contains(document.elementFromPoint(p.x,p.y)))return p}return null};"
        "target().scrollIntoView({block:'nearest'});await paint();let p=point();"
        "if(!p){target().scrollIntoView({block:'center',inline:'center'});await paint();p=point()}"
        "if(!p)throw Error('Target obscured or outside its visible fragment');return p})()"))
-        x (get point "x") y (get point "y")]
-    (move-pointer! page @(:pointer page) point 600 0)
-    (Process/sleep 120)
+        x (* 1.0 (get point "x")) y (* 1.0 (get point "y"))]
+    (move-pointer! page @(:pointer page) {"x" x "y" y} (or (:click-move-ms page) 120) 0)
+    (Process/sleep (or (:click-settle-ms page) 30))
     ;; Layout may change during pointer approach. Recheck before pressing so
     ;; a neighbour cannot receive the business action.
-    (when-not (= true (evaluate! page (str "(()=>{const e=document.querySelector(" (interop/->json selector)
+    (when-not (= true (evaluate! page (str "(()=>{const e=document.querySelector(" (json/encode selector)
                        ");return !!e&&!e.disabled&&e.contains(document.elementFromPoint(" x "," y "))})()")))
       (throw (ex-info "Click target moved or became covered before press" {:selector selector})))
     (doseq [kind ["mousePressed" "mouseReleased"]]
       (cdp! page "Input.dispatchMouseEvent" {"type" kind "x" x "y" y
-            "button" (if (= kind "mouseMoved") "none" "left") "clickCount" (if (= kind "mouseMoved") 0 1)}))
-    (let [gesture {:at (/ (- (ec.core.time/monotonic-time :millisecond) (:started page)) 1000.0)
-                   :x (/ x (:width page)) :y (/ y (:height page)) :click true :selector selector}]
+            "button" "left" "clickCount" 1}))
+    (let [gesture {:at (/ (* 1.0 (- (ec.core.time/monotonic-time :millisecond) (:started page))) 1000.0)
+                   :x (/ x (* 1.0 (:width page))) :y (/ y (* 1.0 (:height page))) :click true :selector selector}]
       (swap! (:gestures page) conj gesture)
       gesture)))
 
@@ -187,10 +216,10 @@
   "Edit an ordinary writable form control. Text uses native CDP insertion;
    segmented date/time controls use their DOM value setter and form events,
    because CDP text insertion leaves those fields empty. No app fact is set."
-  (let [kind (evaluate! page (str "(()=>{const e=document.querySelector(" (interop/->json selector)
+  (let [kind (evaluate! page (str "(()=>{const e=document.querySelector(" (json/encode selector)
                ");if(!e||!['INPUT','TEXTAREA'].includes(e.tagName)||e.matches(':disabled')||e.readOnly)throw Error('Input unavailable');"
                "const t=e.type;if(e.tagName==='INPUT'&&!['text','password','email','search','tel','url','number','date','datetime-local','time','month','week'].includes(t))throw Error('Unsupported input type');e.focus();"
-               "if(['date','datetime-local','time','month','week'].includes(t)){const before=e.value,value=" (interop/->json text) ";"
+               "if(['date','datetime-local','time','month','week'].includes(t)){const before=e.value,value=" (json/encode text) ";"
                "const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(e,value);"
                "if(value&&!e.value){set.call(e,before);throw Error('Invalid civil-time value')}"
                "e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return 'civil'}"
@@ -206,7 +235,7 @@
   (let [files (mapv Path/expand paths)]
     (when-not (and (seq files) (every? File/regular? files))
       (throw (ex-info "Upload file unavailable" {})))
-    (when-not (= true (evaluate! page (str "(()=>{const e=document.querySelector(" (interop/->json selector)
+    (when-not (= true (evaluate! page (str "(()=>{const e=document.querySelector(" (json/encode selector)
                          ");return !!e&&e.tagName==='INPUT'&&e.type==='file'&&!e.disabled})()")))
       (throw (ex-info "File input unavailable" {})))
     (let [document (cdp! page "DOM.getDocument" {})
@@ -217,18 +246,21 @@
       (cdp! page "DOM.setFileInputFiles" {"nodeId" node "files" files}))))
 
 (defn point [page selector]
-  (evaluate! page (str "(()=>{const e=document.querySelector(" (interop/->json selector)
+  (evaluate! page (str "(()=>{const e=document.querySelector(" (json/encode selector)
     ");if(!e||e.disabled)throw Error('Target unavailable');e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();if(!r.width||!r.height)throw Error('Target invisible');return {x:r.x+r.width/2,y:r.y+r.height/2}})()")))
 
 (defn move-pointer!
   "Move trusted input from the retained position over real elapsed time. The
    smoothstep path has continuous endpoints; every dispatched point is retained."
   [page from to duration-ms buttons]
-  (let [steps (max 2 (quot duration-ms 25))]
+  (let [steps (max 2 (quot (max 25 duration-ms) 25))
+        fx (* 1.0 (get from "x" 0)) fy (* 1.0 (get from "y" 0))
+        tx (* 1.0 (get to "x" 0))   ty (* 1.0 (get to "y" 0))]
     (doseq [i (range 1 (inc steps))]
-      (let [t (/ i steps) ratio (* t t (- 3 (* 2 t)))
-            point {"x" (+ (get from "x") (* ratio (- (get to "x") (get from "x"))))
-                   "y" (+ (get from "y") (* ratio (- (get to "y") (get from "y"))))}]
+      (let [t (/ (* 1.0 i) (* 1.0 steps))
+            ratio (* t t (- 3.0 (* 2.0 t)))
+            point {"x" (+ fx (* ratio (- tx fx)))
+                   "y" (+ fy (* ratio (- ty fy)))}]
         (cdp! page "Input.dispatchMouseEvent"
           (merge point {"type" "mouseMoved" "button" (if (= 1 buttons) "left" "none") "buttons" buttons}))
         (reset! (:pointer page) point)
@@ -254,16 +286,16 @@
   "Choose one enabled option through trusted native keyboard input. Inspection
    reads option identity only; it never assigns a value or synthesizes change."
   [page selector value]
-  (let [inspection (evaluate! page (str "(()=>{const e=document.querySelector(" (interop/->json selector)
+  (let [inspection (evaluate! page (str "(()=>{const e=document.querySelector(" (json/encode selector)
                     ");if(!e||e.tagName!=='SELECT'||e.multiple||e.disabled)throw Error('Select unavailable');"
                     "const a=[...e.options].filter(o=>!o.disabled&&!o.parentElement.disabled);"
-                    "const matches=a.map((o,i)=>({o,i})).filter(x=>x.o.value===" (interop/->json value) ");"
+                    "const matches=a.map((o,i)=>({o,i})).filter(x=>x.o.value===" (json/encode value) ");"
                     "if(matches.length!==1)throw Error('Option unavailable or ambiguous');return matches[0].i})()"))]
     (click! page selector)
     (key! page "Home")
     (doseq [_ (range inspection)] (key! page "ArrowDown"))
     (key! page "Enter")
-    (when-not (= value (evaluate! page (str "document.querySelector(" (interop/->json selector) ").value")))
+    (when-not (= value (evaluate! page (str "document.querySelector(" (json/encode selector) ").value")))
       (throw (ex-info "Native selection did not reach the requested option" {})))
     :ok))
 

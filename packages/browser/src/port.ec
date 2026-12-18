@@ -1,5 +1,5 @@
 (ns browser.port
-  (:require [interop]))
+  (:require [ec.data.json :as json]))
 
 ;; A port belongs to the process opening it. Keep the handle in an OTP worker
 ;; (one owner per browser); callers serialize requests through that worker.
@@ -21,10 +21,10 @@
    Timeout closes the port: an uncertain operation must not be silently retried."
   ([port command] (request port command 60000))
   ([port command timeout-ms]
-   (Port/command port (interop/->json command))
+   (Port/command port (json/encode command))
    (receive
      [observed [:data bytes]] :when (= port observed)
-     (let [response (interop/json-> bytes)]
+     (let [response (json/decode bytes)]
        (if (get response "ok") (get response "result")
          (let [method (when (= "cdp" (get command "op")) (get command "method"))]
            (throw (ex-info (str (when method (str "CDP " method ": ")) (get response "error"))

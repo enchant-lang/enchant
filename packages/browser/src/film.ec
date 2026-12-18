@@ -1,5 +1,5 @@
 (ns browser.film
-  (:require [browser.page :as page] [interop]))
+  (:require [browser.page :as page] [ec.data.json :as json]))
 
 (defn action! [p term]
   (case (first term)
@@ -11,6 +11,8 @@
     :select (page/select! p (nth term 1) (nth term 2))
     :upload (page/upload! p (nth term 1) (nth term 2))
     :drag (page/drag! p (nth term 1) (nth term 2) (nth term 3 1500))
+    :viewport (page/set-viewport! p (nth term 1) (nth term 2) (nth term 3 {}))
+    :emulate-media (page/emulate-media! p (nth term 1))
     :eval (page/evaluate! p (nth term 1))
     :wait (page/wait! p (nth term 1))
     :pause (Process/sleep (nth term 1))
@@ -67,6 +69,43 @@
      :close! (fn [_] (dispose) {})
      :dispose! dispose}))
 
+(defn multi-world
+  "Scenario Runner world over a map of already-owned native pages `{actor page}`
+   with arbitrary heterogeneous viewports (e.g., mobile phone + desktop split).
+   Pass optional `{:screenshots? true}` to capture a PNG per step into `directory`."
+  ([pages directory] (multi-world pages directory {}))
+  ([pages directory opts]
+   (let [index (atom 0)
+         active (atom (first (keys pages)))
+         shots? (get opts :screenshots? false)
+         page-for (fn [who]
+                    (or (get pages who)
+                        (throw (ex-info "No native page for actor" {:actor who}))))]
+     {:kind :browser
+      :open (fn [_] pages)
+      :step! (fn [_ event]
+               (let [who (nth event 1) term (nth event 2) p (page-for who)]
+                 (reset! active who)
+                 (action! p term)
+                 :ok))
+      :claim! (fn [_ who claim ctx]
+                (reset! active who)
+                (claim (page-for who) ctx))
+      :observe (fn [_ who lens]
+                 (reset! active who)
+                 (lens (page-for who)))
+      :liveness (fn [_] [])
+      :basis (fn [_]
+               (if shots?
+                 (let [i (swap! index inc)
+                       who @active
+                       path (str directory "/" (name who) "-frame-" i ".png")]
+                   (page/screenshot! (page-for who) path)
+                   {:actor who :frame path :gesture (last @(:gestures (page-for who)))})
+                 {:actor @active}))
+      :close! (fn [_] {})
+      :views-fn (fn [basis _] basis)})))
+
 (defn owned-worlds
   "Independent native pages for several actors. Continuously records each
    page from :open through :close!, including waits and other actors' actions.
@@ -112,7 +151,7 @@
                          receipt {:kind :native-screencast :layout :horizontal :source (when compose? movie)
                                   :composition (if compose? :requested :deferred)
                                   :actors (mapv first actors) :recordings recordings}
-                         _ (File/write! (str root "/recordings.json") (interop/->json receipt))
+                         _ (File/write! (str root "/recordings.json") (json/encode receipt))
                          _ (release)
                          inputs (mapcat (fn [r] ["-threads" "2" "-ss" (str (:trim r)) "-i" (get r "path")]) recordings)
                          filters (str (apply str (map-indexed (fn [i _]
@@ -127,7 +166,7 @@
                        (throw (ex-info "Native multiscreen composition failed" {:diagnostic (elem result 0)})))
                      (when compose?
                        (File/write! (str root "/recordings.json")
-                                    (interop/->json (assoc receipt :composition :complete))))
+                                    (json/encode (assoc receipt :composition :complete))))
                      :ok)))]
     {:kind :browser
      :open (fn [_]
