@@ -177,30 +177,6 @@
          :style      ""
          :style-html ""}))))
 
-(defn- resolve-from-val
-  ([v elem-val] (resolve-from-val v elem-val nil))
-  ([v elem-val ev-kind]
-   (cond
-     (and (vector? v) (= 2 (count v))
-          (= "from" (projection/term-name (first v)))
-          (= "value" (projection/term-name (second v))))
-     elem-val
-
-     (and (vector? v) (= 2 (count v))
-          (= "from" (projection/term-name (first v)))
-          (= "kind" (projection/term-name (second v))))
-     (if ev-kind (projection/term-name ev-kind) "")
-
-     (map? v)
-     (reduce (fn [m pair] (assoc m (first pair) (resolve-from-val (second pair) elem-val ev-kind)))
-             {}
-             (vec v))
-
-     (vector? v)
-     (mapv (fn [item] (resolve-from-val item elem-val ev-kind)) v)
-
-     :else v)))
-
 (defn- index-by-str [m]
   (reduce (fn [acc pair]
             (assoc acc (projection/term-name (first pair)) pair))
@@ -224,6 +200,45 @@
       (if (and (string? hit) (not (contains? locals hit)))
         (ec.str/to-keyword (projection/term-name hit))
         hit))))
+
+(defn- read-local-target [locals target]
+  (if (vector? target)
+    (if (= (count target) 0)
+      nil
+      (let [ks (mapv (fn [seg] (if (string? seg) (ec.str/to-keyword (projection/term-name seg)) seg)) target)]
+        (get-in locals ks)))
+    (get locals (normalize-assign-key locals target))))
+
+(defn- resolve-from-val
+  ([v elem-val] (resolve-from-val v elem-val nil {}))
+  ([v elem-val ev-kind] (resolve-from-val v elem-val ev-kind {}))
+  ([v elem-val ev-kind locals]
+   (cond
+     (and (vector? v) (= 2 (count v))
+          (= "from" (projection/term-name (first v)))
+          (= "value" (projection/term-name (second v))))
+     elem-val
+
+     (and (vector? v) (= 2 (count v))
+          (= "from" (projection/term-name (first v)))
+          (= "kind" (projection/term-name (second v))))
+     (if ev-kind (projection/term-name ev-kind) "")
+
+     (and (vector? v) (>= (count v) 2)
+          (= "live/local" (projection/term-name (first v))))
+     (let [cur (read-local-target locals (nth v 1))
+           fb  (if (> (count v) 2) (resolve-from-val (nth v 2) elem-val ev-kind locals) nil)]
+       (if (some? cur) cur fb))
+
+     (map? v)
+     (reduce (fn [m pair] (assoc m (first pair) (resolve-from-val (second pair) elem-val ev-kind locals)))
+             {}
+             (vec v))
+
+     (vector? v)
+     (mapv (fn [item] (resolve-from-val item elem-val ev-kind locals)) v)
+
+     :else v)))
 
 (defn- apply-assign [locals target v]
   (if (vector? target)
@@ -292,7 +307,7 @@
        (cond
          (= op "assign")
          (let [target (nth term 1)
-               v      (resolve-from-val (if (> (count term) 2) (nth term 2) nil) elem-val ev-kind)]
+               v      (resolve-from-val (if (> (count term) 2) (nth term 2) nil) elem-val ev-kind (:locals st))]
            (assoc st :locals (apply-assign (:locals st) target v) :denied nil))
 
          (= op "focus")
@@ -318,7 +333,7 @@
          (let [raw-nm   (projection/term-name (nth term 1))
                raw-pay  (if (> (count term) 2) (nth term 2) {})
                dec-val  (if (raw-text-event? ev-kind) elem-val (decode-maybe-json-val elem-val))
-               pay0     (resolve-from-val (keywordize-keys-deep raw-pay) dec-val ev-kind)
+               pay0     (resolve-from-val (keywordize-keys-deep raw-pay) dec-val ev-kind (:locals st))
                payload  (if (and (map? pay0) (map? dec-val)) (merge dec-val pay0) pay0)
                entry    (get intents-idx raw-nm)
                ifn      (when entry (second entry))
@@ -346,9 +361,12 @@
                  (assoc st :denied (:why outcome))))))
 
          (= op "batch")
-         (reduce (fn [acc sub] (apply-event-term intents-idx sub elem-val acc ev-kind routes home))
-                 st
-                 (or (nth term 1) []))
+         (let [items (if (and (= 2 (count term)) (vector? (nth term 1)) (vector? (first (nth term 1))))
+                       (nth term 1)
+                       (subvec term 1))]
+           (reduce (fn [acc sub] (apply-event-term intents-idx sub elem-val acc ev-kind routes home))
+                   st
+                   items))
 
          :else st))
 
