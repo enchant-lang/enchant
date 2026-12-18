@@ -1,7 +1,8 @@
 (ns ^:native dev.realm.host
   (:require [ec.system.realm.reload :as reload] [dev.repl.core :as repl] [dev.source.transaction]
             [dev.repl.debugger :as dbg]
-            [dev.repl.inspector :as insp]))
+            [dev.repl.inspector :as insp]
+            [dev.ask :as ask]))
 
 ;; ============================================================================
 ;; dev.realm.host — Pure-Enchant Living Project Realm & Interactive Session Host
@@ -315,13 +316,25 @@
                                                           (kw-or-nil target)
                                                           target))
                                    (dev.repl.core/browse))
-                  "spotter"      (dev.repl.core/spotter (str (or target "")) {:k (or (g :k) 10)})
+                  "spotter"      (let [res (dev.repl.core/spotter (str (or target "")) {:k (or (g :k) 10)})]
+                                   (if (and (sequential? res) (empty? res))
+                                     (or (ask/discover-fallback "spotter" target) res)
+                                     res))
                   "complete"     {:prefix target :candidates (dev.repl.core/completions (str (or target "")))}
-                  "doc"          (dev.repl.core/doc target)
+                  "doc"          (let [res (dev.repl.core/doc target)]
+                                   (if (or (nil? res) (and (map? res) (false? (:found res))))
+                                     (or (ask/discover-fallback "doc" target) res)
+                                     res))
                   "source"       {:symbol target :source (dev.repl.core/source target)}
                   "dir"          {:ns (or target (:ns sess)) :vars (if target (dev.repl.core/dir target) (dev.repl.core/dir))}
-                  "apropos"      {:query target :matches (dev.repl.core/apropos (str (or target "")))}
-                  "find-doc"     {:query target :matches (dev.repl.core/find-doc (str (or target "")))}
+                  "apropos"      (let [ms (dev.repl.core/apropos (str (or target "")))]
+                                   (if (empty? ms)
+                                     (or (ask/discover-fallback "apropos" target) {:query target :matches ms})
+                                     {:query target :matches ms}))
+                  "find-doc"     (let [ms (dev.repl.core/find-doc (str (or target "")))]
+                                   (if (empty? ms)
+                                     (or (ask/discover-fallback "find-doc" target) {:query target :matches ms})
+                                     {:query target :matches ms}))
                   "senders"      (dev.repl.core/senders target)
                   "impact"       (dev.repl.core/impact target)
                   "implementors" (dev.repl.core/implementors target)

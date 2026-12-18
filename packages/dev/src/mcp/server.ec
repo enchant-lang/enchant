@@ -4,6 +4,9 @@
             [dev.mcp.instructions :as instr]
             [dev.mcp.workbench :as wb]
             [dev.math :as dev-math]
+            [dev.ask :as ask]
+            [dev.ask.guides :as ask-guides]
+            [dev.ask.telemetry :as ask-telemetry]
             [dev.realm.host :as realm-host]))
 
 ;; ============================================================================
@@ -108,10 +111,10 @@
     :inputSchema {:type "object" :properties {} :additionalProperties false}}
 
    {:name        "enchant_ask"
-    :description "Discover Enchant packages, modules, UI components, 2D/3D graphics, shaders, LiveView, Datom, stdlib APIs, and project functions by natural language or structured query. Use FIRST before grepping files or guessing namespaces. Supports modes: `search` (default NL query with RRF + concept expansion), `modules` (browse package/submodule tree), `doc` (read definition & docstring without loading), `guide` (curated capability recipes for `ui`|`graphics`|`liveview`|`io`|`datom`|`rig`|`all`), `callers`, `impact`, and `similar`."
+    :description "Discover Enchant packages, modules, UI components, 2D/3D graphics, shaders, LiveView, Datom, stdlib APIs, runnable recipes, and project functions by natural language or structured query. Use FIRST before grepping files or guessing namespaces. Supports modes: `search` (default NL query via pure-Enchant concept map + RRF), `modules` (in-memory namespace tree), `doc` (in-memory definition & docstring), `guide` (curated recipes for `ui`|`graphics`|`liveview`|`io`|`datom`|`rig`|`logic`|`browser`|`all`), `examples` (search runnable recipes), `callers`, `impact`, and `similar`."
     :inputSchema {:type "object"
-                  :properties {"query"           {:type "string" :description "Natural-language question (search), namespace prefix (modules), qualified symbol `ns/fn` (doc/callers/impact/similar), or topic (guide: ui|graphics|liveview|io|datom|rig|all)"}
-                               "mode"            {:type "string" :enum ["search" "modules" "doc" "guide" "callers" "impact" "similar"] :description "Discovery mode (default: search)"}
+                  :properties {"query"           {:type "string" :description "Natural-language question (search/examples), namespace prefix (modules), qualified symbol `ns/fn` (doc/callers/impact/similar), or topic (guide: ui|graphics|liveview|io|datom|rig|logic|browser|all)"}
+                               "mode"            {:type "string" :enum ["search" "modules" "doc" "guide" "examples" "callers" "impact" "similar"] :description "Discovery mode (default: search)"}
                                "ns"              {:type "string" :description "Optional namespace prefix filter (e.g. 'ui', 'datom', 'gaming')"}
                                "k"               {:type "integer" :description "Max results to return (default: 10)"}
                                "pure"            {:type "boolean" :description "Restrict search results to pure functions"}
@@ -194,169 +197,13 @@
                      :build-version (:build-version opts)
                      :git-rev       (:git-rev opts)}
       :math-realm    (atom nil)
-      :ask-telemetry (atom {:queries 0 :low_confidence 0 :zero_hits 0 :by_mode {}})
+      :ask-telemetry (ask-telemetry/new-tracker)
       :realm         realm})))
-
-(def ^:private curated-guides
-  {"ui"
-   {:title   "Enchant UI Components, Layouts & Optical Materials"
-    :summary "Build portable desktop, terminal, browser, and Android apps with pure-Enchant components."
-    :modules [{:ns "ui" :doc "Entry point: ui/column, ui/row, ui/card, ui/button, ui/heading, ui/text, ui/defcomponent, ui/run!"}
-              {:ns "ui.components" :doc "Compound overlays & data parts: dialog, drawer, tabs, table, toast, progress, facts, timeline"}
-              {:ns "ui.components.controls" :doc "Atomic controls: buttons, fields, cards, badges, alerts"}
-              {:ns "ui.layout" :doc "Row, column, stack, cluster, and grid layout combinators"}
-              {:ns "ui.split" :doc "Split-pane desktop/app workspaces and resizable sidebars"}
-              {:ns "ui.style.material" :doc "Optical glassmorphism/aero presets (:frosted-glass, :liquid-aero, :obsidian-veil, :pill-glass, :braun-matte)"}
-              {:ns "ui.style.motion" :doc "Spring/easing transitions and motion wrappers (with-motion)"}
-              {:ns "ui.style.tokens" :doc "Design tokens: shadows, spacing, radii, typography"}
-              {:ns "ui.style.color" :doc "Color manipulation, CSS shadows, and tone palettes"}
-              {:ns "ui.style.font" :doc "Dynamic font-face registry and typography stacks"}
-              {:ns "ui.patterns.navigation.dock" :doc "Magnetic edge-snapping floating dock"}
-              {:ns "ui.patterns.navigation.command" :doc "Command palette and keyboard-first navigation"}
-              {:ns "ui.patterns.forms" :doc "Structured form editing and validation"}]
-    :example "(ns my.app (:require [ui] [ui.components :as c] [ui.style.material :as mat]))\n(ui/run! {:title \"Demo\" :view (fn [s] (ui/column {:material (mat/resolve-material :frosted-glass)} (ui/heading \"Hello\") (c/dialog {:open? (:open? s)} (ui/text \"Confirmed\"))))})"}
-   "graphics"
-   {:title   "Enchant 2D Vector Graphics, 3D/HD-2D Scenes & GPU Shaders"
-    :summary "Pure-Enchant 2D paths, triangulation, texture atlases, 3D cameras, diorama scenes, and GLES3/WebGL2/SPIR-V shaders."
-    :modules [{:ns "scene.picture" :doc "2D vector scene graph primitives: group, rect, circle, path"}
-              {:ns "ui.render.engine.geometry" :doc "Canonical 2D affine transforms, structured vector paths, chamfered polygons, ear-clipping triangulation, UV fit"}
-              {:ns "ui.render.engine.atlas" :doc "2D shelf texture atlas packer for FreeType glyphs and sprites"}
-              {:ns "ui.render.engine.gl" :doc "GLES3 / OpenGL UI rendering pipeline and optical glass draw calls"}
-              {:ns "ui.render.engine.shader" :doc "UI shader compilation and uniform binding"}
-              {:ns "compute.shader" :doc "SPIR-V GPU shader compiler (including compile-ui-quad-spirv)"}
-              {:ns "scene.camera" :doc "2D/3D camera tracking, pose, sampling, and projection matrices"}
-              {:ns "scene.motion" :doc "Keyframe and spring motion sampling"}
-              {:ns "scene.choreo" :doc "Multi-object camera and motion choreography"}
-              {:ns "gaming.scene" :doc "HD-2D diorama scene compilation (compile-diorama)"}
-              {:ns "gaming.render.shaders" :doc "Lighting, shadow maps, bloom blur, and cel-shading GLSL shaders"}]
-    :example "(ns my.gfx (:require [scene.picture :as pic] [ui.render.engine.geometry :as geom]))\n(pic/group {:transform (geom/translate 40 40)} [(pic/circle {:r 32 :fill \"#38bdf8\"}) (pic/rect {:w 80 :h 48 :rx 12})])"}
-   "liveview"
-   {:title   "Enchant LiveView, Reactive DOM & Monotone Datalog Watches"
-    :summary "Server-driven reactive views with tracked DOM diffs, WebSockets, and provably monotone Datalog watches."
-    :modules [{:ns "live" :doc "Monotone live query registration (register-live!) with purity checks"}
-              {:ns "live.reactive-view" :doc "Reactive memo lists and incremental DOM diff updates (diff-update)"}
-              {:ns "live.socket" :doc "Live WebSocket transport and tracked rendering (render-tracked)"}
-              {:ns "live.view-compiler" :doc "Hiccup template compiler splitting static/dynamic parts"}
-              {:ns "ui.render.web.reactive" :doc "Browser reactive live DOM view bridge (live-dom-view)"}
-              {:ns "live.epistemic" :doc "4-axis epistemic/bitemporal LiveView projection & devtools"}]
-    :example "(ns my.live (:require [live.reactive-view :as rv] [live.socket :as sock]))"}
-   "io"
-   {:title   "Enchant I/O, HTTP, JSON, Files & Crypto"
-    :summary "Standard library I/O primitives."
-    :modules [{:ns "ec.io.http" :doc "HTTP client and server primitives"}
-              {:ns "ec.io.files" :doc "Read, write, and inspect files and directories"}
-              {:ns "ec.io.slurp" :doc "Protocol-driven slurp/spit and URI codecs"}
-              {:ns "ec.io.crypto" :doc "SHA-256 digests, key encoding, and random bytes"}
-              {:ns "ec.data.json" :doc "Encode values as JSON and decode JSON text"}
-              {:ns "ec.io.net" :doc "TCP, Unix sockets, and WebSockets"}]}
-   "datom"
-   {:title   "Enchant Datom Immutable Bitemporal Database"
-    :summary "Datalog queries, schema validation, durable WAL, and distributed mesh replication."
-    :modules [{:ns "datom.tx" :doc "Validate and apply database transactions"}
-              {:ns "datom.query" :doc "Plan, explain, and execute Datalog queries"}
-              {:ns "datom.wal" :doc "Bitemporal write-ahead log store"}
-              {:ns "datom.replica" :doc "Replicate committed data across peers"}
-              {:ns "datom.inspect" :doc "4-axis datafy/nav moldable inspection"}]}
-   "rig"
-   {:title   "Enchant Rig Blueprint Reconciliation & Distributed Mesh"
-    :summary "Declarative blueprint reconciliation with deterministic simulation testing."
-    :modules [{:ns "rig.core" :doc "Pure blueprint validation, diffing, and reconciler step function"}
-              {:ns "rig.store" :doc "Datom-backed blueprint world and history queries"}
-              {:ns "rig.mesh" :doc "Developer-facing distributed Datom mesh API"}
-              {:ns "rig.sim" :doc "Seeded fuzzing with reordered and lost messages"}]}})
-
-(def ^:private top-level-module-hints
-  ["ui" "live" "scene" "gaming" "ec" "datom" "compute" "rig" "logic" "browser" "scenario" "dev" "gen" "auth" "integrations" "gateway" "compiler" "ecvm" "editor"])
-
-(defn- record-ask-telemetry! [srv mode low-conf? zero-hits?]
-  (when-let [a (:ask-telemetry srv)]
-    (swap! a (fn [m]
-               (-> m
-                   (update :queries inc)
-                   (update :low_confidence #(if low-conf? (inc %) %))
-                   (update :zero_hits #(if zero-hits? (inc %) %))
-                   (update-in [:by_mode mode] (fnil inc 0)))))))
-
-(defn- run-ec-discover-json [args]
-  (let [ec-bin (or (ec.sys/env "EC_BIN")
-                   (if (ec.io.files/exists? "./bin/ec") "./bin/ec" "ec"))
-        [out code] (ec.sys/cmd ec-bin (vec (concat ["ask" "--json"] args)))]
-    (if (= 0 code)
-      (try (ec.data.json/decode out)
-           (catch _ {:ok false :error "failed to decode ec ask JSON"}))
-      {:ok false :error (ec.str/trim out)})))
-
-(defn- handle-enchant-ask! [srv a]
-  (let [mode    (str (or (get a "mode") "search"))
-        q       (str (or (get a "query") ""))
-        k       (or (get a "k") 10)
-        pure?   (boolean (get a "pure"))
-        inc-pr? (boolean (get a "include_private"))
-        ns-pfx  (get a "ns")
-        tree?   (boolean (get a "tree"))]
-    (case mode
-      "guide"
-      (do
-        (record-ask-telemetry! srv "guide" false false)
-        (if (or (empty? q) (= q "all"))
-          {:ok true :mode "guide" :topics (vec (sort (keys curated-guides))) :guides curated-guides}
-          (if-let [g (get curated-guides (ec.str/lower-case q))]
-            {:ok true :mode "guide" :topic q :guide g}
-            {:ok true :mode "guide" :topic q :error "unknown guide topic"
-             :available_topics (vec (sort (keys curated-guides)))})))
-
-      "modules"
-      (let [args (cond-> ["modules"]
-                   (seq q) (conj q)
-                   tree?   (conj "--tree")
-                   inc-pr? (conj "--all"))
-            res  (run-ec-discover-json args)]
-        (record-ask-telemetry! srv "modules" false false)
-        (assoc res :mode "modules"))
-
-      "doc"
-      (let [res (run-ec-discover-json ["doc" q])]
-        (record-ask-telemetry! srv "doc" false false)
-        (assoc res :mode "doc"))
-
-      "callers"
-      (let [hits (ec.idx/callers q)]
-        (record-ask-telemetry! srv "callers" false (empty? hits))
-        {:ok true :mode "callers" :target q :count (count hits) :callers hits})
-
-      "impact"
-      (let [hits (ec.idx/impact q)]
-        (record-ask-telemetry! srv "impact" false (empty? hits))
-        {:ok true :mode "impact" :target q :count (count hits) :impacted hits})
-
-      "similar"
-      (let [ec-bin (or (ec.sys/env "EC_BIN")
-                       (if (ec.io.files/exists? "./bin/ec") "./bin/ec" "ec"))
-            [out code] (ec.sys/cmd ec-bin ["similar" "--json" "-k" (str k) q])]
-        (record-ask-telemetry! srv "similar" false (not= 0 code))
-        (if (= 0 code)
-          (try (assoc (ec.data.json/decode out) :mode "similar")
-               (catch _ {:ok false :mode "similar" :error "decode failed"}))
-          {:ok false :mode "similar" :error (ec.str/trim out)}))
-
-      ;; default: "search"
-      (let [opts      (cond-> {:k k :pure pure? :include_private inc-pr?}
-                        (and (string? ns-pfx) (seq ns-pfx)) (assoc :ns ns-pfx))
-            hits      (ec.idx/ask q opts)
-            top-score (or (:score (first hits)) 0.0)
-            zero?     (empty? hits)
-            low-conf? (or zero? (< top-score 0.35))]
-        (record-ask-telemetry! srv "search" low-conf? zero?)
-        (cond-> {:ok true :mode "search" :query q :count (count hits) :hits hits}
-          low-conf?
-          (assoc :low_confidence true
-                 :suggested_modules top-level-module-hints
-                 :hint "Low confidence hits. Call enchant_ask with mode='modules' (e.g. query='ui') or mode='guide' (topics: ui, graphics, liveview, io, datom, rig)."))))))
 
 (def ^:private mcp-resources
   [{"uri"         "enchant://modules"
     "name"        "Enchant Top-Level Packages & Modules"
-    "description" "Live catalog of public Enchant packages and namespaces."
+    "description" "Live in-memory catalog of public Enchant packages and namespaces."
     "mimeType"    "application/json"}
    {"uri"         "enchant://guides/ui"
     "name"        "Enchant UI Guide"
@@ -373,14 +220,10 @@
 
 (defn- read-mcp-resource [uri]
   (case uri
-    "enchant://modules"
-    (ec.data.json/encode (run-ec-discover-json ["modules"]))
-    "enchant://guides/ui"
-    (ec.data.json/encode (get curated-guides "ui"))
-    "enchant://guides/graphics"
-    (ec.data.json/encode (get curated-guides "graphics"))
-    "enchant://guides/liveview"
-    (ec.data.json/encode (get curated-guides "liveview"))
+    "enchant://modules"         (ec.data.json/encode (ask/modules "" {}))
+    "enchant://guides/ui"       (ec.data.json/encode (get ask-guides/guides "ui"))
+    "enchant://guides/graphics" (ec.data.json/encode (get ask-guides/guides "graphics"))
+    "enchant://guides/liveview" (ec.data.json/encode (get ask-guides/guides "liveview"))
     nil))
 
 (defn close-server!
@@ -405,7 +248,7 @@
       "enchant_repl_status"
       (let [st  (dispatch-realm-op! srv (assoc a "op" "status"))
             upd (update/cached-update-info (:version-info srv) (:env srv))
-            tel (when-let [ta (:ask-telemetry srv)] @ta)]
+            tel (ask-telemetry/snapshot (:ask-telemetry srv))]
         (cond-> st
           (and upd (map? st)) (assoc "update_available" upd)
           (and tel (map? st)) (assoc "ask_telemetry" tel)))
@@ -447,7 +290,7 @@
           (realm-host/handle-op! (:realm srv) {"op" "memory"})))
 
       "enchant_ask"
-      (handle-enchant-ask! srv a)
+      (ask/handle-request! (:ask-telemetry srv) a)
 
       "enchant_impact"
       (let [tgt (str (or (get a "target") ""))]

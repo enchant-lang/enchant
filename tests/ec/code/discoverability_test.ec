@@ -1,11 +1,48 @@
 (ns code.discoverability-test
-  "Fast regression test for Enchant discoverability across `ec ask` CLI,
-   `ec ask modules`, and `ec mcp` (`enchant_ask`, resources, and telemetry)."
-  (:require [clojure.test :refer [deftest is testing]]
+  "Fast regression test for Enchant discoverability across pure-Enchant `dev.ask.*`,
+   `ec ask` CLI, `ec ask modules`, and `ec mcp` (`enchant_ask`, resources,
+   `enchant_repl_discover` auto-fallback, and persistent telemetry)."
+  (:require [clojure.test :refer [deftest is]]
             [ec.data.json :as json]
-            [clojure.string :as str]))
+            [clojure.string :as str]
+            [dev.ask :as ask]
+            [dev.ask.concepts :as concepts]
+            [dev.ask.rank :as rank]))
 
 (def ec-bin (or (ec.sys/env "EC_BIN") "./bin/ec"))
+
+(deftest pure-enchant-concepts-and-rrf-rank
+  (let [{:keys [orig weighted]} (concepts/expand-query "show a popup confirmation to the user")]
+    (is (some #(= % "popup") orig))
+    (is (not (some #(= % "the") orig)))
+    (is (not (some #(= % "user") orig)))
+    (is (some (fn [[t w]] (and (= t "dialog") (< w 0.5))) weighted)))
+  (let [cands [{:qname "a/x" :ns "a" :name "x" :visibility "public" :is_module false :bm25 20.0 :sem 0.7}
+               {:qname "a/y" :ns "a" :name "y" :visibility "public" :is_module false :bm25 18.0 :sem 0.65}
+               {:qname "a/z" :ns "a" :name "z" :visibility "public" :is_module false :bm25 16.0 :sem 0.6}
+               {:qname "b/w" :ns "b" :name "w" :visibility "public" :is_module false :bm25 12.0 :sem 0.55}]
+        ranked (rank/rrf-rank cands ["x"] {:k 4 :per-ns-cap 2})]
+    (is (= 3 (count ranked)))
+    (is (= "a/x" (:qname (first ranked))))
+    (is (some #(= "b/w" (:qname %)) ranked))))
+
+(deftest pure-enchant-dev-ask-in-memory
+  (let [res (ask/search "frosted glass blur optical material" {:k 5})]
+    (is (true? (:ok res)))
+    (is (pos? (:count res)))
+    (is (str/starts-with? (str (:qname (first (:hits res)))) "ui.style.material")))
+  (let [mods (ask/modules "ui" {:tree true})]
+    (is (true? (:ok mods)))
+    (is (pos? (:count mods))))
+  (let [d (ask/doc "ui.style.material")]
+    (is (true? (:ok d)))
+    (is (seq (:doc d))))
+  (let [ex (ask/examples "glassmorphism modal")]
+    (is (true? (:ok ex)))
+    (is (pos? (:count ex))))
+  (let [fb (ask/discover-fallback "doc" "ui.style.material")]
+    (is (= "index_fallback" (:source fb)))
+    (is (str/includes? (:require_hint fb) "ui.style.material"))))
 
 (deftest ask-modules-surfaces-ui-live-scene-gaming
   (let [[out code] (ec.sys/cmd ec-bin ["ask" "modules" "--json"])]
@@ -42,6 +79,9 @@
                               "params" {"name" "enchant_ask"
                                         "arguments" {"query" "graphics" "mode" "guide"}}})
                 (json/encode {"jsonrpc" "2.0" "id" 4 "method" "tools/call"
+                              "params" {"name" "enchant_ask"
+                                        "arguments" {"query" "3d shader bloom" "mode" "examples"}}})
+                (json/encode {"jsonrpc" "2.0" "id" 5 "method" "tools/call"
                               "params" {"name" "enchant_repl_status" "arguments" {}}})])
         [out code] (ec.sys/cmd "sh" ["-c" (str "printf '%s\\n' '" reqs "' | " ec-bin " mcp --root .")])]
     (is (= 0 code))
@@ -50,10 +90,13 @@
           r1    (get-in by-id [1 "result"])
           r2    (get-in by-id [2 "result"])
           r3    (json/decode (get-in by-id [3 "result" "content" 0 "text"]))
-          r4    (json/decode (get-in by-id [4 "result" "content" 0 "text"]))]
+          r4    (json/decode (get-in by-id [4 "result" "content" 0 "text"]))
+          r5    (json/decode (get-in by-id [5 "result" "content" 0 "text"]))]
       (is (str/includes? (str (get r1 "instructions")) "enchant_ask"))
       (is (some? (get-in r1 ["capabilities" "resources"])))
       (is (>= (count (get r2 "resources")) 4))
       (is (true? (get r3 "ok")))
       (is (= "graphics" (get r3 "topic")))
-      (is (= 1 (get-in r4 ["ask_telemetry" "queries"]))))))
+      (is (true? (get r4 "ok")))
+      (is (pos? (get r4 "count")))
+      (is (>= (get-in r5 ["ask_telemetry" "queries"]) 2)))))

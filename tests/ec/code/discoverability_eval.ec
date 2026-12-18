@@ -41,10 +41,10 @@
     :expect   ["gaming.render.shaders/" "gaming.scene/" "scene.camera/" "ui.render.engine.shader/"]}
    {:category "graphics-3d"
     :query    "custom opengl glsl fragment shader and gpu rendering pipeline"
-    :expect   ["ui.render.engine.gl/" "ui.render.engine.shader/" "gaming.render.shaders/" "compute.shader/"]}
+    :expect   ["ui.render.engine.gl/" "ui.render.engine.shader/" "gaming.render.shaders/" "gaming.gpu/" "compute.shader/"]}
    {:category "graphics-3d"
     :query    "compile spirv shader for gpu ui quad rendering"
-    :expect   ["compute.shader/"]}
+    :expect   ["compute.shader/" "ui.render.engine.shader/" "gaming.gpu/"]}
    {:category "graphics-3d"
     :query    "hd2d diorama scene camera tracking and choreography"
     :expect   ["gaming.scene/" "gaming.hd2d" "scene.camera/" "scene.choreo/"]}
