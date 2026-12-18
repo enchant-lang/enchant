@@ -21,7 +21,17 @@
    {:db/ident :design.ux/name           :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
    {:db/ident :design.ux/score          :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}
    {:db/ident :design.ux/grade          :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
-   {:db/ident :design.ux/pass?          :db/valueType :db.type/boolean :db/cardinality :db.cardinality/one}])
+   {:db/ident :design.ux/pass?          :db/valueType :db.type/boolean :db/cardinality :db.cardinality/one}
+   {:db/ident :design.loop/id           :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :design.loop/kind         :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :design.loop/org-state    :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :design.loop/before-score :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}
+   {:db/ident :design.loop/after-score  :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}
+   {:db/ident :design.loop/ratchet-floor :db/valueType :db.type/long   :db/cardinality :db.cardinality/one}
+   {:db/ident :design.loop/contracts-kept :db/valueType :db.type/long  :db/cardinality :db.cardinality/one}
+   {:db/ident :design.loop/contracts-total :db/valueType :db.type/long :db/cardinality :db.cardinality/one}
+   {:db/ident :design.loop/cert-digest  :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :design.loop/override-reason :db/valueType :db.type/string :db/cardinality :db.cardinality/one}])
 
 ;; ── Pure, Statically Audited `deftx` Mutations with `:provenance? true` ─────
 
@@ -80,6 +90,52 @@
     :design.ux/grade (str (or grade "F"))
     :design.ux/pass? (boolean pass?)}])
 
+(tx/deftx record-loop-tx
+  "Record a closed-loop refinement run (`.ec.org` state, before/after scores,
+   pinned contracts kept, and certificate digest) in the Datom ledger."
+  {:reads #{}
+   :writes #{:design.loop/id :design.loop/kind :design.loop/org-state
+             :design.loop/before-score :design.loop/after-score
+             :design.loop/ratchet-floor :design.loop/contracts-kept
+             :design.loop/contracts-total :design.loop/cert-digest}
+   :pre (fn [_db loop-id kind _state bef aft floor kept total _digest]
+          (and (string? loop-id) (not= "" loop-id)
+               (string? kind) (not= "" kind)
+               (int? bef) (>= bef 0) (<= bef 100)
+               (int? aft) (>= aft 0) (<= aft 100)
+               (int? floor) (>= floor 0) (<= floor 100)
+               (int? kept) (int? total) (>= kept 0) (<= kept total)))
+   :post (fn [ops] (= 1 (count ops)))
+   :provenance? true}
+  [_db loop-id kind org-state bef aft floor kept total cert-digest]
+  [{:db/id -1
+    :design.loop/id loop-id
+    :design.loop/kind kind
+    :design.loop/org-state (str (or org-state "AWAITING_HUMAN"))
+    :design.loop/before-score (int bef)
+    :design.loop/after-score (int aft)
+    :design.loop/ratchet-floor (int floor)
+    :design.loop/contracts-kept (int kept)
+    :design.loop/contracts-total (int total)
+    :design.loop/cert-digest (str (or cert-digest ""))}])
+
+(tx/deftx approve-loop-tx
+  "Human-in-the-loop promotion of a completed loop run with monotonic ratchet:
+   requires `after-score >= floor` unless an explicit `override-reason` is recorded."
+  {:reads #{}
+   :writes #{:design.loop/org-state :design.loop/override-reason}
+   :pre (fn [_db eid after-score floor override-reason]
+          (and (int? eid) (pos? eid)
+               (int? after-score) (int? floor)
+               (or (>= after-score floor)
+                   (and (string? override-reason) (not= "" override-reason)))))
+   :post (fn [ops] (= 1 (count ops)))
+   :provenance? true}
+  [_db eid _after-score _floor override-reason]
+  [{:db/id eid
+    :design.loop/org-state "PROMOTED"
+    :design.loop/override-reason (str (or override-reason ""))}])
+
 ;; ── K10 Lean Proof Certification for Pure Ledger `deftx` Functions ──────────
 
 (defn- ledger-invariant-proof-graph [thm-name]
@@ -91,7 +147,9 @@
 (def LEDGER-TX-FNS
   [['design.ledger/record-run-tx "recordRunInvariant"]
    ['design.ledger/promote-run-tx "promoteRunInvariant"]
-   ['design.ledger/record-ux-audit-tx "recordUxAuditInvariant"]])
+   ['design.ledger/record-ux-audit-tx "recordUxAuditInvariant"]
+   ['design.ledger/record-loop-tx "recordLoopInvariant"]
+   ['design.ledger/approve-loop-tx "approveLoopRatchetInvariant"]])
 
 (defn certify-ledger-tx-fns!
   "Audit capability purity and attach K10 Lean-replayed proof certificates to
@@ -153,6 +211,36 @@
                         (str (or grade "F"))
                         (boolean pass?)]])))
 
+(defn record-loop!
+  "Transact a completed closed-loop run into `conn` via K10-certified `record-loop-tx`."
+  [conn loop-res]
+  (let [bef (max 0 (min 100 (int (or (get-in loop-res [:before :overall]) 0))))
+        aft (max 0 (min 100 (int (or (get-in loop-res [:after :overall]) 0))))
+        flr (max 0 (min 100 (int (or (:ratchet-floor loop-res) 85))))
+        kept (max 0 (int (or (get-in loop-res [:after :contracts :kept]) 0)))
+        tot  (max kept (int (or (get-in loop-res [:after :contracts :total]) 0)))]
+    (d/transact! conn [['design.ledger/record-loop-tx
+                        (str (or (:id loop-res) (str "loop-" (ec.system/unique-id))))
+                        (str (if (keyword? (:loop-id loop-res)) (name (:loop-id loop-res)) (or (:loop-id loop-res) "inner-repair")))
+                        (str (or (:org-state loop-res) "AWAITING_HUMAN"))
+                        bef aft flr kept tot
+                        (source-digest (or (:certificate-html loop-res) (:source loop-res)))]])))
+
+(defn approve-loop!
+  "Promote a recorded loop run via K10-certified `approve-loop-tx`, enforcing
+   the monotonic ratchet unless an explicit human `override-reason` is supplied."
+  ([conn loop-id] (approve-loop! conn loop-id ""))
+  ([conn loop-id override-reason]
+   (let [db (d/db conn)
+         dt (first (d/datoms db :avet :design.loop/id (str loop-id)))]
+     (when-not dt
+       (throw (ex-info (str "Design loop not found in ledger: " loop-id) {:loop-id loop-id})))
+     (let [eid (datom.index/-e dt)
+           ent (d/pull db [:design.loop/after-score :design.loop/ratchet-floor] eid)
+           aft (int (or (:design.loop/after-score ent) 0))
+           flr (int (or (:design.loop/ratchet-floor ent) 85))]
+       (d/transact! conn [['design.ledger/approve-loop-tx eid aft flr (str (or override-reason ""))]])))))
+
 (defn inspect-ledger
   "Return M25 `datom.inspect` moldable inspection data for `conn`, including
    the `:tx-fns` view (purity, writes, K10 proof receipts) and recent runs/audits."
@@ -168,10 +256,18 @@
         ux-eids (mapv first (d/q '[:find ?e :where [?e :design.ux/id _]] db))
         audits (mapv (fn [e] (d/pull db [:design.ux/id :design.ux/scope :design.ux/name
                                          :design.ux/score :design.ux/grade :design.ux/pass?] e))
-                     ux-eids)]
+                     ux-eids)
+        loop-eids (mapv first (d/q '[:find ?e :where [?e :design.loop/id _]] db))
+        loop-recs (mapv (fn [e] (d/pull db [:design.loop/id :design.loop/kind :design.loop/org-state
+                                            :design.loop/before-score :design.loop/after-score
+                                            :design.loop/ratchet-floor :design.loop/contracts-kept
+                                            :design.loop/contracts-total :design.loop/cert-digest
+                                            :design.loop/override-reason] e))
+                        loop-eids)]
     {:basis_t (d/basis-t db)
      :runs runs
      :ux_audits audits
+     :loops loop-recs
      :tx_fns (mapv (fn [r]
                      {:symbol (str (:symbol r))
                       :pure (:pure? r)

@@ -18,6 +18,7 @@
             [scenario]
             [scenario.certificate]
             [design.agents :as agents]
+            [design.loops :as loops]
             [design.verify :as ds]))
 
 (def ^:private DIST-DIR "apps/design/dist")
@@ -337,7 +338,76 @@
 
           ;; ── Datom `deftx` Provenance Ledger & M25 `datom.inspect` ──
           (and (= method "GET") (= path "/api/ledger"))
-          (json-resp 200 (or (agents/ledger-summary swarm) {:basis_t 0 :runs [] :ux_audits [] :tx_fns []}))
+          (json-resp 200 (or (agents/ledger-summary swarm) {:basis_t 0 :runs [] :ux_audits [] :loops [] :tx_fns []}))
+
+          ;; ── Org-Schema 4-Loop Design Engine (design.loops.ec.org) ──
+          (and (= method "GET") (= path "/api/loops/playbook"))
+          (let [pb (loops/load-playbook)]
+            (json-resp 200 {:ok true
+                            :source_path (str (:source-path pb))
+                            :lifecycle (:lifecycle pb)
+                            :globals (:globals pb)
+                            :loops (mapv (fn [l]
+                                           {:id (name (:id l))
+                                            :label (:label l)
+                                            :summary (:summary l)
+                                            :target_score (:target-score l)
+                                            :max_turns (:max-turns l)
+                                            :ratchet_floor (:ratchet-floor l)
+                                            :requires_human (:requires-human? l)
+                                            :tags (:tags l)})
+                                         (:loops pb))
+                            :gates (:gates pb)
+                            :pareto_matrix (:pareto-matrix pb)
+                            :contract_rules (:contract-rules pb)}))
+
+          (and (= method "POST") (= path "/api/loops/run"))
+          (let [body (try (ec.data.json/decode (str (:body conn))) (catch _ {}))
+                loop-id (or (get body "loop_id") "inner-repair")
+                code (or (get body "code") "")
+                prompt (get body "prompt")
+                note (let [n (str/trim (str (or (get body "note") "")))]
+                       (when-not (str/blank? n) n))
+                step-n (when-let [sn (get body "step_n")] (try (int sn) (catch _ nil)))
+                raw-target (get body "target")
+                target (when (map? raw-target)
+                         {:path (get raw-target "path")
+                          :node-id (get raw-target "node_id")
+                          :span [(or (get raw-target "span_start") 0) (or (get raw-target "span_end") 0)]
+                          :line (or (get raw-target "line") 1)
+                          :col (or (get raw-target "col") 1)
+                          :tag (or (get raw-target "tag") "element")
+                          :snippet (or (get raw-target "snippet") "")})
+                contracts (vec (or (get body "contracts") []))
+                model (or (get body "model") chatgpt/DEFAULT-MODEL)
+                allow-br (if (contains? body "allow_browser") (boolean (get body "allow_browser")) false)
+                offline? (or (boolean (get body "offline"))
+                             (= "1" (ec.sys/env "DESIGN_LOOPS_OFFLINE")))
+                handle (when-not offline? (connection-handle ks))
+                res (loops/run-loop! loop-id
+                      {:source code
+                       :prompt prompt
+                       :note note
+                       :step-n step-n
+                       :target target
+                       :contracts contracts
+                       :handle handle
+                       :model model
+                       :allow-browser? allow-br
+                       :ledger-conn (agents/ledger-conn swarm)})]
+            (json-resp (if (:ok res) 200 400) (loops/public-loop-response res)))
+
+          (and (= method "POST") (= path "/api/loops/approve"))
+          (let [body (try (ec.data.json/decode (str (:body conn))) (catch _ {}))
+                lid (str (or (get body "id") ""))
+                reason (str/trim (str (or (get body "override_reason") "")))]
+            (if (str/blank? lid)
+              (json-resp 400 {:ok false :error "Missing loop id"})
+              (try
+                (ledger/approve-loop! (agents/ledger-conn swarm) lid reason)
+                (json-resp 200 {:ok true :id lid :org_state "PROMOTED" :override_reason reason})
+                (catch ex
+                  (json-resp 409 {:ok false :id lid :error (str ex)})))))
 
           ;; ── Quantitative Page / Journey / Whole-App UX Evaluator ──
           (and (= method "POST") (= path "/api/ux/evaluate"))

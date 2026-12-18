@@ -111,7 +111,7 @@
   [image basis-tx label kind source target agent-id verdict]
   (let [base-branch (if image
                       (img/branch-from image basis-tx)
-                      (img/create-memory-image))
+                      {:backend :memory :tx-log [] :next-tx 1 :current {}})
         comp-r (engine/compile-ui-source source nil)
         comp (:ok comp-r)
         init-s (if comp (:init-state comp) {})
@@ -360,34 +360,181 @@
         [:button {:class "ds-inline-signin" :data-ev-click "quick-sign-in"}
          "Sign in with ChatGPT for live AI generation"])]]))
 
-;; ── Panel 2: Check (Deep `scenario` Verification — Plain Human Copy) ────────
+;; ── Panel 2: Check (Verification, Design Loops & Human Contracts) ───────────
+
+(def ^:private LOOP-CARDS
+  [["inner-repair"   "Auto-fix"     "Fixes flow & copy issues"]
+   ["pixel-geometry" "Screen fit"   "Phone & desktop layout"]
+   ["pareto-swarm"   "Best of 3"    "Explores & blends 3 ideas"]
+   ["human-contract" "Guided tweak" "Applies your note safely"]])
+
+(defn- render-loop-review-card [locals]
+  (let [busy? (boolean (:loop-busy? locals))
+        lr    (:loop-result locals)
+        lerr  (:loop-error locals)
+        ov    (or (:loop-override locals) "")]
+    (cond
+      busy?
+      [:div {:class "ds-card ds-loop-busy"}
+       [:div {:class "ds-between"}
+        [:span {:class "ds-section-h"} (str "Running " (or (:loop-busy-label locals) "design loop") "...")]
+        [:span {:class "ds-muted-sm"} "Checking flows & layout"]]]
+
+      (and (string? lerr) (not= "" lerr))
+      [:div {:class "ds-alert-err"}
+       [:div {:class "ds-between"}
+        [:span lerr]
+        [:button {:class "ds-link-muted" :data-ev-click "loop-dismiss"} "Dismiss"]]]
+
+      lr
+      (let [bef   (or (:before-score lr) 0)
+            aft   (or (:after-score lr) 0)
+            delta (- aft bef)
+            ds    (if (>= delta 0) (str "+" delta) (str delta))
+            axes  (or (:after-axes lr) {})
+            turns (vec (or (:turns lr) []))
+            cands (vec (or (:candidates lr) []))
+            vps   (vec (or (:viewports lr) []))
+            ck    (or (:contracts-kept lr) 0)
+            ct    (or (:contracts-total lr) 0)
+            rat?  (not= false (:ratchet-ok? lr))]
+        [:div {:class (if (and rat? (= ck ct)) "ds-card ds-card-ok" "ds-card ds-card-err")}
+         [:div {:class "ds-between"}
+          [:span {:class "ds-section-h"} (str (or (:loop-label lr) "Loop") " · Ready to review")]
+          [:span {:class (if (>= delta 0) "ds-loop-delta is-up" "ds-loop-delta")}
+           (str bef " -> " aft " (" ds ")")]]
+
+         ;; 4-Axis Scorecard Grid
+         [:div {:class "ds-axis-grid"}
+          [:div {:class "ds-axis-cell"} [:span {:class "ds-axis-k"} "Flows"]   [:strong {:class "ds-axis-v"} (str (or (:functional axes) aft))]]
+          [:div {:class "ds-axis-cell"} [:span {:class "ds-axis-k"} "Clarity"] [:strong {:class "ds-axis-v"} (str (or (:clarity axes) aft))]]
+          [:div {:class "ds-axis-cell"} [:span {:class "ds-axis-k"} "Layout"]  [:strong {:class "ds-axis-v"} (str (or (:ergonomics axes) aft))]]
+          [:div {:class "ds-axis-cell"} [:span {:class "ds-axis-k"} "Speed"]   [:strong {:class "ds-axis-v"} (str (or (:efficiency axes) aft))]]]
+
+         ;; Pinned contract protection status
+         (when (> ct 0)
+           [:div {:class (if (= ck ct) "ds-option-meta is-ok" "ds-alert-err")}
+            (if (= ck ct)
+              (str "All " ct " pinned flow(s) protected")
+              (str (- ct ck) " of " ct " pinned flow(s) need attention"))])
+
+         ;; Viewport summary for Loop 2
+         (when (> (count vps) 0)
+           [:div {:class "ds-muted-sm"}
+            (ec.str/join " · "
+              (mapv (fn [v] (str (:viewport v) " " (:size v) " (" (:score v) ")")) vps))])
+
+         ;; Pareto candidates for Loop 3
+         (when (> (count cands) 0)
+           [:div {:class "ds-turn-list"}
+            (mapv (fn [c]
+                    [:div {:key (:id c) :class "ds-turn-row"}
+                     [:span (str (if (= (:role c) (:champion-role lr)) "Best · " "") (:role c))]
+                     [:span {:class "ds-muted-sm"} (str (:overall c) "/100")]])
+                  cands)])
+
+         ;; Turn progression
+         (when (> (count turns) 0)
+           [:div {:class "ds-turn-list"}
+            (mapv (fn [t]
+                    [:div {:key (str "t-" (:turn t)) :class "ds-turn-row"}
+                     [:span (str "Turn " (:turn t) " · " (:summary t))]
+                     [:span {:class "ds-muted-sm"} (str (:score t))]])
+                  turns)])
+
+         ;; Monotonic ratchet guard when score falls below floor
+         (when-not rat?
+           [:div {:class "ds-steer-row"}
+            [:input {:id "design-loop-override"
+                     :aria-label "Reason to approve below target"
+                     :class "ds-input ds-steer-in"
+                     :placeholder "Reason to keep anyway..."
+                     :value ov
+                     :data-ev-input "set-loop-override"}]])
+
+         ;; Explicit human approval actions
+         [:div {:class "ds-row"}
+          [:button {:class "ds-btn" :data-ev-click "loop-preview"} "Preview result"]
+          [:button {:class "ds-btn ds-btn-primary" :data-ev-click "loop-approve"}
+           (if rat? "Approve & use" "Keep anyway")]
+          [:button {:class "ds-btn" :data-ev-click "loop-export-org"} "Save .ec.org"]
+          [:button {:class "ds-link-muted" :data-ev-click "loop-dismiss"} "Discard loop"]]])
+
+      :else nil)))
 
 (defn- render-check-panel [locals compiled]
   (let [ver        (:verification locals)
         recording? (boolean (:recording? locals))
         recorded   (vec (or (:recorded-steps locals) []))
         asserts    (vec (or (:scenario-asserts locals) []))
+        contracts  (vec (or (:pinned-contracts locals) []))
         a-draft    (or (:assert-draft locals) "")
+        loop-note  (or (:loop-note locals) "")
+        sel        (:selection locals)
         at         (:scenario-at locals)
         steps      (vec (or (:steps ver) []))
         claims     (vec (or (:claims ver) []))
         n-steps    (count steps)]
     [:div {:class "ds-panel-body ds-scroll-col"}
      [:div {:class "ds-panel-head"}
-      [:h2 {:class "ds-panel-h"} "Check your app"]
+      [:h2 {:class "ds-panel-h"} "Check & refine"]
       [:p {:class "ds-muted-sm"}
-       "Automatically tests every button and input, or lets you record a flow by clicking the preview."]]
+       "Run quality loops, pin flows you want protected, or step through every action."]]
 
-     ;; Clean action row
+     ;; 4 Org-Schema Design Loops Card
+     [:div {:class "ds-card"}
+      [:div {:class "ds-between"}
+       [:span {:class "ds-section-h"} "Design loops"]
+       [:span {:class "ds-muted-sm"}
+        (cond at  (str "Anchored to step " at)
+              sel (str "Anchored to " (:tag sel))
+              :else "Reviews before applying")]]
+      [:div {:class "ds-loop-grid"}
+       (mapv (fn [[lid lbl desc]]
+               [:button {:key lid
+                         :class "ds-loop-tile"
+                         :data-ev-click (str "loop-run:" lid)}
+                [:span {:class "ds-loop-name"} lbl]
+                [:span {:class "ds-loop-desc"} desc]])
+             LOOP-CARDS)]
+      [:input {:id "design-loop-note"
+               :aria-label "Guidance for loop"
+               :class "ds-input ds-loop-in"
+               :placeholder (if at
+                              (str "What should improve at step " at "?")
+                              "Optional note for Guided tweak...")
+               :value loop-note
+               :data-ev-input "set-loop-note"}]]
+
+     ;; Active / Completed Loop Review Card (Awaiting Human Approval)
+     (render-loop-review-card locals)
+
+     ;; Clean action row (yield primary focal accent to Approve & use while a loop awaits review)
      [:div {:class "ds-row"}
-      [:button {:class "ds-btn ds-btn-primary" :data-ev-click "scen-run-auto"} "Run check"]
+      [:button {:class (if (:loop-result locals) "ds-btn" "ds-btn ds-btn-primary")
+                :data-ev-click "scen-run-auto"} "Run check"]
       [:button {:class (if recording? "ds-btn ds-btn-danger" "ds-btn")
                 :data-ev-click "scen-toggle-rec"}
        (if recording? (str "Stop (" (count recorded) ")") "Record clicks")]
       (when (> (count recorded) 0)
         [:button {:class "ds-btn" :data-ev-click "scen-run-recorded"} "Run recorded"])
+      (when (> (count recorded) 0)
+        [:button {:class "ds-btn ds-btn-soft-accent" :data-ev-click "contract-pin"} "Pin flow"])
       (when ver
         [:button {:class "ds-btn" :data-ev-click "scen-export-cert"} "Save report"])]
+
+     ;; Pinned Human Flow Contracts
+     (when (> (count contracts) 0)
+       [:div {:class "ds-card"}
+        [:div {:class "ds-between"}
+         [:span {:class "ds-section-h"} (str "Pinned flows (" (count contracts) ")")]
+         [:span {:class "ds-muted-sm"} "Protected on every loop"]]
+        [:div {:class "ds-turn-list"}
+         (mapv (fn [c]
+                 [:div {:key (:id c) :class "ds-turn-row"}
+                  [:span (str (:name c) " · " (count (:steps c)) " clicks")]
+                  [:button {:class "ds-link-muted" :data-ev-click (str "contract-remove:" (:id c))} "Remove"]])
+               contracts)]])
 
      ;; Verdict summary + Checks
      (when ver
@@ -555,6 +702,7 @@
                       :export-cmd (:export-cmd locals)
                       :models-cmd (:models-cmd locals)
                       :agent-cmd (:agent-cmd locals)
+                      :loop-cmd (:loop-cmd locals)
                       :agents-poll (> active-agents 0)
                       :system-prompt engine/SYSTEM-PROMPT
                       :model model}]
@@ -1033,6 +1181,154 @@
         (if (and comp ver)
           (dispatch-prompt w (assoc locals :selection nil :left-tab :prompt) (ds/refutation-repair-prompt comp ver))
           {}))
+
+      ;; ── Org-Schema 4-Loop Design Engine & Pinned Human Contracts ──
+      (= term "set-loop-note")
+      {:locals {:loop-note (str (or raw-val ""))}}
+
+      (= term "set-loop-override")
+      {:locals {:loop-override (str (or raw-val ""))}}
+
+      (= term "contract-pin")
+      (let [rec (vec (or (:recorded-steps locals) []))
+            ass (vec (or (:scenario-asserts locals) []))
+            cur (vec (or (:pinned-contracts locals) []))]
+        (if (empty? rec)
+          {:locals {:toast "Record at least one click first."}}
+          (let [cid (str "flow-" (+ 1 (count cur)) "-" (next-id))
+                entry {:id cid
+                       :name (str "Pinned flow " (+ 1 (count cur)))
+                       :steps rec
+                       :asserts ass}]
+            {:locals {:pinned-contracts (conj cur entry)
+                      :recording? false
+                      :toast (str "Pinned \"" (:name entry) "\" — protected on every loop.")}})))
+
+      (ec.str/starts-with? term "contract-remove:")
+      (let [cid (ec.str/subs term 16 (count term))]
+        {:locals {:pinned-contracts (filterv (fn [c] (not= (:id c) cid))
+                                             (vec (or (:pinned-contracts locals) [])))
+                  :toast "Removed pinned flow."}})
+
+      (ec.str/starts-with? term "loop-run:")
+      (let [lid (ec.str/subs term 9 (count term))
+            lbl (or (some (fn [[k l _]] (when (= k lid) l)) LOOP-CARDS) "Design loop")
+            sel (:selection locals)
+            t-map (when sel
+                    {:path (:path sel) :node_id (:node-id sel)
+                     :span_start (first (:span sel)) :span_end (second (:span sel))
+                     :line (:line sel) :col (:col sel) :tag (:tag sel) :snippet (:snippet sel)})
+            contracts (vec (or (:pinned-contracts locals) []))]
+        {:locals {:left-tab :scenarios
+                  :loop-busy? true
+                  :loop-busy-label lbl
+                  :loop-error nil
+                  :loop-override ""
+                  :loop-cmd {:id (next-id)
+                             :op "run"
+                             :loop-id lid
+                             :code code
+                             :prompt (or (get-in w [:design/prompt :val]) "")
+                             :note (or (:loop-note locals) "")
+                             :step-n (:scenario-at locals)
+                             :target t-map
+                             :contracts contracts
+                             :allow-browser (= lid "pixel-geometry")
+                             :model (or (:model locals) DEFAULT-MODEL-ID)}}})
+
+      (= term "loop-result")
+      (let [raw  (str (or raw-val ""))
+            secs (vec (ec.str/split raw "\u001d"))
+            hdr  (if (> (count secs) 0) (vec (ec.str/split (nth secs 0) "\u001f")) [])
+            at   (fn [v i d] (if (< i (count v)) (let [x (nth v i)] (if (= "" x) d x)) d))
+            pint (fn [v i d] (try (int (read-string (at v i (str d)))) (catch _ d)))]
+        (if (< (count hdr) 7)
+          {:locals {:loop-busy? false :loop-error "Loop did not finish."}}
+          (let [vp-rows   (let [s (if (> (count secs) 1) (nth secs 1) "")]
+                            (if (= "" s) [] (filterv (fn [x] (not= "" x)) (vec (ec.str/split s "\u001e")))))
+                cand-rows (let [s (if (> (count secs) 2) (nth secs 2) "")]
+                            (if (= "" s) [] (filterv (fn [x] (not= "" x)) (vec (ec.str/split s "\u001e")))))
+                turn-rows (let [s (if (> (count secs) 3) (nth secs 3) "")]
+                            (if (= "" s) [] (filterv (fn [x] (not= "" x)) (vec (ec.str/split s "\u001e")))))
+                src-str   (if (> (count secs) 4) (nth secs 4) code)
+                org-str   (if (> (count secs) 5) (nth secs 5) "")
+                res {:id (at hdr 0 "loop")
+                     :loop-id (at hdr 1 "inner-repair")
+                     :loop-label (at hdr 2 "Loop")
+                     :title (at hdr 3 "Interface")
+                     :org-state (at hdr 4 "AWAITING_HUMAN")
+                     :before-score (pint hdr 5 0)
+                     :after-score (pint hdr 6 0)
+                     :delta (pint hdr 7 0)
+                     :after-axes {:functional (pint hdr 8 0)
+                                  :clarity    (pint hdr 9 0)
+                                  :ergonomics (pint hdr 10 0)
+                                  :efficiency (pint hdr 11 0)}
+                     :contracts-kept (pint hdr 12 0)
+                     :contracts-total (pint hdr 13 0)
+                     :ratchet-floor (pint hdr 14 85)
+                     :ratchet-ok? (not= "0" (at hdr 15 "1"))
+                     :champion-role (let [c (at hdr 16 "")] (when (not= "" c) c))
+                     :viewports (mapv (fn [r] (let [fs (vec (ec.str/split r "\u001f"))]
+                                                {:viewport (at fs 0 "") :size (at fs 1 "") :score (pint fs 2 0)}))
+                                      vp-rows)
+                     :candidates (mapv (fn [r] (let [fs (vec (ec.str/split r "\u001f"))]
+                                                 {:id (at fs 0 "") :role (at fs 1 "") :overall (pint fs 2 0)}))
+                                       cand-rows)
+                     :turns (mapv (fn [r] (let [fs (vec (ec.str/split r "\u001f"))]
+                                            {:turn (pint fs 0 0) :phase (at fs 1 "") :score (pint fs 2 0) :summary (at fs 3 "")}))
+                                  turn-rows)
+                     :source (if (= "" src-str) code src-str)
+                     :dossier-org org-str}]
+            {:locals {:loop-busy? false
+                      :loop-error nil
+                      :loop-result res
+                      :side-session nil
+                      :toast (str (:loop-label res) " finished: " (:before-score res) " -> " (:after-score res) " (review before applying).")}})))
+
+      (= term "loop-error")
+      {:locals {:loop-busy? false :loop-error (str (or raw-val "Loop failed."))}}
+
+      (= term "loop-preview")
+      (if-let [lr (:loop-result locals)]
+        (let [ss (make-side-session image latest (str (:loop-label lr) " (" (:after-score lr) "/100)")
+                                    :loop (:source lr) nil (:id lr) :proven)
+              comp (:ok (engine/compile-ui-source (:source ss) nil))
+              ver  (when comp (try (ds/run-verification comp) (catch _ nil)))]
+          {:locals {:side-session ss
+                    :code-draft (:source ss)
+                    :verification ver
+                    :scenario-at nil
+                    :toast "Previewing loop result — approve when happy."}})
+        {})
+
+      (= term "loop-approve")
+      (if-let [lr (:loop-result locals)]
+        (let [rat? (not= false (:ratchet-ok? lr))
+              ov   (ec.str/trim (str (or (:loop-override locals) "")))]
+          (if (and (not rat?) (= "" ov))
+            {:locals {:loop-error "Score is below target — add a brief reason to keep anyway."}}
+            (let [r (commit-generated-app w (str "Apply " (:loop-label lr)) (:source lr)
+                                          (:loop-label lr) (or (:model locals) DEFAULT-MODEL-ID))]
+              (-> r
+                  (assoc-in [:locals :loop-result] nil)
+                  (assoc-in [:locals :loop-note] "")
+                  (assoc-in [:locals :loop-override] "")
+                  (assoc-in [:locals :loop-cmd] {:id (next-id) :op "approve" :loop-id (:id lr) :override-reason ov})
+                  (assoc-in [:locals :toast] (str "Approved " (:loop-label lr) " (" (:after-score lr) "/100)."))))))
+        {})
+
+      (= term "loop-export-org")
+      (if-let [lr (:loop-result locals)]
+        {:locals {:toast "Saved loop dossier (.ec.org)."
+                  :export-cmd {:id (next-id)
+                               :op "download-org"
+                               :title (str (or (:title lr) "design") "-" (or (:loop-id lr) "loop"))
+                               :code (or (:dossier-org lr) "")}}}
+        {})
+
+      (= term "loop-dismiss")
+      {:locals {:loop-result nil :loop-error nil :loop-busy? false :loop-override "" :side-session nil}}
 
       ;; ── Parallel Style Exploration (Supervised Concurrent Workers) ──
       (ec.str/starts-with? term "swarm:")

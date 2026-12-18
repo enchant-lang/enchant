@@ -1,6 +1,7 @@
 {:name "design"
  :paths ["src"]
  :deps {auth {:local/root "../../packages/auth"}
+        browser {:local/root "../../packages/browser"}
         datom {:local/root "../../packages/datom"}
         dev {:local/root "../../packages/dev"}
         ec {:local/root "../../packages/ec"}

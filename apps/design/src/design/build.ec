@@ -182,6 +182,23 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
 .ds-step-num{font:600 11.5px/1 var(--ds-mono);color:var(--ds-muted);min-width:16px}
 .ds-step-txt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
+/* ── Design Loops (Calm 2x2 Picker + Before/After Review Card) ── */
+.ds-loop-grid{display:grid;grid-template-columns:1fr 1fr;gap:7px}
+.ds-loop-tile{appearance:none;display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:52px;padding:9px 10px;border-radius:9px;border:1px solid var(--ds-border-hi);background:var(--ds-panel);color:var(--ds-text);cursor:pointer;text-align:left;transition:.12s ease}
+.ds-loop-tile:hover{border-color:var(--ds-accent);background:rgba(245,158,11,.09)}
+.ds-loop-name{font:600 12.5px/1.2 var(--ds-font);color:var(--ds-text)}
+.ds-loop-desc{font:400 11.5px/1.3 var(--ds-font);color:#b6beca}
+.ds-loop-in{width:100%;padding:7px 10px;font-size:12.5px}
+.ds-loop-busy{border-color:rgba(56,189,248,.45);background:rgba(56,189,248,.07)}
+.ds-loop-delta{font:700 12px/1 var(--ds-mono);color:var(--ds-muted)}
+.ds-loop-delta.is-up{color:#86efac}
+.ds-axis-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.ds-axis-cell{display:flex;flex-direction:column;gap:2px;padding:7px 8px;border-radius:8px;background:var(--ds-panel);border:1px solid var(--ds-border)}
+.ds-axis-k{font:500 11px/1.1 var(--ds-font);color:#b6beca}
+.ds-axis-v{font:700 14px/1.1 var(--ds-mono);color:var(--ds-text)}
+.ds-turn-list{display:flex;flex-direction:column;gap:4px}
+.ds-turn-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;background:var(--ds-panel);border:1px solid var(--ds-border);font:12px/1.3 var(--ds-font)}
+
 .ds-code-editor{flex:1;min-height:0;width:100%;resize:none;background:var(--ds-sunken);color:#e5e7eb;border:1px solid var(--ds-border-hi);border-radius:10px;padding:12px;font:12.5px/1.5 var(--ds-mono);outline:none;tab-size:2}
 .ds-code-editor:focus{border-color:var(--ds-accent)}
 .ds-splice-card{background:rgba(56,189,248,.07);border:1px solid rgba(56,189,248,.28);border-radius:10px;padding:10px;display:flex;flex-direction:column;gap:7px;flex-shrink:0}
@@ -243,9 +260,14 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
 .design-canvas .app-pad-on{background:var(--p-accent-solid-bg);color:var(--p-accent-solid-fg);border-color:var(--p-accent-solid-bg);box-shadow:0 0 14px color-mix(in oklch,var(--p-accent-solid-bg) 45%,transparent)}
 
 @media(max-width:960px){
-  .ds-topbar{grid-template-columns:auto 1fr auto}
+  .ds-topbar{grid-template-columns:auto 1fr auto;height:auto;min-height:48px;padding:6px 10px;gap:8px;overflow-x:auto}
   .ds-workspace{grid-template-columns:1fr;overflow:auto}
+  .ds-canvas-bar{height:auto;padding:8px 12px;flex-wrap:wrap}
+  .ds-stage-wrap{padding:14px}
   .design-canvas .app-grid-3,.design-canvas .app-grid-2,.design-canvas .app-kpis{grid-template-columns:1fr}
+}
+@media(max-width:640px){
+  .ds-brand{display:none}
 }
 ")
 
@@ -293,6 +315,7 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
   let lastExportCmdId = null;
   let lastModelsCmdId = null;
   let lastAgentCmdId = null;
+  let lastLoopCmdId = null;
   let pollTimer = null;
   let agentPollTimer = null;
   const agentCache = new Map();
@@ -771,6 +794,14 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
       a.download = slug + '.html';
       a.click();
       setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    } else if (cmd.op === 'download-org') {
+      const slug = String(cmd.title || 'design_loop').toLowerCase().replace(/[^a-z0-9]+/g, '_');
+      const blob = new Blob([cmd.code || ''], { type: 'text/plain;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = slug + '.ec.org';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     }
   }
 
@@ -932,12 +963,90 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
     }
   }
 
+  async function handleLoopCmd(cmd) {
+    if (!cmd || !cmd.id || cmd.id === lastLoopCmdId) return;
+    lastLoopCmdId = cmd.id;
+    if (!serverAvailable) {
+      if (dispatchFn) dispatchFn('loop-error', 'Design loops need the local Enchant Design server.');
+      return;
+    }
+    try {
+      if (cmd.op === 'run') {
+        const r = await fetch('/api/loops/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            loop_id: cmd['loop-id'] || cmd.loop_id || 'inner-repair',
+            code: cmd.code || '',
+            prompt: cmd.prompt || '',
+            note: cmd.note || '',
+            step_n: cmd['step-n'] != null ? cmd['step-n'] : (cmd.step_n != null ? cmd.step_n : null),
+            target: cmd.target || null,
+            contracts: Array.isArray(cmd.contracts) ? cmd.contracts : [],
+            allow_browser: !!(cmd['allow-browser'] || cmd.allow_browser),
+            model: cmd.model || 'gpt-6.2-sol'
+          })
+        });
+        const j = await r.json();
+        if (dispatchFn) {
+          if (r.ok && j.ok) {
+            const ax = j.after_axes || {};
+            const hdr = [
+              sanitizeField(j.id),
+              sanitizeField(j.loop_id),
+              sanitizeField(j.loop_label),
+              sanitizeField(j.title),
+              sanitizeField(j.org_state || 'AWAITING_HUMAN'),
+              String(j.before_score || 0),
+              String(j.after_score || 0),
+              String(j.delta || 0),
+              String(ax.functional || 0),
+              String(ax.clarity || 0),
+              String(ax.ergonomics || 0),
+              String(ax.efficiency || 0),
+              String(j.contracts_kept || 0),
+              String(j.contracts_total || 0),
+              String(j.ratchet_floor || 85),
+              j.ratchet_ok === false ? '0' : '1',
+              sanitizeField(j.champion_role || '')
+            ].join('\\x1f');
+            const vps = (Array.isArray(j.viewports) ? j.viewports : []).map(v =>
+              [sanitizeField(v.viewport), sanitizeField(v.size), String(v.score || 0)].join('\\x1f')
+            ).join('\\x1e');
+            const cands = (Array.isArray(j.candidates) ? j.candidates : []).map(c =>
+              [sanitizeField(c.id), sanitizeField(c.role), String(c.overall || 0)].join('\\x1f')
+            ).join('\\x1e');
+            const turns = (Array.isArray(j.turns) ? j.turns : []).map(t =>
+              [String(t.turn || 0), sanitizeField(t.phase), String(t.score || 0), sanitizeField(t.summary)].join('\\x1f')
+            ).join('\\x1e');
+            const payload = [hdr, vps, cands, turns, String(j.source || ''), String(j.dossier_org || '')].join('\\x1d');
+            dispatchFn('loop-result', payload);
+          } else {
+            dispatchFn('loop-error', j.error || ('Loop failed (HTTP ' + r.status + ')'));
+          }
+        }
+      } else if (cmd.op === 'approve') {
+        await fetch('/api/loops/approve', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            id: cmd['loop-id'] || cmd.loop_id || '',
+            override_reason: cmd['override-reason'] || cmd.override_reason || ''
+          })
+        });
+      }
+    } catch (e) {
+      if (dispatchFn) dispatchFn('loop-error', String(e && e.message ? e.message : e));
+    }
+  }
+
   function syncModel(model) {
     if (!model) return;
     const authCmd = model['auth-cmd'] || model.auth_cmd;
     const exportCmd = model['export-cmd'] || model.export_cmd;
     const modelsCmd = model['models-cmd'] || model.models_cmd;
     const agentCmd = model['agent-cmd'] || model.agent_cmd;
+    const loopCmd = model['loop-cmd'] || model.loop_cmd;
     const agentsPoll = !!(model['agents-poll'] || model.agents_poll);
     const req = model.req;
     const normModel = { model: model.model, system_prompt: model['system-prompt'] || model.system_prompt };
@@ -945,6 +1054,7 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
     if (exportCmd) handleExport(exportCmd);
     if (modelsCmd) handleModelsCmd(modelsCmd);
     if (agentCmd) handleAgentCmd(agentCmd);
+    if (loopCmd) handleLoopCmd(loopCmd);
     ensureAgentPolling(agentsPoll);
     if (req && req.id && req.id !== lastReqId) {
       lastReqId = req.id;
@@ -1001,6 +1111,21 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
 
 (defn build-app-bundle []
   (let [src (str "(ns datom)\n(defn db [x] x)\n\n"
+                 "(ns scenario.ux)\n(defn score-run [_] nil)\n\n"
+                 "(ns ui.style.protocols)\n"
+                 "(defn color-expr->css\n"
+                 "  ([c] (color-expr->css c nil))\n"
+                 "  ([c resolve-role]\n"
+                 "   (cond (nil? c) \"transparent\" (string? c) c\n"
+                 "         (keyword? c) (cond (= c :transparent) \"transparent\" (= c :current) \"currentColor\"\n"
+                 "                            resolve-role (resolve-role c) :else (str \"var(--i-\" (name c) \")\"))\n"
+                 "         (vector? c) (case (first c)\n"
+                 "                       :surface (if (= :none (second c)) \"transparent\" (str \"var(--s-\" (name (second c)) \")\"))\n"
+                 "                       :ink (str \"var(--i-\" (name (second c)) \")\")\n"
+                 "                       :line (str \"var(--l-\" (name (second c)) \")\")\n"
+                 "                       :paint (str \"var(--p-\" (name (nth c 1)) \"-\" (name (nth c 2)) \"-\" (name (or (nth c 3) :bg)) \")\")\n"
+                 "                       \"currentColor\")\n"
+                 "         :else (str c))))\n\n"
                  (ec.io.files/read "packages/dev/src/source/change.ec") "\n\n"
                  (ec.io.files/read "packages/dev/src/source/selection.ec") "\n\n"
                  (ec.io.files/read "packages/scenario/src/scenario.ec") "\n\n"

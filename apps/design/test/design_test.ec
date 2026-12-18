@@ -190,7 +190,7 @@
   (assert (= :verified (get-in df-fn [:proof :status])))
   (assert (= 1 (count (:runs summary))))
   (assert (= 1 (count (:ux_audits summary))))
-  (assert (= 3 (count (:tx_fns summary))))
+  (assert (>= (count (:tx_fns summary)) 5))
   (assert (every? #(= "verified" (:proof_status %)) (:tx_fns summary)))
   (assert (some? (:tx r3))))
 

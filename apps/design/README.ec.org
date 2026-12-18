@@ -27,6 +27,21 @@ verification, and supervised parallel agent swarms.
   journeys, drives the live preview canvas as an NLE Program Monitor via
   =scenario/bisect=, auto-repairs refuted claims, and exports deterministic
   self-contained HTML proof certificates via =scenario.certificate/render=.
+- *Org-Schema Closed-Loop Design Studio (=design.loops= in =loops.ec.org=)*:
+  Literate =.ec.org= playbook parsed directly via =dev.source.org/read-tree=
+  (=#+TODO:= lifecycle, =:PROPERTIES:= gates, Quality Gates / Pareto Matrix /
+  Contract Rules tables) driving all 4 loops directly from the *Check* panel:
+  1. *Auto-fix* (=:inner-repair=) — pure-Hiccup + =scenario.ux/audit-journey= +
+     =logic/run= + =scenario/bisect= refutation-witness auto-repair with plateau guard.
+  2. *Screen fit* (=:pixel-geometry=) — multi-viewport (=390x844= phone &
+     =1440x900= desktop) Chromium CDP / OKLCH audit with =data-design-span=
+     attribution and surgical reversible =design.sourcemap= span fixes.
+  3. *Best of 3* (=:pareto-swarm=) — Gen-1 parallel divergence -> 4D Pareto
+     frontier ranking -> Gen-2 cross-pollination -> monotonic ratchet check.
+  4. *Guided tweak* (=:human-contract=) — pinned human flow contracts protected
+     across every loop, timeline/element-anchored steering, Before -> After
+     scorecard review, K10 Lean monotonic ratchet in =design.ledger=, and
+     downloadable =.ec.org= Loop Dossiers.
 - *Supervised Parallel Agent Swarm (=design.agents=)*: Runs a supervised
   stackless M:N fiber coordinator (=ec.system.concurrent.actor=) with a
   deadlock-free projected protocol (=ec.system.concurrent.choreography/project-all=),

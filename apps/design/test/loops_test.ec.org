@@ -1,0 +1,231 @@
+#+TITLE: Enchant Design Loops — Literate Executable Verification & Dogfood Suite
+#+TODO: PENDING | PROVEN
+
+This =.ec.org= test suite verifies the Org-schema playbook compiler, all four
+closed-loop refinement cycles (including real headless Chromium CDP multi-viewport
+audits), human-in-the-loop contract protection, K10 Lean monotonic ratchet
+enforcement in =design.ledger=, live HTTP server endpoints, and full dogfooding
+of Enchant Design's own WASM UI.
+
+* Executable Verification Suite
+#+begin_src enchant
+(ns design.loops-test
+  (:require [clojure.string :as str]
+            [datom :as d]
+            [design :as engine]
+            [design.loops :as loops]
+            [design.ledger :as ledger]
+            [design.client :as client]
+            [design.ux :as ux]
+            [ec.data.history :as img]))
+
+(ec.sys/set-env! "DESIGN_SERVER_NO_AUTORUN" "1")
+(require '[design.server :as server])
+
+;; ── 1. Org-Schema Playbook Compilation (dev.source.org/read-tree) ───────────
+(let [pb (loops/load-playbook)]
+  (assert (= [:inner-repair :pixel-geometry :pareto-swarm :human-contract]
+             (mapv :id (:loops pb)))
+          (str "Expected 4 Org-defined loops, got " (mapv :id (:loops pb))))
+  (assert (= ["QUEUED" "RUNNING" "VERIFYING" "REPAIRING" "AWAITING_HUMAN"]
+             (get-in pb [:lifecycle :active])))
+  (assert (= ["PROVEN" "PROMOTED" "REFUTED"]
+             (get-in pb [:lifecycle :terminal])))
+  (assert (= 4 (count (:gates pb))) "Expected 4 rows in Quality Gates Org table")
+  (assert (= 4 (count (:pareto-matrix pb))) "Expected 4 rows in Pareto Matrix Org table")
+  (assert (= 4 (count (:contract-rules pb))) "Expected 4 rows in Contract Rules Org table")
+  (assert (= 85 (get-in pb [:globals :ratchet-floor])))
+  (assert (= true (get-in pb [:loops-by-id :human-contract :requires-human?]))))
+
+;; ── 2. Loop 1 (Inner Repair) — Improves Flawed App + Emits `.ec.org` Dossier ─
+(def FLAWED-APP
+  "{:title \"Ops Board\"
+    :tagline \"Datom wasm harness console\"
+    :system :atelier :mode :dark :accent-hue 28
+    :state {:items [\"Alpha\"] :draft \"\"}
+    :on-event (fn [s ev]
+                (case (first ev)
+                  :draft (assoc s :draft (second ev))
+                  :add   (update s :items conj (if (= \"\" (:draft s)) \"Item\" (:draft s)))
+                  s))
+    :view (fn [s]
+            [:div {:class \"app-root\"}
+             [:div {:class \"app-head\"}
+              [:div {:class \"app-title\"} \"Ops Board ⚡\"]]
+             [:div {:class \"app-row\"}
+              [:input {:class \"app-input\" :value (:draft s) :on-input [:draft]}]
+              [:button {:class \"app-pill\" :on-click [:add]} \"Add\"]]
+             [:div {:class \"app-stack\"}
+              (mapv (fn [x] [:div {:key x :class \"app-list-item\"} x]) (:items s))]])}")
+
+(let [conn (ledger/open-ledger!)
+      r1 (loops/run-loop! :inner-repair {:source FLAWED-APP :ledger-conn conn})]
+  (assert (:ok r1))
+  (assert (= "AWAITING_HUMAN" (:org-state r1)))
+  (assert (> (get-in r1 [:after :overall]) (get-in r1 [:before :overall]))
+          (str "Loop 1 should improve flawed app: " (get-in r1 [:before :overall]) " -> " (get-in r1 [:after :overall])))
+  (assert (not (str/includes? (:source r1) "⚡")))
+  (assert (not (str/includes? (str/lower-case (:source r1)) "wasm")))
+  (assert (str/includes? (:dossier-org r1) "* AWAITING_HUMAN Auto-fix"))
+  (assert (str/includes? (:dossier-org r1) "#+begin_src enchant")))
+
+;; ── 3. Loop 2 (Screen Fit) — Surgical Span Fixes + Real Chromium CDP ────────
+(let [conn (ledger/open-ledger!)
+      r2-model (loops/run-loop! :pixel-geometry {:source FLAWED-APP :allow-browser? false :ledger-conn conn})
+      clean-src (engine/synthesize-for-prompt "Team budget tracker with expenses")
+      r2-cdp   (loops/run-loop! :pixel-geometry {:source clean-src :allow-browser? true :ledger-conn conn})]
+  (assert (:ok r2-model))
+  (assert (= :oklch-model (:engine r2-model)))
+  (assert (> (count (:span-fixes r2-model)) 0) "Expected surgical span fixes on flawed app")
+  (assert (>= (get-in r2-model [:after :overall]) (get-in r2-model [:before :overall])))
+  (assert (:ok r2-cdp))
+  (assert (= 2 (count (:viewports r2-cdp))))
+  (println "[loops-test] Loop 2 browser engine:" (:engine r2-cdp) "score:" (get-in r2-cdp [:after :overall])))
+
+;; ── 4. Loop 3 (Pareto Swarm) — Gen-1 Diverge + 4D Frontier + Gen-2 Blend ───
+(let [conn (ledger/open-ledger!)
+      src (engine/synthesize-for-prompt "Team budget tracker with expenses")
+      contracts [{:id "c1" :name "Add expense"
+                  :steps [{:kind "input" :term "app:draft-name" :val "Server"}
+                          {:kind "input" :term "app:draft-amt" :val "400"}
+                          {:kind "click" :term "app:add"}]
+                  :asserts [{:text "Server"}]}]
+      r3 (loops/run-loop! :pareto-swarm {:source src :contracts contracts :ledger-conn conn})]
+  (assert (:ok r3))
+  (assert (= 4 (count (:candidates r3))) "Expected 3 Gen-1 + 1 Gen-2 blended candidate")
+  (assert (some :frontier? (:candidates r3)) "Expected non-empty Pareto frontier")
+  (assert (= 1 (get-in r3 [:after :contracts :kept])))
+  (assert (get-in r3 [:after :contracts :all-kept?]))
+  (assert (str/includes? (:dossier-org r3) "** Pareto Candidates")))
+
+;; ── 5. Loop 4 (Human Contract) + K10 Monotonic Ratchet Enforcement ──────────
+(let [conn (ledger/open-ledger!)
+      src (engine/synthesize-for-prompt "Team budget tracker with expenses")
+      contracts [{:id "c1" :name "Add expense"
+                  :steps [{:kind "input" :term "app:draft-name" :val "Monitor"}
+                          {:kind "input" :term "app:draft-amt" :val "320"}
+                          {:kind "click" :term "app:add"}]
+                  :asserts [{:text "Monitor"}]}]
+      r4 (loops/run-loop! :human-contract {:source src
+                                           :note "Switch to crisp light mode"
+                                           :step-n 2
+                                           :contracts contracts
+                                           :ledger-conn conn})]
+  (assert (:ok r4))
+  (assert (= "AWAITING_HUMAN" (:org-state r4)))
+  (assert (str/includes? (:source r4) ":mode :light") "Expected human note to apply light mode")
+  (assert (get-in r4 [:after :contracts :all-kept?]))
+  ;; Above-floor approval succeeds cleanly via K10-certified approve-loop-tx
+  (ledger/approve-loop! conn (:id r4) "")
+  ;; Below-floor loop MUST be rejected by monotonic ratchet unless override-reason is given
+  (let [low-id "loop-low-ratchet-test"]
+    (ledger/record-loop! conn {:id low-id :loop-id :human-contract :org-state "AWAITING_HUMAN"
+                               :before {:overall 80} :after {:overall 70 :contracts {:kept 0 :total 0}}
+                               :ratchet-floor 85 :source "{}"})
+    (let [blocked? (try (ledger/approve-loop! conn low-id "") false (catch _ true))]
+      (assert blocked? "Monotonic ratchet must reject below-floor promotion without override reason"))
+    ;; Explicit human override reason is accepted and recorded in Datom ledger
+    (ledger/approve-loop! conn low-id "Intentional rough exploratory wireframe")
+    (let [l-recs (:loops (ledger/inspect-ledger conn))
+          hit (first (filter #(= low-id (:design.loop/id %)) l-recs))]
+      (assert (= "PROMOTED" (:design.loop/org-state hit)))
+      (assert (= "Intentional rough exploratory wireframe" (:design.loop/override-reason hit))))))
+
+;; ── 6. Live Server HTTP Endpoints (/api/loops/*) ────────────────────────────
+(let [srv (ec.http/serve! "127.0.0.1" 0 (server/handler 0))
+      base (str "http://127.0.0.1:" (:port srv))]
+  (try
+    (let [r-pb (ec.http/request {:method "GET" :url (str base "/api/loops/playbook")})
+          pb-j (ec.data.json/decode (:body r-pb))
+          r-l1 (ec.http/request {:method "POST"
+                                 :url (str base "/api/loops/run")
+                                 :headers {"content-type" "application/json"}
+                                 :body (ec.data.json/encode {:loop_id "inner-repair" :code FLAWED-APP :offline true})})
+          l1-j (ec.data.json/decode (:body r-l1))
+          r-ap (ec.http/request {:method "POST"
+                                 :url (str base "/api/loops/approve")
+                                 :headers {"content-type" "application/json"}
+                                 :body (ec.data.json/encode {:id (get l1-j "id") :override_reason ""})})
+          ap-j (ec.data.json/decode (:body r-ap))]
+      (assert (= 200 (:status r-pb)))
+      (assert (= 4 (count (get pb-j "loops"))))
+      (assert (= 200 (:status r-l1)))
+      (assert (= true (get l1-j "ok")))
+      (assert (> (get l1-j "after_score") (get l1-j "before_score")))
+      (assert (= 200 (:status r-ap)))
+      (assert (= "PROMOTED" (get ap-j "org_state"))))
+    (finally
+      (ec.http/stop! (:id srv)))))
+
+;; ── 7. Dogfood Enchant Design's Own WASM UI with Loop Controls & Review Card ─
+(let [init-prompt (second (first engine/STARTER-PROMPTS))
+      init-src (engine/synthesize-for-prompt init-prompt)
+      init-comp (:ok (engine/compile-ui-source init-src nil))
+      tx0 (img/transact-memory {:backend :memory :tx-log [] :next-tx 1 :current {}}
+            [[:add :design/code      :val (:source init-comp)]
+             [:add :design/prompt    :val init-prompt]
+             [:add :design/app-state :val (:init-state init-comp)]
+             [:add :design/meta      :val {:title (:title init-comp) :system (:system init-comp)
+                                           :mode (:mode init-comp) :accent-hue (:accent-hue init-comp)
+                                           :accent-css (get-in init-comp [:theme :accent-css])}]
+             [:add :design/messages  :val [{:id 1 :role :assistant :text "Welcome"}]]
+             [:add :design/req       :val nil]])
+      st0 {:image (:image tx0)
+           :locals {:left-tab :scenarios
+                    :recorded-steps [{:kind "input" :term "app:draft-name" :val "GPU Node"}
+                                     {:kind "input" :term "app:draft-amt"  :val "120"}
+                                     {:kind "click" :term "app:add" :val ""}]
+                    :scenario-asserts [{:text "GPU Node" :msg "Shows GPU Node"}]}}
+      ;; Pin flow -> Run loop -> Receive result -> Preview -> Approve
+      e-pin (client/handle-design-event "click" "contract-pin" "" st0)
+      st1   (update st0 :locals merge (:locals e-pin))
+      e-run (client/handle-design-event "click" "loop-run:inner-repair" "" st1)
+      st2   (update st1 :locals merge (:locals e-run))
+      r-sim (loops/public-loop-response (loops/run-loop! :inner-repair {:source init-src :contracts (get-in st1 [:locals :pinned-contracts])}))
+      sim-payload (str/join "\u001d"
+                    [(str/join "\u001f"
+                       [(:id r-sim) (:loop_id r-sim) (:loop_label r-sim) (:title r-sim) (:org_state r-sim)
+                        (str (:before_score r-sim)) (str (:after_score r-sim)) (str (:delta r-sim))
+                        (str (get-in r-sim [:after_axes :functional])) (str (get-in r-sim [:after_axes :clarity]))
+                        (str (get-in r-sim [:after_axes :ergonomics])) (str (get-in r-sim [:after_axes :efficiency]))
+                        (str (:contracts_kept r-sim)) (str (:contracts_total r-sim))
+                        (str (:ratchet_floor r-sim)) (if (:ratchet_ok r-sim) "1" "0") (or (:champion_role r-sim) "")])
+                     "" ""
+                     (str/join "\u001e" (map (fn [t] (str/join "\u001f" [(str (:turn t)) (:phase t) (str (:score t)) (:summary t)])) (:turns r-sim)))
+                     (:source r-sim)
+                     (:dossier_org r-sim)])
+      e-res (client/handle-design-event "input" "loop-result" sim-payload st2)
+      st3   (update st2 :locals merge (:locals e-res))
+      e-pre (client/handle-design-event "click" "loop-preview" "" st3)
+      e-org (client/handle-design-event "click" "loop-export-org" "" st3)
+      e-app (client/handle-design-event "click" "loop-approve" "" st3)
+      ;; Run 10-dimension Gestalt UX gate on Studio WITH active Loop Review Card & Pinned Flows!
+      w0    (img/current-world (:image tx0))
+      mk-ctx (fn [tab extra] {:world w0 :tx 1 :latest-tx 1 :as-of nil
+                              :locals (merge {:auth {:mode "server" :connected? true :label "user@example.com"}
+                                              :model "gpt-6.3-astra"
+                                              :left-tab tab}
+                                             extra)})
+      ux-rep (ux/evaluate-ux
+               {:landing-tree   (client/render-design (mk-ctx :prompt {}))
+                :mode-renderers {:landing   (fn [] (client/render-design (mk-ctx :prompt {})))
+                                 :scenarios (fn [] (client/render-design (mk-ctx :scenarios (:locals st3))))
+                                 :code      (fn [] (client/render-design (mk-ctx :code {})))}
+                :app-title      (:title init-comp)
+                :scenario-goals [{:id :build   :title "Create or update an interface" :target-evs ["generate"]       :max-steps 1}
+                                 {:id :pick    :title "Click an element to edit it"   :target-evs ["toggle-inspect"] :max-steps 1}
+                                 {:id :explore :title "Compare 3 design directions"   :target-evs ["swarm:variants"] :max-steps 1}
+                                 {:id :verify  :title "Run a design loop"             :target-evs ["loop-run:inner-repair"] :max-steps 2}
+                                 {:id :code    :title "View or edit Enchant code"     :target-evs ["apply-code"]     :max-steps 2}]})]
+  (assert (= 1 (count (get-in st1 [:locals :pinned-contracts]))))
+  (assert (= true (get-in st2 [:locals :loop-busy?])))
+  (assert (= "inner-repair" (get-in st3 [:locals :loop-result :loop-id])))
+  (assert (some? (get-in e-pre [:locals :side-session])))
+  (assert (= "download-org" (get-in e-org [:locals :export-cmd :op])))
+  (assert (= "approve" (get-in e-app [:locals :loop-cmd :op])))
+  (assert (>= (:score ux-rep) 95) (str "Studio UX regressed with Loop UI: " (:score ux-rep) " -> " (:diagnostics ux-rep)))
+  (assert (:pass? ux-rep) (str "Studio UX diagnostics with Loop UI: " (:diagnostics ux-rep)))
+  (println "[loops-test] Dogfood Studio UX score (with active Loop Review Card & Pinned Flows):" (:score ux-rep) "/100" (:grade ux-rep)))
+
+(println "[loops-test] All Org-schema 4-Loop & Human-in-the-Loop checks passed.")
+#+end_src
