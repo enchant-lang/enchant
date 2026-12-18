@@ -331,8 +331,14 @@ Find unreferenced private definitions
 .B \-\-index <FILE>
 Use a specific .ecidx index file
 .TP
+.B \-\-ns <PREFIX>
+Restrict natural\-language search results to a namespace prefix
+.TP
 .B \-\-pure
 Restrict natural\-language search results to pure functions
+.TP
+.B \-\-all
+Include private, internal, and compatibility definitions
 .TP
 .B \-k, \-\-top\-k <N>
 Maximum number of results to return (default: 8)
@@ -344,13 +350,13 @@ Emit structured JSON results
 .PP
 Examples:
 .nf
-  ec ask modules ec
-  ec ask modules dev \-\-tree
+  ec ask "draw vector shapes and circles"
+  ec ask \-\-ns ui "frosted glass blur material"
+  ec ask modules
+  ec ask modules ui \-\-tree
   ec ask modules \-\-all \-\-json
-  ec ask doc dev.migrate/fix
-  ec ask "validate transaction schema" packages/
-  ec ask \-\-json impact datom.tx/validate packages/
-  ec ask callers core/map runtime/bootstrap
+  ec ask doc ui.components/dialog
+  ec ask \-\-json impact datom.tx/validate
 .fi
 .RE
 .TP
@@ -420,12 +426,18 @@ Examples:
 .fi
 .RE
 .TP
-.B ec index [\-\-out <path.ecidx>] [\-\-json] <paths...>
-Builds or incrementally refreshes the `.enchant\-cache/code.ecidx` semantic + ANF index for sub\-5ms queries across the workspace.
+.B ec index [\-\-out <path.ecidx>] [\-\-fetch\-model] [\-\-stdlib] [\-\-json] [paths...]
+Builds or incrementally refreshes `.enchant\-cache/code.ecidx` (defaulting to env.ec :paths and installed packages) for sub\-5ms queries. Pass \-\-fetch\-model to download lightweight potion\-code\-16M\-v2 Model2Vec embeddings, or \-\-stdlib to build the zero\-codebase\-access stdlib fallback index.
 .RS
 .TP
 .B \-o, \-\-out <FILE>
 Output index path (default: .enchant\-cache/code.ecidx)
+.TP
+.B \-\-fetch\-model
+Download lightweight Model2Vec semantic weights (potion\-code\-16M\-v2) into ~/.cache/enchant/models/
+.TP
+.B \-\-stdlib
+Build the portable stdlib fallback index (~/.cache/enchant/stdlib.ecidx) for projects without repo access
 .TP
 .B \-\-json
 Emit structured JSON index summary
@@ -434,7 +446,9 @@ Emit structured JSON index summary
 .PP
 Examples:
 .nf
-  ec index packages/ apps/
+  ec index
+  ec index \-\-fetch\-model
+  ec index \-\-stdlib
   ec index \-\-json packages/
 .fi
 .RE

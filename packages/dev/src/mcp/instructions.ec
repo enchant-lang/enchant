@@ -10,7 +10,11 @@
 ;; ============================================================================
 
 (def protocol-steps
-  [{:id    "realm-first"
+  [{:id    "discover-first"
+    :title "0. Discover Enchant APIs & modules first with `enchant_ask`"
+    :text  "Before grepping files or guessing namespaces, call `enchant_ask` with a natural-language query (e.g. `query: \"frosted glass material blur\"` or `query: \"draw vector paths and circles\"`), `mode: \"modules\"` (browse packages/submodules), `mode: \"guide\"` (curated recipes for `ui`, `graphics`, `liveview`, `io`, `datom`, `rig`), or `mode: \"doc\"` (read any definition without loading it). Works across all installed Enchant packages (UI, 2D/3D graphics, shaders, LiveView, Datom, stdlib) even without codebase access."}
+
+   {:id    "realm-first"
     :title "1. Develop inside the live Enchant project realm REPL"
     :text  "Always start by exploring and testing inside the living project realm via `enchant_repl_eval` and `enchant_repl_discover` (the MCP server attaches to `.enchant/realm.sock` or boots the project's `env.ec` realm automatically). Do NOT fall back to blind edit-file -> batch-test loops."}
 

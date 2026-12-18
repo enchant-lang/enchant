@@ -414,7 +414,9 @@
     :usage "{cli} ask [OPTIONS] <question|modules|doc|callers|impact|reachable|symbols|dead-code> [target] [paths...]"
     :supports-json true
     :options [{:short nil  :long "--index" :arg "FILE" :description "Use a specific .ecidx index file"}
+              {:short nil  :long "--ns"    :arg "PREFIX" :description "Restrict natural-language search results to a namespace prefix"}
               {:short nil  :long "--pure"  :arg nil    :description "Restrict natural-language search results to pure functions"}
+              {:short nil  :long "--all"   :arg nil    :description "Include private, internal, and compatibility definitions"}
               {:short "-k" :long "--top-k" :arg "N"    :description "Maximum number of results to return (default: 8)"}
               {:short nil  :long "--json"  :arg nil    :description "Emit structured JSON results"}]
     :subcommands [{:name "modules" :args "[prefix] [--tree|--all] [paths...]" :summary "Browse direct children, expand public descendants with --tree or show all declarations with --all"}
@@ -424,13 +426,13 @@
                   {:name "reachable" :args "<target> [paths...]" :summary "Transitively reachable callees" :legacy-alias nil}
                   {:name "symbols"   :args "[paths...]"          :summary "List indexed definitions with arity & purity" :legacy-alias nil}
                   {:name "dead-code" :args "[paths...]"          :summary "Find unreferenced private definitions" :legacy-alias nil}]
-    :examples ["{cli} ask modules ec"
-               "{cli} ask modules dev --tree"
+    :examples ["{cli} ask \"draw vector shapes and circles\""
+               "{cli} ask --ns ui \"frosted glass blur material\""
+               "{cli} ask modules"
+               "{cli} ask modules ui --tree"
                "{cli} ask modules --all --json"
-               "{cli} ask doc dev.migrate/fix"
-               "{cli} ask \"validate transaction schema\" packages/"
-               "{cli} ask --json impact datom.tx/validate packages/"
-               "{cli} ask callers core/map runtime/bootstrap"]
+               "{cli} ask doc ui.components/dialog"
+               "{cli} ask --json impact datom.tx/validate"]
     :aliases []}
 
    {:name "search"
@@ -476,13 +478,17 @@
    {:name "index"
     :group :intelligence
     :summary "Build or incrementally update a persistent .ecidx code index"
-    :description "Builds or incrementally refreshes the `.enchant-cache/code.ecidx` semantic + ANF index for sub-5ms queries across the workspace."
-    :usage "{cli} index [--out <path.ecidx>] [--json] <paths...>"
+    :description "Builds or incrementally refreshes `.enchant-cache/code.ecidx` (defaulting to env.ec :paths and installed packages) for sub-5ms queries. Pass --fetch-model to download lightweight potion-code-16M-v2 Model2Vec embeddings, or --stdlib to build the zero-codebase-access stdlib fallback index."
+    :usage "{cli} index [--out <path.ecidx>] [--fetch-model] [--stdlib] [--json] [paths...]"
     :supports-json true
-    :options [{:short "-o" :long "--out"  :arg "FILE" :description "Output index path (default: .enchant-cache/code.ecidx)"}
-              {:short nil  :long "--json" :arg nil    :description "Emit structured JSON index summary"}]
+    :options [{:short "-o" :long "--out"         :arg "FILE" :description "Output index path (default: .enchant-cache/code.ecidx)"}
+              {:short nil  :long "--fetch-model" :arg nil    :description "Download lightweight Model2Vec semantic weights (potion-code-16M-v2) into ~/.cache/enchant/models/"}
+              {:short nil  :long "--stdlib"      :arg nil    :description "Build the portable stdlib fallback index (~/.cache/enchant/stdlib.ecidx) for projects without repo access"}
+              {:short nil  :long "--json"        :arg nil    :description "Emit structured JSON index summary"}]
     :subcommands []
-    :examples ["{cli} index packages/ apps/"
+    :examples ["{cli} index"
+               "{cli} index --fetch-model"
+               "{cli} index --stdlib"
                "{cli} index --json packages/"]
     :aliases []}
 
@@ -835,7 +841,9 @@
             [(str cli " repl") "Explore live values. Type :help to see commands"]
             [(str cli " run hello.ec -- arg") "Run a file and pass arguments after --"]
             [(str cli " task list") "See what this project can run"]
+            [(str cli " ask \"draw vector shapes or glass UI\"") "Find modules & functions by natural-language question"]
             [(str cli " ask modules") "Browse project and installed namespaces"]
+            [(str cli " ask modules ui --tree") "Explore UI components, materials, layout and render engine"]
             [(str cli " ask modules gen --tree") "Find model chat, code generation and interactive sessions"]
             [(str cli " ask modules browser") "Explore page control and recording"]
             [(str cli " ask modules scenario --tree") "Find multi-user checks and replay tools"]
