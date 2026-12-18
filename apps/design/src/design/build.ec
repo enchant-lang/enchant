@@ -198,6 +198,15 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
 .ds-axis-v{font:700 14px/1.1 var(--ds-mono);color:var(--ds-text)}
 .ds-turn-list{display:flex;flex-direction:column;gap:4px}
 .ds-turn-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:7px;background:var(--ds-panel);border:1px solid var(--ds-border);font:12px/1.3 var(--ds-font)}
+.ds-dial-box{display:flex;flex-direction:column;gap:6px;padding:8px 9px;border-radius:9px;background:var(--ds-panel);border:1px solid var(--ds-border)}
+.ds-dial-row{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.ds-dial-seg{display:inline-flex;gap:3px;padding:2px;border-radius:7px;background:var(--ds-sunken);border:1px solid var(--ds-border)}
+.ds-dial-btn{appearance:none;border:none;background:transparent;color:var(--ds-muted);font:500 11.5px/1 var(--ds-font);padding:5px 8px;border-radius:5px;cursor:pointer}
+.ds-dial-btn.is-on{background:rgba(245,158,11,.18);color:#fde68a;font-weight:600}
+.ds-guard-strip{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:6px 8px;border-radius:7px;background:rgba(34,197,94,.08);border:1px solid rgba(34,197,94,.22);font:11.5px/1.2 var(--ds-font);color:#bbf7d0}
+.ds-finding-row{display:flex;align-items:flex-start;gap:7px;padding:6px 8px;border-radius:7px;background:var(--ds-panel);border:1px solid var(--ds-border);font:12px/1.35 var(--ds-font)}
+.ds-finding-row.is-tradeoff{border-color:rgba(245,158,11,.35);background:rgba(245,158,11,.06)}
+.ds-lens-tag{flex-shrink:0;font:600 10.5px/1.1 var(--ds-font);padding:3px 6px;border-radius:5px;background:rgba(56,189,248,.14);color:#bae6fd}
 
 .ds-code-editor{flex:1;min-height:0;width:100%;resize:none;background:var(--ds-sunken);color:#e5e7eb;border:1px solid var(--ds-border-hi);border-radius:10px;padding:12px;font:12.5px/1.5 var(--ds-mono);outline:none;tab-size:2}
 .ds-code-editor:focus{border-color:var(--ds-accent)}
@@ -316,6 +325,7 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
   let lastModelsCmdId = null;
   let lastAgentCmdId = null;
   let lastLoopCmdId = null;
+  let lastCraftCmdId = null;
   let pollTimer = null;
   let agentPollTimer = null;
   const agentCache = new Map();
@@ -963,6 +973,29 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
     }
   }
 
+  async function handleCraftCmd(cmd) {
+    if (!cmd || !cmd.id || cmd.id === lastCraftCmdId) return;
+    lastCraftCmdId = cmd.id;
+    if (!serverAvailable) return;
+    try {
+      await fetch('/api/craft/event', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          id: String(cmd.id),
+          kind: cmd.kind || 'taste.saved',
+          taste_kind: cmd['taste-kind'] || cmd.taste_kind || 'prefer',
+          rule: cmd.rule || '',
+          tag: cmd.tag || 'element',
+          line: cmd.line || 1,
+          snippet: cmd.snippet || '',
+          check_id: cmd['check-id'] || cmd.check_id || '',
+          label: cmd.label || ''
+        })
+      });
+    } catch (_) {}
+  }
+
   async function handleLoopCmd(cmd) {
     if (!cmd || !cmd.id || cmd.id === lastLoopCmdId) return;
     lastLoopCmdId = cmd.id;
@@ -983,6 +1016,10 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
             step_n: cmd['step-n'] != null ? cmd['step-n'] : (cmd.step_n != null ? cmd.step_n : null),
             target: cmd.target || null,
             contracts: Array.isArray(cmd.contracts) ? cmd.contracts : [],
+            dials: cmd.dials || null,
+            taste_rules: Array.isArray(cmd['taste-rules']) ? cmd['taste-rules'] : (Array.isArray(cmd.taste_rules) ? cmd.taste_rules : []),
+            locked_spans: Array.isArray(cmd['locked-spans']) ? cmd['locked-spans'] : (Array.isArray(cmd.locked_spans) ? cmd.locked_spans : []),
+            waivers: Array.isArray(cmd.waivers) ? cmd.waivers : [],
             allow_browser: !!(cmd['allow-browser'] || cmd.allow_browser),
             model: cmd.model || 'gpt-6.2-sol'
           })
@@ -1008,7 +1045,11 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
               String(j.contracts_total || 0),
               String(j.ratchet_floor || 85),
               j.ratchet_ok === false ? '0' : '1',
-              sanitizeField(j.champion_role || '')
+              sanitizeField(j.champion_role || ''),
+              String(j.spans_touched || 0),
+              String(j.locked_violations || 0),
+              j.oscillation_halted ? '1' : '0',
+              String(j.elapsed_ms || 0)
             ].join('\\x1f');
             const vps = (Array.isArray(j.viewports) ? j.viewports : []).map(v =>
               [sanitizeField(v.viewport), sanitizeField(v.size), String(v.score || 0)].join('\\x1f')
@@ -1020,9 +1061,15 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
               [String(t.turn || 0), sanitizeField(t.phase), String(t.score || 0), sanitizeField(t.summary)].join('\\x1f')
             ).join('\\x1e');
             const chks = (Array.isArray(j.check_results) ? j.check_results : []).map(c =>
-              [sanitizeField(c.id), sanitizeField(c.label), c.ok ? '1' : '0'].join('\\x1f')
+              [sanitizeField(c.id), sanitizeField(c.label), c.ok ? '1' : '0', c.waived ? '1' : '0'].join('\\x1f')
             ).join('\\x1e');
-            const payload = [hdr, vps, cands, turns, chks, String(j.source || ''), String(j.certificate_html || '')].join('\\x1d');
+            const finds = (Array.isArray(j.critique_findings) ? j.critique_findings : []).map(f =>
+              [sanitizeField(f.lens), sanitizeField(f.severity), sanitizeField(f.issue)].join('\\x1f')
+            ).join('\\x1e');
+            const trds = (Array.isArray(j.tradeoffs) ? j.tradeoffs : []).map(t =>
+              [sanitizeField(t.axis), sanitizeField(t.option_a), sanitizeField(t.option_b)].join('\\x1f')
+            ).join('\\x1e');
+            const payload = [hdr, vps, cands, turns, chks, String(j.source || ''), String(j.certificate_html || ''), finds, trds].join('\\x1d');
             dispatchFn('loop-result', payload);
           } else {
             dispatchFn('loop-error', j.error || ('Loop failed (HTTP ' + r.status + ')'));
@@ -1050,6 +1097,7 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
     const modelsCmd = model['models-cmd'] || model.models_cmd;
     const agentCmd = model['agent-cmd'] || model.agent_cmd;
     const loopCmd = model['loop-cmd'] || model.loop_cmd;
+    const craftCmd = model['craft-cmd'] || model.craft_cmd;
     const agentsPoll = !!(model['agents-poll'] || model.agents_poll);
     const req = model.req;
     const normModel = { model: model.model, system_prompt: model['system-prompt'] || model.system_prompt };
@@ -1058,6 +1106,7 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
     if (modelsCmd) handleModelsCmd(modelsCmd);
     if (agentCmd) handleAgentCmd(agentCmd);
     if (loopCmd) handleLoopCmd(loopCmd);
+    if (craftCmd) handleCraftCmd(craftCmd);
     ensureAgentPolling(agentsPoll);
     if (req && req.id && req.id !== lastReqId) {
       lastReqId = req.id;

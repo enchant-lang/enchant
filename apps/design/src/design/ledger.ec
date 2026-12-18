@@ -31,7 +31,15 @@
    {:db/ident :design.loop/contracts-kept :db/valueType :db.type/long  :db/cardinality :db.cardinality/one}
    {:db/ident :design.loop/contracts-total :db/valueType :db.type/long :db/cardinality :db.cardinality/one}
    {:db/ident :design.loop/cert-digest  :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
-   {:db/ident :design.loop/override-reason :db/valueType :db.type/string :db/cardinality :db.cardinality/one}])
+   {:db/ident :design.loop/override-reason :db/valueType :db.type/string :db/cardinality :db.cardinality/one}
+   {:db/ident :design.taste/id          :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :design.taste/kind        :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :design.taste/rule        :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :design.taste/tag         :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :design.lock/id           :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :design.lock/tag          :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :design.lock/line         :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}
+   {:db/ident :design.lock/snippet      :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}])
 
 ;; ── Pure, Statically Audited `deftx` Mutations with `:provenance? true` ─────
 
@@ -136,6 +144,40 @@
     :design.loop/org-state "PROMOTED"
     :design.loop/override-reason (str (or override-reason ""))}])
 
+(tx/deftx record-taste-tx
+  "Record a designer style/taste rule (`prefer` or `avoid`) into the Datom ledger."
+  {:reads #{}
+   :writes #{:design.taste/id :design.taste/kind :design.taste/rule :design.taste/tag}
+   :pre (fn [_db tid kind rule _tag]
+          (and (string? tid) (not= "" tid)
+               (contains? #{"prefer" "avoid"} kind)
+               (string? rule) (not= "" rule)))
+   :post (fn [ops] (= 1 (count ops)))
+   :provenance? true}
+  [_db tid kind rule tag]
+  [{:db/id -1
+    :design.taste/id tid
+    :design.taste/kind kind
+    :design.taste/rule rule
+    :design.taste/tag (str (or tag "element"))}])
+
+(tx/deftx record-lock-tx
+  "Record a designer-locked element span so automated loops cannot mutate it."
+  {:reads #{}
+   :writes #{:design.lock/id :design.lock/tag :design.lock/line :design.lock/snippet}
+   :pre (fn [_db lid _tag line snippet]
+          (and (string? lid) (not= "" lid)
+               (int? line) (>= line 1)
+               (string? snippet) (not= "" snippet)))
+   :post (fn [ops] (= 1 (count ops)))
+   :provenance? true}
+  [_db lid tag line snippet]
+  [{:db/id -1
+    :design.lock/id lid
+    :design.lock/tag (str (or tag "element"))
+    :design.lock/line (int line)
+    :design.lock/snippet snippet}])
+
 ;; ── K10 Lean Proof Certification for Pure Ledger `deftx` Functions ──────────
 
 (defn- ledger-invariant-proof-graph [thm-name]
@@ -149,7 +191,9 @@
    ['design.ledger/promote-run-tx "promoteRunInvariant"]
    ['design.ledger/record-ux-audit-tx "recordUxAuditInvariant"]
    ['design.ledger/record-loop-tx "recordLoopInvariant"]
-   ['design.ledger/approve-loop-tx "approveLoopRatchetInvariant"]])
+   ['design.ledger/approve-loop-tx "approveLoopRatchetInvariant"]
+   ['design.ledger/record-taste-tx "recordTasteInvariant"]
+   ['design.ledger/record-lock-tx "recordLockInvariant"]])
 
 (defn certify-ledger-tx-fns!
   "Audit capability purity and attach K10 Lean-replayed proof certificates to
@@ -241,6 +285,24 @@
            flr (int (or (:design.loop/ratchet-floor ent) 85))]
        (d/transact! conn [['design.ledger/approve-loop-tx eid aft flr (str (or override-reason ""))]])))))
 
+(defn record-taste!
+  "Transact a designer taste rule (`prefer` | `avoid`) into `conn` via K10-certified `record-taste-tx`."
+  [conn {:keys [id kind rule tag]}]
+  (d/transact! conn [['design.ledger/record-taste-tx
+                      (str (or id (str "taste-" (ec.system/unique-id))))
+                      (if (= (str kind) "avoid") "avoid" "prefer")
+                      (str (or rule "Keep clean visual hierarchy"))
+                      (str (or tag "element"))]]))
+
+(defn record-lock!
+  "Transact a designer-locked element span into `conn` via K10-certified `record-lock-tx`."
+  [conn {:keys [id tag line snippet]}]
+  (d/transact! conn [['design.ledger/record-lock-tx
+                      (str (or id (str "lock-" (ec.system/unique-id))))
+                      (str (or tag "element"))
+                      (max 1 (int (or line 1)))
+                      (str (or snippet ""))]]))
+
 (defn inspect-ledger
   "Return M25 `datom.inspect` moldable inspection data for `conn`, including
    the `:tx-fns` view (purity, writes, K10 proof receipts) and recent runs/audits."
@@ -263,11 +325,21 @@
                                             :design.loop/ratchet-floor :design.loop/contracts-kept
                                             :design.loop/contracts-total :design.loop/cert-digest
                                             :design.loop/override-reason] e))
-                        loop-eids)]
+                        loop-eids)
+        taste-eids (mapv first (d/q '[:find ?e :where [?e :design.taste/id _]] db))
+        taste-recs (mapv (fn [e] (d/pull db [:design.taste/id :design.taste/kind
+                                             :design.taste/rule :design.taste/tag] e))
+                         taste-eids)
+        lock-eids (mapv first (d/q '[:find ?e :where [?e :design.lock/id _]] db))
+        lock-recs (mapv (fn [e] (d/pull db [:design.lock/id :design.lock/tag
+                                            :design.lock/line :design.lock/snippet] e))
+                        lock-eids)]
     {:basis_t (d/basis-t db)
      :runs runs
      :ux_audits audits
      :loops loop-recs
+     :taste_rules taste-recs
+     :locked_spans lock-recs
      :tx_fns (mapv (fn [r]
                      {:symbol (str (:symbol r))
                       :pure (:pure? r)

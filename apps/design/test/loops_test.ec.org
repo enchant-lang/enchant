@@ -24,9 +24,9 @@ of Enchant Design's dynamic WASM UI (including zero =.ec.org= leakage to end use
 
 ;; ── 1. Declarative `.ec.org` Loop Template Sublanguage Compilation ──────────
 (let [pb (loops/load-playbook)]
-  (assert (= [:inner-repair :pixel-geometry :pareto-swarm :human-contract]
+  (assert (= [:inner-repair :editorial-clarity :pixel-geometry :pareto-swarm :human-contract]
              (mapv :id (:templates pb)))
-          (str "Expected 4 templates from apps/design/templates/loops.ec.org, got " (mapv :id (:templates pb))))
+          (str "Expected 5 templates from apps/design/templates/loops.ec.org, got " (mapv :id (:templates pb))))
   (assert (= ["QUEUED" "RUNNING" "VERIFYING" "REPAIRING" "AWAITING_HUMAN"]
              (get-in pb [:lifecycle :active])))
   (assert (= ["PROVEN" "PROMOTED" "REFUTED"]
@@ -178,7 +178,7 @@ of Enchant Design's dynamic WASM UI (including zero =.ec.org= leakage to end use
                                  :headers {"content-type" "application/json"}
                                  :body (ec.data.json/encode {:id (get l1-j "id") :override_reason ""})})]
       (assert (= 200 (:status r-pb)))
-      (assert (= 4 (count (get pb-j "loops"))))
+      (assert (= 5 (count (get pb-j "loops"))))
       (assert (= 200 (:status r-l1)))
       (assert (> (get l1-j "after_score") (get l1-j "before_score")))
       (assert (= 200 (:status r-ap))))

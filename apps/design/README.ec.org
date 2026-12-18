@@ -27,21 +27,16 @@ verification, and supervised parallel agent swarms.
   journeys, drives the live preview canvas as an NLE Program Monitor via
   =scenario/bisect=, auto-repairs refuted claims, and exports deterministic
   self-contained HTML proof certificates via =scenario.certificate/render=.
-- *Org-Schema Closed-Loop Design Studio (=design.loops= in =loops.ec.org=)*:
-  Literate =.ec.org= playbook parsed directly via =dev.source.org/read-tree=
-  (=#+TODO:= lifecycle, =:PROPERTIES:= gates, Quality Gates / Pareto Matrix /
-  Contract Rules tables) driving all 4 loops directly from the *Check* panel:
-  1. *Auto-fix* (=:inner-repair=) — pure-Hiccup + =scenario.ux/audit-journey= +
-     =logic/run= + =scenario/bisect= refutation-witness auto-repair with plateau guard.
-  2. *Screen fit* (=:pixel-geometry=) — multi-viewport (=390x844= phone &
-     =1440x900= desktop) Chromium CDP / OKLCH audit with =data-design-span=
-     attribution and surgical reversible =design.sourcemap= span fixes.
-  3. *Best of 3* (=:pareto-swarm=) — Gen-1 parallel divergence -> 4D Pareto
-     frontier ranking -> Gen-2 cross-pollination -> monotonic ratchet check.
-  4. *Guided tweak* (=:human-contract=) — pinned human flow contracts protected
-     across every loop, timeline/element-anchored steering, Before -> After
-     scorecard review, K10 Lean monotonic ratchet in =design.ledger=, and
-     downloadable =.ec.org= Loop Dossiers.
+- *Literate =.ec.org= v2 Loop Templates, Craft Studio & Live Telemetry (=design.loops=, =design.telemetry=)*:
+  Declarative =.ec.org= templates (=apps/design/templates/*.ec.org=) parsed via
+  =dev.source.org/read-tree= supporting =** Dials=, =** Monitors= (oscillation,
+  blast-radius, locked-span guards), =#+NAME:= / =#+begin_src prompt= Noweb
+  structured critique lenses & patch contracts, and safe bounded executable
+  =#+begin_src enchant :check ... :mode bounded= claims (zero arbitrary =eval=),
+  paired with direct-manipulation *Lock* / *More like this* / *Avoid this* craft
+  affordances, a golden-fixture Template Eval Harness (=template_eval.ec.org=),
+  and a live Datom-backed Telemetry & Craft Observatory service (=design.telemetry=,
+  default port =4143=).
 - *Supervised Parallel Agent Swarm (=design.agents=)*: Runs a supervised
   stackless M:N fiber coordinator (=ec.system.concurrent.actor=) with a
   deadlock-free projected protocol (=ec.system.concurrent.choreography/project-all=),

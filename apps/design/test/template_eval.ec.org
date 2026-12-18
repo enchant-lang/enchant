@@ -1,0 +1,150 @@
+#+TITLE: Enchant Design — v2 Template Eval Harness & Telemetry Verification
+#+AUTHOR: Enchant Design
+
+This executable =.ec.org= suite benchmarks all declarative v2 Loop Templates in
+=apps/design/templates/*.ec.org= against golden UI fixtures and verifies:
+1. Org Babel =#+NAME:= + Noweb =<<ref>>= prompt compilation with SHA-256 hashes.
+2. Safe bounded verifiable claims (=forall= over viewports, zero arbitrary =eval=).
+3. Multi-lens critique & trade-off surfacing, designer style dials, locked-span
+   immutability, and check waivers.
+4. Live Datom Telemetry Service ingest, summary KPIs, and on-demand eval API.
+
+* Executable Eval & Verification Suite
+#+begin_src enchant
+(ns design.template-eval-test
+  (:require [clojure.string :as str]
+            [design.loops :as loops]
+            [design.telemetry :as tel]
+            [design.ledger :as ledger]))
+
+(defn- assert! [pred msg]
+  (when-not pred
+    (throw (ex-info (str "TEMPLATE EVAL FAIL: " msg) {:assertion msg}))))
+
+;; ── 1. v2 `.ec.org` Structured Prompting & Noweb Compilation ────────────────
+(let [pb (loops/load-playbook)
+      tpl (get-in pb [:loops-by-id :editorial-clarity])]
+  (assert! (= 5 (count (:templates pb)))
+           (str "Expected 5 v2 templates, got " (count (:templates pb))))
+  (assert! (some? tpl) "Expected :editorial-clarity craft template")
+  (assert! (>= (count (:dials tpl)) 2) "Expected craft dials on :editorial-clarity")
+  (assert! (>= (count (:monitors tpl)) 2) "Expected monitors on :editorial-clarity")
+  (assert! (>= (count (:prompts tpl)) 2) "Expected structured prompt blocks")
+  (assert! (>= (count (:claims tpl)) 2) "Expected bounded verifiable claims")
+  (let [p-editor (first (filter #(= :editor (:role %)) (:prompts tpl)))
+        compiled (loops/compile-template-prompt tpl p-editor
+                   {"dials" "{:emphasis 0.85}"
+                    "taste-rules" "- [PREFER] quiet editorial rhythm"
+                    "locked-spans" "None"
+                    "pinned-contracts" "1 pinned flow"
+                    "hierarchy-critic" "Tighten CTA focal weight"})]
+    (assert! (not (str/includes? (:prompt compiled) "<<shared-safety-rules>>"))
+             "Noweb <<shared-safety-rules>> must expand")
+    (assert! (not (str/includes? (:prompt compiled) "<<taste-rules>>"))
+             "Noweb <<taste-rules>> must expand")
+    (assert! (str/includes? (:prompt compiled) "quiet editorial rhythm")
+             "Expanded prompt must contain designer taste rule")
+    (assert! (= 12 (count (:prompt-hash compiled)))
+             "Compiled prompt must carry a 12-char SHA-256 provenance hash")))
+
+;; ── 2. Safe Bounded Claim Evaluator (Zero Arbitrary Eval) ───────────────────
+(let [safe-ok (loops/eval-bounded-claim
+                {:id :vp-check :label "All viewports fit"
+                 :expr-src "(forall [vp viewports] (and (= 0 (get vp :overflow)) (>= (get vp :score) 80)))"}
+                {:viewports [{:name "phone" :score 92 :overflow 0}
+                             {:name "desktop" :score 95 :overflow 0}]}
+                #{})
+      safe-fail (loops/eval-bounded-claim
+                  {:id :vp-check :label "All viewports fit"
+                   :expr-src "(forall [vp viewports] (= 0 (get vp :overflow)))"}
+                  {:viewports [{:name "phone" :score 70 :overflow 1}]}
+                  #{})
+      waived    (loops/eval-bounded-claim
+                  {:id :vp-check :label "All viewports fit"
+                   :expr-src "(forall [vp viewports] (= 0 (get vp :overflow)))"}
+                  {:viewports [{:name "phone" :score 70 :overflow 1}]}
+                  #{:vp-check})
+      unsafe-op (loops/eval-bounded-claim
+                  {:id :evil :label "Attempt shell call"
+                   :expr-src "(ec.sys/cmd \"echo\" [\"pwn\"])"}
+                  {}
+                  #{})]
+  (assert! (and (:ok? safe-ok) (= :proven (:verdict safe-ok)))
+           "Bounded forall claim must prove valid viewports")
+  (assert! (and (not (:ok? safe-fail)) (= :refuted (:verdict safe-fail)))
+           "Bounded forall claim must refute overflowing viewport")
+  (assert! (and (:ok? waived) (= :waived (:verdict waived)))
+           "Waived check must report :waived and ok?=true")
+  (assert! (and (not (:ok? unsafe-op)) (= :unknown (:verdict unsafe-op)))
+           "Unsupported / side-effecting op must be rejected safely without eval"))
+
+;; ── 3. Locked-Span Protection + Critique Lenses + Craft Dials ───────────────
+(let [fx-src (:source (first tel/GOLDEN-FIXTURES))
+      locked-snip "[:h1 {:class \"app-h1\"} \"Wasm Datom Workspace\"]"
+      res (loops/run-loop! :editorial-clarity
+            {:source fx-src
+             :dials {:density 0.75 :emphasis 0.85}
+             :taste-rules [{:kind "prefer" :rule "Light editorial polish"}]
+             :locked-spans [{:id "lk-1" :tag "h1" :line 7 :snippet locked-snip}]
+             :allow-browser? false})]
+  (assert! (:ok res) "Craft loop with locked span must succeed")
+  (assert! (= 0 (:locked-violations res)) "Locked span must never be mutated")
+  (assert! (str/includes? (:source res) locked-snip)
+           "Locked H1 snippet must stay verbatim in resulting source")
+  (assert! (> (count (get-in res [:critique :findings])) 0)
+           "Critique lenses must produce structured findings")
+  (assert! (> (count (get-in res [:critique :tradeoffs])) 0)
+           "High density + high emphasis dials must surface real design trade-offs")
+  (assert! (> (count (:prompt-hashes res)) 0)
+           "Run must emit Noweb prompt hashes for telemetry provenance"))
+
+;; ── 4. K10-Certified Taste & Lock Ledger Transactions ───────────────────────
+(let [lconn (ledger/open-ledger!)]
+  (ledger/record-taste! lconn {:kind "prefer" :rule "Quiet spacing" :tag "section"})
+  (ledger/record-lock! lconn {:tag "h1" :line 7 :snippet "[:h1 \"Title\"]"})
+  (let [ins (ledger/inspect-ledger lconn)]
+    (assert! (>= (count (:tx_fns ins)) 7)
+             (str "Expected >= 7 K10-certified ledger tx_fns, got " (count (:tx_fns ins))))
+    (assert! (= 1 (count (:taste_rules ins))) "Taste rule must be persisted in Datom")
+    (assert! (= 1 (count (:locked_spans ins))) "Locked span must be persisted in Datom")))
+
+;; ── 5. Golden-Fixture Template Eval Harness & Live Telemetry HTTP Service ───
+(let [store (tel/create-store!)
+      srv   (ec.http/serve! "127.0.0.1" 0 (tel/handler store))
+      base  (str "http://127.0.0.1:" (:port srv))]
+  (try
+    ;; Trigger full benchmark via HTTP
+    (let [r-eval (ec.http/request {:method "POST" :url (str base "/api/telemetry/eval")
+                                   :headers {"content-type" "application/json"} :body "{}"})
+          j-eval (ec.data.json/decode (:body r-eval))]
+      (assert! (= 200 (:status r-eval)) "POST /api/telemetry/eval must return 200")
+      (assert! (true? (get j-eval "ok")) (str "All v2 templates must pass golden eval: " (pr-str j-eval)))
+      (println (str "[template-eval] Golden benchmark: "
+                    (get j-eval "templates_passed") "/" (get j-eval "templates_total")
+                    " templates passed (" (get j-eval "elapsed_ms") " ms):"))
+      (doseq [row (get j-eval "results")]
+        (println (str "  · " (get row "label") " (" (get row "template_id") "): "
+                      (get row "avg_before") " -> " (get row "avg_after")
+                      " (delta " (get row "avg_delta") ", contracts " (get row "contracts_pct") "%"
+                      ", proofs " (get row "bounded_proven") "/" (get row "bounded_total")
+                      ", blast " (get row "avg_spans") " lines, " (get row "avg_ms") "ms)"))))
+
+    ;; Ingest live event & verify summary + dashboard HTML
+    (let [r-ev (ec.http/request {:method "POST" :url (str base "/api/telemetry/event")
+                                 :headers {"content-type" "application/json"}
+                                 :body (ec.data.json/encode {:kind "taste.saved" :taste_kind "prefer"
+                                                             :rule "Calm editorial hierarchy" :tag "h1"})})
+          r-sum (ec.http/request {:method "GET" :url (str base "/api/telemetry/summary")})
+          j-sum (ec.data.json/decode (:body r-sum))
+          r-ui  (ec.http/request {:method "GET" :url (str base "/")})]
+      (assert! (= 200 (:status r-ev)) "POST /api/telemetry/event must return 200")
+      (assert! (= 200 (:status r-sum)) "GET /api/telemetry/summary must return 200")
+      (assert! (>= (get-in j-sum ["kpis" "taste_rules"]) 1) "Summary must reflect ingested taste rule")
+      (assert! (= 200 (:status r-ui)) "Telemetry dashboard HTML must return 200")
+      (assert! (str/includes? (:body r-ui) "Enchant Design Telemetry")
+               "Dashboard HTML must render title"))
+    (finally
+      (ec.http/stop! (:id srv)))))
+
+(println "[template-eval] All v2 structured-prompting, bounded-claim, and telemetry checks passed.")
+#+end_src

@@ -434,14 +434,48 @@
                      [:span {:class "ds-muted-sm"} (str (:overall c) "/100")]])
                   cands)])
 
-         ;; Template checks (plain English, no format internals)
+         ;; Monitor & guard summary (plain English, zero internal jargon)
+         (when (or (> (or (:spans-touched lr) 0) 0) (:oscillation-halted? lr) (> (or (:elapsed-ms lr) 0) 0))
+           [:div {:class "ds-guard-strip"}
+            [:span (str (or (:spans-touched lr) 0) " line(s) edited")]
+            [:span "·"]
+            [:span (if (= 0 (or (:locked-violations lr) 0))
+                     "Locked elements untouched"
+                     (str (:locked-violations lr) " locked element(s) protected"))]
+            (when (:oscillation-halted? lr)
+              [:span "· Repeat cycle stopped"])
+            (when (> (or (:elapsed-ms lr) 0) 0)
+              [:span (str "· " (:elapsed-ms lr) "ms")])])
+
+         ;; Reviewer lens findings & design trade-offs
+         (let [findings  (vec (or (:critique-findings lr) []))
+               tradeoffs (vec (or (:tradeoffs lr) []))]
+           (when (or (> (count findings) 0) (> (count tradeoffs) 0))
+             [:div {:class "ds-turn-list"}
+              (mapv (fn [f]
+                      [:div {:key (str (:lens f) "-" (:issue f)) :class "ds-finding-row"}
+                       [:span {:class "ds-lens-tag"} (:lens f)]
+                       [:span (:issue f)]])
+                    (take 4 findings))
+              (mapv (fn [t]
+                      [:div {:key (:axis t) :class "ds-finding-row is-tradeoff"}
+                       [:span {:class "ds-lens-tag"} "Trade-off"]
+                       [:span (str (:axis t) ": " (:option-a t) " vs. " (:option-b t))]])
+                    tradeoffs)]))
+
+         ;; Template checks & verifiable claims (plain English + intentional craft waiver)
          (when (> (count chks) 0)
            [:div {:class "ds-turn-list"}
             (mapv (fn [ck-item]
-                    [:div {:key (:id ck-item) :class "ds-turn-row"}
-                     [:span {:class "ds-row"}
-                      [:span {:class (if (:ok? ck-item) "ds-dot-ok" "ds-dot-err")}]
-                      [:span (:label ck-item)]]])
+                    (let [wv? (or (:waived? ck-item)
+                                  (some (fn [w] (= w (:id ck-item))) (or (:waived-checks locals) [])))]
+                      [:div {:key (:id ck-item) :class "ds-turn-row"}
+                       [:span {:class "ds-row"}
+                        [:span {:class (if (or (:ok? ck-item) wv?) "ds-dot-ok" "ds-dot-err")}]
+                        [:span (if wv? (str (:label ck-item) " (waived)") (:label ck-item))]]
+                       (when (and (not (:ok? ck-item)) (not wv?))
+                         [:button {:class "ds-link-muted"
+                                   :data-ev-click (str "check-waive:" (:id ck-item))} "Waive"])]))
                   chks)])
 
          ;; Turn progression
@@ -494,8 +528,13 @@
        "Run quality loops, pin flows you want protected, or step through every action."]]
 
      ;; Dynamic Design Loops Card (populated live from templates — zero hardcoded list!)
-     (let [tpls (let [lt (:loop-templates locals)]
-                  (if (and (vector? lt) (> (count lt) 0)) lt DEFAULT-LOOP-TEMPLATES))]
+     (let [tpls  (let [lt (:loop-templates locals)]
+                   (if (and (vector? lt) (> (count lt) 0)) lt DEFAULT-LOOP-TEMPLATES))
+           dials (merge {:density 0.45 :emphasis 0.55} (or (:loop-dials locals) {}))
+           dens  (or (:density dials) 0.45)
+           emph  (or (:emphasis dials) 0.55)
+           locks (vec (or (:locked-spans locals) []))
+           taste (vec (or (:taste-rules locals) []))]
        [:div {:class "ds-card"}
         [:div {:class "ds-between"}
          [:span {:class "ds-section-h"} "Design loops"]
@@ -511,6 +550,20 @@
                   [:span {:class "ds-loop-name"} (:label tpl)]
                   [:span {:class "ds-loop-desc"} (:summary tpl)]])
                tpls)]
+        ;; Calm semantic craft dials (Spacing & Contrast)
+        [:div {:class "ds-dial-box"}
+         [:div {:class "ds-dial-row"}
+          [:span {:class "ds-muted-sm"} "Spacing"]
+          [:div {:class "ds-dial-seg"}
+           [:button {:class (if (< dens 0.35) "ds-dial-btn is-on" "ds-dial-btn") :data-ev-click "dial-set:density:0.25"} "Airy"]
+           [:button {:class (if (and (>= dens 0.35) (<= dens 0.65)) "ds-dial-btn is-on" "ds-dial-btn") :data-ev-click "dial-set:density:0.45"} "Balanced"]
+           [:button {:class (if (> dens 0.65) "ds-dial-btn is-on" "ds-dial-btn") :data-ev-click "dial-set:density:0.80"} "Compact"]]]
+         [:div {:class "ds-dial-row"}
+          [:span {:class "ds-muted-sm"} "Contrast"]
+          [:div {:class "ds-dial-seg"}
+           [:button {:class (if (< emph 0.40) "ds-dial-btn is-on" "ds-dial-btn") :data-ev-click "dial-set:emphasis:0.30"} "Quiet"]
+           [:button {:class (if (and (>= emph 0.40) (<= emph 0.70)) "ds-dial-btn is-on" "ds-dial-btn") :data-ev-click "dial-set:emphasis:0.55"} "Balanced"]
+           [:button {:class (if (> emph 0.70) "ds-dial-btn is-on" "ds-dial-btn") :data-ev-click "dial-set:emphasis:0.85"} "Bold"]]]]
         [:input {:id "design-loop-note"
                  :aria-label "Guidance for loop"
                  :class "ds-input ds-loop-in"
@@ -518,7 +571,20 @@
                                 (str "What should improve at step " at "?")
                                 "Optional note to guide the loop...")
                  :value loop-note
-                 :data-ev-input "set-loop-note"}]])
+                 :data-ev-input "set-loop-note"}]
+        ;; Compact summary of saved designer locks & style rules (only when present)
+        (when (or (> (count locks) 0) (> (count taste) 0))
+          [:div {:class "ds-turn-list"}
+           (mapv (fn [lk]
+                   [:div {:key (:id lk) :class "ds-turn-row"}
+                    [:span (str "Locked <" (:tag lk) "> · line " (:line lk))]
+                    [:button {:class "ds-link-muted" :data-ev-click (str "lock-remove:" (:id lk))} "Unlock"]])
+                 locks)
+           (mapv (fn [tr]
+                   [:div {:key (:id tr) :class "ds-turn-row"}
+                    [:span (str (if (= (:kind tr) "avoid") "Avoid · " "Prefer · ") (:rule tr))]
+                    [:button {:class "ds-link-muted" :data-ev-click (str "taste-remove:" (:id tr))} "Remove"]])
+                 taste)])])
 
      ;; Active / Completed Loop Review Card (Awaiting Human Approval)
      (render-loop-review-card locals)
@@ -717,6 +783,7 @@
                       :models-cmd (:models-cmd locals)
                       :agent-cmd (:agent-cmd locals)
                       :loop-cmd (:loop-cmd locals)
+                      :craft-cmd (:craft-cmd locals)
                       :agents-poll (> active-agents 0)
                       :system-prompt engine/SYSTEM-PROMPT
                       :model model}]
@@ -849,12 +916,19 @@
           [:button {:class "ds-btn" :data-ev-click "scen-at:live"} "Back to live"]]
 
          sel
-         [:div {:class "ds-sel-bar"}
-          [:span {:class "ds-sel-label"} (str "Selected " (:tag sel) " (line " (:line sel) ")")]
-          [:div {:class "ds-row"}
-           [:button {:class "ds-btn" :data-ev-click "walk:2"} "Select parent"]
-           [:button {:class "ds-btn" :data-ev-click "tab:code"} "Edit code"]
-           [:button {:class "ds-btn" :data-ev-click "clear-selection"} "Done"]]])
+         (let [locked? (boolean (some (fn [lk] (= (:snippet lk) (:snippet sel)))
+                                      (or (:locked-spans locals) [])))]
+           [:div {:class "ds-sel-bar"}
+            [:span {:class "ds-sel-label"} (str "Selected " (:tag sel) " (line " (:line sel) ")")]
+            [:div {:class "ds-row"}
+             [:button {:class (if locked? "ds-btn ds-btn-soft-accent" "ds-btn")
+                       :data-ev-click "span-lock-toggle"}
+              (if locked? "Unlock" "Lock")]
+             [:button {:class "ds-btn" :data-ev-click "taste-save:prefer"} "More like this"]
+             [:button {:class "ds-btn" :data-ev-click "taste-save:avoid"} "Avoid this"]
+             [:button {:class "ds-btn" :data-ev-click "walk:2"} "Select parent"]
+             [:button {:class "ds-btn" :data-ev-click "tab:code"} "Edit code"]
+             [:button {:class "ds-btn" :data-ev-click "clear-selection"} "Done"]]]))
 
        [:div {:class "ds-stage-wrap"}
         [:div {:class (str "design-canvas ds-vp-" (name viewport) (if inspect? " is-inspecting" ""))}
@@ -1203,6 +1277,63 @@
       (= term "set-loop-override")
       {:locals {:loop-override (str (or raw-val ""))}}
 
+      (ec.str/starts-with? term "dial-set:")
+      (let [parts (vec (ec.str/split (ec.str/subs term 9 (count term)) ":"))
+            dk    (keyword (or (get parts 0) "density"))
+            dv    (try (double (read-string (or (get parts 1) "0.5"))) (catch _ 0.5))]
+        {:locals {:loop-dials (assoc (merge {:density 0.45 :emphasis 0.55} (or (:loop-dials locals) {})) dk dv)}})
+
+      (= term "span-lock-toggle")
+      (if-let [sel (:selection locals)]
+        (let [cur (vec (or (:locked-spans locals) []))
+              snip (or (:snippet sel) "")
+              exists? (boolean (some (fn [lk] (= (:snippet lk) snip)) cur))]
+          (if exists?
+            {:locals {:locked-spans (filterv (fn [lk] (not= (:snippet lk) snip)) cur)
+                      :toast (str "Unlocked <" (:tag sel) ">.")}}
+            (let [entry {:id (str "lock-" (next-id))
+                         :tag (or (:tag sel) "element")
+                         :line (or (:line sel) 1)
+                         :snippet snip}]
+              {:locals {:locked-spans (conj cur entry)
+                        :craft-cmd {:id (next-id) :kind "span.locked"
+                                    :tag (:tag entry) :line (:line entry) :snippet snip}
+                        :toast (str "Locked <" (:tag entry) "> — protected from loop edits.")}})))
+        {})
+
+      (ec.str/starts-with? term "lock-remove:")
+      (let [lid (ec.str/subs term 12 (count term))]
+        {:locals {:locked-spans (filterv (fn [lk] (not= (:id lk) lid)) (vec (or (:locked-spans locals) [])))
+                  :toast "Unlocked element."}})
+
+      (ec.str/starts-with? term "taste-save:")
+      (let [kind (ec.str/subs term 11 (count term))
+            sel  (:selection locals)
+            tag  (or (:tag sel) "screen")
+            rule (if (= kind "avoid")
+                   (str "Avoid style like <" tag "> (line " (or (:line sel) 1) ")")
+                   (str "Keep crisp rhythm of <" tag "> (line " (or (:line sel) 1) ")"))
+            entry {:id (str "taste-" (next-id))
+                   :kind (if (= kind "avoid") "avoid" "prefer")
+                   :rule rule
+                   :tag tag}]
+        {:locals {:taste-rules (conj (vec (or (:taste-rules locals) [])) entry)
+                  :craft-cmd {:id (next-id) :kind "taste.saved"
+                              :taste-kind (:kind entry) :rule rule :tag tag}
+                  :toast (if (= kind "avoid") "Saved avoid style rule." "Saved preferred style rule.")}})
+
+      (ec.str/starts-with? term "taste-remove:")
+      (let [tid (ec.str/subs term 13 (count term))]
+        {:locals {:taste-rules (filterv (fn [tr] (not= (:id tr) tid)) (vec (or (:taste-rules locals) [])))
+                  :toast "Removed style rule."}})
+
+      (ec.str/starts-with? term "check-waive:")
+      (let [cid (ec.str/subs term 12 (count term))
+            cur (vec (or (:waived-checks locals) []))]
+        {:locals {:waived-checks (if (some (fn [x] (= x cid)) cur) cur (conj cur cid))
+                  :craft-cmd {:id (next-id) :kind "waiver.added" :check-id cid :label cid}
+                  :toast "Waived check for intentional craft."}})
+
       (= term "contract-pin")
       (let [rec (vec (or (:recorded-steps locals) []))
             ass (vec (or (:scenario-asserts locals) []))
@@ -1251,7 +1382,11 @@
                     {:path (:path sel) :node_id (:node-id sel)
                      :span_start (first (:span sel)) :span_end (second (:span sel))
                      :line (:line sel) :col (:col sel) :tag (:tag sel) :snippet (:snippet sel)})
-            contracts (vec (or (:pinned-contracts locals) []))]
+            contracts (vec (or (:pinned-contracts locals) []))
+            dials     (merge {:density 0.45 :emphasis 0.55} (or (:loop-dials locals) {}))
+            taste     (vec (or (:taste-rules locals) []))
+            locks     (vec (or (:locked-spans locals) []))
+            waivers   (vec (or (:waived-checks locals) []))]
         {:locals {:left-tab :scenarios
                   :loop-busy? true
                   :loop-busy-label lbl
@@ -1266,6 +1401,10 @@
                              :step-n (:scenario-at locals)
                              :target t-map
                              :contracts contracts
+                             :dials dials
+                             :taste-rules taste
+                             :locked-spans locks
+                             :waivers waivers
                              :allow-browser (boolean (or (:allow-browser? tpl) (= lid "pixel-geometry")))
                              :model (or (:model locals) DEFAULT-MODEL-ID)}}})
 
@@ -1287,6 +1426,10 @@
                             (if (= "" s) [] (filterv (fn [x] (not= "" x)) (vec (ec.str/split s "\u001e")))))
                 src-str   (if (> (count secs) 5) (nth secs 5) code)
                 cert-str  (if (> (count secs) 6) (nth secs 6) "")
+                find-rows (let [s (if (> (count secs) 7) (nth secs 7) "")]
+                            (if (= "" s) [] (filterv (fn [x] (not= "" x)) (vec (ec.str/split s "\u001e")))))
+                trd-rows  (let [s (if (> (count secs) 8) (nth secs 8) "")]
+                            (if (= "" s) [] (filterv (fn [x] (not= "" x)) (vec (ec.str/split s "\u001e")))))
                 res {:id (at hdr 0 "loop")
                      :loop-id (at hdr 1 "inner-repair")
                      :loop-label (at hdr 2 "Loop")
@@ -1304,6 +1447,10 @@
                      :ratchet-floor (pint hdr 14 85)
                      :ratchet-ok? (not= "0" (at hdr 15 "1"))
                      :champion-role (let [c (at hdr 16 "")] (when (not= "" c) c))
+                     :spans-touched (pint hdr 17 0)
+                     :locked-violations (pint hdr 18 0)
+                     :oscillation-halted? (= "1" (at hdr 19 "0"))
+                     :elapsed-ms (pint hdr 20 0)
                      :viewports (mapv (fn [r] (let [fs (vec (ec.str/split r "\u001f"))]
                                                 {:viewport (at fs 0 "") :size (at fs 1 "") :score (pint fs 2 0)}))
                                       vp-rows)
@@ -1314,8 +1461,16 @@
                                             {:turn (pint fs 0 0) :phase (at fs 1 "") :score (pint fs 2 0) :summary (at fs 3 "")}))
                                   turn-rows)
                      :check-results (mapv (fn [r] (let [fs (vec (ec.str/split r "\u001f"))]
-                                                    {:id (at fs 0 "chk") :label (at fs 1 "") :ok? (= "1" (at fs 2 "1"))}))
+                                                    {:id (at fs 0 "chk") :label (at fs 1 "")
+                                                     :ok? (= "1" (at fs 2 "1"))
+                                                     :waived? (= "1" (at fs 3 "0"))}))
                                           chk-rows)
+                     :critique-findings (mapv (fn [r] (let [fs (vec (ec.str/split r "\u001f"))]
+                                                        {:lens (at fs 0 "Review") :severity (at fs 1 "info") :issue (at fs 2 "")}))
+                                              find-rows)
+                     :tradeoffs (mapv (fn [r] (let [fs (vec (ec.str/split r "\u001f"))]
+                                                {:axis (at fs 0 "") :option-a (at fs 1 "") :option-b (at fs 2 "")}))
+                                      trd-rows)
                      :source (if (= "" src-str) code src-str)
                      :certificate-html cert-str}]
             {:locals {:loop-busy? false

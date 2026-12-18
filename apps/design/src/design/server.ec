@@ -24,7 +24,35 @@
 (def ^:private DIST-DIR "apps/design/dist")
 (def ^:private PENDING (pending/mem-pending :design.chatgpt.oauth))
 (def ^:private RETURN-ORIGINS (ec.system/ephemeral-atom {}))
+(def ^:private LIVE-LOOP-EVENTS (ec.system/ephemeral-atom []))
 (def ^:private APP-NAME "Enchant Design")
+
+(defn- telemetry-base-url []
+  (let [u (ec.sys/env "DESIGN_TELEMETRY_URL")]
+    (if (and (string? u) (not (str/blank? u)))
+      (str/replace u #"/+$" "")
+      "http://127.0.0.1:4143")))
+
+(defn- push-telemetry!
+  "Record telemetry locally for live progress and forward asynchronously to the
+   Enchant Design Telemetry Service (non-blocking, zero latency penalty)."
+  [ev]
+  (let [ev2 (assoc ev :ts_ms (or (:ts_ms ev) (ec.core.time/system-time :millisecond)))]
+    (swap! LIVE-LOOP-EVENTS (fn [v]
+                              (let [v2 (conj (vec (or v [])) ev2)]
+                                (if (> (count v2) 80) (subvec v2 (- (count v2) 80)) v2))))
+    (when-not (= "1" (ec.sys/env "DESIGN_TELEMETRY_OFF"))
+      (let [url (str (telemetry-base-url) "/api/telemetry/event")
+            payload (ec.data.json/encode ev2)]
+        (ec.system.process/spawn
+          (fn []
+            (try
+              (ec.http/request {:method "POST"
+                                :url url
+                                :headers {"content-type" "application/json"}
+                                :body payload
+                                :timeout-ms 1200})
+              (catch _ nil))))))))
 
 (defn- mime-for [path]
   (cond
@@ -32,6 +60,7 @@
     (str/ends-with? path ".css")  "text/css; charset=utf-8"
     (str/ends-with? path ".js")   "text/javascript; charset=utf-8"
     (str/ends-with? path ".wasm") "application/wasm"
+    (str/ends-with? path ".mp4")  "video/mp4"
     (str/ends-with? path ".ec")   "text/plain; charset=utf-8"
     :else "application/octet-stream"))
 
@@ -348,6 +377,31 @@
                             :globals (:globals pb)
                             :loops (mapv loops/public-template-view (:templates pb))}))
 
+          (and (= method "GET") (= path "/api/loops/live"))
+          (json-resp 200 {:ok true
+                          :telemetry_url (telemetry-base-url)
+                          :events (vec (take-last 20 (or @LIVE-LOOP-EVENTS [])))})
+
+          (and (= method "POST") (= path "/api/craft/event"))
+          (let [body (try (ec.data.json/decode (str (:body conn))) (catch _ {}))
+                kind (str (or (get body "kind") "taste.saved"))
+                lconn (agents/ledger-conn swarm)]
+            (try
+              (cond
+                (= kind "taste.saved")
+                (ledger/record-taste! lconn {:id (get body "id")
+                                             :kind (or (get body "taste_kind") "prefer")
+                                             :rule (or (get body "rule") "")
+                                             :tag  (or (get body "tag") "element")})
+                (= kind "span.locked")
+                (ledger/record-lock! lconn {:id (get body "id")
+                                            :tag (or (get body "tag") "element")
+                                            :line (or (get body "line") 1)
+                                            :snippet (or (get body "snippet") "")}))
+              (catch _ nil))
+            (push-telemetry! (assoc body :kind kind))
+            (json-resp 200 {:ok true :kind kind}))
+
           (and (= method "POST") (= path "/api/loops/run"))
           (let [body (try (ec.data.json/decode (str (:body conn))) (catch _ {}))
                 loop-id (or (get body "loop_id") "inner-repair")
@@ -366,6 +420,10 @@
                           :tag (or (get raw-target "tag") "element")
                           :snippet (or (get raw-target "snippet") "")})
                 contracts (vec (or (get body "contracts") []))
+                dials (when (map? (get body "dials")) (get body "dials"))
+                taste-rules (vec (or (get body "taste_rules") []))
+                locked-spans (vec (or (get body "locked_spans") []))
+                waivers (vec (or (get body "waivers") []))
                 model (or (get body "model") chatgpt/DEFAULT-MODEL)
                 allow-br (if (contains? body "allow_browser") (boolean (get body "allow_browser")) false)
                 offline? (or (boolean (get body "offline"))
@@ -378,9 +436,14 @@
                        :step-n step-n
                        :target target
                        :contracts contracts
+                       :dials dials
+                       :taste-rules taste-rules
+                       :locked-spans locked-spans
+                       :waivers waivers
                        :handle handle
                        :model model
                        :allow-browser? allow-br
+                       :on-telemetry push-telemetry!
                        :ledger-conn (agents/ledger-conn swarm)})]
             (json-resp (if (:ok res) 200 400) (loops/public-loop-response res)))
 
@@ -392,6 +455,7 @@
               (json-resp 400 {:ok false :error "Missing loop id"})
               (try
                 (ledger/approve-loop! (agents/ledger-conn swarm) lid reason)
+                (push-telemetry! {:kind "loop.approve" :run_id lid :override_reason reason})
                 (json-resp 200 {:ok true :id lid :org_state "PROMOTED" :override_reason reason})
                 (catch ex
                   (json-resp 409 {:ok false :id lid :error (str ex)})))))

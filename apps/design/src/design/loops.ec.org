@@ -189,14 +189,133 @@ review gate.
                         (or rows []))]
     {:weights weights :mins mins :rows (vec (or rows []))}))
 
+(defn- parse-block-header-args
+  "Parse Org Babel header args on a `#+begin_src lang :k v ...` line."
+  [header-line]
+  (let [s (str/trim (str (or header-line "")))
+        m (re-find #"(?i)^#\+begin_src\s+(\S+)(.*)$" s)]
+    (when m
+      (let [lang (str/lower-case (second m))
+            rest-s (str/trim (nth m 2))
+            pairs (re-seq #":([a-zA-Z0-9_-]+)\s+(\"[^\"]*\"|\{[^\}]*\}|<<[^>]+>>|\S+)" rest-s)
+            args (reduce (fn [acc [_ k v]]
+                           (let [clean (cond
+                                         (and (str/starts-with? v "\"") (str/ends-with? v "\"") (>= (count v) 2))
+                                         (subs v 1 (- (count v) 1))
+                                         :else v)]
+                             (assoc acc (keyword (str/lower-case k)) clean)))
+                         {}
+                         pairs)]
+        {:lang lang :args args}))))
+
+(defn- extract-block-body [block-text]
+  (let [lines (str/split-lines (str (or block-text "")))]
+    (if (<= (count lines) 2)
+      ""
+      (str/join "\n" (subvec (vec lines) 1 (- (count lines) 1))))))
+
+(defn- extract-named-blocks
+  "Extract all `#+begin_src ...` blocks (with optional preceding `#+NAME: ...`)
+   directly under `parent-node`."
+  [tree parent-node]
+  (let [cids (vec (:children parent-node))]
+    (loop [i 0 pending-name nil acc []]
+      (if (>= i (count cids))
+        acc
+        (let [cn (org/node tree (nth cids i))
+              k  (:kind cn)
+              txt (node-text-slice tree cn)]
+          (cond
+            (= :keyword k)
+            (let [m (re-find #"(?i)^#\+NAME:\s*(\S+)" (str/trim txt))]
+              (recur (+ i 1) (if m (second m) pending-name) acc))
+
+            (= :block k)
+            (let [lines (str/split-lines txt)
+                  hdr (parse-block-header-args (first lines))
+                  body (str/trim (extract-block-body txt))]
+              (recur (+ i 1) nil
+                     (if hdr
+                       (conj acc {:name (or pending-name (str "block-" (count acc)))
+                                  :lang (:lang hdr)
+                                  :args (:args hdr)
+                                  :body body})
+                       acc)))
+
+            :else
+            (recur (+ i 1) nil acc)))))))
+
+(defn- normalize-dial-rows [rows]
+  (vec
+    (keep (fn [r]
+            (when (:dial r)
+              (let [id-s (str/lower-case (str (:dial r)))]
+                {:id      (keyword id-s)
+                 :slug    id-s
+                 :label   (str (or (:label r) (str/capitalize id-s)))
+                 :low     (str (or (:low r) "Low"))
+                 :high    (str (or (:high r) "High"))
+                 :default (let [d (:default r)]
+                            (if (number? d) (max 0.0 (min 1.0 (* 1.0 d))) 0.5))})))
+          (or rows []))))
+
+(defn- normalize-monitor-rows [rows]
+  (vec
+    (keep (fn [r]
+            (when (:monitor r)
+              {:id     (keyword (str/lower-case (str (:monitor r))))
+               :limit  (if (number? (:limit r)) (:limit r) 1)
+               :action (keyword (str/lower-case (str (or (:action r) "warn"))))
+               :label  (str (or (:label r) (:monitor r)))}))
+          (or rows []))))
+
+(defn- normalize-prompt-blocks [blocks]
+  (vec
+    (keep (fn [b]
+            (when (= "prompt" (:lang b))
+              {:name          (:name b)
+               :role          (keyword (str/lower-case (str (or (get-in b [:args :role]) "editor"))))
+               :lens          (str (or (get-in b [:args :lens]) (str/capitalize (str/replace (:name b) #"-" " "))))
+               :input         (get-in b [:args :input])
+               :output-schema (get-in b [:args :output-schema])
+               :body          (:body b)}))
+          (or blocks []))))
+
+(defn- normalize-claim-blocks [blocks]
+  (vec
+    (keep (fn [b]
+            (when (and (= "enchant" (:lang b)) (get-in b [:args :check]))
+              {:id       (keyword (:name b))
+               :label    (str (get-in b [:args :check]))
+               :mode     (keyword (str/lower-case (str (or (get-in b [:args :mode]) "bounded"))))
+               :expr-src (:body b)}))
+          (or blocks []))))
+
+(defn resolve-noweb
+  "Expand Org Noweb `<<ref>>` references against `ctx-map` (with cycle guard)."
+  ([text ctx-map] (resolve-noweb text ctx-map 0))
+  ([text ctx-map depth]
+   (if (or (>= depth 5) (not (string? text)) (not (str/includes? text "<<")))
+     (str (or text ""))
+     (let [next-s (str/replace text #"<<([a-zA-Z0-9_-]+)>>"
+                    (fn [[full k]]
+                      (let [v (or (get ctx-map k) (get ctx-map (keyword k)))]
+                        (if (some? v) (str v) full))))]
+       (if (= next-s text)
+         next-s
+         (resolve-noweb next-s ctx-map (+ depth 1)))))))
+
 (defn parse-loop-playbook
   "Compile any literate `.ec.org` Loop Template playbook string into executable
-   templates (each with `:pipeline`, `:checks`, `:scoring`, and plain-English UI
-   metadata) using `dev.source.org/read-tree`."
+   templates (v1 + v2: `:pipeline`, `:checks`, `:claims`, `:prompts`, `:dials`,
+   `:monitors`, `:scoring`, and plain-English UI metadata) via `dev.source.org/read-tree`."
   [org-src]
   (let [tree    (org/read-tree (or org-src ""))
         todo    (:todo tree)
         globals (parse-global-properties tree)
+        root-n  (org/node tree 0)
+        shared-blocks (into {} (map (fn [b] [(:name b) (:body b)])
+                                    (extract-named-blocks tree root-n)))
         secs    (org/sections tree)
         templates
         (vec
@@ -207,12 +326,24 @@ review gate.
                 (when raw-id
                   (let [lid-kw (keyword (str raw-id))
                         subs   (section-subtrees tree sec)
-                        pipe-sec (first (filter #(str/includes? (str/lower-case (str (:title %))) "pipeline") subs))
-                        chk-sec  (first (filter #(str/includes? (str/lower-case (str (:title %))) "check") subs))
-                        scr-sec  (first (filter #(str/includes? (str/lower-case (str (:title %))) "scor") subs))
-                        pipeline (normalize-pipeline-rows (first (when pipe-sec (section-tables tree pipe-sec))))
-                        checks   (if chk-sec (section-checklists tree chk-sec) [])
-                        scoring  (normalize-scoring-rows (first (when scr-sec (section-tables tree scr-sec))))]
+                        find-sub (fn [needle]
+                                   (first (filter #(str/includes? (str/lower-case (str (:title %))) needle) subs)))
+                        pipe-sec  (find-sub "pipeline")
+                        chk-sec   (find-sub "check")
+                        scr-sec   (find-sub "scor")
+                        dial-sec  (find-sub "dial")
+                        mon-sec   (find-sub "monitor")
+                        prm-sec   (find-sub "prompt")
+                        clm-sec   (find-sub "claim")
+                        pipeline  (normalize-pipeline-rows (first (when pipe-sec (section-tables tree pipe-sec))))
+                        checks    (if chk-sec (section-checklists tree chk-sec) [])
+                        scoring   (normalize-scoring-rows (first (when scr-sec (section-tables tree scr-sec))))
+                        dials     (normalize-dial-rows (first (when dial-sec (section-tables tree dial-sec))))
+                        monitors  (normalize-monitor-rows (first (when mon-sec (section-tables tree mon-sec))))
+                        all-blks  (vec (concat (extract-named-blocks tree sec)
+                                               (mapcat #(extract-named-blocks tree %) subs)))
+                        prompts   (normalize-prompt-blocks (if prm-sec (extract-named-blocks tree prm-sec) all-blks))
+                        claims    (normalize-claim-blocks (if clm-sec (extract-named-blocks tree clm-sec) all-blks))]
                     {:id               lid-kw
                      :slug             (str raw-id)
                      :title            (:title sec)
@@ -229,6 +360,11 @@ review gate.
                      :note-placeholder (or (:note-placeholder props) "Optional note for this loop...")
                      :allow-browser?   (boolean (:allow-browser props))
                      :tags             (vec (or (:tags sec) []))
+                     :dials            dials
+                     :monitors         monitors
+                     :prompts          prompts
+                     :claims           claims
+                     :shared-blocks    shared-blocks
                      :pipeline         pipeline
                      :checks           checks
                      :scoring          scoring}))))
@@ -236,6 +372,7 @@ review gate.
     {:lifecycle {:active (vec (:todo todo))
                  :terminal (vec (:done todo))}
      :globals globals
+     :shared-blocks shared-blocks
      :loops templates
      :templates templates
      :loops-by-id (into {} (map (fn [l] [(:id l) l]) templates))
@@ -272,9 +409,12 @@ review gate.
        (assoc (parse-loop-playbook FALLBACK-TEMPLATES-ORG) :source-paths [:embedded])
        (let [parsed (mapv #(parse-loop-playbook (ec.io.files/read %)) files)
              base   (first parsed)
-             merged-templates (vec (mapcat :templates parsed))]
+             shared (reduce merge {} (map :shared-blocks parsed))
+             merged-templates (mapv #(update % :shared-blocks (fn [m] (merge shared m)))
+                                    (vec (mapcat :templates parsed)))]
          {:lifecycle (:lifecycle base)
           :globals (:globals base)
+          :shared-blocks shared
           :loops merged-templates
           :templates merged-templates
           :loops-by-id (into {} (map (fn [t] [(:id t) t]) merged-templates))
@@ -451,22 +591,226 @@ review gate.
               {:id id :label label :ok? ok?})))
         (or checks [])))))
 
+;; ── Safe Bounded Verifiable Claims Evaluator (No Arbitrary Eval) ───────────
+;; Inspired by `dev.notebook.evaluation` + `logic.question`: evaluates pure
+;; reader S-expressions with a strict 128-step budget and whitelisted ops only.
+
+(defn- eval-bounded-form [env form budget]
+  (when (< (swap! budget dec) 0)
+    (throw (ex-info "Bounded claim step limit exceeded" {:reason :step-limit})))
+  (cond
+    (or (nil? form) (boolean? form) (number? form) (string? form) (keyword? form))
+    form
+
+    (symbol? form)
+    (let [s (name form)
+          k (keyword s)]
+      (cond
+        (contains? env s) (get env s)
+        (contains? env k) (get env k)
+        (contains? env form) (get env form)
+        :else (throw (ex-info (str "Unknown claim metric: " s) {:reason :unknown-symbol :sym s}))))
+
+    (vector? form)
+    (mapv #(eval-bounded-form env % budget) form)
+
+    (seq? form)
+    (let [op (first form)
+          op-s (when (symbol? op) (name op))
+          args (rest form)]
+      (case op-s
+        "and"
+        (loop [xs args]
+          (if (empty? xs)
+            true
+            (let [v (eval-bounded-form env (first xs) budget)]
+              (if v (recur (rest xs)) false))))
+
+        "or"
+        (loop [xs args]
+          (if (empty? xs)
+            false
+            (let [v (eval-bounded-form env (first xs) budget)]
+              (if v true (recur (rest xs))))))
+
+        "not"
+        (not (eval-bounded-form env (first args) budget))
+
+        "forall"
+        (let [bindings (first args)
+              body     (second args)
+              binder   (name (first bindings))
+              dom      (eval-bounded-form env (second bindings) budget)]
+          (if-not (or (sequential? dom) (set? dom))
+            (throw (ex-info "forall expects finite collection" {:reason :non-finite}))
+            (loop [xs (seq dom)]
+              (if (empty? xs)
+                true
+                (let [item (first xs)
+                      ok?  (eval-bounded-form (assoc env binder item (keyword binder) item) body budget)]
+                  (if ok? (recur (rest xs)) false))))))
+
+        "exists"
+        (let [bindings (first args)
+              body     (second args)
+              binder   (name (first bindings))
+              dom      (eval-bounded-form env (second bindings) budget)]
+          (if-not (or (sequential? dom) (set? dom))
+            (throw (ex-info "exists expects finite collection" {:reason :non-finite}))
+            (boolean
+              (some (fn [item]
+                      (eval-bounded-form (assoc env binder item (keyword binder) item) body budget))
+                    dom))))
+
+        "get"
+        (let [m (eval-bounded-form env (first args) budget)
+              k (eval-bounded-form env (second args) budget)
+              d (when (> (count args) 2) (eval-bounded-form env (nth args 2) budget))]
+          (if (map? m)
+            (if (contains? m k)
+              (get m k)
+              (if (and (keyword? k) (contains? m (name k))) (get m (name k)) d))
+            d))
+
+        "count"  (count (or (eval-bounded-form env (first args) budget) []))
+        "empty?" (empty? (eval-bounded-form env (first args) budget))
+        "="      (apply = (mapv #(eval-bounded-form env % budget) args))
+        "not="   (apply not= (mapv #(eval-bounded-form env % budget) args))
+        "<"      (apply < (mapv #(eval-bounded-form env % budget) args))
+        "<="     (apply <= (mapv #(eval-bounded-form env % budget) args))
+        ">"      (apply > (mapv #(eval-bounded-form env % budget) args))
+        ">="     (apply >= (mapv #(eval-bounded-form env % budget) args))
+        "+"      (apply + (mapv #(eval-bounded-form env % budget) args))
+        "-"      (apply - (mapv #(eval-bounded-form env % budget) args))
+        "*"      (apply * (mapv #(eval-bounded-form env % budget) args))
+        (throw (ex-info (str "Unsupported bounded claim op: " op-s) {:reason :unsupported-op :op op-s}))))
+
+    :else
+    (throw (ex-info "Unsupported claim form" {:reason :unsupported-form}))))
+
+(defn count-locked-violations
+  "Count how many designer-locked snippets are missing or mutated in `cur-src`."
+  [cur-src locked-spans]
+  (let [s (str (or cur-src ""))]
+    (count
+      (filter (fn [lk]
+                (let [snip (str/trim (str (or (:snippet lk) (get lk "snippet") "")))]
+                  (and (not (str/blank? snip))
+                       (not (str/includes? s snip)))))
+              (or locked-spans [])))))
+
+(defn estimate-spans-touched
+  "Estimate how many lines/spans changed between `before-src` and `after-src`."
+  [before-src after-src]
+  (let [a (str/split-lines (str (or before-src "")))
+        b (str/split-lines (str (or after-src "")))
+        n (max (count a) (count b))]
+    (loop [i 0 diffs 0]
+      (if (>= i n)
+        diffs
+        (let [la (if (< i (count a)) (nth a i) nil)
+              lb (if (< i (count b)) (nth b i) nil)]
+          (recur (+ i 1) (if (= la lb) diffs (+ diffs 1))))))))
+
+(defn- build-claim-env [compiled base-eval locked-spans dials]
+  (let [src (str (or (:source compiled) ""))
+        src-low (str/lower-case src)
+        pux (:page-ux base-eval)
+        crez (:contracts base-eval)
+        vps (mapv (fn [v]
+                    {:name (str (or (:viewport v) "vp"))
+                     :score (int (or (:score v) 85))
+                     :overflow (if (:overflow? v) 1 0)
+                     :under44 (int (or (:under44 v) 0))
+                     :contrast-fails (int (or (:contrast-fails v) 0))})
+                  (or (get-in base-eval [:ergonomics :viewports]) []))
+        jargon-n (count (filter #(str/includes? src-low %)
+                                ["wasm" "datom" "bitemporal" "choreography" "oklch" "wcag" "pareto" ".ec.org"]))
+        unlabeled-n (count (filter #(str/includes? (str/lower-case (str %)) "aria-label")
+                                   (or (:diagnostics pux) [])))
+        prim-n (count (re-seq #"app-btn-solid|ds-btn-primary" src))
+        locked-v (count-locked-violations src locked-spans)]
+    {:overall           (int (or (:overall base-eval) 0))
+     :functional        (int (or (get-in base-eval [:axes :functional]) 0))
+     :clarity           (int (or (get-in base-eval [:axes :clarity]) 0))
+     :ergonomics        (int (or (get-in base-eval [:axes :ergonomics]) 0))
+     :efficiency        (int (or (get-in base-eval [:axes :efficiency]) 0))
+     :primary-ctas      prim-n
+     :jargon-count      jargon-n
+     :unlabeled-inputs  unlabeled-n
+     :contracts-kept    (int (or (:kept crez) 0))
+     :contracts-total   (int (or (:total crez) 0))
+     :locked-violations locked-v
+     :viewports         vps
+     :dial-density      (double (or (:density dials) (get dials "density") 0.45))
+     :dial-emphasis     (double (or (:emphasis dials) (get dials "emphasis") 0.55))}))
+
+(defn eval-bounded-claim
+  "Safely evaluate one `.ec.org` `#+begin_src enchant :check ... :mode bounded`
+   claim against `env` without arbitrary `eval`."
+  [claim env waivers]
+  (let [cid (:id claim)
+        waived? (boolean (or (contains? waivers cid)
+                             (contains? waivers (name cid))))]
+    (if waived?
+      {:id cid :label (:label claim) :ok? true :verdict :waived :mode :bounded :waived? true :steps-used 0}
+      (try
+        (let [form   (read-string (:expr-src claim))
+              budget (atom 128)
+              res    (boolean (eval-bounded-form env form budget))
+              used   (- 128 @budget)]
+          {:id cid
+           :label (:label claim)
+           :ok? res
+           :verdict (if res :proven :refuted)
+           :mode :bounded
+           :waived? false
+           :steps-used used})
+        (catch ex
+          {:id cid
+           :label (:label claim)
+           :ok? false
+           :verdict :unknown
+           :mode :bounded
+           :waived? false
+           :error (str ex)})))))
+
+(defn- normalize-waivers [ws]
+  (set (mapcat (fn [w]
+                 (let [s (str (if (keyword? w) (name w) w))]
+                   [s (keyword s)]))
+               (or ws []))))
+
+(defn- normalize-dials [raw-dials template]
+  (let [defaults (into {} (map (fn [d] [(:id d) (:default d)]) (or (:dials template) [])))]
+    (reduce-kv (fn [acc k v]
+                 (let [kw (if (keyword? k) k (keyword (str/lower-case (str k))))
+                       num (cond (number? v) (* 1.0 v)
+                                 (string? v) (try (* 1.0 (read-string v)) (catch _ nil))
+                                 :else nil)]
+                   (if num (assoc acc kw (max 0.0 (min 1.0 num))) acc)))
+               defaults
+               (or raw-dials {}))))
+
 (defn score-candidate
-  "Score `compiled` across the 4 axes using the active Org template's `** Scoring` weights."
+  "Score `compiled` across the 4 axes using the active Org template's `** Scoring`
+   weights, `** Checks`, and safe bounded `** Verifiable Claims`."
   ([compiled] (score-candidate compiled {}))
-  ([compiled {:keys [contracts template browser-audit viewports note]}]
+  ([compiled {:keys [contracts template browser-audit viewports note locked-spans dials waivers]}]
    (let [ver   (ds/run-verification compiled)
          pux   (ux/evaluate-page-ux compiled)
          jres  (ux/evaluate-journey-ux compiled)
          jux   (:journey-ux jres)
          crez  (evaluate-contracts compiled contracts)
          ergo  (or browser-audit (evaluate-oklch-ergonomics compiled viewports))
+         locked-v (count-locked-violations (:source compiled) locked-spans)
          func-score (clamp100
                       (+ (if (:ok ver) 65 25)
                          (if (:all-kept? crez) 35 (if (> (:total crez) 0)
                                                     (* 35.0 (/ (* 1.0 (:kept crez)) (* 1.0 (:total crez))))
                                                     35))
-                         (- (* 15 (or (:refuted-count ver) 0)))))
+                         (- (* 15 (or (:refuted-count ver) 0)))
+                         (- (* 20 locked-v))))
          clar-score (clamp100 (:overall pux))
          ergo-score (clamp100 (:score ergo))
          eff-score  (clamp100 (:overall jux))
@@ -484,6 +828,8 @@ review gate.
                      :else "F")
          diags (vec (distinct
                       (concat
+                        (when (> locked-v 0)
+                          [(str "[Locked span] " locked-v " locked element(s) were modified")])
                         (when-not (:ok ver)
                           (mapv (fn [b] (str "[Flow step " (:step b) "] " (:msg b)))
                                 (scenario/refuted (:result ver))))
@@ -494,8 +840,10 @@ review gate.
                               (take 6 (:span-violations ergo))))))
          base-eval {:overall overall
                     :grade grade
-                    :proven? (and (:ok ver) (:all-kept? crez) (get-in jux [:logic-proof :proven?] true))
-                    :verdict (if (and (:ok ver) (:all-kept? crez)) :proven :refuted)
+                    :proven? (and (:ok ver) (:all-kept? crez) (= 0 locked-v)
+                                  (get-in jux [:logic-proof :proven?] true))
+                    :verdict (if (and (:ok ver) (:all-kept? crez) (= 0 locked-v)) :proven :refuted)
+                    :locked-violations locked-v
                     :axes {:functional func-score
                            :clarity    clar-score
                            :ergonomics ergo-score
@@ -508,8 +856,22 @@ review gate.
                     :ergonomics ergo
                     :diagnostics diags
                     :certificate-html (or (:certificate-html jres) (ds/render-certificate ver))}
-         chk-res (evaluate-template-checks compiled base-eval (:checks template) note)]
-     (assoc base-eval :check-results chk-res))))
+         w-set   (normalize-waivers waivers)
+         eff-dials (normalize-dials dials template)
+         raw-chks (evaluate-template-checks compiled base-eval (:checks template) note)
+         chk-res  (mapv (fn [c]
+                          (let [wv? (or (contains? w-set (:id c)) (contains? w-set (name (:id c))))]
+                            (assoc c :mode :checklist
+                                     :waived? wv?
+                                     :ok? (or (:ok? c) wv?)
+                                     :verdict (cond wv? :waived (:ok? c) :proven :else :refuted))))
+                        raw-chks)
+         c-env    (build-claim-env compiled base-eval locked-spans eff-dials)
+         claim-res (mapv #(eval-bounded-claim % c-env w-set) (or (:claims template) []))]
+     (assoc base-eval
+            :check-results (vec (concat chk-res claim-res))
+            :bounded-claims claim-res
+            :claim-env c-env))))
 
 ;; ── Witness Construction, Surgical Span Fixes & Deterministic/Live Repair ───
 
@@ -532,28 +894,183 @@ review gate.
      :target target
      :title (:title compiled)}))
 
-(defn witness->repair-prompt [compiled witness]
-  (str "DESIGN LOOP REPAIR (preserve every pinned flow):\n"
-       "- App: " (:title compiled) "\n"
-       "- Current score: " (:overall witness) "/100 " (pr-str (:axes witness)) "\n"
-       (when (:human-note witness)
-         (str "- Designer note (HIGHEST PRIORITY): " (:human-note witness) "\n"))
-       (when (:target witness)
-         (str "- Selected element: " (get-in witness [:target :tag])
-              " (line " (get-in witness [:target :line]) ")\n"
-              "  Snippet: " (get-in witness [:target :snippet]) "\n"))
-       (when (:refuted-claim witness)
-         (str "- Failing step " (:step witness) ": " (:refuted-claim witness) "\n"
-              "- State: " (pr-str (:frame-state witness)) "\n"))
-       (when (seq (:failed-checks witness))
-         (str "- Template checks to satisfy:\n  * "
-              (str/join "\n  * " (map :label (:failed-checks witness))) "\n"))
-       (when (seq (:contracts-refuted witness))
-         (str "- Broken pinned flows (MUST FIX): " (str/join "; " (:contracts-refuted witness)) "\n"))
-       (when (seq (:diagnostics witness))
-         (str "- Diagnostics:\n  * " (str/join "\n  * " (:diagnostics witness)) "\n"))
-       "\nReturn ONLY the complete updated Enchant app map `{...}`.\n\n"
-       "Current source:\n" (:source compiled)))
+(defn- format-taste-rules [rules]
+  (if (empty? rules)
+    "None saved yet."
+    (str/join "\n"
+      (mapv (fn [r]
+              (str "- [" (str/upper-case (str (or (:kind r) (get r "kind") "prefer"))) "] "
+                   (or (:rule r) (get r "rule") (:text r) (get r "text") "")))
+            rules))))
+
+(defn- format-locked-spans [locks]
+  (if (empty? locks)
+    "None locked."
+    (str/join "\n"
+      (mapv (fn [lk]
+              (str "- LOCKED line " (or (:line lk) (get lk "line") "?") ": "
+                   (or (:snippet lk) (get lk "snippet") "")))
+            locks))))
+
+(defn compile-template-prompt
+  "Compile a template's named `#+begin_src prompt` block by resolving all Noweb
+   `<<ref>>` references (shared blocks, dials, taste rules, locked spans,
+   live witness, pinned contracts, prior lens output) and computing its SHA-256 digest."
+  [template prompt-block ctx]
+  (let [shared (or (:shared-blocks template) {})
+        prompt-bodies (into {} (map (fn [p] [(:name p) (:body p)]) (or (:prompts template) [])))
+        full-ctx (merge shared prompt-bodies ctx)
+        resolved (resolve-noweb (:body prompt-block) full-ctx)
+        schema-s (when (:output-schema prompt-block)
+                   (resolve-noweb (str (:output-schema prompt-block)) full-ctx))
+        compiled-text (if schema-s
+                        (str resolved "\n\nOutput schema:\n" schema-s)
+                        resolved)
+        digest (ledger/source-digest compiled-text)]
+    {:name (:name prompt-block)
+     :role (:role prompt-block)
+     :lens (:lens prompt-block)
+     :prompt compiled-text
+     :prompt-hash (subs digest 0 (min 12 (count digest)))}))
+
+(defn run-critique-lenses
+  "Execute all `:role :critic` prompt lenses in `template` against `compiled`
+   and `eval-rec`, producing structured findings, design trade-offs, and Noweb prompt hashes."
+  [template compiled eval-rec {:keys [dials taste-rules locked-spans contracts note handle model]}]
+  (let [critics (filterv #(= :critic (:role %)) (or (:prompts template) []))
+        eff-dials (normalize-dials dials template)
+        src (str (or (:source compiled) ""))
+        src-low (str/lower-case src)
+        ctx {"dials" (pr-str eff-dials)
+             "taste-rules" (format-taste-rules taste-rules)
+             "locked-spans" (format-locked-spans locked-spans)
+             "pinned-contracts" (str (count contracts) " pinned flow(s)")
+             "human-note" (or note "None")
+             "live-witness" (str "score=" (:overall eval-rec) "/100 axes=" (pr-str (:axes eval-rec))
+                                 " diagnostics=" (count (:diagnostics eval-rec)))}
+        lens-outputs
+        (mapv
+          (fn [pb]
+            (let [cp (compile-template-prompt template pb ctx)
+                  lens-low (str/lower-case (str (:lens pb)))
+                  findings
+                  (cond
+                    (str/includes? lens-low "hierarchy")
+                    (let [f1 (when-not (str/includes? src "app-btn-solid")
+                               {:lens (:lens pb) :severity :high :span "primary-action"
+                                :issue "No primary accent button stands out as the focal action"
+                                :why "Users scan for one clear next step before reading secondary controls."})
+                          f2 (when (and (>= (double (or (:emphasis eff-dials) 0.5)) 0.65)
+                                        (str/includes? src ":system :atelier"))
+                               {:lens (:lens pb) :severity :medium :span "theme"
+                                :issue "Contrast dial is set toward Bold while theme is soft Atelier"
+                                :why "Stronger surface/accent contrast clarifies visual focal weight."})
+                          f3 (when (<= (get-in eval-rec [:axes :clarity] 100) 88)
+                               {:lens (:lens pb) :severity :medium :span "layout"
+                                :issue "Visual grouping and spacing can be tightened for faster scanning"
+                                :why "Clear hierarchy reduces cognitive load on first glance."})]
+                      (vec (remove nil? [f1 f2 f3])))
+
+                    (or (str/includes? lens-low "copy") (str/includes? lens-low "microcopy"))
+                    (let [jarg (filterv #(str/includes? src-low %) ["wasm" "datom" "oklch" "wcag" "pareto" ".ec.org"])
+                          f1 (when (seq jarg)
+                               {:lens (:lens pb) :severity :high :span "copy"
+                                :issue (str "Internal engineering term(s) visible: " (str/join ", " jarg))
+                                :why "Plain user language makes every control immediately understandable."})
+                          f2 (when (> (get-in eval-rec [:claim-env :unlabeled-inputs] 0) 0)
+                               {:lens (:lens pb) :severity :high :span "inputs"
+                                :issue "One or more input fields lack clear accessible labels"
+                                :why "Clear labels help both keyboard users and first-time visitors."})]
+                      (vec (remove nil? [f1 f2])))
+
+                    (str/includes? lens-low "mobile")
+                    (let [viols (or (get-in eval-rec [:ergonomics :span-violations]) [])]
+                      (if (seq viols)
+                        (mapv (fn [v]
+                                {:lens (:lens pb) :severity :high :span (or (:designSpan v) "viewport")
+                                 :issue (str (:label v) " (" (:kind v) ")")
+                                 :why (or (:detail v) "Keep touch targets >= 44px and prevent phone overflow.")})
+                              (take 3 viols))
+                        []))
+
+                    :else
+                    (if (seq (:diagnostics eval-rec))
+                      [{:lens (:lens pb) :severity :medium :span "screen"
+                        :issue (str (first (:diagnostics eval-rec)))
+                        :why "Resolving this lifts overall flow clarity."}]
+                      []))]
+              {:name (:name pb)
+               :lens (:lens pb)
+               :prompt-hash (:prompt-hash cp)
+               :findings findings}))
+          critics)
+        all-findings (vec (mapcat :findings lens-outputs))
+        dens (double (or (:density eff-dials) 0.45))
+        emph (double (or (:emphasis eff-dials) 0.55))
+        tradeoffs
+        (vec
+          (remove nil?
+            [(when (and (>= (count critics) 2) (> dens 0.65))
+               {:axis "Spacing vs. Tap Comfort"
+                :option-a "Compact information density"
+                :option-b "Generous 44px touch breathing room"
+                :lenses (mapv :lens (take 2 critics))})
+             (when (and (>= (count critics) 1) (> emph 0.7))
+               {:axis "Focal Contrast vs. Visual Calm"
+                :option-a "High-contrast primary emphasis"
+                :option-b "Quiet editorial restraint"
+                :lenses [(or (:lens (first critics)) "Visual hierarchy")]})]))]
+    {:lenses (mapv #(select-keys % [:name :lens :prompt-hash]) lens-outputs)
+     :findings (if (seq all-findings)
+                 all-findings
+                 [{:lens (or (:lens (first critics)) "Design review")
+                   :severity :ok :span "screen"
+                   :issue "Hierarchy, copy, and controls are clean and well-balanced"
+                   :why "All critique lenses passed without high-severity issues."}])
+     :tradeoffs tradeoffs
+     :prompt-hashes (mapv (fn [l] {:name (:name l) :lens (:lens l) :hash (:prompt-hash l)}) lens-outputs)}))
+
+(defn witness->repair-prompt
+  ([compiled witness] (witness->repair-prompt compiled witness nil))
+  ([compiled witness {:keys [template dials taste-rules locked-spans contracts critique]}]
+   (let [editor-blk (first (filter #(= :editor (:role %)) (or (:prompts template) [])))
+         base-body  (str "DESIGN LOOP REPAIR (preserve every pinned flow):\n"
+                         "- App: " (:title compiled) "\n"
+                         "- Current score: " (:overall witness) "/100 " (pr-str (:axes witness)) "\n"
+                         (when (:human-note witness)
+                           (str "- Designer note (HIGHEST PRIORITY): " (:human-note witness) "\n"))
+                         (when (:target witness)
+                           (str "- Selected element: " (get-in witness [:target :tag])
+                                " (line " (get-in witness [:target :line]) ")\n"
+                                "  Snippet: " (get-in witness [:target :snippet]) "\n"))
+                         (when (:refuted-claim witness)
+                           (str "- Failing step " (:step witness) ": " (:refuted-claim witness) "\n"
+                                "- State: " (pr-str (:frame-state witness)) "\n"))
+                         (when (seq (:failed-checks witness))
+                           (str "- Template checks to satisfy:\n  * "
+                                (str/join "\n  * " (map :label (:failed-checks witness))) "\n"))
+                         (when (seq (:contracts-refuted witness))
+                           (str "- Broken pinned flows (MUST FIX): " (str/join "; " (:contracts-refuted witness)) "\n"))
+                         (when (seq (:diagnostics witness))
+                           (str "- Diagnostics:\n  * " (str/join "\n  * " (:diagnostics witness)) "\n"))
+                         (when (seq locked-spans)
+                           (str "- LOCKED SPANS (DO NOT MODIFY):\n" (format-locked-spans locked-spans) "\n"))
+                         (when (seq taste-rules)
+                           (str "- DESIGNER STYLE RULES:\n" (format-taste-rules taste-rules) "\n"))
+                         "\nReturn ONLY the complete updated Enchant app map `{...}`.\n\n"
+                         "Current source:\n" (:source compiled))]
+     (if editor-blk
+       (let [cp (compile-template-prompt template editor-blk
+                  {"dials" (pr-str (or dials {}))
+                   "taste-rules" (format-taste-rules taste-rules)
+                   "locked-spans" (format-locked-spans locked-spans)
+                   "pinned-contracts" (str (count contracts) " pinned flow(s)")
+                   "human-note" (or (:human-note witness) "None")
+                   "live-witness" (pr-str (select-keys witness [:overall :axes :failed-checks :diagnostics]))
+                   "hierarchy-critic" (pr-str (:findings critique))
+                   "autofix-copy-critic" (pr-str (:findings critique))})]
+         (str (:prompt cp) "\n\n---\n" base-body))
+       base-body))))
 
 (defn- deterministic-repair-source [src witness]
   (let [s0 (str (or src ""))
@@ -575,21 +1092,33 @@ review gate.
              (str/replace-first s5 "app-btn" "app-btn app-btn-solid")
              s5)
         note-low (str/lower-case (str (or (:human-note witness) "")))
+        taste-str (str/lower-case (format-taste-rules (:taste-rules witness)))
+        dials    (or (:dials witness) {})
+        emph     (double (or (:emphasis dials) 0.55))
+        warmth   (double (or (:warmth dials) 0.50))
         s7 (cond
-             (and (not (str/blank? note-low)) (str/includes? note-low "light"))
+             (or (and (not (str/blank? note-low)) (str/includes? note-low "light"))
+                 (str/includes? taste-str "[prefer] light"))
              (str/replace s6 #":mode\s+:dark" ":mode :light")
-             (and (not (str/blank? note-low)) (str/includes? note-low "dark"))
+             (or (and (not (str/blank? note-low)) (str/includes? note-low "dark"))
+                 (str/includes? taste-str "[prefer] dark"))
              (str/replace s6 #":mode\s+:light" ":mode :dark")
              :else s6)
         s8 (cond
-             (and (not (str/blank? note-low)) (or (str/includes? note-low "vivid") (str/includes? note-low "bold") (str/includes? note-low "contrast")))
+             (or (and (not (str/blank? note-low)) (or (str/includes? note-low "vivid") (str/includes? note-low "bold") (str/includes? note-low "contrast")))
+                 (>= emph 0.78))
              (str/replace s7 #":system\s+:[a-zA-Z0-9_-]+" ":system :reactor")
-             (and (not (str/blank? note-low)) (or (str/includes? note-low "calm") (str/includes? note-low "editorial")))
+             (or (and (not (str/blank? note-low)) (or (str/includes? note-low "calm") (str/includes? note-low "editorial")))
+                 (>= warmth 0.72))
              (str/replace s7 #":system\s+:[a-zA-Z0-9_-]+" ":system :atelier")
-             (and (not (str/blank? note-low)) (or (str/includes? note-low "crisp") (str/includes? note-low "clean")))
+             (or (and (not (str/blank? note-low)) (or (str/includes? note-low "crisp") (str/includes? note-low "clean")))
+                 (<= warmth 0.25))
              (str/replace s7 #":system\s+:[a-zA-Z0-9_-]+" ":system :ledger")
              :else s7)]
-    s8))
+    ;; Locked-span safety: never return an edit that mutates a designer-locked snippet
+    (if (> (count-locked-violations s8 (:locked-spans witness)) 0)
+      s0
+      s8)))
 
 (defn- apply-span-surgical-fix [src violation]
   (let [idx (sm/index-source src)
@@ -627,17 +1156,25 @@ review gate.
           (let [ed (sm/apply-span-edit src sel patched)]
             {:source (:source ed) :inverse (:inverse ed) :selection (:selection ed) :violation violation}))))))
 
-(defn- repair-candidate [compiled witness {:keys [handle model]}]
-  (if handle
-    (let [reply (try
-                  (let [prov (chatgpt/from-connection handle {:model (or model chatgpt/DEFAULT-MODEL)})]
-                    (chatgpt/chat prov [{:role "system" :content engine/SYSTEM-PROMPT}
-                                        {:role "user"   :content (witness->repair-prompt compiled witness)}]))
-                  (catch _ nil))]
-      (if (:ok reply)
-        {:source (or (engine/extract-enchant-source (:ok reply)) (:ok reply)) :via :chatgpt}
-        {:source (deterministic-repair-source (:source compiled) witness) :via :deterministic-fallback}))
-    {:source (deterministic-repair-source (:source compiled) witness) :via :deterministic}))
+(defn- repair-candidate [compiled witness {:keys [handle model template dials taste-rules locked-spans contracts critique]}]
+  (let [w2 (assoc witness :dials dials :taste-rules taste-rules :locked-spans locked-spans)]
+    (if handle
+      (let [reply (try
+                    (let [prov (chatgpt/from-connection handle {:model (or model chatgpt/DEFAULT-MODEL) :timeout-ms 25000})]
+                      (chatgpt/chat prov [{:role "system" :content engine/SYSTEM-PROMPT}
+                                          {:role "user"   :content (witness->repair-prompt compiled w2
+                                                                     {:template template :dials dials
+                                                                      :taste-rules taste-rules
+                                                                      :locked-spans locked-spans
+                                                                      :contracts contracts :critique critique})}]))
+                    (catch _ nil))]
+        (if (:ok reply)
+          (let [cand (or (engine/extract-enchant-source (:ok reply)) (:ok reply))]
+            (if (> (count-locked-violations cand locked-spans) 0)
+              {:source (deterministic-repair-source (:source compiled) w2) :via :locked-guard-fallback}
+              {:source cand :via :chatgpt}))
+          {:source (deterministic-repair-source (:source compiled) w2) :via :deterministic-fallback}))
+      {:source (deterministic-repair-source (:source compiled) w2) :via :deterministic})))
 
 ;; ── Headless Chromium CDP Multi-Viewport Probe ──────────────────────────────
 
@@ -772,35 +1309,70 @@ review gate.
 
 ;; ── Generic Pipeline Stage Interpreter ──────────────────────────────────────
 
+(defn- emit-telemetry! [opts event]
+  (when-let [cb (:on-telemetry opts)]
+    (try (cb (assoc event :ts_ms (ec.core.time/system-time :millisecond)))
+         (catch _ nil))))
+
 (defn- exec-stage [state stage opts]
-  (let [op (:op stage)
+  (let [t0  (ec.core.time/system-time :millisecond)
+        op  (:op stage)
         args (:args stage)
         lbl (:label stage)
         tpl (:template state)
         contracts (:contracts opts)
         note (:note opts)
+        dials (:dials state)
+        taste-rules (:taste-rules opts)
+        locked-spans (:locked-spans opts)
+        waivers (:waivers opts)
+        score-opts {:contracts contracts :template tpl :note note
+                    :dials dials :locked-spans locked-spans :waivers waivers}
         cur-comp (:cur-comp state)
-        cur-eval (:cur-eval state)]
-    (case op
-      :evaluate
-      (let [ev (score-candidate cur-comp {:contracts contracts :template tpl :note note})]
-        (-> state
-            (assoc :cur-eval ev)
-            (update :turns conj {:turn (count (:turns state)) :phase lbl
-                                 :score (:overall ev) :verdict (:verdict ev)
-                                 :summary (str (count (:diagnostics ev)) " item(s) noted")})))
+        cur-eval (:cur-eval state)
+        next-st
+        (case op
+          :evaluate
+          (let [ev (score-candidate cur-comp score-opts)]
+            (-> state
+                (assoc :cur-eval ev)
+                (update :turns conj {:turn (count (:turns state)) :phase lbl
+                                     :score (:overall ev) :verdict (:verdict ev)
+                                     :summary (str (count (:diagnostics ev)) " item(s) noted")})))
 
-      :probe
-      (let [allow-br? (if (contains? opts :allow-browser?) (:allow-browser? opts) (:allow-browser? tpl))
-            b-aud (run-chromium-viewport-audit cur-comp {:allow-browser? allow-br?})
-            ev (score-candidate cur-comp {:contracts contracts :template tpl
-                                          :browser-audit b-aud :viewports args :note note})]
-        (-> state
-            (assoc :cur-eval ev :engine (get-in ev [:ergonomics :engine])
-                   :viewports (get-in ev [:ergonomics :viewports]))
-            (update :turns conj {:turn (count (:turns state)) :phase lbl
-                                 :score (:overall ev) :verdict (:verdict ev)
-                                 :summary (str (count (get-in ev [:ergonomics :span-violations])) " layout spot(s) found")})))
+          :critique
+          (let [cr (run-critique-lenses tpl cur-comp cur-eval
+                     {:dials dials :taste-rules taste-rules :locked-spans locked-spans
+                      :contracts contracts :note note :handle (:handle opts) :model (:model opts)})
+                hi-n (count (filter #(= :high (:severity %)) (:findings cr)))
+                to-n (count (:tradeoffs cr))]
+            (emit-telemetry! opts {:kind "lens.critique"
+                                   :run_id (:run-id state)
+                                   :template_id (name (:id tpl))
+                                   :stage lbl
+                                   :lenses (mapv :lens (:lenses cr))
+                                   :findings_count (count (:findings cr))
+                                   :tradeoffs_count to-n
+                                   :prompt_hashes (:prompt-hashes cr)})
+            (-> state
+                (assoc :critique cr
+                       :prompt-hashes (into (vec (or (:prompt-hashes state) [])) (:prompt-hashes cr)))
+                (update :turns conj {:turn (count (:turns state)) :phase lbl
+                                     :score (:overall cur-eval) :verdict (:verdict cur-eval)
+                                     :summary (str (count (:lenses cr)) " lens(es) · "
+                                                   hi-n " priority note(s)"
+                                                   (when (> to-n 0) (str " · " to-n " trade-off")))})))
+
+          :probe
+          (let [allow-br? (if (contains? opts :allow-browser?) (:allow-browser? opts) (:allow-browser? tpl))
+                b-aud (run-chromium-viewport-audit cur-comp {:allow-browser? allow-br?})
+                ev (score-candidate cur-comp (assoc score-opts :browser-audit b-aud :viewports args))]
+            (-> state
+                (assoc :cur-eval ev :engine (get-in ev [:ergonomics :engine])
+                       :viewports (get-in ev [:ergonomics :viewports]))
+                (update :turns conj {:turn (count (:turns state)) :phase lbl
+                                     :score (:overall ev) :verdict (:verdict ev)
+                                     :summary (str (count (get-in ev [:ergonomics :span-violations])) " layout spot(s) found")})))
 
       :span-fix
       (let [max-n (or (some (fn [a] (when (str/starts-with? a "max:")
@@ -817,8 +1389,13 @@ review gate.
                         [s fixes]))
                     [(:source cur-comp) []]
                     viols)
-            next-r (when (not= patched-src (:source cur-comp))
-                     (engine/compile-ui-source patched-src nil))]
+            patched-src2 (if (and (= :repair (:on-fail stage))
+                                  (< (get-in cur-eval [:axes :ergonomics] 100) 85))
+                           (deterministic-repair-source patched-src
+                             {:span-violations viols :locked-spans locked-spans :dials dials})
+                           patched-src)
+            next-r (when (not= patched-src2 (:source cur-comp))
+                     (engine/compile-ui-source patched-src2 nil))]
         (if (:ok next-r)
           (let [nc (:ok next-r)
                 allow-br? (if (contains? opts :allow-browser?) (:allow-browser? opts) (:allow-browser? tpl))
@@ -854,7 +1431,7 @@ review gate.
                           rec (try
                                 (let [vsrc0 (make-variant-source base-src (:prompt opts) bs)
                                       vsrc  (if (:handle opts)
-                                              (let [prov (chatgpt/from-connection (:handle opts) {:model (or (:model opts) chatgpt/DEFAULT-MODEL)})
+                                              (let [prov (chatgpt/from-connection (:handle opts) {:model (or (:model opts) chatgpt/DEFAULT-MODEL) :timeout-ms 25000})
                                                     r (chatgpt/chat prov [{:role "system" :content engine/SYSTEM-PROMPT}
                                                                           {:role "user" :content (str "Direction: " (:role bs) " (:system :" (name (:system bs))
                                                                                                       ", :mode :" (name (:mode bs)) ").\n\n"
@@ -908,7 +1485,7 @@ review gate.
                                   (deterministic-repair-source {:human-note note}))
                 blend-src (if (:handle opts)
                             (let [r (try
-                                      (let [prov (chatgpt/from-connection (:handle opts) {:model (or (:model opts) chatgpt/DEFAULT-MODEL)})]
+                                      (let [prov (chatgpt/from-connection (:handle opts) {:model (or (:model opts) chatgpt/DEFAULT-MODEL) :timeout-ms 25000})]
                                         (chatgpt/chat prov [{:role "system" :content engine/SYSTEM-PROMPT}
                                                             {:role "user" :content (str "Blend the visual polish of " (:role cl-leader)
                                                                                         " with the smooth flow of " (:role fl-leader)
@@ -944,58 +1521,105 @@ review gate.
                                      :summary (str "Selected: " (:role champ))})))))
 
       :repair
-      (let [use-note? (some #(= "note" %) args)
-            eff-note  (when use-note? note)
-            limit     (int (or (:max-turns opts) (:max-turns tpl) 3))
-            target    (int (or (:target-score opts) (:target-score tpl) 90))
-            eps       (int (or (:plateau-epsilon state) 1))]
+      (let [use-note?  (some #(= "note" %) args)
+            use-dials? (some #(= "dials" %) args)
+            eff-note   (when use-note? note)
+            limit      (int (or (:max-turns opts) (:max-turns tpl) 3))
+            target     (int (or (:target-score opts) (:target-score tpl) 90))
+            eps        (int (or (:plateau-epsilon state) 1))]
         (loop [turn 1
                cc cur-comp
                ce cur-eval
                bc cur-comp
                be cur-eval
-               ts (:turns state)]
+               ts (:turns state)
+               seen-sigs #{(ledger/source-digest (:source cur-comp))}
+               osc? false]
           (let [all-chk? (every? :ok? (:check-results ce))
                 clean? (and (:proven? ce) (>= (:overall ce) target)
                             (get-in ce [:contracts :all-kept?]) all-chk?
-                            (or (not use-note?) (> turn 1) (str/blank? (str (or eff-note "")))))]
+                            (or (not use-note?) (> turn 1) (str/blank? (str (or eff-note ""))))
+                            (or (not use-dials?) (> turn 1)))]
             (if (or clean? (> turn limit))
-              (assoc state :cur-comp bc :cur-eval be :turns ts)
+              (assoc state :cur-comp bc :cur-eval be :turns ts
+                           :oscillation-halted? (or (:oscillation-halted? state) osc?))
               (let [wit (build-refutation-witness cc ce {:note eff-note :step-n (:step-n opts) :target (:target opts)})
-                    rep (repair-candidate cc wit {:handle (:handle opts) :model (:model opts)})
+                    rep (repair-candidate cc wit {:handle (:handle opts) :model (:model opts)
+                                                  :template tpl :dials dials
+                                                  :taste-rules taste-rules :locked-spans locked-spans
+                                                  :contracts contracts :critique (:critique state)})
                     nr  (engine/compile-ui-source (:source rep) nil)]
                 (if (:error nr)
                   (recur (+ turn 1) cc ce bc be
                          (conj ts {:turn (count ts) :phase lbl :score (:overall ce)
-                                   :verdict :refuted :summary (:error nr)}))
+                                   :verdict :refuted :summary (:error nr)})
+                         seen-sigs osc?)
                   (let [nc (:ok nr)
-                        ne (score-candidate nc {:contracts contracts :template tpl :note eff-note})
-                        keep? (and (>= (:overall ne) (:overall be))
+                        sig (ledger/source-digest (:source nc))
+                        ne (score-candidate nc (assoc score-opts :note eff-note))
+                        locked-ok? (= 0 (or (:locked-violations ne) 0))
+                        keep? (and locked-ok?
+                                   (>= (:overall ne) (:overall be))
                                    (or (get-in ne [:contracts :all-kept?])
                                        (not (get-in be [:contracts :all-kept?]))))
                         nbc (if keep? nc bc)
                         nbe (if keep? ne be)
                         d   (- (:overall ne) (:overall ce))
+                        repeat-sig? (and (>= turn 2) (contains? seen-sigs sig))
                         tr  {:turn (count ts) :phase lbl :score (:overall ne) :verdict (:verdict ne)
-                             :summary (str (if (and use-note? (not (str/blank? (str (or eff-note "")))))
-                                             "Applied your note"
-                                             (str (if (>= d 0) "+" "") d " pts"))
+                             :summary (str (cond
+                                             (not locked-ok?) "Blocked edit on locked element"
+                                             repeat-sig?      "Stopped repeat cycle"
+                                             (and use-note? (not (str/blank? (str (or eff-note ""))))) "Applied your note"
+                                             :else (str (if (>= d 0) "+" "") d " pts"))
                                            " · " (count (remove :ok? (:check-results ne))) " check(s) left")}]
-                    (if (and (>= turn 2) (< d eps) (= (:source nc) (:source cc)))
-                      (recur (+ limit 1) nc ne nbc nbe (conj ts tr))
-                      (recur (+ turn 1) nc ne nbc nbe (conj ts tr))))))))))
+                    (if (or repeat-sig? (and (>= turn 2) (< d eps) (= (:source nc) (:source cc))))
+                      (recur (+ limit 1) nc ne nbc nbe (conj ts tr) (conj seen-sigs sig) (or osc? repeat-sig?))
+                      (recur (+ turn 1) nc ne nbc nbe (conj ts tr) (conj seen-sigs sig) osc?)))))))))
 
       :guard
       (let [floor (int (or (:ratchet-floor tpl) 85))
             kept? (get-in cur-eval [:contracts :all-kept?])
+            locked-v (count-locked-violations (:source cur-comp) locked-spans)
+            spans-touched (estimate-spans-touched (:base-source state) (:source cur-comp))
+            br-limit (or (some (fn [m] (when (= :blast-radius (:id m)) (:limit m))) (:monitors tpl)) 8)
             bef   (get-in state [:before :overall] 0)
-            rat?  (and kept? (>= (:overall cur-eval) (min floor bef)))]
-        (assoc state :ratchet-ok? rat? :ratchet-floor floor))
+            rat?  (and kept? (= 0 locked-v) (>= (:overall cur-eval) (min floor bef)))
+            alerts (vec (remove nil?
+                          [(when (:oscillation-halted? state)
+                             {:monitor "oscillation" :severity "info" :message "Halted repeat cycle early"})
+                           (when (> locked-v 0)
+                             {:monitor "locked-spans" :severity "block" :message (str locked-v " locked element(s) protected")})
+                           (when (> spans-touched br-limit)
+                             {:monitor "blast-radius" :severity "warn"
+                              :message (str spans-touched " lines changed (limit " br-limit ")")})]))]
+        (when (seq alerts)
+          (emit-telemetry! opts {:kind "monitor.alert"
+                                 :run_id (:run-id state)
+                                 :template_id (name (:id tpl))
+                                 :alerts alerts
+                                 :spans_touched spans-touched}))
+        (assoc state :ratchet-ok? rat? :ratchet-floor floor
+                     :locked-violations locked-v
+                     :spans-touched spans-touched
+                     :monitor-alerts alerts))
 
       :review
       (assoc state :org-state "AWAITING_HUMAN")
 
-      state)))
+      state)
+        dt (- (ec.core.time/system-time :millisecond) t0)]
+    (emit-telemetry! opts {:kind "stage.done"
+                           :run_id (:run-id next-st)
+                           :template_id (name (:id tpl))
+                           :op (name op)
+                           :stage lbl
+                           :score (get-in next-st [:cur-eval :overall] 0)
+                           :verdict (name (or (get-in next-st [:cur-eval :verdict]) :unknown))
+                           :elapsed_ms dt
+                           :spans_touched (estimate-spans-touched (:base-source next-st)
+                                                                  (get-in next-st [:cur-comp :source]))})
+    next-st))
 
 ;; ── Literate `.ec.org` Dossier Emitter (Internal / Optional Export) ─────────
 
@@ -1015,6 +1639,7 @@ review gate.
          ":DELTA: " delta-s "\n"
          ":RATCHET_OK: " (boolean (:ratchet-ok? loop-res)) "\n"
          ":CONTRACTS_KEPT: " (:kept crez) "/" (:total crez) "\n"
+         ":SPANS_TOUCHED: " (or (:spans-touched loop-res) 0) "\n"
          ":END:\n\n"
          "#+begin_src enchant\n" (or (:source loop-res) "") "\n#+end_src\n")))
 
@@ -1022,16 +1647,36 @@ review gate.
 
 (defn execute-template!
   "Execute ANY Org-parsed Loop Template (`template` map from `parse-loop-playbook`)
-   by interpreting its declarative `** Pipeline`, `** Checks`, and `** Scoring`."
+   by interpreting its declarative v1/v2 Org sections (`** Dials`, `** Monitors`,
+   `** Prompts`, `** Pipeline`, `** Checks`, `** Verifiable Claims`, `** Scoring`)."
   [template opts]
-  (let [c0-r (engine/compile-ui-source (:source opts) nil)]
+  (let [t0 (ec.core.time/system-time :millisecond)
+        c0-r (engine/compile-ui-source (:source opts) nil)]
     (if (:error c0-r)
       {:ok false :error (:error c0-r) :org-state "REFUTED"}
-      (let [comp0 (:ok c0-r)
+      (let [rid   (str (name (:id template)) "-" (ec.system/unique-id))
+            comp0 (:ok c0-r)
+            dials (normalize-dials (:dials opts) template)
             eval0 (score-candidate comp0 {:contracts (:contracts opts)
                                           :template template
-                                          :note (:note opts)})
-            st0   {:template template
+                                          :note (:note opts)
+                                          :dials dials
+                                          :locked-spans (:locked-spans opts)
+                                          :waivers (:waivers opts)})
+            _     (emit-telemetry! opts {:kind "loop.start"
+                                         :run_id rid
+                                         :template_id (name (:id template))
+                                         :template_label (:label template)
+                                         :title (:title comp0)
+                                         :before_score (:overall eval0)
+                                         :dials dials
+                                         :locked_count (count (or (:locked-spans opts) []))
+                                         :taste_count (count (or (:taste-rules opts) []))
+                                         :contracts_count (count (or (:contracts opts) []))})
+            st0   {:run-id rid
+                   :template template
+                   :base-source (:source comp0)
+                   :dials dials
                    :before eval0
                    :cur-comp comp0
                    :cur-eval eval0
@@ -1039,6 +1684,12 @@ review gate.
                             :verdict (:verdict eval0) :summary "Starting score"}]
                    :candidates []
                    :span-fixes []
+                   :critique nil
+                   :prompt-hashes []
+                   :monitor-alerts []
+                   :oscillation-halted? false
+                   :spans-touched 0
+                   :locked-violations 0
                    :viewports (get-in eval0 [:ergonomics :viewports])
                    :engine (get-in eval0 [:ergonomics :engine])
                    :ratchet-floor (int (or (:ratchet-floor template) 85))
@@ -1049,7 +1700,8 @@ review gate.
                              st0
                              (:pipeline template))
             aft      (:cur-eval final-st)
-            rid      (str (name (:id template)) "-" (ec.system/unique-id))
+            spans-t  (estimate-spans-touched (:source comp0) (:source (:cur-comp final-st)))
+            elapsed  (- (ec.core.time/system-time :millisecond) t0)
             out      {:ok true
                       :id rid
                       :loop-id (:id template)
@@ -1059,8 +1711,16 @@ review gate.
                       :before eval0
                       :after aft
                       :delta (- (:overall aft) (:overall eval0))
+                      :dials dials
                       :turns (:turns final-st)
                       :check-results (:check-results aft)
+                      :bounded-claims (:bounded-claims aft)
+                      :critique (:critique final-st)
+                      :prompt-hashes (:prompt-hashes final-st)
+                      :monitor-alerts (:monitor-alerts final-st)
+                      :oscillation-halted? (:oscillation-halted? final-st)
+                      :spans-touched spans-t
+                      :locked-violations (count-locked-violations (:source (:cur-comp final-st)) (:locked-spans opts))
                       :candidates (mapv #(dissoc % :eval) (:candidates final-st))
                       :champion-role (:champion-role final-st)
                       :span-fixes (:span-fixes final-st)
@@ -1070,8 +1730,27 @@ review gate.
                       :ratchet-floor (:ratchet-floor final-st)
                       :ratchet-ok? (:ratchet-ok? final-st)
                       :requires-human? (:requires-human? template)
+                      :elapsed-ms elapsed
                       :certificate-html (:certificate-html aft)}
             out2     (assoc out :dossier-org (render-loop-dossier-org out))]
+        (emit-telemetry! opts {:kind "loop.complete"
+                               :run_id rid
+                               :template_id (name (:id template))
+                               :template_label (:label template)
+                               :title (:title out2)
+                               :before_score (:overall eval0)
+                               :after_score (:overall aft)
+                               :delta (:delta out2)
+                               :spans_touched spans-t
+                               :locked_violations (:locked-violations out2)
+                               :oscillation_halted (:oscillation-halted? out2)
+                               :ratchet_ok (:ratchet-ok? out2)
+                               :contracts_kept (get-in aft [:contracts :kept] 0)
+                               :contracts_total (get-in aft [:contracts :total] 0)
+                               :bounded_proven (count (filter #(= :proven (:verdict %)) (:bounded-claims aft)))
+                               :bounded_total (count (or (:bounded-claims aft) []))
+                               :prompt_hashes (:prompt-hashes out2)
+                               :elapsed_ms elapsed})
         (when-let [lconn (:ledger-conn opts)]
           (try (ledger/record-loop! lconn out2) (catch _ nil)))
         out2))))
@@ -1089,7 +1768,7 @@ review gate.
 
 (defn public-template-view
   "Minimal, zero-jargon UI metadata for one `.ec.org` template.
-   End users only ever see the clean label, summary, and optional note hint."
+   End users only ever see the clean label, summary, dials, reviewer lenses, and plain checks."
   [tpl]
   {:id (name (:id tpl))
    :label (:label tpl)
@@ -1098,8 +1777,14 @@ review gate.
    :needs_note (boolean (:needs-note? tpl))
    :note_placeholder (:note-placeholder tpl)
    :allow_browser (boolean (:allow-browser? tpl))
+   :dials (mapv (fn [d] {:id (:slug d) :label (:label d) :low (:low d) :high (:high d) :default (:default d)})
+                (or (:dials tpl) []))
+   :lenses (mapv :lens (filter #(= :critic (:role %)) (or (:prompts tpl) [])))
+   :monitors (mapv (fn [m] {:id (name (:id m)) :limit (:limit m) :action (name (:action m)) :label (:label m)})
+                   (or (:monitors tpl) []))
    :stages (mapv :label (:pipeline tpl))
-   :checks (mapv :label (filter :enabled? (:checks tpl)))})
+   :checks (vec (concat (mapv :label (filter :enabled? (:checks tpl)))
+                        (mapv :label (or (:claims tpl) []))))})
 
 (defn public-loop-response
   "Project a completed loop run into clean JSON for Enchant Design's UI."
@@ -1108,7 +1793,8 @@ review gate.
     {:ok false :error (:error res) :org_state (or (:org-state res) "REFUTED")}
     (let [bef (:before res)
           aft (:after res)
-          crez (:contracts aft)]
+          crez (:contracts aft)
+          cr   (:critique res)]
       {:ok true
        :id (:id res)
        :loop_id (name (:loop-id res))
@@ -1120,14 +1806,34 @@ review gate.
        :before_grade (:grade bef)
        :after_grade (:grade aft)
        :delta (:delta res)
+       :dials (or (:dials res) {})
        :before_axes (:axes bef)
        :after_axes (:axes aft)
        :verdict (name (:verdict aft))
        :contracts_kept (:kept crez)
        :contracts_total (:total crez)
        :contracts_all_kept (:all-kept? crez)
-       :check_results (mapv (fn [c] {:id (name (:id c)) :label (:label c) :ok (boolean (:ok? c))})
+       :check_results (mapv (fn [c] {:id (name (:id c))
+                                     :label (:label c)
+                                     :ok (boolean (:ok? c))
+                                     :waived (boolean (:waived? c))
+                                     :mode (name (or (:mode c) :checklist))})
                             (or (:check-results res) []))
+       :critique_findings (mapv (fn [f] {:lens (:lens f)
+                                         :severity (name (or (:severity f) :info))
+                                         :issue (:issue f)
+                                         :why (or (:why f) "")})
+                                (take 6 (or (:findings cr) [])))
+       :tradeoffs (mapv (fn [t] {:axis (:axis t)
+                                 :option_a (:option-a t)
+                                 :option_b (:option-b t)})
+                        (or (:tradeoffs cr) []))
+       :prompt_hashes (or (:prompt-hashes res) [])
+       :monitor_alerts (or (:monitor-alerts res) [])
+       :spans_touched (int (or (:spans-touched res) 0))
+       :locked_violations (int (or (:locked-violations res) 0))
+       :oscillation_halted (boolean (:oscillation-halted? res))
+       :elapsed_ms (int (or (:elapsed-ms res) 0))
        :ratchet_floor (:ratchet-floor res)
        :ratchet_ok (:ratchet-ok? res)
        :requires_human (:requires-human? res)
