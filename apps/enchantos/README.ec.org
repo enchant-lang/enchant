@@ -3,9 +3,13 @@
 * Ownership
 
 =ecinit= owns service supervision, its control protocol and the =ecctl=
-command. =systools= contains the process and system monitors. Its top view
-uses =ecinit.client= with a shorter wait budget than the interactive command.
-=ecwm= owns the compositor, window layout, input and shell rendering.
+command. =systools= contains the process, container, and system monitors:
+=systools.ps= (=ecps=), =systools.top= (=ectop=), and =systools.podman= (=ecpod= —
+the Pure-Enchant Podman compatibility shim, durable Datom mirror, Plane B
+=podman.sock= proxy, Z3 isolation prover, graduation ejector, and Moldable
+Podman Workbench launcher). Its top view uses =ecinit.client= with a shorter
+wait budget than the interactive command. =ecwm= owns the compositor, window
+layout, input and shell rendering.
 
 * Attach a desktop provider
 

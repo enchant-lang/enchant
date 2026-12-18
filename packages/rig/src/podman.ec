@@ -13,7 +13,10 @@
             [clojure.datafy :as datafy]
             [clojure.string :as str]
             [datom :as d]
-            [datom.change.dbsp.reach :as reach]))
+            [datom.change.dbsp.reach :as reach]
+            [datom.store.durable :as durable]
+            [ec.core.conditions :as conds]
+            [smt :as smt]))
 
 ;; ---------------------------------------------------------------------------
 ;; 1. Parsing Helpers & Lossless Podman CLI AST
@@ -325,16 +328,41 @@
    {:db/ident :vol/name        :db/valueType :db.type/string  :db/unique :db.unique/identity}])
 
 (defn open-world
-  "Create a bitemporal Datom + DBSP reachability world tracking Podman state."
+  "Create a bitemporal Datom + DBSP reachability world tracking Podman state.
+   opts:
+     :dir    optional directory path for durable on-disk Datom storage (else in memory)
+     :limits {:memory bytes} host memory budget for speculative dry-runs"
   ([] (open-world {}))
-  ([{:keys [limits] :or {limits {:memory (* 2 1024 1024 1024)}}}]
-   (let [conn (d/connect schema)]
-     (d/transact! conn [{:db/id -1 :net/name "podman" :net/internal? false}])
-     {:conn conn
-      :limits limits
-      :reach (atom nil)
-      :reach-basis (atom 0)
-      :events (atom [])})))
+  ([{:keys [dir limits] :or {limits {:memory (* 2 1024 1024 1024)}}}]
+   (let [conn (if dir
+                (d/connect-with (durable/open dir) schema)
+                (d/connect schema))]
+     (when-not (d/entity (d/db conn) [:net/name "podman"])
+       (d/transact! conn [{:db/id -1 :net/name "podman" :net/internal? false}]))
+     (let [world {:conn conn
+                  :dir dir
+                  :limits limits
+                  :reach (atom nil)
+                  :reach-basis (atom 0)
+                  :events (atom [])}
+           ;; Hydrate DBSP reachability from existing durable edges on reopen
+           dep-rows (d/q '[:find ?nm ?dep :where [?e :ctr/name ?nm] [?e :ctr/depends-on ?dep]]
+                         (d/db conn))]
+       (when (seq dep-rows)
+         (let [st (reach/advance nil {:query :rig.podman/deps
+                                      :previous nil
+                                      :basis (swap! (:reach-basis world) inc)
+                                      :added (set (mapv (fn [[a b]] [(str a) (str b)]) dep-rows))
+                                      :removed #{}})]
+           (reset! (:reach world) st)))
+       world))))
+
+(defn close-world!
+  "Release a durable (or in-memory) Podman Datom world cleanly."
+  [world]
+  (when-let [conn (:conn world)]
+    (d/close! conn))
+  :ok)
 
 (defn- advance-reach! [world added removed]
   (let [prev @(:reach world)
@@ -384,6 +412,216 @@
                   (d/transact! (:conn world) [[:db/add (:db/id ent) :ctr/status new-status]]))]
         (swap! (:events world) conj {:tx (:tx rep) :op :status :name cname :status new-status})
         rep))))
+
+(defn sync-ps-json!
+  "Plane C drift truth: parse `podman ps -a --format json` output and reconcile
+   observed container state into the bitemporal Datom world."
+  [world ps-json-str]
+  (let [known (vec (map first (d/q '[:find ?nm :where [?e :ctr/name ?nm]] (d/db (:conn world)))))
+        items (let [decoded (try (ec.data.json/decode (str ps-json-str)) (catch _ []))]
+                (if (sequential? decoded) decoded []))
+        seen (atom #{})]
+    (doseq [it items]
+      (let [names (get it "Names")
+            cname (cond
+                    (and (sequential? names) (seq names)) (str (first names))
+                    (string? names) names
+                    :else (str (or (get it "Name") (get it "Id") "unknown")))
+            cid (str (or (get it "Id") cname))
+            img (str (or (get it "Image") ""))
+            raw-st (str/lower-case (str (or (get it "State") "unknown")))
+            st-kw (get {"running" :running "created" :created "exited" :exited
+                        "stopped" :exited "paused" :paused "dead" :failed}
+                       raw-st :unknown)
+            raw-ports (or (get it "Ports") [])
+            ports (vec (keep (fn [p]
+                               (when (map? p)
+                                 (or (parse-int (get p "host_port"))
+                                     (parse-int (get p "HostPort")))))
+                             raw-ports))
+            raw-nets (or (get it "Networks") ["podman"])
+            nets (if (sequential? raw-nets) (mapv str raw-nets) ["podman"])
+            labels (or (get it "Labels") {})
+            dep-str (when (map? labels) (get labels "enchant.depends-on"))
+            deps (if (and (string? dep-str) (seq dep-str))
+                   (vec (remove str/blank? (str/split dep-str #",")))
+                   [])]
+        (swap! seen conj cname)
+        (record-container! world {:name cname :id cid :image img :status st-kw
+                                  :ports ports :networks nets :depends-on deps})))
+    ;; Mark previously known containers missing from `podman ps -a` as removed
+    (let [vanished (vec (remove #(contains? @seen %) known))]
+      (doseq [nm vanished]
+        (record-status! world nm :removed))
+      {:synced (count @seen) :removed vanished})))
+
+;; ---------------------------------------------------------------------------
+;; 3b. Homoiconic Z3 Multi-Hop Isolation Prover (`smt`)
+;; ---------------------------------------------------------------------------
+
+(defn- shares-network? [a b]
+  (boolean (some (set (:networks a)) (:networks b))))
+
+(defn- try-run-z3 [smt-text tag]
+  (let [tmp (str "/tmp/enchant_rig_podman_" tag "_" (ec.core.time/system-time :nanosecond) ".smt2")]
+    (ec.io.files/write tmp smt-text)
+    (try
+      (let [res (try (ec.sys/cmd "z3" [tmp])
+                     (catch _
+                       (try (ec.sys/cmd "/home/othman/.nix-profile/bin/z3" [tmp])
+                            (catch _ nil))))]
+        (if (and (vector? res) (>= (count res) 2) (string? (nth res 0)))
+          (let [out (str/trim (nth res 0))
+                line1 (first (str/split-lines out))]
+            (if (or (= line1 "sat") (= line1 "unsat"))
+              {:available? true :status (if (= line1 "sat") :sat :unsat) :raw out}
+              {:available? false :raw out}))
+          {:available? false}))
+      (finally
+        (try (ec.io.files/rm tmp) (catch _ nil))))))
+
+(defn- bfs-attack-path [fleet]
+  (let [by-nm (into {} (map (fn [c] [(:name c) c]) fleet))
+        starts (mapv :name (filter :public? fleet))
+        targets (set (map :name (filter :vault? fleet)))]
+    (loop [q (mapv (fn [s] {:at s :path [s]}) starts)
+           seen (set starts)]
+      (if (empty? q)
+        nil
+        (let [cur (first q)
+              rest-q (subvec q 1)]
+          (if (contains? targets (:at cur))
+            (:path cur)
+            (let [ci (get by-nm (:at cur))
+                  nxts (keep (fn [cj]
+                               (when (and (not (contains? seen (:name cj)))
+                                          (or (shares-network? ci cj)
+                                              (:privileged? ci)
+                                              (:socket-mount? ci)))
+                                 (:name cj)))
+                             fleet)]
+              (recur (into rest-q (mapv (fn [nm] {:at nm :path (conj (:path cur) nm)}) nxts))
+                     (into seen nxts)))))))))
+
+(defn prove-isolation
+  "Compile a container fleet `[{:name :public? :vault? :networks :privileged? :socket-mount?}]`
+   into quoted SMT-LIB (`smt/script`) and prove via live Z3 whether any multi-hop lateral
+   or privilege-escape path reaches a `:vault?` container."
+  ([fleet] (prove-isolation fleet "iso"))
+  ([fleet tag]
+   (let [n (count fleet)
+         max-hops 4
+         decls (mapcat (fn [t]
+                         (map (fn [i] (smt/declare-const (smt/sym 'r_ t "_" i) 'Bool))
+                              (range n)))
+                       (range (inc max-hops)))
+         init (mapv (fn [i]
+                      (smt/assert (list '= (smt/sym 'r_ 0 "_" i) (boolean (:public? (nth fleet i))))))
+                    (range n))
+         steps (mapcat (fn [t]
+                         (map (fn [j]
+                                (let [cj (nth fleet j)
+                                      prev-j (smt/sym 'r_ t "_" j)
+                                      next-j (smt/sym 'r_ (inc t) "_" j)
+                                      preds (keep (fn [i]
+                                                    (when (not= i j)
+                                                      (let [ci (nth fleet i)]
+                                                        (when (or (shares-network? ci cj)
+                                                                  (:privileged? ci)
+                                                                  (:socket-mount? ci))
+                                                          (smt/sym 'r_ t "_" i)))))
+                                                  (range n))]
+                                  (smt/assert (list '= next-j (if (seq preds) (apply list 'or prev-j preds) prev-j)))))
+                              (range n)))
+                       (range max-hops))
+         vault-idxs (keep-indexed (fn [i c] (when (:vault? c) i)) fleet)
+         bad (if (seq vault-idxs)
+               (smt/assert (apply list 'or (map (fn [i] (smt/sym 'r_ max-hops "_" i)) vault-idxs)))
+               (smt/assert 'false))
+         forms (vec (concat [(list 'set-logic 'QF_LIA)] decls init steps [bad '(check-sat)]))
+         z3 (try-run-z3 (smt/script forms) tag)
+         witness (bfs-attack-path fleet)
+         verdict (if (:available? z3) (:status z3) (if witness :sat :unsat))]
+     {:verdict verdict
+      :isolated? (= :unsat verdict)
+      :z3-used? (:available? z3)
+      :witness witness
+      :smt-forms (count forms)})))
+
+;; ---------------------------------------------------------------------------
+;; 3c. Common Lisp In-Place Resumable Restarts (`ec.core.conditions`)
+;; ---------------------------------------------------------------------------
+
+(defn classify-exit-error
+  "Classify a Podman exit-125 stderr string into a structured resumable condition."
+  [ast res]
+  (let [err (str (:stderr res))]
+    (cond
+      (str/includes? err "address already in use")
+      {:type :podman/port-clash
+       :name (get-in ast [:spec :name])
+       :ports (get-in ast [:spec :ports])
+       :stderr err}
+
+      (str/includes? err "no such volume")
+      {:type :podman/missing-volume
+       :name (get-in ast [:spec :name])
+       :volume (some (fn [m] (when (= :volume (:kind m)) (:source m)))
+                     (get-in ast [:spec :mounts]))
+       :stderr err}
+
+      (str/includes? err "is already in use")
+      {:type :podman/name-in-use
+       :name (get-in ast [:spec :name])
+       :stderr err}
+
+      :else
+      {:type :podman/command-error
+       :name (get-in ast [:spec :name])
+       :exit (:exit res)
+       :stderr err})))
+
+(defn- rewrite-host-port [argv old-port new-port]
+  (let [old-p (str old-port ":")
+        new-p (str new-port ":")]
+    (mapv (fn [tok]
+            (if (str/starts-with? tok old-p)
+              (str new-p (subs tok (count old-p)))
+              tok))
+          argv)))
+
+(defn exec-resumable!
+  "Execute Podman `argv` via `(exec-fn argv)` inside `ec.core.conditions/with-restarts`.
+   On non-zero exit, signals a structured condition with live restarts:
+     :remap-host-port, :create-volume-and-retry, :reclaim-stopped-and-retry, :abort."
+  [exec-fn argv]
+  (let [ast (parse-argv argv)
+        res (exec-fn (:passthrough-argv ast))]
+    (if (= 0 (:exit res))
+      (assoc res :restarted? false :ast ast)
+      (let [condition (classify-exit-error ast res)]
+        (conds/with-restarts
+          {:remap-host-port
+           (fn [old-port new-port]
+             (let [r2 (exec-resumable! exec-fn (rewrite-host-port argv old-port new-port))]
+               (assoc r2 :restarted? true :resolution {:restart :remap-host-port :from old-port :to new-port})))
+
+           :create-volume-and-retry
+           (fn [vol-name]
+             (exec-fn ["volume" "create" (str vol-name)])
+             (let [r2 (exec-resumable! exec-fn argv)]
+               (assoc r2 :restarted? true :resolution {:restart :create-volume-and-retry :volume vol-name})))
+
+           :reclaim-stopped-and-retry
+           (fn [ctr-name]
+             (exec-fn ["rm" (str ctr-name)])
+             (let [r2 (exec-resumable! exec-fn argv)]
+               (assoc r2 :restarted? true :resolution {:restart :reclaim-stopped-and-retry :reclaimed ctr-name})))
+
+           :abort
+           (fn [] (assoc res :restarted? false :aborted? true :ast ast))}
+          (fn []
+            (conds/signal-condition condition)))))))
 
 (defn dangerous-mount? [src]
   (let [s (str src)]

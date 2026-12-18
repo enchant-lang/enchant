@@ -19,95 +19,19 @@
             [ec.core.conditions :as conds]
             [rig.core :as rc]
             [rig.podman :as rp]
-            [smt :as smt]
             [ui.render.engine.surface.targets :as tui]
             [ui.render.portable :as portable]
             [ui.render.session :as live]))
 
 ;; ---------------------------------------------------------------------------
-;; 1. Live Z3 Isolation Prover (Homoiconic SMT-LIB in Pure Enchant)
+;; 1. Live Z3 Isolation Prover (Delegates to canonical `rig.podman/prove-isolation`)
 ;; ---------------------------------------------------------------------------
-
-(defn- shares-network? [a b]
-  (boolean (some (set (:networks a)) (:networks b))))
-
-(defn- try-z3 [smt-text tag]
-  (let [tmp (str "/tmp/enchant_podman_wb_" tag ".smt2")]
-    (ec.io.files/write tmp smt-text)
-    (let [res (try (ec.sys/cmd "z3" [tmp])
-                   (catch _
-                     (try (ec.sys/cmd "/home/othman/.nix-profile/bin/z3" [tmp])
-                          (catch _ nil))))]
-      (if (and (vector? res) (>= (count res) 2) (string? (nth res 0)))
-        (let [out (str/trim (nth res 0))
-              line1 (first (str/split-lines out))]
-          (if (or (= line1 "sat") (= line1 "unsat"))
-            {:available? true :status (if (= line1 "sat") :sat :unsat) :raw out}
-            {:available? false :raw out}))
-        {:available? false}))))
-
-(defn- bfs-witness [fleet]
-  (let [by-nm (into {} (map (fn [c] [(:name c) c]) fleet))
-        starts (mapv :name (filter :public? fleet))
-        targets (set (map :name (filter :vault? fleet)))]
-    (loop [q (mapv (fn [s] {:at s :path [s]}) starts)
-           seen (set starts)]
-      (if (empty? q)
-        nil
-        (let [cur (first q)
-              rest-q (subvec q 1)]
-          (if (contains? targets (:at cur))
-            (:path cur)
-            (let [ci (get by-nm (:at cur))
-                  nxts (keep (fn [cj]
-                               (when (and (not (contains? seen (:name cj)))
-                                          (or (shares-network? ci cj)
-                                              (:privileged? ci)))
-                                 (:name cj)))
-                             fleet)]
-              (recur (into rest-q (mapv (fn [nm] {:at nm :path (conj (:path cur) nm)}) nxts))
-                     (into seen nxts)))))))))
 
 (defn prove-fleet-isolation
   "Compile the current container fleet topology into quoted SMT-LIB (`smt/script`)
    and prove whether any internet-exposed container can reach a `:vault?` container."
   [fleet tag]
-  (let [n (count fleet)
-        max-hops 4
-        decls (mapcat (fn [t]
-                        (map (fn [i] (smt/declare-const (smt/sym 'r_ t "_" i) 'Bool))
-                             (range n)))
-                      (range (inc max-hops)))
-        init (mapv (fn [i]
-                     (smt/assert (list '= (smt/sym 'r_ 0 "_" i) (boolean (:public? (nth fleet i))))))
-                   (range n))
-        steps (mapcat (fn [t]
-                        (map (fn [j]
-                               (let [cj (nth fleet j)
-                                     prev-j (smt/sym 'r_ t "_" j)
-                                     next-j (smt/sym 'r_ (inc t) "_" j)
-                                     preds (keep (fn [i]
-                                                   (when (not= i j)
-                                                     (let [ci (nth fleet i)]
-                                                       (when (or (shares-network? ci cj) (:privileged? ci))
-                                                         (smt/sym 'r_ t "_" i)))))
-                                                 (range n))]
-                                 (smt/assert (list '= next-j (if (seq preds) (apply list 'or prev-j preds) prev-j)))))
-                             (range n)))
-                      (range max-hops))
-        vault-idxs (keep-indexed (fn [i c] (when (:vault? c) i)) fleet)
-        bad (if (seq vault-idxs)
-              (smt/assert (apply list 'or (map (fn [i] (smt/sym 'r_ max-hops "_" i)) vault-idxs)))
-              (smt/assert 'false))
-        forms (vec (concat [(list 'set-logic 'QF_LIA)] decls init steps [bad '(check-sat)]))
-        z3 (try-z3 (smt/script forms) tag)
-        witness (bfs-witness fleet)
-        verdict (if (:available? z3) (:status z3) (if witness :sat :unsat))]
-    {:verdict verdict
-     :isolated? (= :unsat verdict)
-     :z3-used? (:available? z3)
-     :witness witness
-     :smt-forms (count forms)}))
+  (rp/prove-isolation fleet tag))
 
 ;; ---------------------------------------------------------------------------
 ;; 2. Demo / Live Environment Seed
