@@ -1,0 +1,62 @@
+#+title: Enchant Design
+
+Prompt-to-interface builder running natively in the browser inside
+=enchant-browser.wasm=, combining zero-setup *Sign in with ChatGPT*
+(=dynamic_agent_client= PKCE + live =/v1/models= discovery) with Enchant's
+source-mapped visual inspection, speculative side sessions, =scenario=
+verification, and supervised parallel agent swarms.
+
+* Core Capabilities
+
+- *Live WASM Evaluator (=design=)*: Evaluates generated Enchant UI modules
+  (=read-string= + =eval=) and compiles WCAG-verified OKLCH palettes directly
+  inside =enchant-browser.wasm=.
+- *Source-Mapped Visual Selection (=design.sourcemap=)*: Scans live =.ec=
+  source into a =dev.source.selection=-compatible AST node table, stamps
+  rendered Hiccup with =data-design-path=, =data-design-span=, and
+  =data-bl-src=, supports AST parent/child/sibling stepping (=walk=), surgical
+  reversible span splicing (=dev.source.change/apply-change= + =invert=), and
+  selection bookmark remapping (=dev.source.selection/map-span=).
+- *Speculative Side Sessions (=ec.data.history/branch-from=)*: Fork any
+  selected element or parallel agent candidate into an isolated in-memory
+  bitemporal branch, interact with it live on the canvas, inspect uncommitted
+  deltas, and promote or discard cleanly.
+- *Deep =scenario= Namespace Studio (=design.verify=)*: Adapts generated apps
+  into a first-class =scenario= World (=scenario/run-world=), auto-discovers
+  interactive controls, records live canvas clicks into =(scenario/does ...)=
+  journeys, drives the live preview canvas as an NLE Program Monitor via
+  =scenario/bisect=, auto-repairs refuted claims, and exports deterministic
+  self-contained HTML proof certificates via =scenario.certificate/render=.
+- *Supervised Parallel Agent Swarm (=design.agents=)*: Runs a supervised
+  stackless M:N fiber coordinator (=ec.system.concurrent.actor=) with a
+  deadlock-free projected protocol (=ec.system.concurrent.choreography/project-all=),
+  spawning concurrent OS-thread agent workers (=ec.system.process/spawn=) for
+  3-way variants, 3-role design squads, or element-scoped side sessions — each
+  logging to =.local/harness/*.ec.org= (=gen.harness/append-org!=), auto-verifying
+  with =scenario/run-world=, and supporting live steering, cancellation, preview,
+  and basis-checked promotion.
+
+* Build the browser bundle
+
+#+begin_src sh
+./bin/ec run apps/design/src/design/build.ec
+#+end_src
+
+This emits =apps/design/dist/= (including self-contained =design.html=).
+
+* Run (zero host setup required)
+
+#+begin_src sh
+# Local loopback (1-click automatic Sign in with ChatGPT)
+./bin/ec run apps/design/src/design/server.ec
+
+# Loopback + Tailnet simultaneously (never exposed to public LAN)
+HOST=127.0.0.1 TAILNET_HOST=100.124.205.18 PORT=4141 ./bin/ec run apps/design/src/design/server.ec
+#+end_src
+
+* Test
+
+#+begin_src sh
+./bin/ec run apps/design/test/design_test.ec
+./bin/ec test tests/ec/gen/chatgpt_test.ec
+#+end_src

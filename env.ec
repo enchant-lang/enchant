@@ -31,6 +31,7 @@
          "packages/gateway/src"
          "packages/rig/src"
          "apps/editor/src"
+         "apps/design/src"
          "runtime/bootstrap"]
  :aliases
  {:examples {:extra-paths ["examples"]}
