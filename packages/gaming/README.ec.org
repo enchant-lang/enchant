@@ -108,3 +108,25 @@ ENCHANT_HOST=0.0.0.0 ENCHANT_PORT=4088 ./bin/ec run packages/gaming/examples/ech
 #+begin_src bash
 ./bin/ec test tests/ec/eidolon/gaming_test.ec --json
 #+end_src
+
+* On-demand WebGL2 scenes
+
+Use =gaming.render.batch= for static textured geometry with a moving camera.
+The display owner decides when to redraw. Compile vertex and fragment sources
+with =compute.shader= or supply GLSL ES 3 strings.
+
+#+begin_src enchant
+(require '[gaming.render.batch :as batch])
+(defn scene [points vs fs atlas-url]
+  (batch/triangles [["point" 3] ["uv" 2]]
+                   ["camera" "viewport" "daylight"] points vs fs atlas-url))
+#+end_src
+
+Include =batch/webgl2= once in your browser host. Pass the JSON-decoded
+scene and loaded atlas image to =uploadBatch(gl, scene, image)= on a fresh
+dedicated WebGL2 context. The returned function takes a column-major
+Float32Array matrix, CSS width and height, four frame parameters and optional
+pixel ratio. The host owns resize events, image errors and context loss.
+Use counterclockwise front faces and straight-alpha textures. The adapter
+enables depth testing, back-face culling and blending. Dispose of the canvas
+with the scene. The adapter assumes exclusive use of its GL state.
