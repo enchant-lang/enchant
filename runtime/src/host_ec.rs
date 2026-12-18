@@ -6524,6 +6524,135 @@ pub fn dispatch_ec_native(
                 .map_assoc(Value::keyword("records"), Value::int(loaded as i64))
                 .map_assoc(Value::keyword("path"), Value::string(&idx_path))
         }
+        "ec.idx/candidates" => {
+            // Native rationale: inner 24k-fn BM25 + 256-d cosine scan runs in ~5 ms in Rust;
+            // pure Enchant (`dev.ask.concepts` + `dev.ask.rank`) owns expansion, RRF, priors & diversity.
+            let weighted_val = args.first().cloned().unwrap_or_else(|| Value::vec(Vec::new()));
+            let opts = args.get(1).cloned().unwrap_or_else(Value::empty_map);
+            let top_k = opts.map_get(&Value::keyword("k")).as_int().unwrap_or(120).max(1) as usize;
+            let pure_only = opts.map_get(&Value::keyword("pure")).is_truthy();
+            let include_private = opts.map_get(&Value::keyword("include_private")).is_truthy()
+                || opts.map_get(&Value::keyword("all")).is_truthy();
+            let ns_prefix = opts.map_get(&Value::keyword("ns")).as_str_owned();
+            let idx_path = opts
+                .map_get(&Value::keyword("index"))
+                .as_str_owned()
+                .unwrap_or_else(|| ".enchant-cache/code.ecidx".to_string());
+            let mut weighted: Vec<(String, f32)> = Vec::new();
+            if let Some(h) = weighted_val.as_heap() {
+                if let HeapPayload::Vec(xs) = &h.payload {
+                    for pair in xs {
+                        if let Some(ph) = pair.as_heap() {
+                            if let HeapPayload::Vec(p) = &ph.payload {
+                                if p.len() >= 2 {
+                                    let tok = value_to_string_loose(&p[0]);
+                                    let w = p[1].as_float().or_else(|| p[1].as_int().map(|i| i as f64)).unwrap_or(1.0) as f32;
+                                    if !tok.is_empty() {
+                                        weighted.push((tok, w));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            with_cached_ecidx(std::path::Path::new(&idx_path), |idx, _| {
+                let cands = idx.raw_candidates(
+                    &weighted,
+                    &crate::semantic::SearchFilter {
+                        ns_prefix,
+                        pure_only,
+                        include_private,
+                        arity: None,
+                        top_k,
+                    },
+                );
+                let mut out = Vec::with_capacity(cands.len());
+                for c in cands {
+                    let first_doc = c.docstring.lines().next().unwrap_or("").trim();
+                    let m = Value::empty_map()
+                        .map_assoc(Value::keyword("qname"), Value::string(&c.qname))
+                        .map_assoc(Value::keyword("ns"), Value::string(&c.ns))
+                        .map_assoc(Value::keyword("name"), Value::string(&c.name))
+                        .map_assoc(Value::keyword("kind"), Value::string(if c.is_module { "module" } else { "fn" }))
+                        .map_assoc(Value::keyword("visibility"), Value::string(c.visibility))
+                        .map_assoc(Value::keyword("arity"), Value::int(c.arity as i64))
+                        .map_assoc(Value::keyword("doc"), Value::string(first_doc))
+                        .map_assoc(Value::keyword("bm25"), Value::float(c.bm25_score as f64))
+                        .map_assoc(Value::keyword("sem"), Value::float(c.sem_score as f64))
+                        .map_assoc(Value::keyword("pure"), Value::bool(c.pure))
+                        .map_assoc(Value::keyword("is_module"), Value::bool(c.is_module))
+                        .map_assoc(Value::keyword("is_private"), Value::bool(c.is_private))
+                        .map_assoc(Value::keyword("file"), Value::string(&c.file))
+                        .map_assoc(Value::keyword("line"), Value::int(c.line as i64));
+                    out.push(m);
+                }
+                Value::vec(out)
+            })
+        }
+        "ec.idx/modules" => {
+            let prefix = args.first().filter(|v| !v.is_nil()).map(value_to_string_loose).unwrap_or_default();
+            let opts = args.get(1).cloned().unwrap_or_else(Value::empty_map);
+            let include_all = opts.map_get(&Value::keyword("all")).is_truthy();
+            let idx_path = opts
+                .map_get(&Value::keyword("index"))
+                .as_str_owned()
+                .unwrap_or_else(|| ".enchant-cache/code.ecidx".to_string());
+            with_cached_ecidx(std::path::Path::new(&idx_path), |idx, _| {
+                let mut out = Vec::new();
+                for r in &idx.records {
+                    if !r.is_module {
+                        continue;
+                    }
+                    let vis = crate::semantic::record_visibility(r);
+                    if !include_all && vis != "public" {
+                        continue;
+                    }
+                    if !prefix.is_empty() && r.ns != prefix && !r.ns.starts_with(&format!("{}.", prefix)) {
+                        continue;
+                    }
+                    let first_doc = r.docstring.lines().next().unwrap_or("").trim();
+                    let m = Value::empty_map()
+                        .map_assoc(Value::keyword("name"), Value::string(&r.ns))
+                        .map_assoc(Value::keyword("doc"), Value::string(first_doc))
+                        .map_assoc(Value::keyword("visibility"), Value::string(vis))
+                        .map_assoc(Value::keyword("fn_count"), Value::int(r.arity as i64))
+                        .map_assoc(Value::keyword("file"), Value::string(&r.file))
+                        .map_assoc(Value::keyword("line"), Value::int(r.line as i64));
+                    out.push(m);
+                }
+                Value::vec(out)
+            })
+        }
+        "ec.idx/doc" => {
+            let target = args.first().map(value_to_string_loose).unwrap_or_default();
+            let idx_path = args
+                .get(1)
+                .filter(|v| !v.is_nil())
+                .map(value_to_string_loose)
+                .unwrap_or_else(|| ".enchant-cache/code.ecidx".to_string());
+            with_cached_ecidx(std::path::Path::new(&idx_path), |idx, _| {
+                if let Some(&id) = idx.by_qname.get(&target) {
+                    let r = &idx.records[id];
+                    Value::empty_map()
+                        .map_assoc(Value::keyword("ok"), Value::bool(true))
+                        .map_assoc(Value::keyword("qname"), Value::string(&r.qname))
+                        .map_assoc(Value::keyword("ns"), Value::string(&r.ns))
+                        .map_assoc(Value::keyword("name"), Value::string(&r.name))
+                        .map_assoc(Value::keyword("kind"), Value::string(if r.is_module { "module" } else { "fn" }))
+                        .map_assoc(Value::keyword("visibility"), Value::string(crate::semantic::record_visibility(r)))
+                        .map_assoc(Value::keyword("arity"), Value::int(r.arity as i64))
+                        .map_assoc(Value::keyword("pure"), Value::bool(r.pure))
+                        .map_assoc(Value::keyword("doc"), Value::string(&r.docstring))
+                        .map_assoc(Value::keyword("file"), Value::string(&r.file))
+                        .map_assoc(Value::keyword("line"), Value::int(r.line as i64))
+                } else {
+                    Value::empty_map()
+                        .map_assoc(Value::keyword("ok"), Value::bool(false))
+                        .map_assoc(Value::keyword("error"), Value::string(&format!("not found in index: {}", target)))
+                }
+            })
+        }
         "ec.idx/ask" => {
             let query = args.first().map(value_to_string_loose).unwrap_or_default();
             let opts = args.get(1).cloned().unwrap_or_else(Value::empty_map);

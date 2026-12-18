@@ -1,5 +1,10 @@
 //! Track 1: `ANF-TriHybrid` Native Code Similarity & Semantic Search Engine.
 //!
+//! Native rationale: Zero-copy `mmap` over `model.safetensors`, flat `AnfArena`
+//! parsing, and tight 256-d SIMD/dot-product + BM25 scoring across 24,000+
+//! indexed functions run in ~5 ms here; higher-level concept maps, RRF ranking
+//! policies, curated guides, and telemetry live in pure Enchant (`dev.ask.*`).
+//!
 //! Combines THREE complementary signals directly over the flat 24-byte `AnfArena`:
 //!   1. **Dense Semantic Vector (256-d):**
 //!      - Native zero-copy `mmap` loader for `potion-code-16M-v2` (`model.safetensors`
@@ -426,6 +431,23 @@ pub struct SearchHit {
     pub struct_score: f32,
 }
 
+#[derive(Debug, Clone)]
+pub struct RawCandidate {
+    pub qname: String,
+    pub ns: String,
+    pub name: String,
+    pub file: String,
+    pub line: u32,
+    pub arity: usize,
+    pub pure: bool,
+    pub is_private: bool,
+    pub is_module: bool,
+    pub visibility: &'static str,
+    pub docstring: String,
+    pub bm25_score: f32,
+    pub sem_score: f32,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SearchFilter {
     pub ns_prefix: Option<String>,
@@ -649,6 +671,92 @@ impl CodeSearchIndex {
         }
         let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
         Self::from_records(records, files_indexed, model_active, model, elapsed)
+    }
+
+    /// Return top raw `(bm25, sem)` candidates for pure-Enchant ranking (`dev.ask.rank`).
+    /// Keeps the tight 24k-fn vector/BM25 inner loop in native Rust (~5 ms) while
+    /// letting Enchant own concept expansion, RRF fusion, priors, and diversity!
+    pub fn raw_candidates(&self, weighted_q: &[(String, f32)], filter: &SearchFilter) -> Vec<RawCandidate> {
+        if weighted_q.is_empty() {
+            return Vec::new();
+        }
+        let qvec = if let Some(ref m) = self.model {
+            let wref: Vec<(&str, f32)> = weighted_q.iter().map(|(s, w)| (s.as_str(), *w)).collect();
+            let v = m.embed_weighted_tokens(&wref);
+            if v.iter().all(|&x| x == 0.0) {
+                subword_embed_weighted(weighted_q)
+            } else {
+                v
+            }
+        } else {
+            subword_embed_weighted(weighted_q)
+        };
+
+        let n_docs = self.records.len().max(1) as f32;
+        let cap = filter.top_k.max(120);
+        let explicit_user = filter
+            .ns_prefix
+            .as_deref()
+            .map(|p| p == "user" || p.starts_with("user."))
+            .unwrap_or(false);
+
+        let mut scored: Vec<(usize, f32, f32, &'static str)> = Vec::with_capacity(512);
+        for (idx, rec) in self.records.iter().enumerate() {
+            if !matches_filter(rec, filter) {
+                continue;
+            }
+            let vis = record_visibility(rec);
+            if !filter.include_private {
+                if rec.is_private || vis == "internal" {
+                    continue;
+                }
+                if rec.ns == "user" && !explicit_user {
+                    continue;
+                }
+            }
+            let bm25 = self.bm25_weighted(weighted_q, &rec.tokens, n_docs);
+            let sem = dot(&qvec, &rec.sem_vec).max(0.0);
+            if bm25 <= 0.0 && sem < 0.08 {
+                continue;
+            }
+            scored.push((idx, bm25, sem, vis));
+        }
+
+        // Keep union of top-cap by BM25 and top-cap by semantic cosine so Enchant RRF
+        // has full visibility into both ranked lists.
+        let mut keep: HashSet<usize> = HashSet::with_capacity(cap * 2);
+        let mut by_bm: Vec<usize> = (0..scored.len()).collect();
+        by_bm.sort_by(|&a, &b| scored[b].1.partial_cmp(&scored[a].1).unwrap_or(std::cmp::Ordering::Equal));
+        for &si in by_bm.iter().take(cap) {
+            keep.insert(si);
+        }
+        let mut by_sem: Vec<usize> = (0..scored.len()).collect();
+        by_sem.sort_by(|&a, &b| scored[b].2.partial_cmp(&scored[a].2).unwrap_or(std::cmp::Ordering::Equal));
+        for &si in by_sem.iter().take(cap) {
+            keep.insert(si);
+        }
+
+        let mut out = Vec::with_capacity(keep.len());
+        for si in keep {
+            let (idx, bm25, sem, vis) = scored[si];
+            let rec = &self.records[idx];
+            out.push(RawCandidate {
+                qname: rec.qname.clone(),
+                ns: rec.ns.clone(),
+                name: rec.name.clone(),
+                file: rec.file.clone(),
+                line: rec.line,
+                arity: rec.arity,
+                pure: rec.pure,
+                is_private: rec.is_private,
+                is_module: rec.is_module,
+                visibility: vis,
+                docstring: rec.docstring.clone(),
+                bm25_score: bm25,
+                sem_score: sem,
+            });
+        }
+        out
     }
 
     /// Natural-language + code-concept search with:

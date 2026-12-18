@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, UNIX_EPOCH};
 
-const ECIDX_MAGIC: &[u8; 8] = b"ECIDX\x00\x02\x00";
+const ECIDX_MAGIC: &[u8; 8] = b"ECIDX\x00\x03\x00";
 pub const DEFAULT_ECIDX_PATH: &str = ".enchant-cache/code.ecidx";
 
 #[derive(Clone)]
@@ -83,9 +83,21 @@ fn put_str_vec(buf: &mut Vec<u8>, xs: &[String]) {
         put_str(buf, s);
     }
 }
-fn put_f32_arr<const N: usize>(buf: &mut Vec<u8>, arr: &[f32; N]) {
+/// Quantize a float vector to `i8` with a per-vector max-abs `f32` scale (4x smaller on disk).
+fn put_q8_arr<const N: usize>(buf: &mut Vec<u8>, arr: &[f32; N]) {
+    let mut max_abs = 0.0f32;
     for &f in arr {
-        buf.extend_from_slice(&f.to_le_bytes());
+        let a = f.abs();
+        if a > max_abs {
+            max_abs = a;
+        }
+    }
+    let scale = if max_abs > 1e-8 { max_abs / 127.0 } else { 0.0 };
+    buf.extend_from_slice(&scale.to_le_bytes());
+    let inv = if scale > 0.0 { 1.0 / scale } else { 0.0 };
+    for &f in arr {
+        let q = (f * inv).round().clamp(-127.0, 127.0) as i8;
+        buf.push(q as u8);
     }
 }
 
@@ -130,11 +142,15 @@ impl<'a> Cursor<'a> {
         }
         Ok(out)
     }
-    fn get_f32_arr<const N: usize>(&mut self) -> Result<[f32; N], String> {
-        let b = self.get_bytes(N * 4)?;
+    fn get_q8_arr<const N: usize>(&mut self) -> Result<[f32; N], String> {
+        let sb = self.get_bytes(4)?;
+        let scale = f32::from_le_bytes(sb.try_into().unwrap());
+        let qb = self.get_bytes(N)?;
         let mut out = [0.0f32; N];
-        for i in 0..N {
-            out[i] = f32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
+        if scale > 0.0 {
+            for i in 0..N {
+                out[i] = (qb[i] as i8 as f32) * scale;
+            }
         }
         Ok(out)
     }
@@ -193,8 +209,8 @@ pub fn save_ecidx(path: &Path, model_active: bool, files: &[CachedFile]) -> Resu
             put_str(&mut buf, &r.docstring);
             put_str_vec(&mut buf, &r.callees);
             put_str_vec(&mut buf, &r.tokens);
-            put_f32_arr(&mut buf, &r.sem_vec);
-            put_f32_arr(&mut buf, &r.struct_vec);
+            put_q8_arr(&mut buf, &r.sem_vec);
+            put_q8_arr(&mut buf, &r.struct_vec);
         }
     }
     let tmp = path.with_extension("ecidx.tmp");
@@ -238,8 +254,8 @@ pub fn load_ecidx(path: &Path) -> Result<(bool, Vec<CachedFile>, usize), String>
             let docstring = c.get_str()?;
             let callees = c.get_str_vec()?;
             let tokens = c.get_str_vec()?;
-            let sem_vec = c.get_f32_arr::<SEM_DIM>()?;
-            let struct_vec = c.get_f32_arr::<STRUCT_DIM>()?;
+            let sem_vec = c.get_q8_arr::<SEM_DIM>()?;
+            let struct_vec = c.get_q8_arr::<STRUCT_DIM>()?;
             fns.push(FnRecord {
                 id: 0,
                 qname,
@@ -693,7 +709,47 @@ pub fn cmd_index(args: &[String], repo_root: &Path) -> Result<(), String> {
     if paths.is_empty() && !out_path.is_file() {
         return Err("usage: ec index [--out <path.ecidx>] [--fetch-model] [--stdlib] [--json] [paths...]".into());
     }
-    let (idx, st) = load_or_update(&out_path, &paths, repo_root, true)?;
+    let (idx, st) = if stdlib_mode {
+        // Portable stdlib index: public modules & public APIs only (compact & zero-noise).
+        let (full_idx, mut st) = load_or_update(&out_path, &paths, repo_root, false)?;
+        let mut by_file: HashMap<String, Vec<FnRecord>> = HashMap::new();
+        for rec in full_idx.records {
+            if !rec.is_private && crate::semantic::record_visibility(&rec) == "public" {
+                by_file.entry(rec.file.clone()).or_default().push(rec);
+            }
+        }
+        let mut pub_files: Vec<CachedFile> = by_file
+            .into_iter()
+            .map(|(path, fns)| CachedFile {
+                path,
+                mtime_secs: 0,
+                mtime_nanos: 0,
+                byte_len: 0,
+                sha256: [0u8; 32],
+                fns,
+            })
+            .collect();
+        pub_files.sort_by(|a, b| a.path.cmp(&b.path));
+        let t_save = Instant::now();
+        st.index_bytes = save_ecidx(&out_path, full_idx.model_active, &pub_files)?;
+        st.save_ms = t_save.elapsed().as_secs_f64() * 1000.0;
+        st.total_files = pub_files.len();
+        let mut all_recs = Vec::new();
+        for f in pub_files {
+            all_recs.extend(f.fns);
+        }
+        st.total_fns = all_recs.len();
+        let pub_idx = CodeSearchIndex::from_records(
+            all_recs,
+            st.total_files,
+            full_idx.model_active,
+            full_idx.model,
+            full_idx.index_ms,
+        );
+        (pub_idx, st)
+    } else {
+        load_or_update(&out_path, &paths, repo_root, true)?
+    };
     let mem = MemStats::read_self();
     if json_mode {
         println!(
