@@ -447,6 +447,61 @@ fn tty_raw_enter() -> Result<bool, String> {
     Ok(true)
 }
 
+// Line-editor raw mode (for `ec repl`): unlike `tty_raw_enter`, this keeps the
+// normal screen, output processing (so "\n" still returns the carriage) and
+// blocking reads. Only input is made raw: no line buffering, no echo, no
+// CR->NL translation, and Ctrl-C / Ctrl-Z arrive as bytes, not signals.
+// Native rationale: termios is a kernel ioctl interface; Enchant code cannot
+// change terminal modes without this host call. Key decoding and editing stay
+// in Enchant (`dev.repl.line-editor`).
+static LINE_SAVED_TERMIOS: OnceLock<Mutex<Option<Termios>>> = OnceLock::new();
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const VMIN_IDX: usize = 6;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+const VTIME_IDX: usize = 5;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const VMIN_IDX: usize = 16;
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+const VTIME_IDX: usize = 17;
+
+fn tty_line_enter() -> Result<bool, String> {
+    unsafe {
+        if isatty(0) == 0 {
+            return Ok(false);
+        }
+        let mut orig: Termios = std::mem::zeroed();
+        if tcgetattr(0, &mut orig) != 0 {
+            return Err(format!("tcgetattr failed: errno={}", errno()));
+        }
+        let mut slot = LINE_SAVED_TERMIOS.get_or_init(|| Mutex::new(None)).lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(orig);
+        }
+        let mut raw = orig;
+        cfmakeraw(&mut raw);
+        raw.c_oflag = orig.c_oflag; // keep OPOST/ONLCR: println output stays normal
+        raw.c_cc[VMIN_IDX] = 1;
+        raw.c_cc[VTIME_IDX] = 0;
+        if tcsetattr(0, TCSANOW, &raw) != 0 {
+            return Err(format!("tcsetattr line-raw failed: errno={}", errno()));
+        }
+    }
+    Ok(true)
+}
+
+fn tty_line_exit() -> bool {
+    unsafe {
+        if let Some(m) = LINE_SAVED_TERMIOS.get() {
+            if let Some(orig) = m.lock().unwrap().take() {
+                let _ = tcsetattr(0, TCSANOW, &orig);
+                return true;
+            }
+        }
+    }
+    false
+}
+
 fn tty_raw_exit() -> bool {
     unsafe {
         let cleanup = b"\x1b[?1004l\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l";
@@ -2175,6 +2230,8 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         // ── ec.tty/* ─────────────────────────────────────────────────────
         "ec.tty/raw-enter" => Value::bool(tty_raw_enter()?),
         "ec.tty/raw-exit" => Value::bool(tty_raw_exit()),
+        "ec.tty/line-enter" => Value::bool(tty_line_enter()?),
+        "ec.tty/line-exit" => Value::bool(tty_line_exit()),
         "ec.tty/isatty?" => Value::bool(unsafe { isatty(0) != 0 && isatty(1) != 0 }),
         "ec.tty/stdout-tty?" => Value::bool(unsafe { isatty(1) != 0 }),
         "ec.tty/size" => {

@@ -1,5 +1,6 @@
 (ns ^:native dev.repl.terminal
-  (:require [dev.realm.host :as realm-host]))
+  (:require [dev.realm.host :as realm-host]
+            [dev.repl.line-editor :as le]))
 
 ;; ============================================================================
 ;; dev.repl.terminal — Pure-Enchant Smart Interactive Terminal REPL
@@ -64,12 +65,59 @@
             nil
             rs)))
 
-(defn- debug-loop! [dispatch! susp]
+;; ── input ───────────────────────────────────────────────────────────────────
+;; On a terminal the line editor owns the prompt, as in OTP's edlin: it draws
+;; prompt + line, redraws on every key, and writes the newline on Enter. With
+;; piped stdin the REPL keeps the plain print + read-line path byte for byte.
+
+(defn- make-reader []
+  {:tty?    (and (ec.tty/isatty?) (not= "dumb" (ec.sys/env "TERM")))
+   :history (atom [])
+   :pending (atom [])})   ; keys typed or pasted past the last Enter
+
+(defn- remember! [rd text]
+  ;; A multi-line form is recalled as one line.
+  (swap! (:history rd) le/add-history (ec.str/replace (str text) "\n" " ")))
+
+(defn- tty-read-line! [rd prompt]
+  (ec.tty/line-enter)
+  (try
+    (loop [st (le/new-state @(:history rd)) ks @(:pending rd)]
+      (if (seq ks)
+        (let [nxt (le/apply-key st (first ks))
+              done (:done nxt)]
+          (if done
+            (let [end (assoc nxt :cursor (count (:buf nxt)))]
+              (reset! (:pending rd) (vec (rest ks)))
+              (ec.sys/write-out (str (le/render prompt end)
+                                     (if (= done :interrupt) "^C" "")
+                                     "\r\n"))
+              (if (= done :enter) (:buf nxt) done))
+            (recur nxt (rest ks))))
+        (do
+          (reset! (:pending rd) [])
+          (ec.sys/write-out (le/render prompt st))
+          (let [chunk (ec.tty/read 4096)]
+            (cond
+              (= chunk :eof) :eof
+              (nil? chunk) (recur st [])
+              :else (recur st (le/decode-keys (str chunk))))))))
+    (finally (ec.tty/line-exit))))
+
+(defn- read-line!
+  "Show `prompt` and return the next line, :eof, or (terminal only) :interrupt."
+  [rd prompt]
+  (if (:tty? rd)
+    (tty-read-line! rd prompt)
+    (do (print prompt)
+        (let [line (ec.io/read-line)]
+          (if (string? line) line :eof)))))
+
+(defn- debug-loop! [rd dispatch! susp]
   (loop [cur susp]
     (print-suspended! cur)
-    (print (str "DBG:" (or (:level cur) 1) "=> "))
-    (let [line (ec.io/read-line)]
-      (if (or (nil? line) (= line :eof))
+    (let [line (read-line! rd (str "DBG:" (or (:level cur) 1) "=> "))]
+      (if (or (nil? line) (= line :eof) (= line :interrupt))
         (dispatch! {:op "debug" :debug_id (:debug_id cur) :action "abort"})
         (let [t (ec.str/trim line)]
           (cond
@@ -167,19 +215,19 @@
                             (catch _ (realm-host/handle-op! realm req)))
                        (realm-host/handle-op! realm req)))]
      (println (str "Enchant Smart Realm REPL (" (:project realm) ", ns: " (:init-ns realm) ") — :help for commands, :quit to exit"))
-     (loop [buf ""]
-       (let [st (dispatch! {:op "status"})
-             ns (or (:ns st) (get st "ns") "user")]
-         (if (= buf "")
-           (print (str ns "=> "))
-           (print "... "))
-         (let [line (ec.io/read-line)]
-           (when (and (string? line) (not= line :eof))
+     (let [rd (make-reader)]
+       (loop [buf ""]
+         (let [st (dispatch! {:op "status"})
+               ns (or (:ns st) (get st "ns") "user")
+               line (read-line! rd (if (= buf "") (str ns "=> ") "... "))]
+           (cond
+             (= line :interrupt) (recur "")   ; Ctrl-C drops the line being typed
+             (string? line)
              (let [trimmed (ec.str/trim line)]
                (if (and (= buf "") (= trimmed ""))
                  (recur "")
                  (if (and (= buf "") (ec.str/starts-with? trimmed ":"))
-                   (let [mc (handle-meta-cmd! dispatch! trimmed)]
+                   (let [mc (do (remember! rd trimmed) (handle-meta-cmd! dispatch! trimmed))]
                      (cond
                        (= mc :quit) nil
                        (= mc :handled) (recur "")
@@ -187,9 +235,10 @@
                    (let [next-buf (if (= buf "") line (str buf "\n" line))]
                      (if (= :incomplete (ec.edn/form-status next-buf))
                        (recur next-buf)
-                       (let [res (dispatch! {:op "eval" :code next-buf})
+                       (let [_ (remember! rd next-buf)
+                             res (dispatch! {:op "eval" :code next-buf})
                              final (if (= (:status res) "suspended")
-                                     (debug-loop! dispatch! res)
+                                     (debug-loop! rd dispatch! res)
                                      res)]
                          (when (and (string? (:out final)) (> (count (:out final)) 0))
                            (print (:out final)))
