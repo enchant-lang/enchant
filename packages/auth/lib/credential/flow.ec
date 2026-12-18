@@ -256,7 +256,8 @@
                    :expected expected-state
                    :got (get params "state")})
               (do (respond! conn "200 OK" "Connected" (get params "code"))
-                  {:code (get params "code") :state (get params "state")}))))))
+                  (cond-> {:code (get params "code") :state (get params "state")}
+                    (get params "client_id") (assoc :client-id (get params "client_id")))))))))
     (finally (gen_tcp/close lsock))))
 
 (defn begin!
@@ -267,7 +268,7 @@
    exists, rather than honest a moment later when someone gets round to
    accepting."
   [cfg]
-  (let [{:keys [client-id redirect scopes state port]} cfg
+  (let [{:keys [client-id redirect scopes state port auth-endpoint token-endpoint resource nonce prompt login-hint access-type agent-name-hint ext-agent-host-id]} cfg
         want (or port (redirect-port redirect) 0)
         lsock (elem (bind-loopback want) 1)
         ;; `:inet.port/1` answers `{:ok, Port}` on this OTP, NOT a bare port
@@ -276,19 +277,30 @@
         ;; provider rejects the request for a redirect that was never sent.
         p (elem (ec.core.functions/apply :inet :port (list lsock)) 1)
         bound (with-port redirect p)
-        verifier (oauth/verifier)]
-    {:url (oauth/auth-url {:client-id client-id
-                           :redirect-uri bound
-                           :scopes scopes
-                           :challenge (oauth/challenge verifier)
-                           :state state})
-     :verifier verifier
-     :state state
-     :scopes scopes
-     :port p
-     :lsock lsock
-     :redirect bound
-     :path (callback-path redirect)}))
+        verifier (oauth/verifier)
+        url-opts (cond-> {:client-id client-id
+                          :redirect-uri bound
+                          :scopes scopes
+                          :challenge (oauth/challenge verifier)
+                          :state state}
+                   auth-endpoint (assoc :auth-endpoint auth-endpoint)
+                   resource (assoc :resource resource)
+                   agent-name-hint (assoc :agent-name-hint agent-name-hint)
+                   ext-agent-host-id (assoc :ext-agent-host-id ext-agent-host-id)
+                   nonce (assoc :nonce nonce)
+                   login-hint (assoc :login-hint login-hint)
+                   (contains? cfg :prompt) (assoc :prompt prompt)
+                   (contains? cfg :access-type) (assoc :access-type access-type))]
+    (cond-> {:url (oauth/auth-url url-opts)
+             :verifier verifier
+             :state state
+             :scopes scopes
+             :port p
+             :lsock lsock
+             :redirect bound
+             :path (callback-path redirect)}
+      token-endpoint (assoc :token-endpoint token-endpoint)
+      resource (assoc :resource resource))))
 
 (defn post-form!
   "POST `body` as `application/x-www-form-urlencoded`. → {:status n :body b}.
@@ -340,19 +352,34 @@
    that does not match, and a redirect_uri that does not match — four
    different repairs, one message. `redact` keeps the secrets out while
    keeping the shapes in."
-  [client-id client-secret code verifier redirect post!]
-  (let [body (oauth/form-encode
-               (oauth/exchange-body {:client-id client-id
-                                     :client-secret client-secret
-                                     :code code
-                                     :verifier verifier
-                                     :redirect-uri redirect}))
-        resp (post! oauth/TOKEN-ENDPOINT body)]
-    (if (= 200 (:status resp))
-      (oauth/decode-token (:body resp))
-      {:error :exchange-failed
-       :body (oauth/decode-error (:body resp))
-       :request (oauth/redact body)})))
+  ([client-id client-secret code verifier redirect post!]
+   (exchange-code client-id client-secret code verifier redirect post! oauth/TOKEN-ENDPOINT nil))
+  ([client-id client-secret code verifier redirect post! token-endpoint]
+   (exchange-code client-id client-secret code verifier redirect post! token-endpoint nil))
+  ([client-id client-secret code verifier redirect post! token-endpoint resource]
+   (let [endpoint (or token-endpoint oauth/TOKEN-ENDPOINT)
+         body (oauth/form-encode
+                (oauth/exchange-body (cond-> {:client-id client-id
+                                              :client-secret client-secret
+                                              :code code
+                                              :verifier verifier
+                                              :redirect-uri redirect}
+                                       resource (assoc :resource resource))))
+         resp (post! endpoint body)]
+     (if (= 200 (:status resp))
+       (let [decoded (oauth/decode-token (:body resp))]
+         (if (contains? decoded :ok)
+           (update decoded :ok
+                   (fn [tok]
+                     (cond-> tok
+                       (not= endpoint oauth/TOKEN-ENDPOINT) (assoc :token-endpoint endpoint)
+                       (and (nil? (:client-id tok)) (string? client-id)
+                            (not= client-id oauth/OPENAI-DYNAMIC-CLIENT-ID))
+                       (assoc :client-id client-id))))
+           decoded))
+       {:error :exchange-failed
+        :body (oauth/decode-error (:body resp))
+        :request (oauth/redact body)}))))
 
 (defn finish!
   "Wait for the redirect, then trade the code for tokens.
@@ -366,8 +393,14 @@
    (let [got (accept-callback (:lsock begun) (:state begun))]
      (if (contains? got :error)
        got
-       (exchange-code (:client-id cfg) (:client-secret cfg) (:code got)
-                      (:verifier begun) (:redirect begun) post!)))))
+       (let [cid (if (and (= (:client-id cfg) oauth/OPENAI-DYNAMIC-CLIENT-ID)
+                          (string? (:client-id got)))
+                   (:client-id got)
+                   (:client-id cfg))]
+         (exchange-code cid (:client-secret cfg) (:code got)
+                        (:verifier begun) (:redirect begun) post!
+                        (or (:token-endpoint begun) (:token-endpoint cfg) oauth/TOKEN-ENDPOINT)
+                        (or (:resource begun) (:resource cfg))))))))
 
 
 ;; ── the web redirect: two request halves, one stored attempt ─────────
@@ -385,6 +418,14 @@
   "The config `begin-web` and `finish-web!` both require, in one place so a
    missing key is reported by NAME and the two halves cannot drift apart."
   [:client-id :client-secret :redirect :firm :principal])
+
+(def ^:private PUBLIC-WEB-CONFIG-KEYS
+  "Required config keys for public PKCE clients (`:public-client? true`),
+   which authenticate with PKCE instead of a client secret."
+  [:client-id :redirect :firm :principal])
+
+(defn- required-web-keys [cfg]
+  (if (:public-client? cfg) PUBLIC-WEB-CONFIG-KEYS WEB-CONFIG-KEYS))
 
 (defn- absent-keys
   "The keys in `ks` that `cfg` carries no usable value for."
@@ -425,7 +466,7 @@
    read back at `finish-web!`, because a verifier the app holds is a verifier
    the app can copy into a log."
   [cfg pending]
-  (let [missing (absent-keys cfg (conj WEB-CONFIG-KEYS :scopes))]
+  (let [missing (absent-keys cfg (conj (required-web-keys cfg) :scopes))]
     (cond
       (not (empty? missing))
       {:error :missing-config :keys missing}
@@ -443,17 +484,26 @@
                   :scopes (:scopes cfg)
                   :challenge (oauth/challenge verifier)
                   :state state}
-            opts (if-let [p (:prompt cfg)] (assoc base :prompt p) base)
-            opts (if-let [h (:login-hint cfg)] (assoc opts :login-hint h) opts)]
+            opts (cond-> base
+                   (:auth-endpoint cfg) (assoc :auth-endpoint (:auth-endpoint cfg))
+                   (:resource cfg) (assoc :resource (:resource cfg))
+                   (:agent-name-hint cfg) (assoc :agent-name-hint (:agent-name-hint cfg))
+                   (:ext-agent-host-id cfg) (assoc :ext-agent-host-id (:ext-agent-host-id cfg))
+                   (:nonce cfg) (assoc :nonce (:nonce cfg))
+                   (contains? cfg :access-type) (assoc :access-type (:access-type cfg))
+                   (contains? cfg :prompt) (assoc :prompt (:prompt cfg))
+                   (:login-hint cfg) (assoc :login-hint (:login-hint cfg)))]
         (pending/-put pending state
-                      {:verifier verifier
-                       :firm (:firm cfg)
-                       :principal (:principal cfg)
-                       :client-id (:client-id cfg)
-                       :redirect (:redirect cfg)
-                       :scopes (:scopes cfg)
-                       :created-at now
-                       :expires-at expires-at})
+                      (cond-> {:verifier verifier
+                               :firm (:firm cfg)
+                               :principal (:principal cfg)
+                               :client-id (:client-id cfg)
+                               :redirect (:redirect cfg)
+                               :scopes (:scopes cfg)
+                               :created-at now
+                               :expires-at expires-at}
+                        (:token-endpoint cfg) (assoc :token-endpoint (:token-endpoint cfg))
+                        (:resource cfg) (assoc :resource (:resource cfg))))
         {:ok {:url (oauth/auth-url opts)
               :state state
               :expires-at expires-at
@@ -496,7 +546,7 @@
    requester choose where the code is sent."
   ([cfg params pending] (finish-web! cfg params pending post-form!))
   ([cfg params pending post!]
-   (let [missing (absent-keys cfg WEB-CONFIG-KEYS)]
+   (let [missing (absent-keys cfg (required-web-keys cfg))]
      (if-not (empty? missing)
        {:error :missing-config :keys missing}
        (let [params (callback-params params)
@@ -534,6 +584,13 @@
                {:error :missing-code}
 
                :else
-               (exchange-code (:client-id cfg) (:client-secret cfg)
-                              (get params "code") (:verifier taken)
-                              (:redirect taken) post!)))))))))
+               (let [issued (get params "client_id")
+                     cid (if (and (= (:client-id taken) oauth/OPENAI-DYNAMIC-CLIENT-ID)
+                                  (string? issued) (not= "" issued))
+                           issued
+                           (:client-id cfg))]
+                 (exchange-code cid (:client-secret cfg)
+                                (get params "code") (:verifier taken)
+                                (:redirect taken) post!
+                                (or (:token-endpoint taken) (:token-endpoint cfg) oauth/TOKEN-ENDPOINT)
+                                (or (:resource taken) (:resource cfg))))))))))))

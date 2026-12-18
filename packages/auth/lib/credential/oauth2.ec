@@ -110,6 +110,15 @@
 
 (def AUTH-ENDPOINT "https://accounts.google.com/o/oauth2/v2/auth")
 
+;; Sign in with ChatGPT (OpenAI OIDC + OAuth 2.0 PKCE + plan usage)
+(def OPENAI-ISSUER "https://auth.openai.com")
+(def OPENAI-AUTH-ENDPOINT "https://auth.openai.com/api/accounts/authorize")
+(def OPENAI-TOKEN-ENDPOINT "https://auth.openai.com/api/accounts/oauth/token")
+(def OPENAI-API-RESOURCE "https://api.openai.com/v1")
+(def OPENAI-DYNAMIC-CLIENT-ID "dynamic_agent_client")
+(def CHATGPT-PLAN-SCOPES
+  ["openid" "profile" "email" "offline_access" "resource.invoke" "chatgpt.tokens.use.direct"])
+
 (defn- enc
   "Percent-encode one query value.
 
@@ -135,55 +144,74 @@
      :challenge     required, from `challenge`
      :state         required — the caller's session binding, never a random
                     nonce invented here (see docs/connectors/accounts-and-credentials.md §5)
+     :auth-endpoint optional authorization URL (defaults to Google's AUTH-ENDPOINT)
+     :resource      optional RFC 8707 resource indicator (e.g. OPENAI-API-RESOURCE)
+     :nonce         optional OIDC nonce
      :login-hint    optional
-     :prompt        optional `:consent` forces the screen again; `:none`
-                    answers without interaction (the probe that proves a
+     :access-type   optional (defaults to \"offline\" for Google, omitted for custom endpoints)
+     :prompt        optional `:consent` forces the screen again (default for Google);
+                    `:none` answers without interaction (the probe that proves a
                     client+redirect pair is valid)
 
    `access_type=offline` and `prompt=consent` are what make Google return a
    REFRESH token at all: without offline the grant is an hour long, and
    without an explicit consent Google omits the refresh token on a repeat
-   authorization. Both are load-bearing, not tuning."
+   authorization. Both are load-bearing for Google; providers like OpenAI use
+   `offline_access` scope + `resource` instead."
   [opts]
-  (let [base [(tuple "client_id" (:client-id opts))
+  (let [endpoint (or (:auth-endpoint opts) AUTH-ENDPOINT)
+        google? (= endpoint AUTH-ENDPOINT)
+        access-type (if (contains? opts :access-type) (:access-type opts) (when google? "offline"))
+        prompt-val (if (contains? opts :prompt) (:prompt opts) (when google? :consent))
+        base [(tuple "client_id" (:client-id opts))
               (tuple "redirect_uri" (:redirect-uri opts))
               (tuple "response_type" "code")
               (tuple "scope" (join " " (to-list (:scopes opts))))
               (tuple "code_challenge" (:challenge opts))
               (tuple "code_challenge_method" "S256")
-              (tuple "state" (:state opts))
-              (tuple "access_type" "offline")
-              (tuple "prompt" (name (get opts :prompt :consent)))]
-        extra (if-let [h (get opts :login-hint)]
-                (conj base (tuple "login_hint" h))
-                base)]
-    (str AUTH-ENDPOINT "?" (query (to-list extra)))))
+              (tuple "state" (:state opts))]
+        extra (cond-> base
+                access-type (conj (tuple "access_type" (if (keyword? access-type) (name access-type) (str access-type))))
+                prompt-val (conj (tuple "prompt" (if (keyword? prompt-val) (name prompt-val) (str prompt-val))))
+                (get opts :resource) (conj (tuple "resource" (:resource opts)))
+                (get opts :agent-name-hint) (conj (tuple "agent_name_hint" (:agent-name-hint opts)))
+                (get opts :ext-agent-host-id) (conj (tuple "ext_agent_host_id" (:ext-agent-host-id opts)))
+                (get opts :nonce) (conj (tuple "nonce" (:nonce opts)))
+                (get opts :login-hint) (conj (tuple "login_hint" (:login-hint opts))))]
+    (str endpoint "?" (query (to-list extra)))))
 
 ;; ── back: the token requests ─────────────────────────────────────────
 
 (def TOKEN-ENDPOINT "https://oauth2.googleapis.com/token")
 
 (defn exchange-body
-  "The form body that trades an authorization code for tokens."
+  "The form body that trades an authorization code for tokens.
+   Public PKCE clients (such as Sign in with ChatGPT) omit `:client-secret`."
   [opts]
-  [(tuple "client_id" (:client-id opts))
-          (tuple "client_secret" (:client-secret opts))
-          (tuple "code" (:code opts))
-          (tuple "code_verifier" (:verifier opts))
-          (tuple "grant_type" "authorization_code")
-          (tuple "redirect_uri" (:redirect-uri opts))])
+  (let [secret (:client-secret opts)
+        resource (:resource opts)]
+    (cond-> [(tuple "client_id" (:client-id opts))]
+      (and (string? secret) (not= "" secret)) (conj (tuple "client_secret" secret))
+      true (conj (tuple "code" (:code opts))
+                 (tuple "code_verifier" (:verifier opts))
+                 (tuple "grant_type" "authorization_code")
+                 (tuple "redirect_uri" (:redirect-uri opts)))
+      (and (string? resource) (not= "" resource)) (conj (tuple "resource" resource)))))
 
 (defn refresh-body
   "The form body that trades a refresh token for a new access token.
 
    A refresh token is BOUND to the client that minted it, which is why the
-   client id and secret travel here too — and why the credential carries
-   `:client-id` rather than assuming the current one."
+   client id (and secret, for confidential clients) travel here too — and why
+   the credential carries `:client-id` rather than assuming the current one."
   [opts]
-  [(tuple "client_id" (:client-id opts))
-          (tuple "client_secret" (:client-secret opts))
-          (tuple "refresh_token" (:refresh-token opts))
-          (tuple "grant_type" "refresh_token")])
+  (let [secret (:client-secret opts)
+        resource (:resource opts)]
+    (cond-> [(tuple "client_id" (:client-id opts))]
+      (and (string? secret) (not= "" secret)) (conj (tuple "client_secret" secret))
+      true (conj (tuple "refresh_token" (:refresh-token opts))
+                 (tuple "grant_type" "refresh_token"))
+      (and (string? resource) (not= "" resource)) (conj (tuple "resource" resource)))))
 
 (defn client-credentials-body
   "The form body of an APP-ONLY token request (RFC 6749 §4.4): the client is
@@ -226,13 +254,14 @@
        {:error :unparseable :body (snip body)}
      (if (nil? (get m "access_token"))
        {:error :malformed :body m}
-       {:ok {:access (get m "access_token")
-             :refresh (get m "refresh_token")      ; absent on a refresh
-             :token-type (get m "token_type" "Bearer")
-             :scopes (if-let [s (get m "scope")] (into #{} (to-list (String/split s " "))) nil)
-             :expires-at (if (some? ttl) (+ now-ms (* 1000 ttl)) nil)
-             :id-token (get m "id_token")          ; carries `sub` — the account id
-             :raw m}})))))
+       {:ok (cond-> {:access (get m "access_token")
+                     :refresh (get m "refresh_token")      ; absent on a refresh
+                     :token-type (get m "token_type" "Bearer")
+                     :scopes (if-let [s (get m "scope")] (into #{} (to-list (String/split s " "))) nil)
+                     :expires-at (if (some? ttl) (+ now-ms (* 1000 ttl)) nil)
+                     :id-token (get m "id_token")          ; carries `sub` — the account id
+                     :raw m}
+              (string? (get m "client_id")) (assoc :client-id (get m "client_id")))})))))
 
 (defn id-claims
   "The claims of an `id_token`'s payload, or nil when they cannot be read.
