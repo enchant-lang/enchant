@@ -614,6 +614,8 @@ pub fn cmd_search(
     paths: &[String],
     repo_root: &Path,
     pure_only: bool,
+    include_private: bool,
+    ns_prefix: Option<&str>,
     top_k: usize,
     explicit_idx: Option<&Path>,
     json_mode: bool,
@@ -623,8 +625,9 @@ pub fn cmd_search(
     let hits = idx.search_query(
         query,
         &SearchFilter {
-            ns_prefix: None,
+            ns_prefix: ns_prefix.map(|s| s.to_string()),
             pure_only,
+            include_private,
             arity: None,
             top_k,
         },
@@ -634,15 +637,22 @@ pub fn cmd_search(
     let model = if idx.model_active {
         "mmap-safetensors"
     } else {
-        "subword-256d+bm25+anf"
+        "subword-256d+bm25+rrf"
     };
+    let top_score = hits.first().map(|h| h.score).unwrap_or(0.0);
+    let low_conf = hits.is_empty() || top_score < 0.35;
     if json_mode {
         let items: Vec<String> = hits
             .iter()
             .map(|h| {
+                let first_doc = h.docstring.lines().next().unwrap_or("").trim();
                 format!(
-                    "{{\"qname\":\"{}\",\"score\":{:.4},\"sem\":{:.4},\"bm25\":{:.4},\"pure\":{},\"file\":\"{}\",\"line\":{}}}",
+                    "{{\"qname\":\"{}\",\"kind\":\"{}\",\"visibility\":\"{}\",\"arity\":{},\"doc\":\"{}\",\"score\":{:.4},\"sem\":{:.4},\"bm25\":{:.4},\"pure\":{},\"file\":\"{}\",\"line\":{}}}",
                     json_esc(&h.qname),
+                    if h.is_module { "module" } else { "fn" },
+                    h.visibility,
+                    h.arity,
+                    json_esc(first_doc),
                     h.score,
                     h.sem_score,
                     h.bm25_score,
@@ -652,8 +662,13 @@ pub fn cmd_search(
                 )
             })
             .collect();
+        let hint = if low_conf {
+            ",\"low_confidence\":true,\"hint\":\"Try `ec ask modules` to browse top-level packages or `ec ask --all` to include private/internal defs.\""
+        } else {
+            ""
+        };
         println!(
-            "{{\"ok\":true,\"query\":\"{}\",\"fns\":{},\"files\":{},\"model\":\"{}\",\"index_ms\":{:.2},\"query_ms\":{:.2},\"vm_hwm_mb\":{:.2},\"hits\":[{}]}}",
+            "{{\"ok\":true,\"query\":\"{}\",\"fns\":{},\"files\":{},\"model\":\"{}\",\"index_ms\":{:.2},\"query_ms\":{:.2},\"vm_hwm_mb\":{:.2}{},\"hits\":[{}]}}",
             json_esc(query),
             idx.records.len(),
             idx.files_indexed,
@@ -661,6 +676,7 @@ pub fn cmd_search(
             idx.index_ms,
             q_ms,
             mem.hwm_mb(),
+            hint,
             items.join(",")
         );
     } else {
@@ -675,10 +691,22 @@ pub fn cmd_search(
             mem.hwm_mb()
         );
         for h in &hits {
-            println!(
-                "  {:.3}  {:<40} (sem={:.2} bm25={:.2} pure={:<5}) {}:{}",
-                h.score, h.qname, h.sem_score, h.bm25_score, h.pure, h.file, h.line
-            );
+            let tag = if h.is_module { "ns" } else { h.visibility };
+            let first_doc = h.docstring.lines().next().unwrap_or("").trim();
+            if first_doc.is_empty() {
+                println!(
+                    "  {:.3}  {:<40} [{:<7}] (sem={:.2} bm25={:.2}) {}:{}",
+                    h.score, h.qname, tag, h.sem_score, h.bm25_score, h.file, h.line
+                );
+            } else {
+                println!(
+                    "  {:.3}  {:<40} [{:<7}] {}:{} — {}",
+                    h.score, h.qname, tag, h.file, h.line, first_doc
+                );
+            }
+        }
+        if low_conf {
+            println!("  (low confidence — try `ec ask modules` to browse packages or pass `--all`)");
         }
     }
     Ok(())
@@ -699,6 +727,7 @@ pub fn cmd_similar(
         &SearchFilter {
             ns_prefix: None,
             pure_only: false,
+            include_private: true,
             arity: None,
             top_k,
         },

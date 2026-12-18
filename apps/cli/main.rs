@@ -1136,18 +1136,39 @@ fn with_global_json(args: &[String], global_json: bool) -> Vec<String> {
     out
 }
 
-fn parse_intel_flags(args: &[String], default_k: usize) -> (Option<PathBuf>, bool, bool, usize, Vec<String>) {
+struct IntelFlags {
+    idx_p: Option<PathBuf>,
+    pure_only: bool,
+    include_private: bool,
+    ns_prefix: Option<String>,
+    json_mode: bool,
+    top_k: usize,
+    rest: Vec<String>,
+}
+
+fn parse_intel_flags(args: &[String], default_k: usize) -> IntelFlags {
     let (idx_p, filtered) = split_index_flag(args);
     let mut pure_only = false;
+    let mut include_private = false;
+    let mut ns_prefix = None;
     let mut json_mode = false;
     let mut top_k = default_k;
     let mut rest = Vec::new();
     let mut i = 0;
+    let is_modules = filtered.first().map(|s| s.as_str()) == Some("modules");
     while i < filtered.len() {
         match filtered[i].as_str() {
             "--pure" => {
                 pure_only = true;
                 i += 1;
+            }
+            "--all" if !is_modules => {
+                include_private = true;
+                i += 1;
+            }
+            "--ns" if i + 1 < filtered.len() => {
+                ns_prefix = Some(filtered[i + 1].clone());
+                i += 2;
             }
             "--json" => {
                 json_mode = true;
@@ -1163,7 +1184,15 @@ fn parse_intel_flags(args: &[String], default_k: usize) -> (Option<PathBuf>, boo
             }
         }
     }
-    (idx_p, pure_only, json_mode, top_k, rest)
+    IntelFlags {
+        idx_p,
+        pure_only,
+        include_private,
+        ns_prefix,
+        json_mode,
+        top_k,
+        rest,
+    }
 }
 
 pub(crate) const STANDALONE_MAGIC: &[u8; 8] = b"ECSTND01";
@@ -1800,56 +1829,76 @@ fn main() {
             Err(e) => { is_usage_err = true; Err(e) }
         },
         "ask" => {
-            let (idx_p, pure_only, json_mode, top_k, rest_all) = parse_intel_flags(&sub_args, 8);
-            if rest_all.is_empty() {
+            let f = parse_intel_flags(&sub_args, 8);
+            if f.rest.is_empty() {
                 is_usage_err = true;
                 Err(format!(
-                    "usage: {} ask [--index <.ecidx>] [--pure] [-k N] [--json] <question | callers|impact|reachable|symbols|dead-code> [target] [paths...]",
+                    "usage: {} ask [--index <.ecidx>] [--ns <prefix>] [--pure] [--all] [-k N] [--json] <question | modules|doc|callers|impact|reachable|symbols|dead-code> [target] [paths...]",
                     cli_name
                 ))
             } else {
-                let q = rest_all[0].as_str();
+                let q = f.rest[0].as_str();
                 if matches!(q, "modules" | "doc") {
-                    source_tools::discover(q, &rest_all[1..], json_mode)
+                    source_tools::discover(q, &f.rest[1..], f.json_mode)
                 } else if matches!(q, "callers" | "impact" | "reachable" | "symbols" | "dead-code") {
                     let needs_target = matches!(q, "callers" | "impact" | "reachable");
-                    if needs_target && rest_all.len() < 2 {
+                    if needs_target && f.rest.len() < 2 {
                         is_usage_err = true;
                         Err(format!("usage: {} ask {} <target> [paths...]", cli_name, q))
                     } else {
                         let (tgt, rest) = if needs_target {
-                            (Some(rest_all[1].as_str()), &rest_all[2..])
+                            (Some(f.rest[1].as_str()), &f.rest[2..])
                         } else {
-                            (None, &rest_all[1..])
+                            (None, &f.rest[1..])
                         };
-                        tools::cmd_ask(q, tgt, rest, Path::new("."), idx_p.as_deref(), json_mode)
+                        tools::cmd_ask(q, tgt, rest, Path::new("."), f.idx_p.as_deref(), f.json_mode)
                     }
                 } else {
-                    tools::cmd_search(q, &rest_all[1..], Path::new("."), pure_only, top_k, idx_p.as_deref(), json_mode)
+                    tools::cmd_search(
+                        q,
+                        &f.rest[1..],
+                        Path::new("."),
+                        f.pure_only,
+                        f.include_private,
+                        f.ns_prefix.as_deref(),
+                        f.top_k,
+                        f.idx_p.as_deref(),
+                        f.json_mode,
+                    )
                 }
             }
         }
         "search" => {
-            let (idx_p, pure_only, json_mode, top_k, rest) = parse_intel_flags(&sub_args, 8);
-            if rest.is_empty() {
+            let f = parse_intel_flags(&sub_args, 8);
+            if f.rest.is_empty() {
                 is_usage_err = true;
-                Err(format!("usage: {} search [--index <.ecidx>] [--pure] [-k N] [--json] <query> [paths...]", cli_name))
+                Err(format!("usage: {} search [--index <.ecidx>] [--ns <prefix>] [--pure] [--all] [-k N] [--json] <query> [paths...]", cli_name))
             } else {
-                tools::cmd_search(&rest[0], &rest[1..], Path::new("."), pure_only, top_k, idx_p.as_deref(), json_mode)
+                tools::cmd_search(
+                    &f.rest[0],
+                    &f.rest[1..],
+                    Path::new("."),
+                    f.pure_only,
+                    f.include_private,
+                    f.ns_prefix.as_deref(),
+                    f.top_k,
+                    f.idx_p.as_deref(),
+                    f.json_mode,
+                )
             }
         }
         "similar" => {
-            let (idx_p, _, json_mode, top_k, rest) = parse_intel_flags(&sub_args, 8);
-            if rest.is_empty() {
+            let f = parse_intel_flags(&sub_args, 8);
+            if f.rest.is_empty() {
                 is_usage_err = true;
                 Err(format!("usage: {} similar [--index <.ecidx>] [-k N] [--json] <fn> [paths...]", cli_name))
             } else {
-                tools::cmd_similar(&rest[0], &rest[1..], Path::new("."), top_k, idx_p.as_deref(), json_mode)
+                tools::cmd_similar(&f.rest[0], &f.rest[1..], Path::new("."), f.top_k, f.idx_p.as_deref(), f.json_mode)
             }
         }
         "clones" => {
-            let (idx_p, _, json_mode, top_k, rest) = parse_intel_flags(&sub_args, 12);
-            tools::cmd_clones(&rest, Path::new("."), top_k, idx_p.as_deref(), json_mode)
+            let f = parse_intel_flags(&sub_args, 12);
+            tools::cmd_clones(&f.rest, Path::new("."), f.top_k, f.idx_p.as_deref(), f.json_mode)
         }
         "index" => ecidx::cmd_index(&sub_args, Path::new(".")),
         "overlap" | "radar" => ecidx::cmd_radar(&sub_args, Path::new(".")),

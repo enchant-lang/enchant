@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Instant, UNIX_EPOCH};
 
-const ECIDX_MAGIC: &[u8; 8] = b"ECIDX\x00\x01\x00";
+const ECIDX_MAGIC: &[u8; 8] = b"ECIDX\x00\x02\x00";
 pub const DEFAULT_ECIDX_PATH: &str = ".enchant-cache/code.ecidx";
 
 #[derive(Clone)]
@@ -185,6 +185,7 @@ pub fn save_ecidx(path: &Path, model_active: bool, files: &[CachedFile]) -> Resu
             put_u32(&mut buf, r.line);
             put_u32(&mut buf, r.arity as u32);
             put_u8(&mut buf, if r.is_private { 1 } else { 0 });
+            put_u8(&mut buf, if r.is_module { 1 } else { 0 });
             put_u8(&mut buf, if r.pure { 1 } else { 0 });
             put_u8(&mut buf, tag_to_u8(r.ret_tag));
             put_u32(&mut buf, r.node_count as u32);
@@ -229,6 +230,7 @@ pub fn load_ecidx(path: &Path) -> Result<(bool, Vec<CachedFile>, usize), String>
             let line = c.get_u32()?;
             let arity = c.get_u32()? as usize;
             let is_private = c.get_u8()? != 0;
+            let is_module = c.get_u8()? != 0;
             let pure = c.get_u8()? != 0;
             let ret_tag = u8_to_tag(c.get_u8()?);
             let node_count = c.get_u32()? as usize;
@@ -247,6 +249,7 @@ pub fn load_ecidx(path: &Path) -> Result<(bool, Vec<CachedFile>, usize), String>
                 line,
                 arity,
                 is_private,
+                is_module,
                 pure,
                 ret_tag,
                 node_count,
@@ -360,7 +363,7 @@ pub fn load_or_update(
         let fns = CodeSearchIndex::index_source_bytes(
             &src,
             &pstr,
-            model.as_ref(),
+            model.as_deref(),
             &mut r_arena,
             &mut a_arena,
         );
@@ -395,7 +398,7 @@ pub fn load_or_update(
     }
     stats.total_fns = all_recs.len();
     let total_ms = t_total.elapsed().as_secs_f64() * 1000.0;
-    let idx = CodeSearchIndex::from_records(all_recs, stats.total_files, model_active, total_ms);
+    let idx = CodeSearchIndex::from_records(all_recs, stats.total_files, model_active, model, total_ms);
     Ok((idx, stats))
 }
 
@@ -409,8 +412,13 @@ pub fn load_fast_readonly(cache_path: &Path) -> Result<(CodeSearchIndex, EcidxSt
         all_recs.extend(f.fns);
     }
     let total_fns = all_recs.len();
+    let model = if model_active {
+        MappedCodeEmbed::try_open_default(Path::new("."))
+    } else {
+        None
+    };
     let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    let idx = CodeSearchIndex::from_records(all_recs, total_files, model_active, total_ms);
+    let idx = CodeSearchIndex::from_records(all_recs, total_files, model_active, model, total_ms);
     let st = EcidxStats {
         total_files,
         cached_files: total_files,
@@ -425,7 +433,92 @@ pub fn load_fast_readonly(cache_path: &Path) -> Result<(CodeSearchIndex, EcidxSt
     Ok((idx, st))
 }
 
-/// Load from an explicit `--index` path, OR auto-use `.enchant-cache/code.ecidx` if it exists and covers `paths`.
+/// Resolve default source roots for `ec ask` / `ec index` when no explicit paths are given:
+///   1. Project `env.ec` `:paths` (if present in `repo_root`)
+///   2. Installed Enchant `PACKAGE_ROOTS` (relative to `discover_core_bl`)
+///   3. Local `src/` and `lib/` directories (for external projects without `env.ec`)
+pub fn default_index_paths(repo_root: &Path) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let cwd = std::env::current_dir().unwrap_or_else(|_| repo_root.to_path_buf());
+
+    let mut push_dir = |p: PathBuf| {
+        if !p.is_dir() {
+            return;
+        }
+        let canon = fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+        if seen.insert(canon) {
+            let rel = p.strip_prefix(&cwd).unwrap_or(&p);
+            out.push(rel.display().to_string());
+        }
+    };
+
+    // 1. Parse `:paths [...]` from env.ec if present.
+    let env_ec = repo_root.join("env.ec");
+    if let Ok(raw) = fs::read_to_string(&env_ec) {
+        if let Some(pos) = raw.find(":paths") {
+            if let Some(lb) = raw[pos..].find('[') {
+                if let Some(rb) = raw[pos + lb..].find(']') {
+                    let inner = &raw[pos + lb + 1..pos + lb + rb];
+                    let bytes = inner.as_bytes();
+                    let mut i = 0;
+                    while i < bytes.len() {
+                        if bytes[i] == b'"' {
+                            i += 1;
+                            let s = i;
+                            while i < bytes.len() && bytes[i] != b'"' {
+                                i += 1;
+                            }
+                            if let Ok(rel) = std::str::from_utf8(&bytes[s..i]) {
+                                // Skip runtime/bootstrap unless explicitly requested.
+                                if rel != "runtime/bootstrap" {
+                                    push_dir(repo_root.join(rel));
+                                }
+                            }
+                        }
+                        i += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Installed Enchant PACKAGE_ROOTS.
+    if let Some(inst_root) = crate::discover_core_bl(None).ancestors().nth(3) {
+        for sub in crate::macro_eval::PACKAGE_ROOTS {
+            push_dir(inst_root.join(sub));
+        }
+    }
+
+    // 3. Fallback local src/lib for external projects without env.ec.
+    for sub in ["src", "lib", "packages"] {
+        push_dir(repo_root.join(sub));
+    }
+
+    out
+}
+
+/// Locate a bundled or cached stdlib `.ecidx` for zero-codebase-access discovery.
+pub fn find_stdlib_ecidx(repo_root: &Path) -> Option<PathBuf> {
+    let mut cands = Vec::new();
+    if let Ok(p) = std::env::var("ENCHANT_STDLIB_INDEX") {
+        cands.push(PathBuf::from(p));
+    }
+    if let Some(inst_root) = crate::discover_core_bl(None).ancestors().nth(3) {
+        cands.push(inst_root.join("runtime/embed/stdlib.ecidx"));
+    }
+    cands.push(repo_root.join("runtime/embed/stdlib.ecidx"));
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+        cands.push(PathBuf::from(xdg).join("enchant/stdlib.ecidx"));
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        cands.push(PathBuf::from(home).join(".cache/enchant/stdlib.ecidx"));
+    }
+    cands.into_iter().find(|p| p.is_file())
+}
+
+/// Load from an explicit `--index` path, OR auto-maintain `.enchant-cache/code.ecidx` over
+/// `default_index_paths(repo_root)`, falling back to bundled `stdlib.ecidx` when outside a codebase.
 pub fn build_or_load_for_tool(
     explicit_idx: Option<&Path>,
     paths: &[String],
@@ -439,10 +532,21 @@ pub fn build_or_load_for_tool(
         let (idx, st) = load_or_update(p, paths, repo_root, true)?;
         return Ok((idx, Some(st)));
     }
-    let default_p = Path::new(DEFAULT_ECIDX_PATH);
-    if paths.is_empty() && default_p.is_file() {
-        let (idx, st) = load_fast_readonly(default_p)?;
-        return Ok((idx, Some(st)));
+    let default_p = repo_root.join(DEFAULT_ECIDX_PATH);
+    if paths.is_empty() {
+        let def_paths = default_index_paths(repo_root);
+        if !def_paths.is_empty() {
+            let (idx, st) = load_or_update(&default_p, &def_paths, repo_root, true)?;
+            return Ok((idx, Some(st)));
+        }
+        if default_p.is_file() {
+            let (idx, st) = load_fast_readonly(&default_p)?;
+            return Ok((idx, Some(st)));
+        }
+        if let Some(stdlib_p) = find_stdlib_ecidx(repo_root) {
+            let (idx, st) = load_fast_readonly(&stdlib_p)?;
+            return Ok((idx, Some(st)));
+        }
     }
     let files = collect_target_files(paths);
     Ok((CodeSearchIndex::build(&files, repo_root), None))
@@ -452,8 +556,88 @@ pub fn build_or_load_for_tool(
 // Command 1: `enchant-native index [--out <file.ecidx>] <paths...>`
 // ============================================================================
 
+fn default_model_cache_dir() -> PathBuf {
+    if let Ok(env_dir) = std::env::var("ENCHANT_MODEL_DIR") {
+        return PathBuf::from(env_dir);
+    }
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+        return PathBuf::from(xdg).join("enchant/models/potion-code-16M-v2");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".cache/enchant/models/potion-code-16M-v2");
+    }
+    PathBuf::from(".enchant-cache/models/potion-code-16M-v2")
+}
+
+fn default_stdlib_cache_path() -> PathBuf {
+    if let Ok(p) = std::env::var("ENCHANT_STDLIB_INDEX") {
+        return PathBuf::from(p);
+    }
+    if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+        return PathBuf::from(xdg).join("enchant/stdlib.ecidx");
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        return PathBuf::from(home).join(".cache/enchant/stdlib.ecidx");
+    }
+    PathBuf::from(".enchant-cache/stdlib.ecidx")
+}
+
+fn fetch_potion_code_model(json_mode: bool) -> Result<PathBuf, String> {
+    let dir = default_model_cache_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {}", dir.display(), e))?;
+    let base_url = std::env::var("ENCHANT_MODEL_BASE_URL")
+        .unwrap_or_else(|_| "https://huggingface.co/minishlab/potion-code-16M-v2/resolve/main".to_string());
+    let files = ["config.json", "tokenizer.json", "model.safetensors"];
+    let mut downloaded = 0usize;
+    let mut total_bytes = 0u64;
+    for fname in files {
+        let dest = dir.join(fname);
+        if dest.is_file() && dest.metadata().map(|m| m.len() > 0).unwrap_or(false) {
+            total_bytes += dest.metadata().map(|m| m.len()).unwrap_or(0);
+            continue;
+        }
+        let tmp = dir.join(format!("{}.tmp", fname));
+        let url = format!("{}/{}", base_url.trim_end_matches('/'), fname);
+        if !json_mode {
+            eprintln!("[ec index] fetching {} -> {}", url, dest.display());
+        }
+        let status = Command::new("curl")
+            .args(["-fSL", "--retry", "2", "-o"])
+            .arg(&tmp)
+            .arg(&url)
+            .status()
+            .map_err(|e| format!("failed to run curl: {}", e))?;
+        if !status.success() {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("download failed for {} (exit {:?})", url, status.code()));
+        }
+        fs::rename(&tmp, &dest).map_err(|e| format!("rename {}: {}", dest.display(), e))?;
+        total_bytes += dest.metadata().map(|m| m.len()).unwrap_or(0);
+        downloaded += 1;
+    }
+    if json_mode {
+        println!(
+            "{{\"ok\":true,\"action\":\"fetch-model\",\"model\":\"minishlab/potion-code-16M-v2\",\"dir\":\"{}\",\"downloaded\":{},\"size_bytes\":{}}}",
+            json_esc(&dir.display().to_string()),
+            downloaded,
+            total_bytes
+        );
+    } else {
+        println!(
+            "[ec index] Model2Vec ready: {} ({:.2} MB, {} file(s) fetched)",
+            dir.display(),
+            total_bytes as f64 / (1024.0 * 1024.0),
+            downloaded
+        );
+    }
+    Ok(dir)
+}
+
 pub fn cmd_index(args: &[String], repo_root: &Path) -> Result<(), String> {
     let mut out_path = PathBuf::from(DEFAULT_ECIDX_PATH);
+    let mut out_explicit = false;
+    let mut fetch_model = false;
+    let mut stdlib_mode = false;
     let mut json_mode = false;
     let mut paths = Vec::new();
     let mut i = 0;
@@ -463,7 +647,14 @@ pub fn cmd_index(args: &[String], repo_root: &Path) -> Result<(), String> {
                 return Err(format!("usage: ec index: {} requires a value", args[i]));
             }
             out_path = PathBuf::from(&args[i + 1]);
+            out_explicit = true;
             i += 2;
+        } else if args[i] == "--fetch-model" {
+            fetch_model = true;
+            i += 1;
+        } else if args[i] == "--stdlib" {
+            stdlib_mode = true;
+            i += 1;
         } else if args[i] == "--json" {
             json_mode = true;
             i += 1;
@@ -472,15 +663,43 @@ pub fn cmd_index(args: &[String], repo_root: &Path) -> Result<(), String> {
             i += 1;
         }
     }
+    if fetch_model {
+        fetch_potion_code_model(json_mode)?;
+        if paths.is_empty() && !stdlib_mode && !out_explicit {
+            // Also refresh the workspace index with the newly fetched embeddings.
+            paths = default_index_paths(repo_root);
+            if paths.is_empty() {
+                return Ok(());
+            }
+        }
+    }
+    if stdlib_mode {
+        if !out_explicit {
+            out_path = default_stdlib_cache_path();
+        }
+        if paths.is_empty() {
+            if let Some(inst_root) = crate::discover_core_bl(None).ancestors().nth(3) {
+                for sub in crate::macro_eval::PACKAGE_ROOTS {
+                    let d = inst_root.join(sub);
+                    if d.is_dir() {
+                        paths.push(d.display().to_string());
+                    }
+                }
+            }
+        }
+    } else if paths.is_empty() {
+        paths = default_index_paths(repo_root);
+    }
     if paths.is_empty() && !out_path.is_file() {
-        return Err("usage: ec index [--out <path.ecidx>] [--json] <paths...>".into());
+        return Err("usage: ec index [--out <path.ecidx>] [--fetch-model] [--stdlib] [--json] [paths...]".into());
     }
     let (idx, st) = load_or_update(&out_path, &paths, repo_root, true)?;
     let mem = MemStats::read_self();
     if json_mode {
         println!(
-            "{{\"ok\":true,\"path\":\"{}\",\"fns\":{},\"files\":{},\"cached_files\":{},\"reindexed_files\":{},\"load_ms\":{:.2},\"reindex_ms\":{:.2},\"save_ms\":{:.2},\"total_ms\":{:.2},\"size_bytes\":{},\"vm_hwm_mb\":{:.2}}}",
+            "{{\"ok\":true,\"path\":\"{}\",\"model_active\":{},\"fns\":{},\"files\":{},\"cached_files\":{},\"reindexed_files\":{},\"load_ms\":{:.2},\"reindex_ms\":{:.2},\"save_ms\":{:.2},\"total_ms\":{:.2},\"size_bytes\":{},\"vm_hwm_mb\":{:.2}}}",
             json_esc(&out_path.display().to_string()),
+            idx.model_active,
             st.total_fns,
             st.total_files,
             st.cached_files,
@@ -494,8 +713,9 @@ pub fn cmd_index(args: &[String], repo_root: &Path) -> Result<(), String> {
         );
     } else {
         println!(
-            "[ec index] {} | {} fns in {} files ({} cached, {} reindexed) | load={:.1} ms reindex={:.1} ms save={:.1} ms total={:.1} ms | size={:.2} MB | VmHWM={:.2} MB",
+            "[ec index] {} | model={} | {} fns in {} files ({} cached, {} reindexed) | load={:.1} ms reindex={:.1} ms save={:.1} ms total={:.1} ms | size={:.2} MB | VmHWM={:.2} MB",
             out_path.display(),
+            if idx.model_active { "potion-code-16M-v2" } else { "subword-256d" },
             st.total_fns,
             st.total_files,
             st.cached_files,
@@ -575,7 +795,7 @@ pub fn cmd_radar(args: &[String], repo_root: &Path) -> Result<(), String> {
     let target_fns = CodeSearchIndex::index_source_bytes(
         &target_src,
         &target_str,
-        model.as_ref(),
+        model.as_deref(),
         &mut ra,
         &mut aa,
     );
@@ -857,8 +1077,8 @@ pub fn cmd_drift(args: &[String], repo_root: &Path) -> Result<(), String> {
     let model = MappedCodeEmbed::try_open_default(repo_root);
     let mut ra = ReaderArena::new();
     let mut aa = AnfArena::new();
-    let old_fns = CodeSearchIndex::index_source_bytes(&old_bytes, &old_label, model.as_ref(), &mut ra, &mut aa);
-    let new_fns = CodeSearchIndex::index_source_bytes(&new_bytes, &new_label, model.as_ref(), &mut ra, &mut aa);
+    let old_fns = CodeSearchIndex::index_source_bytes(&old_bytes, &old_label, model.as_deref(), &mut ra, &mut aa);
+    let new_fns = CodeSearchIndex::index_source_bytes(&new_bytes, &new_label, model.as_deref(), &mut ra, &mut aa);
     let old_n1 = count_n_plus_one_per_fn(&old_bytes);
     let new_n1 = count_n_plus_one_per_fn(&new_bytes);
 

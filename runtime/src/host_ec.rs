@@ -6529,6 +6529,8 @@ pub fn dispatch_ec_native(
             let opts = args.get(1).cloned().unwrap_or_else(Value::empty_map);
             let top_k = opts.map_get(&Value::keyword("k")).as_int().unwrap_or(10).max(1) as usize;
             let pure_only = opts.map_get(&Value::keyword("pure")).is_truthy();
+            let include_private = opts.map_get(&Value::keyword("include_private")).is_truthy()
+                || opts.map_get(&Value::keyword("all")).is_truthy();
             let ns_prefix = opts.map_get(&Value::keyword("ns")).as_str_owned();
             let idx_path = opts
                 .map_get(&Value::keyword("index"))
@@ -6540,14 +6542,20 @@ pub fn dispatch_ec_native(
                     &crate::semantic::SearchFilter {
                         ns_prefix,
                         pure_only,
+                        include_private,
                         arity: None,
                         top_k,
                     },
                 );
                 let mut out = Vec::with_capacity(hits.len());
                 for h in hits {
+                    let first_doc = h.docstring.lines().next().unwrap_or("").trim();
                     let m = Value::empty_map()
                         .map_assoc(Value::keyword("qname"), Value::string(&h.qname))
+                        .map_assoc(Value::keyword("kind"), Value::string(if h.is_module { "module" } else { "fn" }))
+                        .map_assoc(Value::keyword("visibility"), Value::string(h.visibility))
+                        .map_assoc(Value::keyword("arity"), Value::int(h.arity as i64))
+                        .map_assoc(Value::keyword("doc"), Value::string(first_doc))
                         .map_assoc(Value::keyword("score"), Value::float(h.score as f64))
                         .map_assoc(Value::keyword("sem"), Value::float(h.sem_score as f64))
                         .map_assoc(Value::keyword("bm25"), Value::float(h.bm25_score as f64))
@@ -9438,10 +9446,21 @@ fn build_rev_graph(idx: &crate::semantic::CodeSearchIndex) -> HashMap<String, Ve
     rev
 }
 
+fn load_or_refresh_ecidx(path: &std::path::Path) -> crate::semantic::CodeSearchIndex {
+    let default_p = std::path::Path::new(crate::ecidx::DEFAULT_ECIDX_PATH);
+    if path == default_p {
+        crate::ecidx::build_or_load_for_tool(None, &[], std::path::Path::new("."))
+            .map(|(i, _)| i)
+            .unwrap_or_else(|_| crate::semantic::CodeSearchIndex::from_records(Vec::new(), 0, false, None, 0.0))
+    } else {
+        crate::ecidx::load_fast_readonly(path)
+            .map(|(i, _)| i)
+            .unwrap_or_else(|_| crate::semantic::CodeSearchIndex::from_records(Vec::new(), 0, false, None, 0.0))
+    }
+}
+
 fn reload_cached_ecidx(path: &std::path::Path) -> usize {
-    let idx = crate::ecidx::load_fast_readonly(path)
-        .map(|(i, _)| i)
-        .unwrap_or_else(|_| crate::semantic::CodeSearchIndex::from_records(Vec::new(), 0, false, 0.0));
+    let idx = load_or_refresh_ecidx(path);
     let n = idx.records.len();
     let rev = build_rev_graph(&idx);
     let cell = CACHED_ECIDX.get_or_init(|| Mutex::new(None));
@@ -9464,9 +9483,7 @@ where
         None => true,
     };
     if needs_load {
-        let idx = crate::ecidx::load_fast_readonly(path)
-            .map(|(i, _)| i)
-            .unwrap_or_else(|_| crate::semantic::CodeSearchIndex::from_records(Vec::new(), 0, false, 0.0));
+        let idx = load_or_refresh_ecidx(path);
         let rev = build_rev_graph(&idx);
         *guard = Some(CachedEcidx {
             path: path.to_path_buf(),

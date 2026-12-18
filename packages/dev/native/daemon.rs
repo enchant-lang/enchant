@@ -262,6 +262,7 @@ impl DaemonState {
             &SearchFilter {
                 ns_prefix: None,
                 pure_only,
+                include_private: false,
                 arity: None,
                 top_k,
             },
@@ -336,7 +337,7 @@ impl DaemonState {
         let model = MappedCodeEmbed::try_open_default(&self.repo_root);
         let mut ra = ReaderArena::new();
         let mut aa = AnfArena::new();
-        let tfns = CodeSearchIndex::index_source_bytes(&src, file_path, model.as_ref(), &mut ra, &mut aa);
+        let tfns = CodeSearchIndex::index_source_bytes(&src, file_path, model.as_deref(), &mut ra, &mut aa);
         let mut alerts = Vec::new();
         for tf in &tfns {
             if tf.node_count < 6 {
@@ -1163,9 +1164,9 @@ fn extract_json_str_or_num(json: &str, key: &str) -> Option<String> {
 /// and its `ec/*` functions work immediately in any directory.
 fn build_mcp_state(index_path: &Path, repo_root: &Path) -> DaemonState {
     let idx = if index_path.exists() {
-        load_fast_readonly(index_path).map(|(i, _)| i).unwrap_or_else(|_| CodeSearchIndex::from_records(Vec::new(), 0, false, 0.0))
+        load_fast_readonly(index_path).map(|(i, _)| i).unwrap_or_else(|_| CodeSearchIndex::from_records(Vec::new(), 0, false, None, 0.0))
     } else {
-        CodeSearchIndex::from_records(Vec::new(), 0, false, 0.0)
+        CodeSearchIndex::from_records(Vec::new(), 0, false, None, 0.0)
     };
     DaemonState::new(idx, repo_root.to_path_buf())
 }

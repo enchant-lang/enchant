@@ -27,14 +27,29 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 pub const SEM_DIM: usize = 256;
 pub const STRUCT_DIM: usize = 64;
 
+fn env_flag(name: &str) -> bool {
+    std::env::var(name)
+        .map(|v| matches!(v.as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false)
+}
+
 // ============================================================================
 // Native Zero-Copy `mmap` Model2Vec (`model.safetensors`) Loader
 // ============================================================================
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum WeightDtype {
+    F32,
+    F16,
+    BF16,
+    I8,
+}
 
 pub struct MappedCodeEmbed {
     ptr: *const u8,
@@ -42,27 +57,42 @@ pub struct MappedCodeEmbed {
     data_offset: usize,
     vocab: HashMap<String, usize>,
     dim: usize,
-    is_f16: bool,
+    dtype: WeightDtype,
+    i8_scale: f32,
 }
+
+unsafe impl Send for MappedCodeEmbed {}
+unsafe impl Sync for MappedCodeEmbed {}
 
 impl MappedCodeEmbed {
     /// Discover and `mmap` local `potion-code-16M-v2` weights if present.
-    pub fn try_open_default(repo_root: &Path) -> Option<Self> {
+    pub fn try_open_default(repo_root: &Path) -> Option<Arc<Self>> {
+        if env_flag("EC_ASK_NO_MODEL") {
+            return None;
+        }
         let mut roots = Vec::new();
+        if let Ok(env_dir) = std::env::var("ENCHANT_MODEL_DIR") {
+            roots.push(PathBuf::from(env_dir));
+        }
         if let Ok(env_dir) = std::env::var("BEAM_LISP_MODEL_DIR") {
             roots.push(PathBuf::from(env_dir));
         }
         roots.push(repo_root.join("runtime/embed/potion-code-16M-v2"));
+        if let Some(inst_root) = crate::discover_core_bl(None).ancestors().nth(3) {
+            roots.push(inst_root.join("runtime/embed/potion-code-16M-v2"));
+        }
         if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
+            roots.push(PathBuf::from(&xdg).join("enchant/models/potion-code-16M-v2"));
             roots.push(PathBuf::from(xdg).join("beam_lisp/models/potion-code-16M-v2"));
         }
         if let Ok(home) = std::env::var("HOME") {
+            roots.push(PathBuf::from(&home).join(".cache/enchant/models/potion-code-16M-v2"));
             roots.push(PathBuf::from(home).join(".cache/beam_lisp/models/potion-code-16M-v2"));
         }
         for dir in roots {
             if dir.join("model.safetensors").exists() && dir.join("tokenizer.json").exists() {
                 if let Ok(m) = Self::open(&dir) {
-                    return Some(m);
+                    return Some(Arc::new(m));
                 }
             }
         }
@@ -96,11 +126,20 @@ impl MappedCodeEmbed {
             return Err("corrupt safetensors header".into());
         }
         let hdr_str = std::str::from_utf8(&bytes[8..8 + hdr_len]).unwrap_or("");
-        let is_f16 = hdr_str.contains("\"F16\"") || hdr_str.contains("\"BF16\"");
+        let dtype = if hdr_str.contains("\"I8\"") {
+            WeightDtype::I8
+        } else if hdr_str.contains("\"BF16\"") {
+            WeightDtype::BF16
+        } else if hdr_str.contains("\"F16\"") {
+            WeightDtype::F16
+        } else {
+            WeightDtype::F32
+        };
+        let i8_scale = extract_metadata_f32(hdr_str, "i8_scale").unwrap_or(1.0 / 127.0);
         let dim = extract_second_shape_dim(hdr_str).unwrap_or(256);
         let data_offset = 8 + hdr_len;
 
-        // Parse simple `"token": id` vocabulary entries from tokenizer.json
+        // Parse `"token": id` vocabulary entries from tokenizer.json
         let tok_text = std::fs::read_to_string(dir.join("tokenizer.json")).unwrap_or_default();
         let vocab = parse_minimal_vocab(&tok_text);
         Ok(Self {
@@ -109,36 +148,120 @@ impl MappedCodeEmbed {
             data_offset,
             vocab,
             dim,
-            is_f16,
+            dtype,
+            i8_scale,
         })
     }
 
+    fn add_row(&self, row_id: usize, weight: f32, acc: &mut [f32; SEM_DIM]) -> bool {
+        let bytes = unsafe { std::slice::from_raw_parts(self.ptr, self.len) };
+        let elem_sz = match self.dtype {
+            WeightDtype::I8 => 1,
+            WeightDtype::F16 | WeightDtype::BF16 => 2,
+            WeightDtype::F32 => 4,
+        };
+        let stride = self.dim * elem_sz;
+        let use_dim = self.dim.min(SEM_DIM);
+        let off = self.data_offset + row_id * stride;
+        if off + stride > self.len {
+            return false;
+        }
+        match self.dtype {
+            WeightDtype::I8 => {
+                let s = self.i8_scale * weight;
+                for d in 0..use_dim {
+                    acc[d] += (bytes[off + d] as i8 as f32) * s;
+                }
+            }
+            WeightDtype::F16 => {
+                for d in 0..use_dim {
+                    let bits = u16::from_le_bytes([bytes[off + d * 2], bytes[off + d * 2 + 1]]);
+                    acc[d] += f16_to_f32(bits) * weight;
+                }
+            }
+            WeightDtype::BF16 => {
+                for d in 0..use_dim {
+                    let bits = u16::from_le_bytes([bytes[off + d * 2], bytes[off + d * 2 + 1]]);
+                    acc[d] += f32::from_bits((bits as u32) << 16) * weight;
+                }
+            }
+            WeightDtype::F32 => {
+                for d in 0..use_dim {
+                    let f = f32::from_le_bytes(
+                        bytes[off + d * 4..off + d * 4 + 4].try_into().unwrap(),
+                    );
+                    acc[d] += f * weight;
+                }
+            }
+        }
+        true
+    }
+
+    /// Embed tokens using exact match, BPE/SentencePiece prefix (`Ġ`/`▁`), or
+    /// greedy WordPiece (`##`) longest-prefix subword splitting.
     pub fn embed_tokens(&self, tokens: &[String]) -> [f32; SEM_DIM] {
+        let weighted: Vec<(&str, f32)> = tokens.iter().map(|t| (t.as_str(), 1.0f32)).collect();
+        self.embed_weighted_tokens(&weighted)
+    }
+
+    pub fn embed_weighted_tokens(&self, tokens: &[(&str, f32)]) -> [f32; SEM_DIM] {
         let mut acc = [0.0f32; SEM_DIM];
         let mut hits = 0usize;
-        let bytes = unsafe { std::slice::from_raw_parts(self.ptr, self.len) };
-        let stride = self.dim * if self.is_f16 { 2 } else { 4 };
-        let use_dim = self.dim.min(SEM_DIM);
 
-        for t in tokens {
+        for &(t, w) in tokens {
             if let Some(&row_id) = self.vocab.get(t) {
-                let off = self.data_offset + row_id * stride;
-                if off + stride <= self.len {
-                    if self.is_f16 {
-                        for d in 0..use_dim {
-                            let bits = u16::from_le_bytes([bytes[off + d * 2], bytes[off + d * 2 + 1]]);
-                            acc[d] += f16_to_f32(bits);
-                        }
-                    } else {
-                        for d in 0..use_dim {
-                            let f = f32::from_le_bytes(
-                                bytes[off + d * 4..off + d * 4 + 4].try_into().unwrap(),
-                            );
-                            acc[d] += f;
-                        }
-                    }
+                if self.add_row(row_id, w, &mut acc) {
                     hits += 1;
                 }
+                continue;
+            }
+            // Try BPE (`Ġ`) and SentencePiece (`▁`) word-start variants.
+            let g_pref = format!("\u{0120}{}", t);
+            if let Some(&row_id) = self.vocab.get(&g_pref) {
+                if self.add_row(row_id, w, &mut acc) {
+                    hits += 1;
+                }
+                continue;
+            }
+            let sp_pref = format!("\u{2581}{}", t);
+            if let Some(&row_id) = self.vocab.get(&sp_pref) {
+                if self.add_row(row_id, w, &mut acc) {
+                    hits += 1;
+                }
+                continue;
+            }
+            // Greedy WordPiece longest-prefix split (`foo` + `##bar`).
+            let bytes = t.as_bytes();
+            let mut pos = 0usize;
+            let mut sub_hits = 0usize;
+            while pos < bytes.len() {
+                let mut end = bytes.len();
+                let mut matched = None;
+                while end > pos {
+                    if let Ok(piece) = std::str::from_utf8(&bytes[pos..end]) {
+                        let cand = if pos == 0 {
+                            piece.to_string()
+                        } else {
+                            format!("##{}", piece)
+                        };
+                        if let Some(&rid) = self.vocab.get(&cand) {
+                            matched = Some((rid, end));
+                            break;
+                        }
+                    }
+                    end -= 1;
+                }
+                if let Some((rid, next_pos)) = matched {
+                    if self.add_row(rid, w, &mut acc) {
+                        sub_hits += 1;
+                    }
+                    pos = next_pos;
+                } else {
+                    break;
+                }
+            }
+            if sub_hits > 0 {
+                hits += sub_hits;
             }
         }
         if hits > 0 {
@@ -146,6 +269,19 @@ impl MappedCodeEmbed {
         }
         acc
     }
+}
+
+fn extract_metadata_f32(hdr: &str, key: &str) -> Option<f32> {
+    let needle = format!("\"{}\"", key);
+    let idx = hdr.find(&needle)?;
+    let rest = &hdr[idx + needle.len()..];
+    let colon = rest.find(':')?;
+    let after = rest[colon + 1..].trim_start();
+    let trimmed = after.trim_start_matches('"');
+    let end = trimmed
+        .find(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-' || c == '+' || c == 'e' || c == 'E'))
+        .unwrap_or(trimmed.len());
+    trimmed[..end].parse::<f32>().ok()
 }
 
 impl Drop for MappedCodeEmbed {
@@ -250,6 +386,7 @@ pub struct FnRecord {
     pub line: u32,
     pub arity: usize,
     pub is_private: bool,
+    pub is_module: bool,
     pub pure: bool,
     pub ret_tag: ValTag,
     pub node_count: usize,
@@ -267,6 +404,7 @@ pub struct CodeSearchIndex {
     pub df: HashMap<String, u32>,
     pub avg_doc_len: f32,
     pub model_active: bool,
+    pub model: Option<Arc<MappedCodeEmbed>>,
     pub index_ms: f64,
     pub files_indexed: usize,
 }
@@ -278,6 +416,10 @@ pub struct SearchHit {
     pub line: u32,
     pub arity: usize,
     pub pure: bool,
+    pub is_private: bool,
+    pub is_module: bool,
+    pub visibility: &'static str,
+    pub docstring: String,
     pub score: f32,
     pub sem_score: f32,
     pub bm25_score: f32,
@@ -288,6 +430,7 @@ pub struct SearchHit {
 pub struct SearchFilter {
     pub ns_prefix: Option<String>,
     pub pure_only: bool,
+    pub include_private: bool,
     pub arity: Option<usize>,
     pub top_k: usize,
 }
@@ -309,9 +452,11 @@ impl CodeSearchIndex {
         let unit = Compiler::compile_unit(src, r_arena, &forms, a_arena);
         let facts = FactTable::analyze_and_optimize(a_arena, &unit.defs);
         let line_idx = LineIndex::build(src);
-        let doc_map = extract_docstrings(src, r_arena, &forms);
+        let (ns_doc, ns_line, doc_map) = extract_docstrings(src, r_arena, &forms);
         let summary_by_fn: HashMap<u32, _> = facts.summaries.iter().map(|s| (s.fn_idx, s)).collect();
-        let mut out = Vec::with_capacity(unit.defs.len());
+        let mut out = Vec::with_capacity(unit.defs.len() + 1);
+        let mut pub_fn_names: Vec<String> = Vec::new();
+        let use_ns_doc = !env_flag("EC_ASK_NO_NS_DOC");
 
         for &def_id in &unit.defs {
             if let AnfNode::Def { name, init, is_private, .. } = a_arena.node(def_id) {
@@ -320,6 +465,9 @@ impl CodeSearchIndex {
                 let span = a_arena.span(def_id);
                 let (line, _) = line_idx.line_col(span.start);
                 let docstring = doc_map.get(&fname).cloned().unwrap_or_default();
+                if !is_private {
+                    pub_fn_names.push(fname.clone());
+                }
 
                 let (arity, pure, ret_tag, body_root) = match a_arena.node(init) {
                     AnfNode::Fn(fi) => {
@@ -353,28 +501,26 @@ impl CodeSearchIndex {
                 }
                 l2_normalize(&mut struct_vec);
 
-                let mut tokens = Vec::with_capacity(32);
+                let mut tokens = Vec::with_capacity(40);
                 for _ in 0..3 {
                     tokenize_ident(&fname, &mut tokens);
                 }
-                tokenize_ident(&unit.ns, &mut tokens);
+                for _ in 0..2 {
+                    tokenize_ident(&unit.ns, &mut tokens);
+                }
                 for _ in 0..2 {
                     tokenize_prose(&docstring, &mut tokens);
+                }
+                if use_ns_doc {
+                    if let Some(ref nd) = ns_doc {
+                        tokenize_prose(nd, &mut tokens);
+                    }
                 }
                 for c in &callees {
                     tokenize_ident(c, &mut tokens);
                 }
 
-                let sem_vec = if let Some(m) = model {
-                    let v = m.embed_tokens(&tokens);
-                    if v.iter().all(|&x| x == 0.0) {
-                        subword_embed(&tokens)
-                    } else {
-                        v
-                    }
-                } else {
-                    subword_embed(&tokens)
-                };
+                let sem_vec = embed_with_fallback(model, &tokens);
 
                 out.push(FnRecord {
                     id: 0,
@@ -385,6 +531,7 @@ impl CodeSearchIndex {
                     line,
                     arity,
                     is_private,
+                    is_module: false,
                     pure,
                     ret_tag,
                     node_count,
@@ -397,6 +544,43 @@ impl CodeSearchIndex {
                 });
             }
         }
+
+        // Emit a first-class module record so namespace docstrings and public API summaries
+        // are directly searchable even when individual functions have short names or no docstrings.
+        if use_ns_doc && !unit.ns.is_empty() && unit.ns != "user" {
+            let mut mtoks = Vec::with_capacity(48);
+            for _ in 0..4 {
+                tokenize_ident(&unit.ns, &mut mtoks);
+            }
+            let ns_doc_str = ns_doc.clone().unwrap_or_default();
+            for _ in 0..3 {
+                tokenize_prose(&ns_doc_str, &mut mtoks);
+            }
+            for f in pub_fn_names.iter().take(24) {
+                tokenize_ident(f, &mut mtoks);
+            }
+            let sem_vec = embed_with_fallback(model, &mtoks);
+            out.push(FnRecord {
+                id: 0,
+                qname: unit.ns.clone(),
+                ns: unit.ns.clone(),
+                name: String::new(),
+                file: file_str.to_string(),
+                line: ns_line.max(1),
+                arity: pub_fn_names.len(),
+                is_private: false,
+                is_module: true,
+                pure: true,
+                ret_tag: ValTag::Unknown,
+                node_count: 0,
+                loop_depth_max: 0,
+                docstring: ns_doc_str,
+                callees: Vec::new(),
+                tokens: mtoks,
+                sem_vec,
+                struct_vec: [0.0f32; STRUCT_DIM],
+            });
+        }
         out
     }
 
@@ -405,6 +589,7 @@ impl CodeSearchIndex {
         mut records: Vec<FnRecord>,
         files_indexed: usize,
         model_active: bool,
+        model: Option<Arc<MappedCodeEmbed>>,
         index_ms: f64,
     ) -> Self {
         let mut by_qname = HashMap::with_capacity(records.len());
@@ -430,6 +615,7 @@ impl CodeSearchIndex {
             df,
             avg_doc_len,
             model_active,
+            model,
             index_ms,
             files_indexed,
         }
@@ -442,11 +628,7 @@ impl CodeSearchIndex {
         let model_active = model.is_some();
 
         let mut records = Vec::with_capacity(files.len() * 16);
-        let mut by_qname = HashMap::with_capacity(files.len() * 16);
-        let mut df: HashMap<String, u32> = HashMap::with_capacity(16384);
-        let mut total_tok_len = 0usize;
         let mut files_indexed = 0usize;
-
         let mut r_arena = ReaderArena::new();
         let mut a_arena = AnfArena::new();
 
@@ -454,181 +636,224 @@ impl CodeSearchIndex {
             let Ok(src) = load_source_bytes(path) else {
                 continue;
             };
-            r_arena.reset();
-            a_arena.reset();
-            let Ok(forms) = Reader::read_all(&src, &mut r_arena) else {
-                continue;
-            };
-            let unit = Compiler::compile_unit(&src, &r_arena, &forms, &mut a_arena);
-            let facts = FactTable::analyze_and_optimize(&mut a_arena, &unit.defs);
-            let line_idx = LineIndex::build(&src);
             let file_str = path.display().to_string();
-
-            // Extract docstrings straight from reader top forms in O(N)
-            let doc_map = extract_docstrings(&src, &r_arena, &forms);
-            let summary_by_fn: HashMap<u32, _> = facts
-                .summaries
-                .iter()
-                .map(|s| (s.fn_idx, s))
-                .collect();
-
-            for &def_id in &unit.defs {
-                if let AnfNode::Def {
-                    name,
-                    init,
-                    is_private,
-                    ..
-                } = a_arena.node(def_id)
-                {
-                    let fname = a_arena.sym_str(name).to_string();
-                    let qname = format!("{}/{}", unit.ns, fname);
-                    let span = a_arena.span(def_id);
-                    let (line, _) = line_idx.line_col(span.start);
-                    let docstring = doc_map.get(&fname).cloned().unwrap_or_default();
-
-                    let (arity, pure, ret_tag, body_root) = match a_arena.node(init) {
-                        AnfNode::Fn(fi) => {
-                            let fd = &a_arena.fns[fi as usize];
-                            let (p, rt) = summary_by_fn
-                                .get(&fi)
-                                .map(|s| (s.pure, s.ret_tag))
-                                .unwrap_or((false, ValTag::Unknown));
-                            (fd.params.len(), p, rt, fd.body)
-                        }
-                        _ => (0, true, ValTag::Unknown, init),
-                    };
-
-                    // Signal 3: Flat bl-ANF Weisfeiler-Lehman 2-hop structural sketch + callee extraction!
-                    let mut struct_vec = [0.0f32; STRUCT_DIM];
-                    let mut callees = Vec::new();
-                    let mut node_count = 0usize;
-                    let mut max_loop = 0u8;
-                    sketch_anf_subtree(
-                        &a_arena,
-                        body_root,
-                        0,
-                        0,
-                        &mut struct_vec,
-                        &mut callees,
-                        &mut node_count,
-                        &mut max_loop,
-                    );
-                    // Encode arity & purity into structural sketch too
-                    struct_vec[arity % 8] += 0.5;
-                    if pure {
-                        struct_vec[63] += 1.0;
-                    }
-                    l2_normalize(&mut struct_vec);
-
-                    // Signal 2 tokens: weighted name + namespace + docstring + callees
-                    let mut tokens = Vec::with_capacity(32);
-                    for _ in 0..3 {
-                        tokenize_ident(&fname, &mut tokens);
-                    }
-                    tokenize_ident(&unit.ns, &mut tokens);
-                    for _ in 0..2 {
-                        tokenize_prose(&docstring, &mut tokens);
-                    }
-                    for c in &callees {
-                        tokenize_ident(c, &mut tokens);
-                    }
-
-                    // Signal 1: Dense 256-d semantic vector (Model2Vec mmap if present, else Subword-256d)
-                    let sem_vec = if let Some(ref m) = model {
-                        let v = m.embed_tokens(&tokens);
-                        if v.iter().all(|&x| x == 0.0) {
-                            subword_embed(&tokens)
-                        } else {
-                            v
-                        }
-                    } else {
-                        subword_embed(&tokens)
-                    };
-
-                    // Update document frequency for BM25+
-                    let uniq: HashSet<&str> = tokens.iter().map(|s| s.as_str()).collect();
-                    for tok in uniq {
-                        *df.entry(tok.to_string()).or_insert(0) += 1;
-                    }
-                    total_tok_len += tokens.len();
-
-                    let id = records.len();
-                    by_qname.insert(qname.clone(), id);
-                    records.push(FnRecord {
-                        id,
-                        qname,
-                        ns: unit.ns.clone(),
-                        name: fname,
-                        file: file_str.clone(),
-                        line,
-                        arity,
-                        is_private,
-                        pure,
-                        ret_tag,
-                        node_count,
-                        loop_depth_max: max_loop,
-                        docstring,
-                        callees,
-                        tokens,
-                        sem_vec,
-                        struct_vec,
-                    });
-                }
-            }
+            let recs = Self::index_source_bytes(
+                &src,
+                &file_str,
+                model.as_deref(),
+                &mut r_arena,
+                &mut a_arena,
+            );
+            records.extend(recs);
             files_indexed += 1;
         }
-
-        let avg_doc_len = if records.is_empty() {
-            1.0
-        } else {
-            total_tok_len as f32 / records.len() as f32
-        };
-        Self {
-            records,
-            by_qname,
-            df,
-            avg_doc_len,
-            model_active,
-            index_ms: t0.elapsed().as_secs_f64() * 1000.0,
-            files_indexed,
-        }
+        let elapsed = t0.elapsed().as_secs_f64() * 1000.0;
+        Self::from_records(records, files_indexed, model_active, model, elapsed)
     }
 
-    /// Natural-language + code-concept search (Tri-Signal RRF: Semantic + BM25+ + Fact Filter).
+    /// Natural-language + code-concept search with:
+    ///   - Stopword filtering & domain concept-map expansion
+    ///   - Consistent query-time embedding (Model2Vec when active, else subword-256d)
+    ///   - True Reciprocal Rank Fusion (RRF: BM25+ + Dense Semantic)
+    ///   - Visibility / public-API priors & exact namespace/name segment boost
+    ///   - Per-namespace diversity cap
     pub fn search_query(&self, query: &str, filter: &SearchFilter) -> Vec<SearchHit> {
-        let mut qtoks = Vec::new();
-        tokenize_prose(query, &mut qtoks);
-        let qvec = subword_embed(&qtoks);
+        let use_stopwords = !env_flag("EC_ASK_NO_STOPWORDS");
+        let use_concept_map = !env_flag("EC_ASK_NO_CONCEPT_MAP");
+        let use_rrf = !env_flag("EC_ASK_NO_RRF");
+        let use_public_boost = !env_flag("EC_ASK_NO_PUBLIC_BOOST");
+        let use_diversity = !env_flag("EC_ASK_NO_DIVERSITY");
+
+        let mut raw_qtoks = Vec::new();
+        tokenize_prose(query, &mut raw_qtoks);
+        let orig_qtoks: Vec<String> = if use_stopwords {
+            let filtered: Vec<String> = raw_qtoks
+                .iter()
+                .filter(|t| !is_stopword(t))
+                .cloned()
+                .collect();
+            if filtered.is_empty() {
+                raw_qtoks
+            } else {
+                filtered
+            }
+        } else {
+            raw_qtoks
+        };
+
+        // Expand query with domain synonyms (lower weight than original tokens).
+        let mut weighted_q: Vec<(String, f32)> =
+            orig_qtoks.iter().map(|t| (t.clone(), 1.0f32)).collect();
+        if use_concept_map {
+            let orig_set: HashSet<&str> = orig_qtoks.iter().map(|s| s.as_str()).collect();
+            let mut added: HashSet<&'static str> = HashSet::new();
+            for tok in &orig_qtoks {
+                for &syn in concept_expansions(tok) {
+                    if !orig_set.contains(syn) && added.insert(syn) {
+                        weighted_q.push((syn.to_string(), 0.30));
+                    }
+                }
+            }
+        }
+
+        // Embed query in the EXACT same vector space as indexed records!
+        let qvec = if let Some(ref m) = self.model {
+            let wref: Vec<(&str, f32)> = weighted_q.iter().map(|(s, w)| (s.as_str(), *w)).collect();
+            let v = m.embed_weighted_tokens(&wref);
+            if v.iter().all(|&x| x == 0.0) {
+                subword_embed_weighted(&weighted_q)
+            } else {
+                v
+            }
+        } else {
+            subword_embed_weighted(&weighted_q)
+        };
+
         let n_docs = self.records.len().max(1) as f32;
         let top_k = filter.top_k.max(1);
+        let explicit_user = filter
+            .ns_prefix
+            .as_deref()
+            .map(|p| p == "user" || p.starts_with("user."))
+            .unwrap_or(false);
 
-        let mut scored: Vec<SearchHit> = Vec::new();
-        for rec in &self.records {
+        struct Cand {
+            rec_idx: usize,
+            bm25: f32,
+            sem: f32,
+            vis_tier: &'static str,
+            prior: f32,
+            exact_boost: f32,
+        }
+
+        let mut cands: Vec<Cand> = Vec::with_capacity(512);
+        for (idx, rec) in self.records.iter().enumerate() {
             if !matches_filter(rec, filter) {
                 continue;
             }
-            let sem = dot(&qvec, &rec.sem_vec);
-            let bm25 = self.bm25_score(&qtoks, &rec.tokens, n_docs);
-            // Normalized BM25 contribution + dense semantic cosine
-            let bm25_norm = bm25 / (bm25 + 4.0);
-            let combined = 0.55 * bm25_norm + 0.45 * sem.max(0.0);
-            if combined > 0.01 {
-                scored.push(SearchHit {
-                    qname: rec.qname.clone(),
-                    file: rec.file.clone(),
-                    line: rec.line,
-                    arity: rec.arity,
-                    pure: rec.pure,
-                    score: combined,
-                    sem_score: sem,
-                    bm25_score: bm25,
-                    struct_score: 0.0,
-                });
+            let vis_tier = record_visibility(rec);
+            if use_public_boost && !filter.include_private {
+                if rec.is_private || vis_tier == "internal" {
+                    continue;
+                }
+                if rec.ns == "user" && !explicit_user {
+                    continue;
+                }
+            }
+            let bm25 = self.bm25_weighted(&weighted_q, &rec.tokens, n_docs);
+            let sem = dot(&qvec, &rec.sem_vec).max(0.0);
+            if bm25 <= 0.0 && sem < 0.08 {
+                continue;
+            }
+            let prior = if use_public_boost {
+                visibility_prior(vis_tier, rec.is_module)
+            } else {
+                1.0
+            };
+            let exact_boost = if use_public_boost {
+                exact_segment_boost(&orig_qtoks, rec)
+            } else {
+                0.0
+            };
+            cands.push(Cand {
+                rec_idx: idx,
+                bm25,
+                sem,
+                vis_tier,
+                prior,
+                exact_boost,
+            });
+        }
+
+        if cands.is_empty() {
+            return Vec::new();
+        }
+
+        // Compute RRF ranks or legacy linear blend.
+        let mut final_scores: Vec<(usize, f32)> = Vec::with_capacity(cands.len());
+        if use_rrf {
+            const RRF_K: f32 = 60.0;
+            let mut bm_order: Vec<usize> = (0..cands.len()).collect();
+            bm_order.sort_by(|&a, &b| {
+                cands[b]
+                    .bm25
+                    .partial_cmp(&cands[a].bm25)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let mut sem_order: Vec<usize> = (0..cands.len()).collect();
+            sem_order.sort_by(|&a, &b| {
+                cands[b]
+                    .sem
+                    .partial_cmp(&cands[a].sem)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+
+            let mut bm_rank = vec![cands.len() as f32; cands.len()];
+            for (rank, &ci) in bm_order.iter().enumerate() {
+                bm_rank[ci] = if cands[ci].bm25 > 0.0 {
+                    (rank + 1) as f32
+                } else {
+                    (cands.len() + 500) as f32
+                };
+            }
+            let mut sem_rank = vec![cands.len() as f32; cands.len()];
+            for (rank, &ci) in sem_order.iter().enumerate() {
+                sem_rank[ci] = (rank + 1) as f32;
+            }
+
+            for (ci, c) in cands.iter().enumerate() {
+                // Normalized RRF in ~[0, 1] range + visibility prior + exact segment boost.
+                let rrf_bm = 1.0 / (RRF_K + bm_rank[ci]);
+                let rrf_sem = 1.0 / (RRF_K + sem_rank[ci]);
+                let rrf_norm = 30.0 * (1.15 * rrf_bm + 0.85 * rrf_sem);
+                let combined = (rrf_norm + c.exact_boost) * c.prior;
+                final_scores.push((ci, combined));
+            }
+        } else {
+            for (ci, c) in cands.iter().enumerate() {
+                let bm25_norm = c.bm25 / (c.bm25 + 4.0);
+                let combined = (0.55 * bm25_norm + 0.45 * c.sem + c.exact_boost) * c.prior;
+                final_scores.push((ci, combined));
             }
         }
-        scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap());
-        scored.truncate(top_k);
-        scored
+
+        final_scores.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        let per_ns_cap: usize = if !use_diversity || filter.ns_prefix.is_some() {
+            top_k
+        } else {
+            2
+        };
+        let mut ns_counts: HashMap<&str, usize> = HashMap::new();
+        let mut hits: Vec<SearchHit> = Vec::with_capacity(top_k);
+        for (ci, score) in final_scores {
+            if hits.len() >= top_k {
+                break;
+            }
+            let c = &cands[ci];
+            let rec = &self.records[c.rec_idx];
+            let cnt = ns_counts.entry(rec.ns.as_str()).or_insert(0);
+            if *cnt >= per_ns_cap {
+                continue;
+            }
+            *cnt += 1;
+            hits.push(SearchHit {
+                qname: rec.qname.clone(),
+                file: rec.file.clone(),
+                line: rec.line,
+                arity: rec.arity,
+                pure: rec.pure,
+                is_private: rec.is_private,
+                is_module: rec.is_module,
+                visibility: c.vis_tier,
+                docstring: rec.docstring.clone(),
+                score,
+                sem_score: c.sem,
+                bm25_score: c.bm25,
+                struct_score: 0.0,
+            });
+        }
+        hits
     }
 
     /// `--like <ns/fn>`: Tri-Signal Code Similarity (50% ANF Structural WL + 30% Semantic + 20% BM25+).
@@ -665,6 +890,10 @@ impl CodeSearchIndex {
                 line: rec.line,
                 arity: rec.arity,
                 pure: rec.pure,
+                is_private: rec.is_private,
+                is_module: rec.is_module,
+                visibility: record_visibility(rec),
+                docstring: rec.docstring.clone(),
                 score: combined,
                 sem_score: s_sem,
                 bm25_score: s_bm,
@@ -725,6 +954,11 @@ impl CodeSearchIndex {
     }
 
     fn bm25_score(&self, query: &[String], doc: &[String], n_docs: f32) -> f32 {
+        let weighted: Vec<(String, f32)> = query.iter().map(|s| (s.clone(), 1.0)).collect();
+        self.bm25_weighted(&weighted, doc, n_docs)
+    }
+
+    fn bm25_weighted(&self, query: &[(String, f32)], doc: &[String], n_docs: f32) -> f32 {
         let k1 = 1.5f32;
         let b = 0.75f32;
         let dlen = doc.len() as f32;
@@ -734,7 +968,7 @@ impl CodeSearchIndex {
         }
         let mut score = 0.0f32;
         let mut seen = HashSet::new();
-        for qt in query {
+        for (qt, weight) in query {
             if !seen.insert(qt.as_str()) {
                 continue;
             }
@@ -743,7 +977,7 @@ impl CodeSearchIndex {
                 let idf = ((n_docs - df + 0.5) / (df + 0.5) + 1.0).ln().max(0.0);
                 let tf_f = tf as f32;
                 let denom = tf_f + k1 * (1.0 - b + b * (dlen / self.avg_doc_len));
-                score += idf * ((tf_f * (k1 + 1.0)) / denom);
+                score += (*weight) * idf * ((tf_f * (k1 + 1.0)) / denom);
             }
         }
         score
@@ -918,15 +1152,18 @@ fn extract_docstrings(
     src: &[u8],
     arena: &ReaderArena,
     top_forms: &[crate::reader::FormId],
-) -> HashMap<String, String> {
+) -> (Option<String>, u32, HashMap<String, String>) {
+    let mut ns_doc: Option<String> = None;
+    let mut ns_line: u32 = 1;
     let mut out = HashMap::new();
+    let line_idx = LineIndex::build(src);
     for &fid in top_forms {
         let mut cur = fid;
         while let FormKind::Meta { target, .. } = arena.forms[cur.0 as usize] {
             cur = target;
         }
         if let FormKind::List { start, len } = arena.forms[cur.0 as usize] {
-            if len >= 4 {
+            if len >= 2 {
                 let ch = arena.child_slice(start, len);
                 let mut h = ch[0];
                 while let FormKind::Meta { target, .. } = arena.forms[h.0 as usize] {
@@ -934,7 +1171,15 @@ fn extract_docstrings(
                 }
                 if let FormKind::Symbol(hs) = arena.forms[h.0 as usize] {
                     let hname = arena.slice_str(src, hs);
-                    if matches!(hname, "defn" | "defn-" | "defmacro" | "def") {
+                    if hname == "ns" && ns_doc.is_none() {
+                        let (ln, _) = line_idx.line_col(hs.start);
+                        ns_line = ln;
+                        if len >= 3 {
+                            if let FormKind::Str(ds) = arena.forms[ch[2].0 as usize] {
+                                ns_doc = Some(arena.slice_str(src, ds).to_string());
+                            }
+                        }
+                    } else if len >= 4 && matches!(hname, "defn" | "defn-" | "defmacro" | "def") {
                         let mut nf = ch[1];
                         while let FormKind::Meta { target, .. } = arena.forms[nf.0 as usize] {
                             nf = target;
@@ -952,7 +1197,187 @@ fn extract_docstrings(
             }
         }
     }
-    out
+    (ns_doc, ns_line, out)
+}
+
+fn embed_with_fallback(model: Option<&MappedCodeEmbed>, tokens: &[String]) -> [f32; SEM_DIM] {
+    if let Some(m) = model {
+        let v = m.embed_tokens(tokens);
+        if !v.iter().all(|&x| x == 0.0) {
+            return v;
+        }
+    }
+    subword_embed(tokens)
+}
+
+pub fn record_visibility(rec: &FnRecord) -> &'static str {
+    if rec.is_private {
+        return "private";
+    }
+    if rec.ns == "user"
+        || rec.ns.split('.').any(|p| p == "internal" || p == "compat")
+        || rec.file.contains("/test/")
+        || rec.file.starts_with("tests/")
+        || rec.file.contains("_test.ec")
+    {
+        return "internal";
+    }
+    if rec.file.contains("/src/")
+        || rec.ns.starts_with("live.")
+        || rec.ns == "live"
+        || rec.ns.starts_with("scene.")
+        || rec.ns == "scene"
+    {
+        return "public";
+    }
+    if rec.file.contains("/lib/") {
+        return "library";
+    }
+    "public"
+}
+
+fn visibility_prior(vis: &str, is_module: bool) -> f32 {
+    let base = match vis {
+        "public" => 1.10,
+        "library" => 0.95,
+        "private" => 0.55,
+        _ => 0.35,
+    };
+    if is_module { base * 1.05 } else { base }
+}
+
+fn exact_segment_boost(qtoks: &[String], rec: &FnRecord) -> f32 {
+    let mut boost = 0.0f32;
+    let ns_parts: Vec<&str> = rec
+        .ns
+        .split(|c: char| c == '.' || c == '-' || c == '_')
+        .collect();
+    let fn_parts: Vec<&str> = rec
+        .name
+        .split(|c: char| c == '-' || c == '_' || c == '?' || c == '!')
+        .collect();
+    let mut matched = HashSet::new();
+    for qt in qtoks {
+        if qt.len() < 2 || !matched.insert(qt.as_str()) {
+            continue;
+        }
+        if !rec.is_module && (rec.name == *qt || fn_parts.iter().any(|&p| p == qt.as_str())) {
+            boost += 0.08;
+        } else if ns_parts.iter().any(|&p| p == qt.as_str()) {
+            boost += 0.06;
+        }
+    }
+    boost.min(0.20)
+}
+
+fn is_stopword(tok: &str) -> bool {
+    matches!(
+        tok,
+        "a" | "an" | "the" | "to" | "of" | "in" | "on" | "at" | "by" | "for" | "with"
+            | "from" | "and" | "or" | "not" | "is" | "are" | "be" | "as" | "into" | "using"
+            | "use" | "make" | "build" | "create" | "show" | "how" | "do" | "can" | "what"
+            | "where" | "my" | "this" | "that" | "it" | "new" | "all" | "one" | "some" | "any"
+            | "user" | "code" | "fn" | "function" | "functions" | "enchant" | "program"
+            | "things" | "way" | "really" | "cool" | "like" | "make-a" | "over" | "across"
+    )
+}
+
+/// Zero-dependency domain concept map expanding natural-language intent into
+/// Enchant module and API vocabulary (applied at 0.45x weight at query time).
+fn concept_expansions(tok: &str) -> &'static [&'static str] {
+    match tok {
+        // UI components & overlays
+        "popup" | "modal" | "confirm" | "confirmation" => &["dialog", "drawer", "toast", "alert", "components"],
+        "dialog" => &["modal", "drawer", "components", "overlay"],
+        "notification" | "notifications" | "snackbar" => &["toast", "alert", "components"],
+        "sidebar" | "pane" | "split" => &["split", "navigation", "drawer", "dock", "layout"],
+        "menu" | "palette" => &["navigation", "command", "dock", "context"],
+        "tabs" | "tab" => &["tabs", "components", "navigation"],
+        "table" | "grid" => &["table", "components", "layout"],
+        "button" | "input" | "checkbox" | "slider" => &["controls", "components", "ui"],
+        "form" | "forms" => &["forms", "edit", "validate", "input", "patterns"],
+        "layout" | "column" | "row" | "stack" => &["layout", "ui", "column", "row", "grid"],
+        "desktop" | "window" => &["desktop", "wayland", "webview", "gpu", "split", "run"],
+
+        // 2D vector graphics & canvas
+        "canvas" | "draw" | "drawing" | "paint" => &["picture", "geometry", "scene", "surface", "render"],
+        "rectangle" | "rect" | "square" => &["rect", "picture", "geometry", "quad"],
+        "circle" | "ellipse" | "oval" => &["circle", "picture", "geometry"],
+        "vector" | "shapes" | "shape" | "curves" | "curve" | "bezier" => {
+            &["geometry", "path", "picture", "polygon", "affine"]
+        }
+        "polygon" | "polygons" | "chamfered" | "triangulate" => &["geometry", "path", "bounds", "triangulate"],
+        "affine" | "transform" | "transforms" | "matrix" => &["geometry", "translate", "rotate", "scale", "multiply"],
+        "glyph" | "glyphs" | "atlas" | "texture" | "shelf" => &["atlas", "font", "engine", "render"],
+        "bounding" | "bbox" => &["bounds", "union", "geometry"],
+
+        // 3D, shaders, GPU & visual effects
+        "3d" | "diorama" | "hd2d" => &["scene", "camera", "hd2d", "gaming", "render", "projection"],
+        "shader" | "shaders" | "glsl" | "wgsl" | "fragment" | "vertex" => {
+            &["shader", "shaders", "gl", "spirv", "render", "gpu"]
+        }
+        "opengl" | "gles" | "gles3" | "webgl" | "gpu" => &["gl", "gpu", "shader", "spirv", "render"],
+        "spirv" => &["shader", "compute", "spirv", "quad"],
+        "lighting" | "light" | "lights" | "bloom" | "glow" => &["shaders", "bloom", "shadow", "render", "gaming"],
+        "camera" | "viewport" | "pan" | "zoom" => &["camera", "choreo", "scene", "projection"],
+
+        // Styling, glassmorphism, themes & motion
+        "glassmorphism" | "glass" | "frosted" | "acrylic" | "aero" | "optical" | "blur" => {
+            &["material", "frosted", "glass", "blur", "style"]
+        }
+        "gradient" | "color" | "colors" | "theme" => &["color", "tone", "theme", "tokens", "style"],
+        "shadow" | "shadows" | "elevation" => &["shadow", "tokens", "color", "style"],
+        "rounded" | "corners" | "radius" | "border" => &["rounded", "systems", "tokens", "material", "style"],
+        "animation" | "animate" | "spring" | "easing" | "transition" | "motion" => {
+            &["motion", "choreo", "scene", "style"]
+        }
+        "typography" | "font" | "fonts" => &["font", "style", "typography"],
+
+        // LiveView, reactive & web
+        "liveview" | "live" => &["live", "reactive", "socket", "view", "watch"],
+        "websocket" | "ws" | "socket" => &["socket", "websocket", "live", "net"],
+        "reactive" | "diff" => &["reactive", "live", "diff", "view", "watch"],
+        "hiccup" | "dom" | "html" | "template" => &["view", "compiler", "dom", "reactive", "live"],
+        "dock" | "magnetic" => &["dock", "navigation", "patterns"],
+        "watch" | "monotone" => &["live", "watch", "change", "datom"],
+
+        // IO, HTTP, JSON, files & crypto
+        "fetch" | "http" | "https" | "url" | "request" | "rest" | "api" => {
+            &["http", "request", "slurp", "io", "net"]
+        }
+        "json" => &["json", "encode", "decode", "data"],
+        "encode" | "decode" | "serialize" | "deserialize" => &["json", "codec", "bytes", "data"],
+        "file" | "files" | "disk" | "directory" | "directories" | "filesystem" => {
+            &["files", "slurp", "path", "io", "read", "write"]
+        }
+        "sha256" | "hash" | "digest" | "crypto" | "cryptographic" | "random" => {
+            &["crypto", "digest", "sha256", "bytes", "io"]
+        }
+
+        // Datom database & mesh
+        "database" | "db" | "store" => &["datom", "db", "store", "wal", "durable"],
+        "transaction" | "transactions" | "transact" | "tx" => &["tx", "datom", "validate", "transact"],
+        "datalog" | "query" | "queries" | "plan" | "explain" => &["query", "datom", "plan", "explain"],
+        "bitemporal" | "wal" | "durable" | "log" => &["wal", "store", "durable", "time", "datom"],
+        "replicate" | "replication" | "mesh" | "peers" | "distributed" => {
+            &["replica", "mesh", "rig", "datom", "sync"]
+        }
+
+        // Logic, concurrency, rig & platform
+        "relational" | "kanren" | "solver" | "constraint" | "constraints" | "proof" | "prove" => {
+            &["logic", "proof", "solver", "verify"]
+        }
+        "process" | "processes" | "spawn" | "actor" | "actors" | "concurrent" | "concurrency" => {
+            &["process", "concurrent", "actor", "system", "spawn"]
+        }
+        "blueprint" | "blueprints" | "reconcile" | "reconciler" => &["rig", "core", "reconcile", "step"],
+        "simulation" | "fuzz" | "deterministic" | "reordered" => &["sim", "simulation", "replay", "rig"],
+        "browser" | "automate" | "playwright" | "click" | "film" => &["browser", "page", "film", "kernel"],
+        "scenario" | "scenarios" | "replay" => &["scenario", "runner", "ux", "replay"],
+        "migrate" | "migration" | "lint" | "smell" | "refactor" => &["migrate", "smell", "source", "edit", "dev"],
+
+        _ => &[],
+    }
 }
 
 // ============================================================================
@@ -990,13 +1415,18 @@ fn tokenize_prose(s: &str, out: &mut Vec<String>) {
 }
 
 fn subword_embed(tokens: &[String]) -> [f32; SEM_DIM] {
+    let weighted: Vec<(String, f32)> = tokens.iter().map(|s| (s.clone(), 1.0)).collect();
+    subword_embed_weighted(&weighted)
+}
+
+fn subword_embed_weighted(tokens: &[(String, f32)]) -> [f32; SEM_DIM] {
     let mut v = [0.0f32; SEM_DIM];
-    for tok in tokens {
+    for (tok, weight) in tokens {
         // Whole token projection (2x weight)
         let h = fnv64(tok.as_bytes());
         let idx = (h as usize) & (SEM_DIM - 1);
         let sign = if (h >> 63) == 0 { 1.0 } else { -1.0 };
-        v[idx] += 2.0 * sign;
+        v[idx] += 2.0 * sign * weight;
         // Character 3-grams for morphological similarity (`parse` ~ `parsing`, `int` ~ `integer`)
         let b = tok.as_bytes();
         if b.len() >= 3 {
@@ -1004,7 +1434,7 @@ fn subword_embed(tokens: &[String]) -> [f32; SEM_DIM] {
                 let gh = fnv64(w);
                 let gidx = (gh as usize) & (SEM_DIM - 1);
                 let gsign = if (gh >> 63) == 0 { 1.0 } else { -1.0 };
-                v[gidx] += 0.6 * gsign;
+                v[gidx] += 0.6 * gsign * weight;
             }
         }
     }
