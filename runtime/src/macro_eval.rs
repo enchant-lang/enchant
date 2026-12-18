@@ -64,6 +64,7 @@ pub const PACKAGE_ROOTS: &[&str] = &[
     "packages/gateway/src",
     "packages/rig/src",
     "apps/editor/src",
+    "apps/design/src",
 ];
 
 pub fn builtin_paths(runtime: &Path, include_build: bool) -> impl DoubleEndedIterator<Item = PathBuf> + '_ {

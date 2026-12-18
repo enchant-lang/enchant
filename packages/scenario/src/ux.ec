@@ -538,7 +538,9 @@
       (str/trim (str/join " " (remove str/blank? (map hiccup-text kids)))))
     :else ""))
 
-(defn- contains-word? [haystack term]
+(defn contains-word?
+  "True when `term` appears as a whole word/token inside lowercased `haystack`."
+  [haystack term]
   (let [escaped (str/replace term #"([\[\]\(\)\.\*\+\?\^\$\|\\])" "\\\\$1")
         pat (re-pattern (str "(?:^|[^a-z0-9])" escaped "(?:$|[^a-z0-9])"))]
     (boolean (re-find pat haystack))))
@@ -635,7 +637,7 @@
              has-landmarks? (pos? (count @landmarks))
              has-headings? (pos? @headings)
              prox-v (+ (if (and (pos? @div-heads) (not has-headings?)) @div-heads 0)
-                       (if (and (not has-landmarks?) (> n-choices 2)) 1 0))
+                       (if (and (not has-landmarks?) (zero? @cards) (> n-choices 2)) 1 0))
              reg-pct (cond
                        (or (pos? @cards) has-landmarks?) 100
                        (> n-choices 2) 65
@@ -844,6 +846,7 @@
                       logic/mzero)))
                 (logic/=== q [idx vname])))))
         ;; Relational search for duplicate/ambiguous controls inside any probed view
+        generic-row-labels #{"delete" "remove" "done" "check" "toggle" "edit" "open" "select" "close" "cancel" "save" "reset"}
         ambiguous
         (vec
           (mapcat
@@ -851,26 +854,28 @@
               (let [vname (g v :view "step")
                     ctrls (or (:controls v) [])
                     rows (vec (map-indexed (fn [i c] [i (str/lower-case (str/trim (or (:label c) ""))) (str (or (:ev c) ""))]) ctrls))]
-                (distinct
-                  (logic/run 10 q
-                    (logic/fresh [a b i1 l1 e1 i2 l2 e2]
-                      (ux-membero a rows)
-                      (ux-membero b rows)
-                      (logic/=== a [i1 l1 e1])
-                      (logic/=== b [i2 l2 e2])
-                      (logic/=== l1 l2)
-                      (fn [st]
-                        (let [v1 (logic/walk i1 (:subst st))
-                              v2 (logic/walk i2 (:subst st))
-                              lb (logic/walk l1 (:subst st))
-                              a1 (logic/walk e1 (:subst st))
-                              a2 (logic/walk e2 (:subst st))]
-                          (if (and (int? v1) (int? v2) (< v1 v2)
-                                   (string? lb) (> (count lb) 2)
-                                   (not= a1 a2))
-                            (logic/unit st)
-                            logic/mzero)))
-                      (logic/=== q {:view vname :label l1 :actions [e1 e2]}))))))
+                (map (fn [[vn lb a1 a2]] {:view vn :label lb :actions [a1 a2]})
+                     (distinct
+                       (logic/run 10 q
+                         (logic/fresh [a b i1 l1 e1 i2 l2 e2]
+                           (ux-membero a rows)
+                           (ux-membero b rows)
+                           (logic/=== a [i1 l1 e1])
+                           (logic/=== b [i2 l2 e2])
+                           (logic/=== l1 l2)
+                           (fn [st]
+                             (let [v1 (logic/walk i1 (:subst st))
+                                   v2 (logic/walk i2 (:subst st))
+                                   lb (logic/walk l1 (:subst st))
+                                   a1 (logic/walk e1 (:subst st))
+                                   a2 (logic/walk e2 (:subst st))]
+                               (if (and (int? v1) (int? v2) (< v1 v2)
+                                        (string? lb) (> (count lb) 2)
+                                        (not (contains? generic-row-labels lb))
+                                        (not= a1 a2))
+                                 (logic/unit st)
+                                 logic/mzero)))
+                           (logic/=== q [vname l1 e1 e2])))))))
             views))
         target-view (:target-view opts)
         last-view (when (seq views) (g (last views) :view nil))
@@ -1067,48 +1072,50 @@
         ;; Same action wearing different labels on different pages
         label-conflicts
         (vec
-          (distinct
-            (logic/run 20 q
-              (logic/fresh [r1 r2 p1 e1 l1 p2 e2 l2]
-                (ux-membero r1 ctrl-rows)
-                (ux-membero r2 ctrl-rows)
-                (logic/=== r1 [p1 e1 l1])
-                (logic/=== r2 [p2 e2 l2])
-                (logic/=== e1 e2)
-                (fn [st]
-                  (let [vp1 (logic/walk p1 (:subst st))
-                        vp2 (logic/walk p2 (:subst st))
-                        vl1 (logic/walk l1 (:subst st))
-                        vl2 (logic/walk l2 (:subst st))]
-                    (if (and (< (compare (str vp1) (str vp2)) 0)
-                             (not= vl1 vl2))
-                      (logic/unit st)
-                      logic/mzero)))
-                (logic/=== q {:action e1 :pages [p1 p2] :labels [l1 l2]})))))
+          (map (fn [[act p1 p2 l1 l2]] {:action act :pages [p1 p2] :labels [l1 l2]})
+               (distinct
+                 (logic/run 20 q
+                   (logic/fresh [r1 r2 p1 e1 l1 p2 e2 l2]
+                     (ux-membero r1 ctrl-rows)
+                     (ux-membero r2 ctrl-rows)
+                     (logic/=== r1 [p1 e1 l1])
+                     (logic/=== r2 [p2 e2 l2])
+                     (logic/=== e1 e2)
+                     (fn [st]
+                       (let [vp1 (logic/walk p1 (:subst st))
+                             vp2 (logic/walk p2 (:subst st))
+                             vl1 (logic/walk l1 (:subst st))
+                             vl2 (logic/walk l2 (:subst st))]
+                         (if (and (< (compare (str vp1) (str vp2)) 0)
+                                  (not= vl1 vl2))
+                           (logic/unit st)
+                           logic/mzero)))
+                     (logic/=== q [e1 p1 p2 l1 l2]))))))
         ;; Same label triggering different actions on different pages (excluding generic Back/Close/Cancel/Save)
         generic-labels #{"back" "close" "cancel" "save" "next" "done" "ok" "reset" "delete" "edit"}
         action-conflicts
         (vec
-          (distinct
-            (logic/run 20 q
-              (logic/fresh [r1 r2 p1 e1 l1 p2 e2 l2]
-                (ux-membero r1 ctrl-rows)
-                (ux-membero r2 ctrl-rows)
-                (logic/=== r1 [p1 e1 l1])
-                (logic/=== r2 [p2 e2 l2])
-                (logic/=== l1 l2)
-                (fn [st]
-                  (let [vp1 (logic/walk p1 (:subst st))
-                        vp2 (logic/walk p2 (:subst st))
-                        ve1 (logic/walk e1 (:subst st))
-                        ve2 (logic/walk e2 (:subst st))
-                        vl  (logic/walk l1 (:subst st))]
-                    (if (and (< (compare (str vp1) (str vp2)) 0)
-                             (not= ve1 ve2)
-                             (not (contains? generic-labels vl)))
-                      (logic/unit st)
-                      logic/mzero)))
-                (logic/=== q {:label l1 :pages [p1 p2] :actions [e1 e2]})))))
+          (map (fn [[lbl p1 p2 e1 e2]] {:label lbl :pages [p1 p2] :actions [e1 e2]})
+               (distinct
+                 (logic/run 20 q
+                   (logic/fresh [r1 r2 p1 e1 l1 p2 e2 l2]
+                     (ux-membero r1 ctrl-rows)
+                     (ux-membero r2 ctrl-rows)
+                     (logic/=== r1 [p1 e1 l1])
+                     (logic/=== r2 [p2 e2 l2])
+                     (logic/=== l1 l2)
+                     (fn [st]
+                       (let [vp1 (logic/walk p1 (:subst st))
+                             vp2 (logic/walk p2 (:subst st))
+                             ve1 (logic/walk e1 (:subst st))
+                             ve2 (logic/walk e2 (:subst st))
+                             vl  (logic/walk l1 (:subst st))]
+                         (if (and (< (compare (str vp1) (str vp2)) 0)
+                                  (not= ve1 ve2)
+                                  (not (contains? generic-labels vl)))
+                           (logic/unit st)
+                           logic/mzero)))
+                     (logic/=== q [l1 p1 p2 e1 e2]))))))
         nav-score (ux-clamp-100 (- 100 (* 30 (count unreachable)) (* 20 (count dead-ends))))
         cons-score (ux-clamp-100 (- 100 (* 18 (count label-conflicts)) (* 18 (count action-conflicts))))]
     {:landing-page landing-page
