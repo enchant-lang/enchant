@@ -8,9 +8,13 @@
      • O(Δ) Certified DBSP incremental edits & tamper-evident SHA-256 receipts (`edit!`, `verify-cert`)
      • Bit-exact O(Δ) mathematical time-travel (`rewind!`, `fast-forward!`, `time-diff`)
      • Multi-peer SHA-256 distributed proof receipt mesh (`verify-mesh!`)"
-  (:require [compiler.optimize :as opt]
+  (:require [compiler.egraph :as ceg]
+            [compiler.egraph.packs :as packs]
+            [compiler.optimize :as opt]
             [dev.verify.affine :as affine]
-            [logic.math.realm :as realm]))
+            [logic.math.realm :as realm]
+            [logic.math.synthesis :as synth]
+            [logic.math.verify :as mver]))
 
 (def ^:private active-realm (atom nil))
 
@@ -109,15 +113,39 @@
         "optimize-form"
         (let [code (str (or (get a "code") ""))
               form (ec.edn/read-string code)
-              res (opt/optimize-form-with-proof form)]
+              pack-kw (when-let [p (get a "pack")] (keyword p))
+              res (if pack-kw
+                    (ceg/superoptimize form {:rules (packs/pack pack-kw)})
+                    (packs/auto-optimize form))]
           {:ok          true
            :before      (pr-str (:before res))
            :after       (pr-str (:after res))
            :changed     (:changed? res)
+           :strategy    (:strategy res)
            :cost_before (:cost-before res)
            :cost_after  (:cost-after res)
            :proof       (:proof res)
            :stats       (:stats res)})
+
+        "equiv-forms"
+        (let [lhs (ec.edn/read-string (str (or (get a "lhs") "")))
+              rhs (ec.edn/read-string (str (or (get a "rhs") "")))
+              pack-kw (if-let [p (get a "pack")] (keyword p) :int)
+              res (ceg/equiv-forms? lhs rhs {:rules (packs/pack pack-kw)})]
+          {:ok true :equiv (:equiv? res) :minimal (pr-str (:minimal res))
+           :proof (:proof res) :stats (:stats res)})
+
+        "certify-ifc"
+        (let [r (ensure-r!)
+              form (ec.edn/read-string (str (or (get a "code") "")))
+              labels (ec.edn/read-string (str (or (get a "var_labels") "{}")))
+              sink (keyword (or (get a "max_sink") "public"))
+              res (mver/certify-ifc-transform! r {:name (str (or (get a "name") "mcp.ifc"))
+                                                  :form form
+                                                  :rank-map {:public 0 :internal 1 :secret 2}
+                                                  :var-labels labels
+                                                  :max-sink-label sink})]
+          {:ok true :result res})
 
         "certify-enchant"
         (let [r (ensure-r!)

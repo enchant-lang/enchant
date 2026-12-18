@@ -183,6 +183,13 @@
         [subst]
         []))
 
+    (symbol? pat)
+    (let [rc (find-id g cid)
+          nodes (:nodes (get @(:classes g) rc))]
+      (if (some #(and (= :sym (nth % 0)) (= pat (nth % 1))) nodes)
+        [subst]
+        []))
+
     (and (list? pat) (seq pat))
     (let [pop (first pat)
           pargs (vec (rest pat))
@@ -214,6 +221,7 @@
   (cond
     (pvar? pat) (find-id g (get subst pat))
     (pure-const? pat) (add-enode! g [:lit pat])
+    (symbol? pat) (add-enode! g [:sym pat])
     (and (list? pat) (seq pat))
     (let [op (first pat)
           cids (mapv #(instantiate-pat! g % subst) (rest pat))]
@@ -354,52 +362,65 @@
     + 2
     - 2
     reverse 5
+    map 5
+    filter 5
+    comp 1
+    every-pred 1
     3))
+
+(defn- default-node-cost [node child-costs]
+  (case (nth node 0)
+    :lit 1
+    :sym 2
+    :opaque 3
+    :call (+ (op-cost (nth node 1))
+             (reduce + 0 child-costs))))
 
 (defn extract-best
   "Bottom-up cost-guided extraction of the minimum-cost Enchant AST from E-Class `root-id`.
+   Optional `cost-fn` has signature `(fn [enode child-costs] int)` for domain-specific
+   cost models (relational cardinality, Horner multiply penalty, circuit gate count).
    Returns `{:form best-ast :cost int}`."
-  [g root-id]
-  (let [cls @(:classes g)
-        best (atom {})]
-    ;; Bellman-Ford style fixed-point cost propagation handles cyclic E-Graphs cleanly!
-    (loop [pass 0]
-      (let [changed (atom false)]
-        (doseq [[cid entry] cls]
-          (doseq [node (:nodes entry)]
-            (let [op (nth node 0)
-                  cand (case op
-                         :lit {:cost 1 :node node}
-                         :sym {:cost 2 :node node}
-                         :opaque {:cost 3 :node node}
-                         :call (let [cargs (nth node 2)
-                                     cs (mapv #(get @best (find-id g %)) cargs)]
-                                 (when (every? some? cs)
-                                   {:cost (+ (op-cost (nth node 1))
-                                             (reduce + 0 (map :cost cs)))
-                                    :node node})))
-                  cur (get @best cid)]
-              (when (and cand (or (nil? cur) (< (:cost cand) (:cost cur))))
-                (swap! best assoc cid cand)
-                (reset! changed true)))))
-        (when (and @changed (< pass 24))
-          (recur (inc pass)))))
-    (letfn [(build [cid depth]
-              (let [rc (find-id g cid)
-                    b (get @best rc)]
-                (if (or (nil? b) (> depth 32))
-                  nil
-                  (let [node (:node b)]
-                    (case (nth node 0)
-                      :lit (nth node 1)
-                      :sym (nth node 1)
-                      :opaque (nth node 1)
-                      :call (apply list (nth node 1)
-                                   (mapv #(build % (inc depth)) (nth node 2))))))))]
-      (let [rc (find-id g root-id)
-            b (get @best rc)]
-        {:form (build rc 0)
-         :cost (or (:cost b) 999999)}))))
+  ([g root-id] (extract-best g root-id nil))
+  ([g root-id cost-fn]
+   (let [cls @(:classes g)
+         cf (or cost-fn default-node-cost)
+         best (atom {})]
+     (loop [pass 0]
+       (let [changed (atom false)]
+         (doseq [[cid entry] cls]
+           (doseq [node (:nodes entry)]
+             (let [op (nth node 0)
+                   cand (if (= op :call)
+                          (let [cargs (nth node 2)
+                                cs (mapv #(get @best (find-id g %)) cargs)]
+                            (when (every? some? cs)
+                              {:cost (cf node (mapv :cost cs))
+                               :node node}))
+                          {:cost (cf node [])
+                           :node node})
+                   cur (get @best cid)]
+               (when (and cand (or (nil? cur) (< (:cost cand) (:cost cur))))
+                 (swap! best assoc cid cand)
+                 (reset! changed true)))))
+         (when (and @changed (< pass 24))
+           (recur (inc pass)))))
+     (letfn [(build [cid depth]
+               (let [rc (find-id g cid)
+                     b (get @best rc)]
+                 (if (or (nil? b) (> depth 32))
+                   nil
+                   (let [node (:node b)]
+                     (case (nth node 0)
+                       :lit (nth node 1)
+                       :sym (nth node 1)
+                       :opaque (nth node 1)
+                       :call (apply list (nth node 1)
+                                    (mapv #(build % (inc depth)) (nth node 2))))))))]
+       (let [rc (find-id g root-id)
+             b (get @best rc)]
+         {:form (build rc 0)
+          :cost (or (:cost b) 999999)})))))
 
 (defn explain
   "Extract shortest BFS proof chain justifying equivalence between `a` and `b`."
@@ -448,13 +469,14 @@
   "Superoptimize an Enchant expression `form` via stratified E-Graph equality saturation:
    Stratum 0 saturates strictly shrinking identities + constant folding to fixpoint;
    if the root already collapsed to an atom (`:lit` / `:sym`), exits immediately;
-   otherwise Stratum 1 runs bounded AC/reassociation + shrinking until fixpoint."
+   otherwise Stratum 1 runs bounded AC/reassociation + shrinking until fixpoint.
+   Accepts optional `:cost-fn` for domain-specific extraction."
   ([form] (superoptimize form {}))
-  ([form {:keys [scope rules max-iters max-nodes]
+  ([form {:keys [scope rules cost-fn max-iters max-nodes]
           :or {scope #{} rules default-int-rules max-iters 5 max-nodes 160}}]
    (let [g (make-egraph)
          id-before (add-form! g form scope)
-         cost-before (:cost (extract-best g id-before))
+         cost-before (:cost (extract-best g id-before cost-fn))
          shrink-rules (filterv :shrink? rules)
          s0 (if (seq shrink-rules)
               (saturate! g shrink-rules 6 max-nodes #(root-minimal? g id-before))
@@ -463,7 +485,7 @@
                  (assoc s0 :stratum :shrink-only)
                  (let [s1 (saturate! g rules max-iters max-nodes #(root-minimal? g id-before))]
                    (assoc s1 :stratum :full :shrink-iters (:iters s0))))
-         ext (extract-best g id-before)
+         ext (extract-best g id-before cost-fn)
          after (if (some? (:form ext)) (:form ext) form)
          cost (:cost ext)
          raw-after (lookup-raw-id g after scope)
@@ -487,3 +509,29 @@
       :cost-after  cost
       :proof       proof
       :stats       stats})))
+
+(defn equiv-forms?
+  "Decide & prove algebraic equivalence between ANY two Enchant expressions `lhs` and `rhs`
+   under `rules` (default `default-int-rules`) using stratified goal-directed E-Graph
+   saturation (Stratum 0 shrinking rules first, then bounded AC/bidirectional expansion).
+   Returns `{:equiv? bool :proof [...] :minimal ast :stats {...}}`."
+  ([lhs rhs] (equiv-forms? lhs rhs {}))
+  ([lhs rhs {:keys [scope rules cost-fn max-iters max-nodes]
+             :or {scope #{} rules default-int-rules max-iters 5 max-nodes 160}}]
+   (let [g (make-egraph)
+         id-l (add-form! g lhs scope)
+         id-r (add-form! g rhs scope)
+         goal? #(equiv? g id-l id-r)
+         shrink-rules (filterv :shrink? rules)
+         s0 (if (seq shrink-rules)
+              (saturate! g shrink-rules 6 max-nodes goal?)
+              {:saturated? true :iters 0 :classes (count @(:classes g)) :nodes (count @(:hashcons g))})
+         sat (if (goal?)
+               (assoc s0 :stratum :shrink-only)
+               (assoc (saturate! g rules max-iters max-nodes goal?)
+                      :stratum :full :shrink-iters (:iters s0)))
+         ok? (goal?)]
+     {:equiv?  ok?
+      :proof   (if ok? (explain g id-l id-r) [])
+      :minimal (:form (extract-best g id-l cost-fn))
+      :stats   sat})))
