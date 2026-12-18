@@ -6821,6 +6821,9 @@ impl EvalRuntime {
                 Ok(Value::list_from_slice(&v))
             }
             "cons" => {
+                if args.len() != 2 {
+                    return Err(format!("cons expects 2 arguments, got {}", args.len()));
+                }
                 let tail = if args[1].is_nil() || args[1].is_empty_list() {
                     Value::empty_list()
                 } else if matches!(args[1].as_heap().map(|h| &h.payload), Some(HeapPayload::Cons(_, _) | HeapPayload::LazySeq(_))) {
@@ -7601,8 +7604,11 @@ impl EvalRuntime {
                         return self.apply_value(&lf, args);
                     }
                 }
+                if args.len() < 2 {
+                    return Err(format!("{} expects at least 2 arguments, got {}", name, args.len()));
+                }
                 let f = &args[0];
-                let out = if args.len() <= 2 {
+                let out = if args.len() == 2 {
                     let xs = self.seq_to_vec_forced(&args[1])?;
                     let mut out = Vec::with_capacity(xs.len());
                     for x in xs {
@@ -7728,6 +7734,9 @@ impl EvalRuntime {
                         return self.apply_value(&lf, args);
                     }
                 }
+                if args.len() < 2 {
+                    return Err(format!("{} expects 2 arguments, got {}", name, args.len()));
+                }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 let mut out = Vec::with_capacity(xs.len() / 2);
@@ -7768,6 +7777,9 @@ impl EvalRuntime {
                 Ok(if name == "filterv" { Value::vec(out) } else { Value::list_from_slice(&out) })
             }
             "mapv" if args.len() == 2 => {
+                if args.len() < 2 {
+                    return Err(format!("{} expects 2 arguments, got {}", name, args.len()));
+                }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 let mut out = Vec::with_capacity(xs.len());
@@ -7815,6 +7827,9 @@ impl EvalRuntime {
                     if let Some(lf) = self.resolve_symbol(intern_atom("ec.core.lazy/keep")) {
                         return self.apply_value(&lf, args);
                     }
+                }
+                if args.len() < 2 {
+                    return Err(format!("{} expects 2 arguments, got {}", name, args.len()));
                 }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
@@ -7965,6 +7980,9 @@ impl EvalRuntime {
                 Ok(Value::bool(true))
             }
             "group-by" if args.len() == 2 => {
+                if args.len() < 2 {
+                    return Err(format!("{} expects 2 arguments, got {}", name, args.len()));
+                }
                 let f = &args[0];
                 let xs = self.seq_to_vec_forced(&args[1])?;
                 let mut groups: std::collections::HashMap<Value, Vec<Value>> = std::collections::HashMap::new();
@@ -11506,6 +11524,27 @@ mod native_sort_tests {
             res.map_get(&Value::keyword("cap-out")).as_str_owned().as_deref(),
             Some("hello\n")
         );
+    }
+
+    #[test]
+    fn arity_mismatch_map_filter_cons_returns_catchable_error() {
+        let mut rt = EvalRuntime::new(true);
+        rt.boot_standard_env(std::path::Path::new("nonexistent-uses-embedded.bl"))
+            .expect("boot");
+        let res = rt
+            .eval_source(
+                br#"
+                {:mapv    (try (mapv inc) (catch _ :caught))
+                 :map0    (try (map) (catch _ :caught))
+                 :filterv (try (filterv odd?) (catch _ :caught))
+                 :filter0 (try (filter) (catch _ :caught))
+                 :cons1   (try (cons 1) (catch _ :caught))}
+                "#,
+            )
+            .expect("arity errors should be catchable");
+        for k in ["mapv", "map0", "filterv", "filter0", "cons1"] {
+            assert_eq!(res.map_get(&Value::keyword(k)), Value::keyword("caught"));
+        }
     }
 }
 
