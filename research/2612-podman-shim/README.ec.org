@@ -20,6 +20,7 @@ This investigation designs and prototypes a *dual-plane Podman compatibility shi
 |---|---|
 | [[file:01-compatibility-architecture.ec.org]] | How to guarantee near-1:1 Podman compatibility across 4 planes (CLI AST, =podman.sock= proxy, =events=/=:census= drift truth, differential oracle) + honest edge cases & ceilings |
 | [[file:02-enchant-wow-and-onramp.ec.org]] | The 7 Enchant "Wow" capabilities over Podman, the 4-Rung Graduation On-Ramp (=rig=, =ecvm=, Enchant Realms), and live experimental measurements |
+| [[file:03-multiworld-epistemic-podman.ec.org]] | Multi-World Epistemic Datalog over Podman: three-valued =:present=/:absent-complete=/:unknown= DBSP views, zero-write clock jumps, chaos fault injection, =$mesh= farm degradation, principal diffs, and proof-carrying =rig.mesh.agent= auto-cancellation |
 | [[file:proto/shim.ec]] | Lossless Cobra-compatible Podman CLI parser, pluggable Live/Mock Podman driver, hookable shim, and 16-command 1:1 differential parity oracle |
 | [[file:proto/world.ec]] | Bitemporal Datom mirror, O(Δ) speculative dry-run (=datom/with=), 60-container incremental DBSP reachability (=datom.change.dbsp.reach=), Multiverse time-travel diff, and 4-axis =clojure.datafy= nav |
 | [[file:proto/security.ec]] | Offline-attenuable Ed25519 Biscuit capability gate (=auth=) + homoiconic Z3 5.1.0 network/privilege isolation proofs (=:sat= witness vs =:unsat= proof) + Z3 inverse placement synthesis |

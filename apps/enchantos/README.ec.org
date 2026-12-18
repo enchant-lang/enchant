@@ -38,3 +38,42 @@ whenever that mapping changes. On stale input return the current snapshot
 without applying the action. For an accepted activation set =activate=true=.
 Use =occupied= and =stage-attached= to prevent automatic stage takeover.
 The compositor neither imports the app nor interprets its command vocabulary.
+
+* Container Systool: =ecpod= (=systools.podman=)
+
+=systools.podman= (=ecpod=) is EnchantOS's Pure-Enchant Podman compatibility
+shim and moldable container systool (sibling to =ecps= and =ectop=).
+
+** Usage
+
+#+begin_src sh
+# Drop-in 1:1 Podman shim + durable bitemporal Datom mirror
+ecpod run -d --name db -p 5432:5432 postgres:16-alpine
+
+# Opt-in Enchant guardrails (never forwarded to raw podman)
+ecpod run --ec-dry-run -d --name sidecar -p 5432:80 --privileged alpine:3.20
+ecpod run --ec-restarts -d --name api -p 8080:80 ghcr.io/acme/api:1.4
+
+# EnchantOS native container tools
+ecpod top [--no-color]                             # Loom TUI fleet + DBSP blast radius
+ecpod web [--host 127.0.0.1] [--port 7890]         # Live OKLCH Moldable Workbench (Web)
+ecpod proxy --listen S --upstream U [--strict]     # Plane B Unix-socket podman.sock proxy
+ecpod sync [--json]                                # Plane C `podman ps -a --format json` drift sync
+ecpod blast <name> [--json]                        # O(Δ) DBSP transitive downstream impact
+ecpod prove [--json]                               # Homoiconic Z3 5.1.0 multi-hop isolation proof
+ecpod eject <name> --to rig|ecvm|realm [--json]    # 4-rung graduation compiler
+#+end_src
+
+** Epistemic Degradation & Environment Contract
+
+When backed by multi-world epistemic views (=rig.podman/epistemic-views=),
+unreachable remote hosts or expired container health leases surface explicitly
+as =:unknown= with reason badges (=:stale-expired=, =:provider-error=,
+=:revoked=) instead of hanging =ecpod top= / =ecpod web= or lying about port
+and isolation invariants.
+
+| Variable | Purpose | Default |
+|---|---|---|
+| =ECPOD_STATE_DIR= | Durable Datom directory for container history | =~/.local/state/enchant/ecpod= |
+| =ECPOD_BIN= | Underlying Podman binary to wrap | =podman= |
+| =ECPOD_UPSTREAM_SOCK= | Default upstream =podman.sock= for =ecpod proxy= | =/run/user/$UID/podman/podman.sock= |

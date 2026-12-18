@@ -1,0 +1,89 @@
+#+title: Multi-World Epistemic Datalog for Containers (=rig.podman= × =datom.world=)
+#+date: 2026-12-18
+
+* 1. The Core Problem: Two-Valued Lies in Container Orchestration
+
+Every mainstream container runtime and orchestrator (Podman, Docker, Compose,
+Kubernetes) models cluster state with *two-valued closed-world logic*
+(=present= vs. =absent=). In real distributed environments that creates a
+structural lie:
+
+- A remote =podman.sock= host partitions (=prod-eu= stops answering)
+- A =podman events= stream drops frames or lags behind external mutations
+- A container's health lease expires (=now >= expires-at=)
+- An AI agent's Biscuit read grant is revoked mid-session
+
+Under closed-world semantics, missing observations look identical to "not
+running" or "port free" or "no bridge to vault" — causing false-negative
+restarts, split-brain double-starts, or bogus "all clear" security proofs.
+
+* 2. Six Capabilities Unlocked by Multi-World Epistemic Datalog
+
+Wiring =datom.change.dbsp.epistemic=, =datom.world=, =rig.mesh.world=,
+=datom.change.dbsp.certified=, and =rig.mesh.agent= into [[file:../../packages/rig/src/podman.ec][rig.podman]]
+and [[file:../../packages/dev/src/mesh/podman_workbench.ec][dev.mesh.podman-workbench]] solves this at the data model layer:
+
+1. *Three-Valued Truth (=:present= / =:absent-complete= / =:unknown=)*:
+   Per-entity (={[eid :ctr/status]=}) and per-host (={['"prod-eu" :ctr/status]=})
+   coverage specs track =:complete?=, =:expires-at=, =:grant-valid?=, and
+   =:error=. When =prod-eu= faults or =worker='s probe lease expires, *only*
+   those rows degrade to =:unknown= with honest reason badges (=:stale-expired=,
+   =:provider-error=, =:revoked=); healthy =prod-us= containers stay =:present=.
+   Negations (=[:not [?e :ctr/status :running]]=) propagate =:unknown= instead
+   of falsely firing as stopped!
+2. *Single Queries Across Virtual Worlds* (=$want=, =$observed=, =$sandbox=,
+   =$mesh=, =$code=, =$lineage=):
+   Partitioned remote Podman hosts in =$mesh= (=rig.mesh.world/cluster-world=)
+   degrade to =:mesh/status :unknown= instead of blocking =ecpod top= / =ecpod web=.
+3. *Zero-Write Clock Jumps & Chaos Injection (=rig.podman/speculate-multiworld=)*:
+   Simulate =:advance-time-ms 4500= (probe/token expiry) or
+   =:coverage-faults {:scope {["prod-eu" :ctr/status] {:error :socket-unreachable}}}=
+   with zero disk writes and zero containers touched — previewing blocked
+   outbox side-effects (=podman restart=) and freezing any scenario directly
+   into a runnable =.ec= regression test via =datom.world/freeze-as-test=.
+4. *Principal-Scoped Views & Role Diffs (=auth/epistemic-view= + =datom.world/diff-principals=)*:
+   Compare what =:sre-admin= sees vs. what an attenuated =:coding-agent= is
+   structurally allowed to observe (e.g., hiding =vault-db= completely).
+5. *Proof-Carrying Self-Correcting Container Agents (=rig.mesh.agent=)*:
+   =rig.podman/commit-certified-action!= refuses to plan or dispatch any
+   destructive container action unless its =datom.change.dbsp.certified= belief
+   certificate verifies live at =now=. If a supporting container fact changes,
+   is retracted, or its lease expires before dispatch,
+   =rig.podman/reconcile-agent-actions!= automatically cancels *only* the
+   causally affected pending outbox obligations and transitions that plan to
+   =:needs-replan=.
+6. *Live Multiplayer Debug Rooms (=datom.world/room-open=)*:
+   Human SREs in =ecpod web= and AI agents over MCP share the same focused
+   container, =as-of= cursor, and =$sandbox= speculation overlay before fenced
+   atomic commit.
+
+* 3. Executable Pure-Enchant Example
+
+#+begin_src enchant
+(require '[datom :as d]
+         '[rig.podman :as rp])
+
+(let [w (rp/open-agent-world)
+      _ (rp/record-container! w {:name "postgres" :image "postgres:16" :host "prod-us" :status :running :ports [5432]})
+      _ (rp/record-container! w {:name "worker"   :image "ghcr.io/acme/worker:1.2" :host "prod-eu" :status :running})
+      w-eid (:db/id (d/entity (d/db (:conn w)) [:ctr/name "worker"]))
+      views (rp/epistemic-views w {:now 1000
+                                   :entity-coverages {[w-eid :ctr/status] {:complete? true :expires-at 4000}}})
+      ;; 1. Zero-write clock jump: ONLY worker@prod-eu degrades to :unknown!
+      jump  (rp/speculate-multiworld w {:views views :now 1000 :advance-time-ms 4500})
+      ;; 2. Certify worker belief at t=1000 (valid until 4000), commit durable agent action
+      row   (first (filter #(= "worker" (second %)) (:present-rows (:running views))))
+      cert  (rp/certify-running-container (:running views) row 1000)
+      _     (rp/commit-certified-action! w "sre-agent" "cmd-restart-worker" cert {:op :restart :target "worker"} 1000)
+      ;; 3. At t=5000 (past valid-until=4000), reconcile auto-cancels the stale obligation!
+      rec   (rp/reconcile-agent-actions! w 5000)]
+  {:jump-unknown (count (get-in jump [:blast :views :running :after-view :unknown-rows]))
+   :reconciled   rec})
+#+end_src
+
+* 4. Live Workbench Evidence
+
+See [[file:renders/05-epistemic-multiworld.png]] (captured live from
+=dev.mesh.podman-workbench= via =browser.page=) and the automated assertions in
+[[file:../../tests/ec/rig/podman_test.ec]] (=multiworld-epistemic-and-certified-agents=)
+and [[file:../../tests/ec/core/podman_workbench_test.ec]].

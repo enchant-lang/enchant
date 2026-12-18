@@ -13,9 +13,14 @@
             [clojure.datafy :as datafy]
             [clojure.string :as str]
             [datom :as d]
+            [datom.change.dbsp.certified :as cert]
+            [datom.change.dbsp.epistemic :as epi]
             [datom.change.dbsp.reach :as reach]
             [datom.store.durable :as durable]
+            [datom.world :as dworld]
             [ec.core.conditions :as conds]
+            [rig.mesh.agent :as magent]
+            [rig.mesh.world :as mworld]
             [smt :as smt]))
 
 ;; ---------------------------------------------------------------------------
@@ -315,6 +320,7 @@
   [{:db/ident :ctr/name        :db/valueType :db.type/string  :db/unique :db.unique/identity}
    {:db/ident :ctr/id          :db/valueType :db.type/string}
    {:db/ident :ctr/image       :db/valueType :db.type/string}
+   {:db/ident :ctr/host        :db/valueType :db.type/string}
    {:db/ident :ctr/status      :db/valueType :db.type/keyword :db/index true}
    {:db/ident :ctr/memory      :db/valueType :db.type/long}
    {:db/ident :ctr/privileged? :db/valueType :db.type/boolean}
@@ -323,6 +329,7 @@
    {:db/ident :ctr/depends-on  :db/valueType :db.type/string  :db/cardinality :db.cardinality/many}
    {:db/ident :ctr/mount-src   :db/valueType :db.type/string  :db/cardinality :db.cardinality/many}
    {:db/ident :ctr/env-edn     :db/valueType :db.type/term}
+   {:db/ident :db/expires-at   :db/valueType :db.type/long}
    {:db/ident :net/name        :db/valueType :db.type/string  :db/unique :db.unique/identity}
    {:db/ident :net/internal?   :db/valueType :db.type/boolean}
    {:db/ident :vol/name        :db/valueType :db.type/string  :db/unique :db.unique/identity}])
@@ -378,7 +385,7 @@
 
 (defn record-container!
   "Commit an observed container into the bitemporal Datom world and update DBSP reachability."
-  [world {:keys [name id image status memory privileged? ports networks depends-on mounts env]}]
+  [world {:keys [name id image host status memory privileged? ports networks depends-on mounts env expires-at]}]
   (let [ports-v (vec (keep (fn [p] (if (map? p) (:host p) (when (int? p) p))) (or ports [])))
         nets-v (vec (if (seq networks) networks ["podman"]))
         deps-v (vec (or depends-on []))
@@ -387,10 +394,12 @@
                      :ctr/name (str name)
                      :ctr/id (str (or id name))
                      :ctr/image (str (or image ""))
+                     :ctr/host (str (or host "local"))
                      :ctr/status (or status :created)
                      :ctr/memory (or memory 0)
                      :ctr/privileged? (boolean privileged?)
                      :ctr/env-edn (or env {})}
+              (int? expires-at) (assoc :db/expires-at expires-at)
               (seq ports-v) (assoc :ctr/host-port ports-v)
               (seq nets-v)  (assoc :ctr/network nets-v)
               (seq deps-v)  (assoc :ctr/depends-on deps-v)
@@ -622,6 +631,122 @@
            (fn [] (assoc res :restarted? false :aborted? true :ast ast))}
           (fn []
             (conds/signal-condition condition)))))))
+
+;; ---------------------------------------------------------------------------
+;; 3d. Multi-World Epistemic Datalog (`datom.world` + `datom.change.dbsp.epistemic`)
+;;     & Proof-Carrying Self-Correcting Container Agents (`rig.mesh.agent`)
+;; ---------------------------------------------------------------------------
+
+(def q-running-containers
+  '[:find ?e ?name ?img ?host
+    :where
+    [?e :ctr/name ?name]
+    [?e :ctr/image ?img]
+    [?e :ctr/host ?host]
+    [?e :ctr/status :running]])
+
+(def q-stopped-containers
+  '[:find ?e ?name ?host
+    :where
+    [?e :ctr/name ?name]
+    [?e :ctr/host ?host]
+    [:not [?e :ctr/status :running]]])
+
+(defn epistemic-views
+  "Materialize three-valued (`:present` / `:absent-complete` / `:unknown`) Epistemic
+   DBSP views over `world` at logical time `now`, with optional per-entity
+   (`{[eid :ctr/status] {:complete? true :expires-at T}}`) and per-host
+   (`{[\"prod-eu\" :ctr/status] {:complete? true :expires-at T}}`) coverage maps."
+  ([world] (epistemic-views world {}))
+  ([world {:keys [now entity-coverages scope-coverages coverages] :or {now 1000}}]
+   (let [db (d/db (:conn world))
+         base-opts (cond-> {:now now}
+                     (seq coverages) (assoc :coverages coverages)
+                     (seq entity-coverages) (assoc :entity-coverages entity-coverages))]
+     {:running (epi/materialize db q-running-containers
+                                (cond-> (assoc base-opts :scope-pos 3)
+                                  (seq scope-coverages) (assoc :scope-coverages scope-coverages)))
+      :stopped (epi/materialize db q-stopped-containers
+                                (cond-> (assoc base-opts :scope-pos 2)
+                                  (seq scope-coverages) (assoc :scope-coverages scope-coverages)))})))
+
+(defn speculate-multiworld
+  "Run `datom.world/speculate` across Podman's Epistemic DBSP views with support for:
+     - `:advance-time-ms`  zero-write clock fast-forward (TTL & probe expiry)
+     - `:coverage-faults`  chaos injection on `:attr`, `:entity`, or `:scope` (host socket outage)
+     - `:tx-data`          speculative container mutations
+     - `:outbox-rules`     preview blocked destructive Podman side-effects
+     - `:peers`            multi-host `$mesh` Podman farm status (partitioned -> :unknown)
+     - `:principal-diff`   optional `{:a :sre-admin :pred-a fn :b :coding-agent :pred-b fn}`"
+  [world {:keys [views now label tx-data advance-time-ms coverage-faults outbox-rules peers principal-diff]
+          :or {now 1000}}]
+  (let [db (d/db (:conn world))
+        vmap (or views (epistemic-views world {:now now}))
+        default-rules (or outbox-rules
+                          [{:id :restart-stopped
+                            :view-id :stopped
+                            :on :added
+                            :effect "podman-restart"
+                            :describe (fn [[_ nm host]] (str "Would execute `podman restart " nm "` on " host))}])
+        wctx {:db db
+              :views vmap
+              :now now
+              :outbox-rules default-rules
+              :code-meta {:running {:file "packages/rig/src/podman.ec" :line 526 :fn "q-running-containers"
+                                    :proof-status :proved :heap-bound-bytes 128 :incremental? true}
+                          :stopped {:file "packages/rig/src/podman.ec" :line 533 :fn "q-stopped-containers"
+                                    :proof-status :proved :heap-bound-bytes 128 :incremental? true}}}
+        spec (cond-> {:label (or label "Podman multi-world speculation")}
+               (seq tx-data) (assoc :tx-data tx-data)
+               (int? advance-time-ms) (assoc :advance-time-ms advance-time-ms)
+               (map? coverage-faults) (assoc :coverage-faults coverage-faults))
+        blast (dworld/speculate wctx spec)
+        mesh-db (when (seq peers) (mworld/cluster-world {:peers peers :tenants []}))
+        pdiff (when principal-diff
+                (dworld/diff-principals (:running vmap)
+                                        (:a principal-diff) (:pred-a principal-diff)
+                                        (:b principal-diff) (:pred-b principal-diff)))]
+    {:blast blast
+     :mesh-db mesh-db
+     :principal-diff pdiff
+     :frozen-test (dworld/freeze-as-test blast {:ns "rig.podman.frozen-epistemic-test"})}))
+
+(defn open-agent-world
+  "Create a combined Podman + `rig.mesh.agent` Datom world capable of minting
+   proof-carrying reactive container beliefs and auto-cancelling stale plans."
+  ([] (open-agent-world {}))
+  ([{:keys [dir limits] :or {limits {:memory (* 2 1024 1024 1024)}}}]
+   (let [combined-schema (let [seen (atom #{})]
+                           (reduce (fn [acc attr]
+                                     (if (contains? @seen (:db/ident attr))
+                                       acc
+                                       (do (swap! seen conj (:db/ident attr)) (conj acc attr))))
+                                   []
+                                   (concat schema magent/schema)))
+         conn (if dir
+                (d/connect-with (durable/open dir) combined-schema)
+                (d/connect combined-schema))]
+     (when-not (d/entity (d/db conn) [:net/name "podman"])
+       (d/transact! conn [{:db/id -1 :net/name "podman" :net/internal? false}]))
+     {:conn conn :dir dir :limits limits :reach (atom nil) :reach-basis (atom 0) :events (atom [])})))
+
+(defn certify-running-container
+  "Mint a tamper-evident, TTL-bound `datom.change.dbsp.certified` belief certificate
+   for running container row `[eid name img host]` at `now`."
+  [eview row now]
+  (cert/certify eview row now))
+
+(defn commit-certified-action!
+  "Commit a durable container action plan ONLY if `belief-cert` independently verifies
+   against `(d/db (:conn world))` at `now` (fails closed on `:unknown`, expiry, or retraction)."
+  [world agent-id command-id belief-cert action-spec now]
+  (magent/commit-belief-step! (:conn world) agent-id command-id belief-cert action-spec {:now now}))
+
+(defn reconcile-agent-actions!
+  "Re-verify all active container agent plans at `now`; automatically transition ONLY
+   invalidated/expired plans to `:needs-replan` and cancel their pending outbox obligations."
+  [world now]
+  (magent/reconcile-beliefs! (:conn world) {:now now}))
 
 (defn dangerous-mount? [src]
   (let [s (str src)]

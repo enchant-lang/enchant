@@ -16,6 +16,7 @@
             [clojure.datafy :as datafy]
             [clojure.string :as str]
             [datom :as d]
+            [datom.change.dbsp.epistemic :as epi]
             [ec.core.conditions :as conds]
             [rig.core :as rc]
             [rig.podman :as rp]
@@ -48,26 +49,36 @@
                         {:db/id -2 :net/name "net-app" :net/internal? true}
                         {:db/id -3 :net/name "net-vault" :net/internal? true}])
         r1 (rp/record-container! world
-                                 {:name "postgres" :id "c01a8b9d12ef" :image "postgres:16-alpine"
+                                 {:name "postgres" :id "c01a8b9d12ef" :image "postgres:16-alpine" :host "prod-us"
                                   :status :running :memory (* 512 1048576) :ports [5432]
                                   :networks ["net-app"] :env {"POSTGRES_DB" "acme"}})
         r2 (rp/record-container! world
-                                 {:name "worker" :id "c02b7c3e44fa" :image "ghcr.io/acme/worker:1.2"
+                                 {:name "worker" :id "c02b7c3e44fa" :image "ghcr.io/acme/worker:1.2" :host "prod-eu"
                                   :status :running :memory (* 256 1048576)
                                   :depends-on ["postgres"] :networks ["net-app"]})
         r3 (rp/record-container! world
-                                 {:name "api" :id "c03d9e5a88bc" :image "ghcr.io/acme/api:1.4"
+                                 {:name "api" :id "c03d9e5a88bc" :image "ghcr.io/acme/api:1.4" :host "prod-us"
                                   :status :running :memory (* 128 1048576) :ports [8080]
                                   :depends-on ["worker"] :networks ["net-dmz" "net-app"]})
         r4 (rp/record-container! world
-                                 {:name "vault-db" :id "c04f1a2b99de" :image "ghcr.io/acme/vault:2.0"
+                                 {:name "vault-db" :id "c04f1a2b99de" :image "ghcr.io/acme/vault:2.0" :host "prod-us"
                                   :status :running :memory (* 128 1048576)
                                   :networks ["net-vault"]})
+        worker-eid (:db/id (d/entity (d/db (:conn world)) [:ctr/name "worker"]))
+        ep-views (rp/epistemic-views world
+                                     {:now 1000
+                                      :entity-coverages {[worker-eid :ctr/status] {:complete? true :expires-at 4000}}
+                                      :scope-coverages {["prod-eu" :ctr/status] {:complete? true :expires-at 9000}
+                                                        ["prod-us" :ctr/status] {:complete? true :expires-at 90000}}})
         root-kp (auth/keypair)
         root-pub (auth/public root-kp)
         ops-tok (rp/mint-ops-token root-kp "ghcr.io/acme")
         agent-tok (rp/attenuate-for-agent ops-tok 2000)]
     {:world world
+     :ep-views ep-views
+     :peers [{:id "prod-us"   :role :leader   :term 14 :lag 0 :reachable? true  :corrupt-segments 0}
+             {:id "prod-eu"   :role :follower :term 14 :lag 2 :reachable? false :corrupt-segments 0}
+             {:id "edge-west" :role :follower :term 14 :lag 0 :reachable? true  :corrupt-segments 0}]
      :root-pub root-pub
      :agent-tok agent-tok
      :tx-points [(:tx r1) (:tx r2) (:tx r3) (:tx r4)]
@@ -161,6 +172,37 @@
             (conds/signal-condition {:type cond-kind})))))
     @resolved))
 
+(defn- run-epistemic-scenario [env sc]
+  (let [base {:views (:ep-views env) :now 1000 :peers (:peers env)}]
+    (case sc
+      :clock-jump
+      (assoc (rp/speculate-multiworld
+              (:world env)
+              (assoc base
+                     :label "Zero-write Clock Fast-Forward (+4,500 ms health probe lease expiry)"
+                     :advance-time-ms 4500))
+             :scenario :clock-jump)
+
+      :eu-fault
+      (assoc (rp/speculate-multiworld
+              (:world env)
+              (assoc base
+                     :label "Chaos Injection: Remote prod-eu podman.sock Unreachable"
+                     :coverage-faults {:scope {["prod-eu" :ctr/status] {:error :socket-unreachable}}}))
+             :scenario :eu-fault)
+
+      :role-diff
+      (assoc (rp/speculate-multiworld
+              (:world env)
+              (assoc base
+                     :label "Principal Epistemic Diff: :sre-admin vs :coding-agent"
+                     :principal-diff {:a :sre-admin
+                                      :pred-a (fn [_] true)
+                                      :b :coding-agent
+                                      :pred-b (fn [[_ nm _ _]] (not= nm "vault-db"))}))
+             :scenario :role-diff)
+      nil)))
+
 (defn- compile-hybrid-preview [env modes]
   (let [ctrs (list-containers (:world env))
         bp (reduce (fn [m c]
@@ -223,6 +265,7 @@
       [:row {:gap 6}
        (tab-btn "Fleet & 4-Axis" [:pw/tab :fleet] (= tab :fleet) :default)
        (tab-btn "Speculate" [:pw/tab :speculate] (= tab :speculate) :default)
+       (tab-btn "Epistemic" [:pw/tab :epistemic] (= tab :epistemic) :default)
        (tab-btn "Biscuit & Z3" [:pw/tab :security] (= tab :security) :default)
        (tab-btn "Restarts" [:pw/tab :restarts] (= tab :restarts) :default)
        (tab-btn "4-Rung Eject" [:pw/tab :eject] (= tab :eject) :default)]]
@@ -315,6 +358,60 @@
               [:text {:type :mono} (str "affected=" (pr-str (:dependents (:blast spec-res)))
                                         "  ·  ports=" (pr-str (:exposed-ports-impacted (:blast spec-res))))]])])]
 
+       :epistemic
+       (let [ep (:epistemic st)
+             b (:blast ep)
+             rv (when b (get-in b [:views :running]))
+             after-v (:after-view rv)
+             unk-entries (when after-v (epi/format-unknown-entries (:unknown-rows after-v)))
+             present-rows (when after-v (vec (sort-by pr-str (:present-rows after-v))))
+             pdiff (:principal-diff ep)]
+         [:stack {:gap :related}
+          [:stack {:gap :tight :pad :group :surface :surface :data-ec-card "1" :data-ec-panel "epistemic"}
+           [:row {:justify :between :align :center}
+            [:text {:type :title} "Multi-World Epistemic Datalog ($observed · $sandbox · $mesh)"]
+            (pill "3-VALUED DBSP (:PRESENT / :UNKNOWN)" :accent)]
+           [:row {:gap :tight}
+            (tab-btn "Clock Jump (+4,500 ms)" [:pw/epistemic :clock-jump] (= (:scenario ep) :clock-jump) :scenario)
+            (tab-btn "Chaos: prod-eu Socket Fault" [:pw/epistemic :eu-fault] (= (:scenario ep) :eu-fault) :scenario)
+            (tab-btn "Principal Diff (:sre vs :agent)" [:pw/epistemic :role-diff] (= (:scenario ep) :role-diff) :scenario)]
+           (when ep
+             [:stack {:gap 8 :pad [10 14] :surface :sunken :rounded true :data-ec-epistemic-result "1"}
+              [:row {:justify :between :align :center}
+               [:text {:type :mono :ink :text} (get-in ep [:blast :label])]
+               [:row {:gap 6}
+                (pill (str (count present-rows) " PRESENT") :ok)
+                (pill (str (count unk-entries) " UNKNOWN") (if (pos? (count unk-entries)) :warn :neutral))]]
+              (when (seq unk-entries)
+                (into [:stack {:gap 6}]
+                      (mapv (fn [u]
+                              [:row {:justify :between :align :center :pad [8 12] :surface :raised :rounded true}
+                               [:row {:gap :related :align :center}
+                                (pill "? UNKNOWN" :warn)
+                                [:text {:type :mono} (str (second (:row u)) " @ " (nth (:row u) 3))]]
+                               (pill (:badge u) :warn)])
+                            unk-entries)))
+              (when (seq present-rows)
+                [:row {:gap 6 :align :center}
+                 [:text {:type :caption :ink :muted} "Unaffected (:present):"]
+                 (into [:row {:gap 6}]
+                       (mapv (fn [r] (pill (str (second r) " @ " (nth r 3)) :ok)) present-rows))])
+              (when pdiff
+                [:row {:gap :related :pad [8 12] :surface :raised :rounded true :align :center}
+                 (pill "ONLY :SRE-ADMIN SEES" :accent)
+                 [:text {:type :mono} (pr-str (mapv second (:only-a pdiff)))]])])]
+          [:stack {:gap 6 :pad :group :surface :surface :data-ec-card "1" :data-ec-panel "mesh-farm"}
+           [:row {:justify :between :align :center}
+            [:text {:type :title} "$mesh Multi-Host Podman Farm (Partitioned Peers Degrade to :unknown)"]
+            (pill "RIG.MESH.WORLD" :neutral)]
+           (into [:row {:gap :related}]
+                 (mapv (fn [peer]
+                         (let [ok? (:reachable? peer)]
+                           [:row {:gap :tight :pad [8 12] :surface :sunken :rounded true :align :center}
+                            (pill (if ok? "HEALTHY" "UNKNOWN (PARTITIONED)") (if ok? :ok :warn))
+                            [:text {:type :mono} (str (:id peer) " · " (name (:role peer)))]]))
+                       (:peers env)))]])
+
        :security
        [:stack {:gap :related}
         [:stack {:gap 8 :pad :group :surface :surface :data-ec-card "1" :data-ec-panel "biscuit"}
@@ -400,6 +497,9 @@
     :pw/speculate  (let [sc (second ev)
                          r (run-speculation env sc)]
                      (assoc st :tab :speculate :speculation r :notice (str "Speculated: " (:label r))))
+    :pw/epistemic  (let [sc (second ev)
+                         r (run-epistemic-scenario env sc)]
+                     (assoc st :tab :epistemic :epistemic r :notice (get-in r [:blast :label])))
     :pw/prove      (let [mode (second ev)
                          fleet (if (= mode :vulnerable)
                                  [{:name "ingress"  :public? true  :vault? false :networks ["net-dmz"]}
@@ -433,9 +533,11 @@
    (let [host (or (:host opts) "127.0.0.1")
          port (if (int? (:port opts)) (:port opts) 0)
          init-spec (run-speculation env (or (:initial-scenario opts) :unsafe-sidecar))
+         init-ep (run-epistemic-scenario env :clock-jump)
          state-atom (atom {:tab (or (:initial-tab opts) :fleet)
                            :selected "postgres"
                            :speculation init-spec
+                           :epistemic init-ep
                            :isolation nil
                            :restart-log []
                            :modes {"postgres" :podman "worker" :proc "api" :value "vault-db" :podman}

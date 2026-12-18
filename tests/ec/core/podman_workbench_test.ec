@@ -51,6 +51,21 @@
     (live/dispatch! sess [:pw/cycle-mode "worker"])
     (t/assert-eq! "worker graduated :proc -> :value"
                   (get-in @(:state h) [:modes "worker"]) :value)
+
+    ;; Multi-World Epistemic Datalog tab: clock jump, chaos fault & principal diff
+    (live/dispatch! sess [:pw/epistemic :clock-jump])
+    (t/assert-eq! "clock jump degrades worker@prod-eu to :unknown"
+                  (count (get-in @(:state h) [:epistemic :blast :views :running :after-view :unknown-rows])) 1)
+    (t/assert-eq! "clock jump preserves 3 prod-us containers as :present"
+                  (count (get-in @(:state h) [:epistemic :blast :views :running :after-view :present-rows])) 3)
+
+    (live/dispatch! sess [:pw/epistemic :eu-fault])
+    (t/assert-eq! "prod-eu socket fault degrades worker@prod-eu to :unknown"
+                  (count (get-in @(:state h) [:epistemic :blast :views :running :after-view :unknown-rows])) 1)
+
+    (live/dispatch! sess [:pw/epistemic :role-diff])
+    (t/assert-eq! "principal diff isolates vault-db as :sre-admin only"
+                  (mapv second (get-in @(:state h) [:epistemic :principal-diff :only-a])) ["vault-db"])
     (finally
       (pwb/stop-web! h))))
 

@@ -261,8 +261,60 @@
         (rp/stop-socket-proxy! proxy)
         (stop-mock-upstream! upstream)))))
 
+;; ---------------------------------------------------------------------------
+;; 4. Multi-World Epistemic Datalog & Certified Self-Correcting Container Agents
+;; ---------------------------------------------------------------------------
+
+(deftest multiworld-epistemic-and-certified-agents
+  (let [w (rp/open-agent-world {:limits {:memory (* 1024 1024 1024)}})]
+    (rp/record-container! w {:name "postgres" :id "pg1" :image "postgres:16" :host "prod-us"
+                             :status :running :memory (* 512 1048576) :ports [5432]})
+    (rp/record-container! w {:name "worker" :id "wk1" :image "ghcr.io/acme/worker:1.2" :host "prod-eu"
+                             :status :running :memory (* 256 1048576)})
+    (rp/record-container! w {:name "vault-db" :id "vt1" :image "ghcr.io/acme/vault:2.0" :host "prod-us"
+                             :status :running :memory (* 128 1048576)})
+    (let [w-eid (:db/id (d/entity (d/db (:conn w)) [:ctr/name "worker"]))
+          views (rp/epistemic-views w {:now 1000
+                                       :entity-coverages {[w-eid :ctr/status] {:complete? true :expires-at 4000}}
+                                       :scope-coverages {["prod-eu" :ctr/status] {:complete? true :expires-at 9000}
+                                                         ["prod-us" :ctr/status] {:complete? true :expires-at 90000}}})
+          ;; 1. Zero-write clock jump (+4500ms -> t=5500): ONLY worker degrades to :unknown!
+          jump (rp/speculate-multiworld w {:views views :now 1000 :advance-time-ms 4500
+                                           :peers [{:id "prod-us" :role :leader :reachable? true}
+                                                   {:id "prod-eu" :role :follower :reachable? false}]})
+          after-run (get-in jump [:blast :views :running :after-view])
+          ;; 2. Chaos fault on prod-eu podman.sock -> surgical degradation
+          chaos (rp/speculate-multiworld w {:views views :now 1000
+                                            :coverage-faults {:scope {["prod-eu" :ctr/status] {:error :socket-unreachable}}}})
+          ;; 3. Principal diff: :sre-admin vs :coding-agent (hides vault-db)
+          pdiff (rp/speculate-multiworld w {:views views :now 1000
+                                            :principal-diff {:a :sre-admin :pred-a (fn [_] true)
+                                                             :b :coding-agent :pred-b (fn [[_ nm _ _]] (not= nm "vault-db"))}})
+          ;; 4. Proof-carrying certified container action + auto-cancellation on expiry!
+          wk-row (first (filter #(= "worker" (second %)) (:present-rows (:running views))))
+          cert (rp/certify-running-container (:running views) wk-row 1000)
+          _ (is (= :present (:epistemic cert)))
+          _ (is (= 4000 (:valid-until cert)))
+          ;; Fail-closed at t=5000 (past valid-until=4000): refused BEFORE emitting outbox!
+          refused? (try
+                     (rp/commit-certified-action! w "sre-expired" "cmd-exp" cert {:op :restart :target "worker"} 5000)
+                     false
+                     (catch e (= :belief-invalid (:kind (ex-data e)))))
+          ;; Valid commit at t=1500, then reconcile at t=5000 -> auto-invalidated to :needs-replan!
+          _ (rp/commit-certified-action! w "sre-live" "cmd-1" cert {:op :restart :target "worker"} 1500)
+          reconciled (rp/reconcile-agent-actions! w 5000)]
+      (is (= 1 (count (:unknown-rows after-run))))
+      (is (= 2 (count (:present-rows after-run))))
+      (is (= 1 (count (get-in chaos [:blast :views :running :after-view :unknown-rows]))))
+      (is (= ["vault-db"] (mapv second (get-in pdiff [:principal-diff :only-a]))))
+      (is (string? (:frozen-test jump)))
+      (is (some? (:mesh-db jump)))
+      (is (= true refused?))
+      (is (= 1 (count (:invalidated reconciled))))
+      (is (= "sre-live" (:agent-id (first (:invalidated reconciled))))))))
+
 (let [r (run-ns-report "ec.rig.podman-test")]
   (println (str "__EC_TEST_DETAIL__\t" (count (:passed r)) " deftests, " (:assertions r) " asserts"))
   (when (seq (:failed r)) (println (pr-str (dissoc r :passed))))
   (assert (= 0 (count (:failed r))))
-  (assert (= 3 (count (:passed r)))))
+  (assert (= 4 (count (:passed r)))))

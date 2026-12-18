@@ -55,6 +55,15 @@
       (ec.system.process/sleep 200)
       (page/screenshot! p (str out-dir "/04-graduation-onramp.png"))
       (println "  [SHOT] 04-graduation-onramp.png")
+
+      ;; 5. Multi-World Epistemic Datalog (Zero-Write Clock Jump + $mesh Farm)
+      (page/navigate! p "about:blank")
+      (live/dispatch! sess [:pw/epistemic :clock-jump])
+      (page/navigate! p (str url "?shot=5"))
+      (page/wait! p "!!document.querySelector('[data-ec-epistemic-result]')")
+      (ec.system.process/sleep 200)
+      (page/screenshot! p (str out-dir "/05-epistemic-multiworld.png"))
+      (println "  [SHOT] 05-epistemic-multiworld.png")
       :ok
       (finally
         (try (page/close! p) (catch _ nil))
