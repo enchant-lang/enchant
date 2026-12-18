@@ -364,19 +364,19 @@
   {:flow :wrap :gap :related :align :center :justify :between})
 
 (look/deflook :section "A part of a page with one subject." :tag :section :region true
-  {:flow :stack :gap :related :css "min-width:0"})
+  {:flow :stack :gap :related :min-w 0})
 
-(look/deflook :group "Parts of one thing." {:flow :stack :gap :tight :css "min-width:0"})
+(look/deflook :group "Parts of one thing." {:flow :stack :gap :tight :min-w 0})
 
 ;; ── arrangement ─────────────────────────────────────────────────────
 
-(look/deflook :stack "Groups down the page." {:flow :stack :gap :group :css "min-width:0"})
+(look/deflook :stack "Groups down the page." {:flow :stack :gap :group :min-w 0})
 (look/deflook :cluster "Siblings in a row that wraps." {:flow :wrap :gap :related :align :center})
 (look/deflook :spread "Two ends of a row." {:flow :wrap :gap :related :align :center :justify :between})
 (look/deflook :grid "Equal columns that fit."
   {:flow :grid :gap :related :cols {:auto-fit 56}})
 (look/deflook :scroll "Something wider than its place, scrolled in place rather than breaking the page."
-  {:css "overflow-x:auto;max-width:100%"})
+  {:overflow-x :auto :max-w :full})
 
 (look/deflook :browse "A list of things beside the one being looked at; stacked when narrow."
   {:flow :grid :gap :group :cols 1
@@ -384,7 +384,7 @@
 (look/deflook :index "Places to look, in named families." {:flow :stack :gap :related})
 (look/deflook :browse-narrow "What stands in for the list when there is no room beside."
   {:flow :block [:at 860] {:flow :none}})
-(look/deflook :browse-wide {:flow :none [:at 860] {:flow :stack :gap :related :css "position:sticky;top:calc(var(--u)*6)"}})
+(look/deflook :browse-wide {:flow :none [:at 860] {:flow :stack :gap :related :position :sticky :top 6}})
 
 ;; ── rows: a list whose columns line up ──────────────────────────────
 ;;
@@ -408,22 +408,22 @@
    [:at 640 :sub " > :nth-child(n+3)"] {:css "grid-column:auto"}})
 
 (look/deflook :row-title "What a row is about." :tag :span
-  {:type :body :ink :text :css "min-width:0;overflow-wrap:anywhere"
-   [:in :row :done] {:ink :text-3 :css "text-decoration:line-through"}})
+  {:type :body :ink :text :min-w 0 :overflow-wrap :anywhere
+   [:in :row :done] {:ink :text-3 :text-decoration :line-through}})
 
-(look/deflook :inline "Things on one line that do not wrap." {:flow :row :gap :related :align :center :css "min-width:0"})
+(look/deflook :inline "Things on one line that do not wrap." {:flow :row :gap :related :align :center :min-w 0})
 
 (look/deflook :figure "A number, set so a column of them lines up." :tag :span
-  {:type :data :ink :text-2 :css "font-variant-numeric:tabular-nums;min-width:3ch;text-align:right"})
+  {:type :data :ink :text-2 :tabular-nums true :min-w "3ch" :text-align :right})
 
 ;; ── facts about a thing, lined up ───────────────────────────────────
 
 (look/deflook :terms "Names and what they are: stacked when narrow, in two aligned columns when wide." :tag :dl
   {:flow :grid :gap :tight :cols "minmax(0,1fr)"
-   [:at 560] {:gap [:tight :related] :cols "max-content minmax(0,1fr)" :css "align-items:baseline"}})
+   [:at 560] {:gap [:tight :related] :cols "max-content minmax(0,1fr)" :align :baseline}})
 (look/deflook :term :tag :dt {:type :small :ink :text-3})
 (look/deflook :desc :tag :dd
-  {:type :small :ink :text-2 :pad [0 0 :related 0] :css "min-width:0"
+  {:type :small :ink :text-2 :pad [0 0 :related 0] :min-w 0
    [:sub ":last-child"] {:pad 0}
    [:at 560] {:pad 0}})
 
@@ -435,7 +435,7 @@
 
 ;; ── text ────────────────────────────────────────────────────────────
 
-(look/deflook :text {:css "margin:0"})
+(look/deflook :text {:margin 0})
 (look/deflook :display :is :text :tag :h1 {:type :display :ink :text})
 (look/deflook :title :is :text :tag :h2 {:type :title :ink :text})
 (look/deflook :heading :is :text :tag :h3 {:type :heading :ink :text})
@@ -444,9 +444,9 @@
 (look/deflook :label :is :text :tag :label {:type :label :ink :text-2})
 (look/deflook :hint :is :text :tag :p {:type :small :ink :text-3})
 (look/deflook :caption "The name of a group of things, said quietly." :is :text :tag :p
-  {:type :small :ink :text-3 :css "text-transform:uppercase;letter-spacing:.08em;font-size:11px"})
+  {:type :small :ink :text-3 :text-transform :uppercase :letter-spacing ".08em" :css "font-size:11px"})
 (look/deflook :code :is :text :tag :code {:type :data :ink :text-2})
-(look/deflook :wordmark :is :text :tag :span {:type :heading :ink :text :css "letter-spacing:-.01em"})
+(look/deflook :wordmark :is :text :tag :span {:type :heading :ink :text :letter-spacing "-.01em"})
 
 ;; ── surfaces ────────────────────────────────────────────────────────
 
@@ -456,8 +456,9 @@
 (look/deflook :card :is :surface {:flow :stack :gap :tight :pad 4 :depth 1})
 (look/deflook :popup "A surface over the page." :is :surface
   {:surface :overlay :line :normal :depth 3 :pad 1 :flow :stack :gap 0.5
-   :css "position:absolute;z-index:30;top:calc(100% + var(--u));left:0;min-width:100%;width:max-content;max-width:min(calc(var(--u)*80),90vw);max-height:calc(var(--u)*70);overflow:auto"})
-(look/deflook :empty "What a list says when it has nothing." {:pad [8 4] :css "text-align:center"})
+   :position :absolute :z 30 :top [:calc "100%" "+" 1] :left 0 :min-w :full
+   :w "max-content" :max-w [:min 80 "90vw"] :max-h 70 :overflow :auto :overscroll-y :contain})
+(look/deflook :empty "What a list says when it has nothing." {:pad [8 4] :text-align :center})
 
 ;; ── pressables ──────────────────────────────────────────────────────
 

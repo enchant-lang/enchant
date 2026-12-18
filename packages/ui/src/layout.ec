@@ -50,19 +50,30 @@
 
 ;; ── pad: a token/number/raw, or a [y x] / [t r b l] vector ──────────
 
+(def ^:private gap-role-css
+  {:tight "var(--g-tight)" :related "var(--g-related)"
+   :group "var(--g-group)" :section "var(--g-section)"})
+
+(defn- len-or-role [v]
+  (if (keyword? v)
+    (or (get gap-role-css v) (t/len v))
+    (t/len v)))
+
 (defn- pad-css [p]
   (cond
     (vector? p)
-      (join " " (map t/len p))          ; [y x] or [t r b l], each token-or-raw
-    :else (t/len p)))
+      (join " " (map len-or-role p))    ; [y x] or [t r b l], each token-or-role
+    :else (len-or-role p)))
 
-;; ── dimension: token/number/raw, plus :full and :screen keywords ────
+;; ── dimension: token/number/raw, plus :full, :viewport and :screen ──
 
 (defn- dim [v axis]
   (cond
-    (= v :full)   "100%"
-    (= v :screen) (if (= axis :h) "100vh" "100vw")
-    :else         (t/len v)))
+    (= v :full)     "100%"
+    (= v :fill)     "100%"
+    (= v :viewport) (if (= axis :h) "100dvh" "100vw")
+    (= v :screen)   (if (= axis :h) "100vh" "100vw")
+    :else           (len-or-role v)))
 
 ;; ── the core: box props → a flat css map (no variants) ──────────────
 ;;
@@ -93,22 +104,27 @@
                :else (assoc base :grid-template-columns (str grid)))
         add (fn [m k v] (if (nil? v) m (assoc m k v)))]
     (-> base
-        (add :gap (when (contains? p :gap) (t/len (get p :gap))))
+        (add :gap (when (contains? p :gap) (len-or-role (get p :gap))))
         (add :padding (when (contains? p :pad) (pad-css (get p :pad))))
         (add :align-items (when (contains? p :align) (get align-css (get p :align) (name (get p :align)))))
         (add :justify-content (when (contains? p :justify) (get justify-css (get p :justify) (name (get p :justify)))))
         (add :flex-wrap (when (get p :wrap) "wrap"))
         (add :flex-grow (when (contains? p :grow) (str (get p :grow))))
         (add :flex-shrink (when (contains? p :shrink) (str (get p :shrink))))
-        (add :flex-basis (when (contains? p :basis) (t/len (get p :basis))))
+        (add :flex-basis (when (contains? p :basis) (len-or-role (get p :basis))))
         (add :width (when (contains? p :w) (dim (get p :w) :w)))
         (add :height (when (contains? p :h) (dim (get p :h) :h)))
         (add :max-width (when (contains? p :max-w) (dim (get p :max-w) :w)))
+        (add :max-height (when (contains? p :max-h) (dim (get p :max-h) :h)))
         (add :min-width (when (contains? p :min-w) (dim (get p :min-w) :w)))
         (add :min-height (when (contains? p :min-h) (dim (get p :min-h) :h)))
+        (add :overflow (when (contains? p :overflow) (name (get p :overflow))))
+        (add :overflow-x (when (contains? p :overflow-x) (name (get p :overflow-x))))
+        (add :overflow-y (when (contains? p :overflow-y) (name (get p :overflow-y))))
+        (add :overscroll-behavior (when (contains? p :overscroll) (name (get p :overscroll))))
         (add :background (when (contains? p :bg) (t/hue (get p :bg))))
         (add :color (when (contains? p :fg) (t/hue (get p :fg))))
-        (add :border-radius (when (contains? p :radius) (let [r (get p :radius)] (if (keyword? r) (t/radius r) (t/len r)))))
+        (add :border-radius (when (contains? p :radius) (let [r (get p :radius)] (if (keyword? r) (t/radius r) (len-or-role r)))))
         (add :box-shadow (when (contains? p :shadow) (if (keyword? (get p :shadow)) (t/shadow (get p :shadow)) (str (get p :shadow)))))
         (add :border (when (contains? p :border)
                        (let [b (get p :border)]
@@ -116,8 +132,9 @@
 
 ;; props consumed by the algebra — everything else is forwarded to the DOM
 (def ^:private own-keys
-  #{:dir :gap :pad :align :justify :wrap :grow :shrink :basis :w :h :max-w
-    :min-w :min-h :bg :fg :radius :shadow :border :grid :min-col :inline
+  #{:dir :gap :pad :align :justify :wrap :grow :shrink :basis :w :h :max-w :max-h
+    :min-w :min-h :overflow :overflow-x :overflow-y :overscroll
+    :bg :fg :radius :shadow :border :grid :min-col :inline
     :at :on :style :as :class})
 
 (defn- forward [p] (apply dissoc p (into [] own-keys)))
@@ -160,6 +177,7 @@
 (defn wrap  [& a] (apply box (merge {:dir :row :gap :3 :wrap true} (if (map? (first a)) (first a) {})) (if (map? (first a)) (rest a) a)))
 (defn grid  [& a] (apply box (merge {:grid :auto-fit :gap :4} (if (map? (first a)) (first a) {})) (if (map? (first a)) (rest a) a)))
 (defn center [& a] (apply box (merge {:align :center :justify :center} (if (map? (first a)) (first a) {})) (if (map? (first a)) (rest a) a)))
+(defn scroll [& a] (apply box (merge {:dir :col :grow 1 :min-h 0 :overflow-y :auto :overscroll :contain} (if (map? (first a)) (first a) {})) (if (map? (first a)) (rest a) a)))
 
 (defn spacer
   "A flex spacer — pushes siblings apart. `(spacer)` grows; `(spacer 2)` at rate 2."

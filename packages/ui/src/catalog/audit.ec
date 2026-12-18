@@ -473,3 +473,60 @@
     {:motivated?        ok?
      :normal_badges     (:badge_nodes a-norm)
      :exceptional_badges (:badge_nodes a-exc)}))
+
+(defn audit-design-adherence
+  "Audit a Hiccup tree (and optional raw source/CSS strings) for design-system
+   adherence: counts raw inline `:style` attributes, raw `<style>` blocks,
+   hardcoded `#hex` / `rgb(` colors outside design tokens, and `:css` escape
+   hatches. Returns `{:score 0..100 :pass? bool :raw_styles :style_tags :hardcoded_colors :css_hatches}`."
+  ([tree] (audit-design-adherence tree {}))
+  ([tree opts]
+   (let [raw-styles (atom 0)
+         style-tags (atom 0)
+         hard-colors (atom 0)
+         part-nodes (atom 0)
+         total-nodes (atom 0)
+         hex-re #"#[0-9a-fA-F]{3,8}\b|rgba?\s*\("]
+     (letfn [(walk [n]
+               (cond
+                 (and (vector? n) (> (count n) 0) (keyword? (first n)))
+                 (let [tag (first n)
+                       has-a? (and (> (count n) 1) (map? (second n)))
+                       attrs (if has-a? (second n) {})
+                       kids (if has-a? (subvec n 2) (subvec n 1))]
+                   (swap! total-nodes inc)
+                   (when (contains? attrs :data-part) (swap! part-nodes inc))
+                   (when (= tag :style) (swap! style-tags inc))
+                   (when-let [st (:style attrs)]
+                     (let [s (str st)]
+                       (when (> (count s) 0)
+                         (swap! raw-styles inc)
+                         (when (re-find hex-re s) (swap! hard-colors inc)))))
+                   (doseq [k kids] (walk k)))
+                 (sequential? n) (doseq [k n] (walk k))
+                 :else nil))]
+       (walk tree)
+       (let [css-hatches (or (:css-hatches opts) 0)
+             raw-css-lines (or (:raw-css-lines opts) 0)
+             max-styles (or (:max-raw-styles opts) 4)
+             max-tags (or (:max-style-tags opts) 0)
+             max-colors (or (:max-hardcoded-colors opts) 0)
+             max-hatches (or (:max-css-hatches opts) 0)
+             rs @raw-styles
+             st @style-tags
+             hc @hard-colors
+             pen (+ (* (max 0 (- rs max-styles)) 4)
+                    (* (max 0 (- st max-tags)) 15)
+                    (* (max 0 (- hc max-colors)) 8)
+                    (* (max 0 (- css-hatches max-hatches)) 3)
+                    (min 30 (quot raw-css-lines 25)))
+             sc (max 0 (min 100 (- 100 pen)))]
+         {:score sc
+          :pass? (and (<= rs max-styles) (<= st max-tags) (<= hc max-colors) (<= css-hatches max-hatches) (>= sc (or (:min-score opts) 80)))
+          :raw_styles rs
+          :style_tags st
+          :hardcoded_colors hc
+          :css_hatches css-hatches
+          :raw_css_lines raw-css-lines
+          :part_nodes @part-nodes
+          :total_nodes @total-nodes})))))

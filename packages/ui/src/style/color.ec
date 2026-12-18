@@ -76,6 +76,44 @@
 
 (defn- contrast [a b] (tone/contrast-lum (lch-lum a) (lch-lum b)))
 
+;; ── APCA perceptual contrast (SAPC / WCAG 3 draft) ──────────────────
+
+(defn- apca-soft-clamp [y]
+  (let [yf (* 1.0 y)]
+    (if (< yf 0.022)
+      (+ yf (math/pow (- 0.022 yf) 1.414))
+      yf)))
+
+(defn apca-lc-lum
+  "Signed APCA perceptual lightness contrast `Lc` in [-108, +106] from WCAG
+   relative luminances `y-txt` (text) and `y-bg` (background). Positive = dark
+   text on light background; negative = light text on dark background."
+  [y-txt y-bg]
+  (let [yt (apca-soft-clamp y-txt)
+        yb (apca-soft-clamp y-bg)
+        delta (- yb yt)]
+    (if (< (abs delta) 0.0005)
+      0.0
+      (let [raw (if (> yb yt)
+                  (* (- (math/pow yb 0.56) (math/pow yt 0.57)) 1.14)
+                  (* (- (math/pow yb 0.65) (math/pow yt 0.62)) 1.14))]
+        (cond
+          (< (abs raw) 0.1) 0.0
+          (> raw 0.0) (* (- raw 0.027) 100.0)
+          :else (* (+ raw 0.027) 100.0))))))
+
+(defn apca-lc
+  "Signed APCA perceptual contrast `Lc` between OKLCH `fg-lch` and `bg-lch`."
+  [fg-lch bg-lch]
+  (apca-lc-lum (lch-lum fg-lch) (lch-lum bg-lch)))
+
+(defn apca-passes?
+  "True when `|Lc|` meets APCA perceptual floor (`:body` 60, `:large` 45, `:ui` 30)."
+  ([fg-lch bg-lch] (apca-passes? fg-lch bg-lch :body))
+  ([fg-lch bg-lch role]
+   (let [floor-lc (case role :body 60.0 :large 45.0 :ui 30.0 60.0)]
+     (>= (abs (apca-lc fg-lch bg-lch)) floor-lc))))
+
 ;; ── states: how a ground answers a pointer ──────────────────────────
 
 (defn- apply-rule

@@ -97,14 +97,39 @@
 ;; A length is a number of units, a RELATIONSHIP (:tight :related :group
 ;; :section — how close two things are in meaning, which the system turns into
 ;; a distance), or raw CSS text.
+(def ^:private safe-area-css
+  {:safe-top    "env(safe-area-inset-top)"
+   :safe-bottom "env(safe-area-inset-bottom)"
+   :safe-left   "env(safe-area-inset-left)"
+   :safe-right  "env(safe-area-inset-right)"})
+
 (defn- u [n]
-  (cond (number? n) (str "calc(var(--u)*" n ")")
-        (keyword? n) (str "var(--g-" (name n) ")")
-        :else (str n)))
-(defn- us [v] (if (vector? v) (join " " (map u v)) (u v)))
+  (cond
+    (number? n) (if (zero? n) "0" (str "calc(var(--u)*" n ")"))
+    (keyword? n) (or (get safe-area-css n)
+                     (str "var(--g-" (name n) ")"))
+    (vector? n)
+    (let [op (first n)]
+      (case op
+        :clamp (str "clamp(" (u (nth n 1)) "," (u (nth n 2)) "," (u (nth n 3)) ")")
+        :min   (str "min(" (join "," (map u (rest n))) ")")
+        :max   (str "max(" (join "," (map u (rest n))) ")")
+        :calc  (str "calc(" (join " " (map (fn [x] (if (or (number? x) (keyword? x) (vector? x)) (u x) (str x))) (rest n))) ")")
+        (join " " (map u n))))
+    :else (str n)))
+(defn- us [v]
+  (if (and (vector? v) (not (contains? #{:clamp :min :max :calc} (first v))))
+    (join " " (map u v))
+    (u v)))
 
 (defn- extent [v]
-  (cond (= v :fill) "100%" (= v :hug) "fit-content" (= v :auto) "auto" :else (u v)))
+  (cond (= v :fill) "100%"
+        (= v :full) "100%"
+        (= v :hug) "fit-content"
+        (= v :auto) "auto"
+        (= v :viewport) "100dvh"
+        (= v :screen-w) "100vw"
+        :else (u v)))
 
 (def ^:private align-css {:start "flex-start" :center "center" :end "flex-end" :stretch "stretch" :baseline "baseline"})
 (def ^:private justify-css {:start "flex-start" :center "center" :end "flex-end" :between "space-between" :around "space-around"})
@@ -214,6 +239,41 @@
     (string? cols) cols
     :else (throw (str "ui.style: invalid grid columns " (pr-str cols)))))
 
+(def ^:private overflow-css
+  {:hidden "hidden" :auto "auto" :scroll "scroll" :clip "clip" :visible "visible"})
+(def ^:private overscroll-css
+  {:none "none" :contain "contain" :auto "auto"})
+(def ^:private scroll-snap-css
+  {:x "x mandatory" :y "y mandatory" :mandatory "both mandatory" :proximity "both proximity" :none "none"})
+(def ^:private place-css
+  {:center "center" :stretch "stretch" :start "start" :end "end"})
+(def ^:private animate-css
+  {:rise    "loom-rise var(--m-fast) var(--m-ease)"
+   :pop     "loom-pop var(--m-fast) var(--m-ease)"
+   :pulse   "loom-pulse 1.4s ease-in-out infinite"
+   :spin    "loom-spin 0.9s linear infinite"
+   :blink   "loom-blink 1s steps(2,start) infinite"
+   :shimmer "loom-shimmer 1.6s linear infinite"
+   :none    "none"})
+
+(defn- safe-pad-css [m]
+  (let [side (fn [k prop env-k]
+               (when (contains? m k)
+                 (let [v (get m k)]
+                   (str prop ":calc(" (u v) " + " (get safe-area-css env-k) ")"))))]
+    (join ";" (remove nil? [(side :top "padding-top" :safe-top)
+                            (side :right "padding-right" :safe-right)
+                            (side :bottom "padding-bottom" :safe-bottom)
+                            (side :left "padding-left" :safe-left)]))))
+
+(defn- motion-css [v]
+  (if (map? v)
+    (let [props (or (:props v) ["all"])
+          spd (if (= (:speed v) :slow) "var(--m-slow)" "var(--m-fast)")
+          ease (if (= (:ease v) :spring) "cubic-bezier(0.22,1,0.36,1)" "var(--m-ease)")]
+      (str "transition:" (join "," (map (fn [p] (str (if (keyword? p) (name p) p) " " spd " " ease)) props))))
+    (str "transition:" (join "," (map (fn [p] (str (if (keyword? p) (name p) p) " var(--m-fast) var(--m-ease)")) v)))))
+
 (def aspects
   "aspect → (value → CSS declarations). The closed set a look may use; `:css`
    is the escape hatch and is emitted last, so it wins within its rule."
@@ -252,38 +312,73 @@
                                             (when-let [off (:offset v)] (str ";text-underline-offset:" off))
                                             (when-let [th (:thickness v)] (str ";text-decoration-thickness:" th)))
                               :else (str "text-decoration:" v)))
+   :text-align (fn [v] (str "text-align:" (name v)))
+   :text-wrap  (fn [v] (str "text-wrap:" (name v)))
+   :tabular-nums (fn [v] (when v "font-variant-numeric:tabular-nums"))
+   :truncate   (fn [v] (when v "overflow:hidden;text-overflow:ellipsis;white-space:nowrap"))
+   :line-clamp (fn [v] (str "display:-webkit-box;-webkit-line-clamp:" v ";-webkit-box-orient:vertical;overflow:hidden"))
    :position  (fn [v] (str "position:" (name v)))
    :top       (fn [v] (str "top:" (px-or-str v)))
    :right     (fn [v] (str "right:" (px-or-str v)))
    :bottom    (fn [v] (str "bottom:" (px-or-str v)))
    :left      (fn [v] (str "left:" (px-or-str v)))
+   :inset     (fn [v] (str "inset:" (us v)))
    :z         (fn [v] (str "z-index:" v))
    :transform (fn [v] (str "transform:" (geom/css-transform v)))
    :clip-path (fn [v] (str "clip-path:" (proto/shape-value->css-clip v)))
    :before    (fn [_] nil)
    :after     (fn [_] nil)
    :pad       (fn [v] (str "padding:" (us v)))
+   :safe-pad  safe-pad-css
    :margin    (fn [v] (str "margin:" (us v)))
    :gap       (fn [v] (str "gap:" (us v)))
    :flow      (fn [v] (one-of! :flow v flow-css))
    :align     (fn [v] (str "align-items:" (one-of! :align v align-css)))
    :justify   (fn [v] (str "justify-content:" (one-of! :justify v justify-css)))
+   :align-self (fn [v] (str "align-self:" (one-of! :align-self v align-css)))
+   :justify-self (fn [v] (str "justify-self:" (one-of! :justify-self v align-css)))
+   :place     (fn [v] (str "place-items:" (one-of! :place v place-css)))
    :cols      (fn [v] (str "grid-template-columns:" (columns-css v)))
+   :rows      (fn [v] (str "grid-template-rows:" (columns-css v)))
+   :col-span  (fn [v] (str "grid-column:" (if (= v :all) "1 / -1" (str "span " v))))
    :w         (fn [v] (str "width:" (extent v)))
    :h         (fn [v] (str "height:" (extent v)))
    :min-h     (fn [v] (str "min-height:" (extent v)))
+   :max-h     (fn [v] (str "max-height:" (extent v)))
    :min-w     (fn [v] (str "min-width:" (extent v)))
    :max-w     (fn [v] (str "max-width:" (extent v)))
+   :aspect    (fn [v] (str "aspect-ratio:" (str v)))
+   :box-sizing (fn [v] (str "box-sizing:" (name v)))
    :grow      (fn [v] (str "flex:" v " 1 0;min-width:0"))
+   :shrink    (fn [v] (str "flex-shrink:" v))
+   :flex-none (fn [v] (when v "flex:none"))
+   :overflow  (fn [v] (str "overflow:" (one-of! :overflow v overflow-css)))
+   :overflow-x (fn [v] (str "overflow-x:" (one-of! :overflow-x v overflow-css)))
+   :overflow-y (fn [v] (str "overflow-y:" (one-of! :overflow-y v overflow-css) ";-webkit-overflow-scrolling:touch"))
+   :overscroll (fn [v] (str "overscroll-behavior:" (one-of! :overscroll v overscroll-css)))
+   :overscroll-y (fn [v] (str "overscroll-behavior-y:" (one-of! :overscroll-y v overscroll-css)))
+   :scroll-behavior (fn [v] (str "scroll-behavior:" (name v)))
+   :scrollbar (fn [v] (case v
+                        :none "scrollbar-width:none"
+                        :thin "scrollbar-width:thin"
+                        "scrollbar-width:auto"))
+   :touch-action (fn [v] (str "touch-action:" (name v)))
+   :scroll-snap (fn [v] (str "scroll-snap-type:" (one-of! :scroll-snap v scroll-snap-css)))
    :ring      (fn [v] (if v "--ring-now:var(--ring);outline:var(--ring);outline-offset:var(--ring-off)" "outline:none"))
    :fade      (fn [v] "opacity:.45;pointer-events:none")
    :container (fn [v] "container-type:inline-size")
-   :motion    (fn [v] (str "transition:" (join "," (map (fn [p] (str p " var(--m-fast) var(--m-ease)")) v))))
+   :motion    motion-css
+   :animate   (fn [v] (str "animation:" (one-of! :animate v animate-css)))
    :material  (fn [v] (let [mat (material/resolve-material v)]
                          (when-not mat (throw (str "Unknown UI material " v)))
-                         (str "backdrop-filter:blur(var(--loom-material-blur," (:blur mat) "px))")))
+                         (str "backdrop-filter:blur(var(--loom-material-blur," (:blur mat) "px));-webkit-backdrop-filter:blur(var(--loom-material-blur," (:blur mat) "px))")))
    :white-space (fn [v] (str "white-space:" (name v)))
    :overflow-wrap (fn [v] (str "overflow-wrap:" (name v)))
+   :user-select (fn [v] (str "user-select:" (name v)))
+   :pointer-events (fn [v] (str "pointer-events:" (name v)))
+   :appearance (fn [v] (str "appearance:" (name v)))
+   :resize    (fn [v] (str "resize:" (name v)))
+   :caret     (fn [v] (str "caret-color:" (if (keyword? v) (str "var(--i-" (name v) ")") (proto/color-expr->css v))))
    :cursor    (fn [v] (str "cursor:" (name v)))
    :css       (fn [v] v)})
 
@@ -550,6 +645,8 @@
        "@keyframes loom-pop{from{opacity:0;transform:scale(.9)}}"
        "@keyframes loom-ttl{from{transform:scaleX(1)}to{transform:scaleX(0)}}"
        "@keyframes loom-blink{50%{opacity:0}}"
+       "@keyframes loom-pulse{0%,100%{opacity:1}50%{opacity:.45}}"
+       "@keyframes loom-spin{to{transform:rotate(360deg)}}"
        "@keyframes loom-shimmer{from{background-position:100% 0}to{background-position:0 0}}"
        "::highlight(loom-match){color:var(--i-accent);text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:3px}"
        ;; What is being carried, under a pointer.
@@ -681,6 +778,41 @@
        (let [style (resolved kind facts skin)]
          (ec.system.process/pdict-put k [rev style])
          (get style aspect))))))
+
+(defn look
+  "Validate a local/anonymous look map against `aspects` and compile its base
+   declarations to a deterministic CSS declaration string (for inline or scoped
+   composition without colliding in the global `deflook` registry)."
+  [style-map]
+  (check-look! :local style-map)
+  (body (into {} (filter (fn [kv] (keyword? (first kv))) (seq style-map)))))
+
+(defn css-for
+  "Compile a map of `{selector-or-kind look-map ...}` into a standalone `:where()`
+   CSS block using the checked `ui.style/aspects` algebra — zero global kind
+   registration and zero raw CSS strings required."
+  [rules-map]
+  (join "\n"
+        (mapcat
+          (fn [[sel lmap]]
+            (let [k (if (keyword? sel) sel :local)
+                  _ (check-look! k lmap)
+                  base (into {} (filter (fn [kv] (keyword? (first kv))) (seq lmap)))
+                  conds (sort-by (fn [kv] (pr-str (first kv)))
+                                 (filter (fn [kv] (vector? (first kv))) (seq lmap)))
+                  sel-s (if (keyword? sel) (str "[data-part=" (name sel) "]") (str sel))]
+              (concat
+                (when (seq base)
+                  [(str ":where(" sel-s "){" (body (dissoc base :before :after)) "}")])
+                (map (fn [[ck cv]]
+                       (let [c (parse ck)
+                             s (str ":where(" sel-s
+                                    (when-let [v (:variant c)] (str "[data-variant=\"" v "\"]"))
+                                    (apply str (map fact/selector (:on c)))
+                                    ")" (:sub c) "{" (body (dissoc cv :before :after)) "}")]
+                         (wrap-media c s)))
+                     conds))))
+          (seq rules-map))))
 
 (defn visual-css-escape-hatches
   "Audit a system's `:skin` map and return any Web-only `:css` or `[:sub ...]`

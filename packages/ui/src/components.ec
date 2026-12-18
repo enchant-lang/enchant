@@ -683,20 +683,21 @@
 
 (look/deflook :kbd "A key to press." :tag :kbd
   {:type :data :ink :text-3 :pad [0 1.5] :radius :control :line :subtle :surface :sunken
-   :css "font-size:11px;line-height:18px;min-width:18px;display:inline-grid;place-items:center;font-family:inherit"
+   :flow :inline :align :center :justify :center :min-w 4.5 :font-family "inherit"
    ;; a key is no hint to a finger
-   [:touch] {:css "display:none"}})
+   [:touch] {:flow :none}})
 
 ;; ── a modal surface ─────────────────────────────────────────────────
 
 (look/deflook :dialog "A surface over everything, on the platform's own dialog." :tag :dialog
   {:surface :overlay :line :normal :radius :surface :depth 3 :pad 0 :ink :text
-   :css "max-width:min(calc(var(--u)*160),calc(100vw - var(--u)*8));width:100%;max-height:min(70vh,calc(var(--u)*130));overflow:hidden;color:inherit;margin:12vh auto auto"
+   :w :full :max-w [:min 160 [:calc "100vw" "-" 8]] :max-h [:min "70vh" 130]
+   :overflow :hidden :margin ["12vh" "auto" "auto"]
    [:sub "::backdrop"] {:css "background:rgb(0 0 0 / .5);backdrop-filter:blur(3px)"}
-   [:sub "[open]"] {:css "animation:loom-rise var(--m-fast) var(--m-ease)"}})
+   [:sub "[open]"] {:animate :rise}})
 
 (look/deflook :glyph "A small drawn sign." :tag :span
-  {:ink :text-3 :css "display:inline-grid;place-items:center;width:1.25em;height:1.25em;flex:none"})
+  {:ink :text-3 :flow :inline :align :center :justify :center :w "1.25em" :h "1.25em" :flex-none true})
 
 (def icons
   {:search "⌕" :grip "⠿" :more "⋯" :plus "+" :check "✓" :x "×" :up "↑" :down "↓" :both "↕" :prev "‹" :next "›" :run "↵"})
@@ -726,7 +727,7 @@
 
 (look/deflook :motif-hints "Which keys do what, said quietly." :tag :span
   {:flow :wrap :gap :tight :align :center :type :small :ink :text-3
-   [:touch] {:css "display:none"}})
+   [:touch] {:flow :none}})
 (look/deflook :motif-hint "One key, or a few, and what they do." :tag :span
   {:flow :inline :gap 1 :align :center})
 
@@ -737,10 +738,10 @@
    :dialog :dialog :hr :divider})
 
 (look/deflook :workspace {:flow :stack :gap :tight :pad :tight :surface :base :grow 1
-                          :css "min-height:100vh;box-sizing:border-box"})
-(look/deflook :workspace-pane :is :panel :tag :section {:grow 1 :css "min-width:0"})
+                          :min-h :viewport :box-sizing :border-box})
+(look/deflook :workspace-pane :is :panel :tag :section {:grow 1 :min-w 0})
 (look/deflook :split-panes {:flow :stack :gap :related :grow 1 [:screen 720] {:flow :row}})
-(look/deflook :scroll-pane :is :scroll {:flow :stack :gap :tight :grow 1 :css "overflow:auto;min-height:0"})
+(look/deflook :scroll-pane :is :scroll {:flow :stack :gap :tight :grow 1 :overflow :auto :min-h 0 :overscroll-y :contain})
 (look/deflook :document-paragraph :is :prose :tag :div {})
 (look/deflook :document-quote :is :prose :tag :blockquote {:surface :sunken :pad :tight :radius :control})
 (look/deflook :shell-strip :is :cluster {:material :pill-glass :surface :surface :line :subtle :radius :control :pad :tight :gap :tight})
@@ -758,11 +759,11 @@
    :scroll-thumb [:inks :text-3]})
 
 (look/deflook :text-entry :is :input :tag :input
-  {:css (str "caret-color:var(--i-" (name (second (:caret editor-roles))) ")")
+  {:caret (second (:caret editor-roles))
    [:sub "::selection"] {:surface (second (:selection editor-roles))}
    [:sub "::placeholder"] {:ink (second (:placeholder editor-roles))}})
-(look/deflook :expression-field :is :text-entry :tag :input {:grow 1 :css "min-width:0"})
-(look/deflook :source-field :is :text-entry :tag :textarea {:grow 1 :type :data :pad :related :css "width:100%;min-height:9rem;resize:none"})
+(look/deflook :expression-field :is :text-entry :tag :input {:grow 1 :min-w 0})
+(look/deflook :source-field :is :text-entry :tag :textarea {:grow 1 :type :data :pad :related :w :full :min-h "9rem" :resize :none})
 (look/deflook :source-block :tag :pre {:type :data :surface :sunken :pad :tight})
 (look/deflook :fold-toggle :is :button :tag :button {:pad 0 :ink :text-3})
 (look/deflook :check-label :is :button :tag :button :role "checkbox"
