@@ -316,6 +316,7 @@
                                                           target))
                                    (dev.repl.core/browse))
                   "spotter"      (dev.repl.core/spotter (str (or target "")) {:k (or (g :k) 10)})
+                  "complete"     {:prefix target :candidates (dev.repl.core/completions (str (or target "")))}
                   "doc"          (dev.repl.core/doc target)
                   "source"       {:symbol target :source (dev.repl.core/source target)}
                   "dir"          {:ns (or target (:ns sess)) :vars (if target (dev.repl.core/dir target) (dev.repl.core/dir))}

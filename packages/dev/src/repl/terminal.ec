@@ -70,10 +70,39 @@
 ;; prompt + line, redraws on every key, and writes the newline on Enter. With
 ;; piped stdin the REPL keeps the plain print + read-line path byte for byte.
 
-(defn- make-reader []
-  {:tty?    (and (ec.tty/isatty?) (not= "dumb" (ec.sys/env "TERM")))
-   :history (atom [])
-   :pending (atom [])})   ; keys typed or pasted past the last Enter
+(defn- make-reader [dispatch!]
+  {:tty?     (and (ec.tty/isatty?) (not= "dumb" (ec.sys/env "TERM")))
+   :history  (atom [])
+   :pending  (atom [])   ; keys typed or pasted past the last Enter
+   :complete (fn [word]
+               (let [r (try (dispatch! {:op "discover" :kind "complete" :target word})
+                            (catch _ nil))
+                     res (or (:result r) (get r "result"))]
+                 (vec (or (:candidates res) (get res "candidates") []))))})
+
+(def ^:private meta-commands
+  [":help" ":status" ":browse" ":spotter" ":doc" ":source" ":senders"
+   ":implementors" ":what-can" ":inspect" ":proof" ":trace" ":untrace"
+   ":trace-log" ":dirty" ":save-def" ":fork" ":reload" ":quit"])
+
+(defn- tab-complete
+  "Handle Tab at state `st`: returns [new-state output-to-write]."
+  [rd st]
+  (let [[start word] (le/word-at-cursor st)]
+    (if (= word "")
+      [st ""]
+      (let [cands (if (and (zero? start) (ec.str/starts-with? word ":"))
+                    meta-commands
+                    ((:complete rd) word))
+            {:keys [state matches]} (le/complete st cands)
+            width (or (:cols (ec.tty/size)) 80)]
+        (cond
+          (seq matches)
+          [state (str "\r\n" (ec.str/join "\r\n" (le/format-columns (take 200 matches) width))
+                      (if (> (count matches) 200) (str "\r\n… " (- (count matches) 200) " more") "")
+                      "\r\n")]
+          (= state st) [st "\u0007"]          ; nothing to add: ring the bell
+          :else [state ""])))))
 
 (defn- remember! [rd text]
   ;; A multi-line form is recalled as one line.
@@ -84,6 +113,12 @@
   (try
     (loop [st (le/new-state @(:history rd)) ks @(:pending rd)]
       (if (seq ks)
+        (if (= (first ks) :tab)
+          (if (seq (rest ks))
+            (recur (le/apply-key st {:char " "}) (rest ks)) ; Tab inside a paste: indentation
+            (let [[nxt out] (tab-complete rd st)]
+              (when (not= out "") (ec.sys/write-out out))
+              (recur nxt (rest ks))))
         (let [nxt (le/apply-key st (first ks))
               done (:done nxt)]
           (if done
@@ -93,7 +128,7 @@
                                      (if (= done :interrupt) "^C" "")
                                      "\r\n"))
               (if (= done :enter) (:buf nxt) done))
-            (recur nxt (rest ks))))
+            (recur nxt (rest ks)))))
         (do
           (reset! (:pending rd) [])
           (ec.sys/write-out (le/render prompt st))
@@ -215,7 +250,7 @@
                             (catch _ (realm-host/handle-op! realm req)))
                        (realm-host/handle-op! realm req)))]
      (println (str "Enchant Smart Realm REPL (" (:project realm) ", ns: " (:init-ns realm) ") — :help for commands, :quit to exit"))
-     (let [rd (make-reader)]
+     (let [rd (make-reader dispatch!)]
        (loop [buf ""]
          (let [st (dispatch! {:op "status"})
                ns (or (:ns st) (get st "ns") "user")

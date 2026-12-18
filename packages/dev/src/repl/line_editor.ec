@@ -6,11 +6,14 @@
   Data only, no I/O:
     (decode-keys s)        raw terminal input -> vector of key events
                            (:left :right :up :down :home :end :backspace
-                            :delete :enter :eof :interrupt, or {:char c})
+                            :delete :tab :enter :eof :interrupt, or {:char c})
     (new-state history)    fresh editor state; history is oldest first
     (apply-key state key)  next state; :done becomes :enter / :interrupt / :eof
     (add-history h line)   h plus the trimmed line, unless blank or a repeat
     (render prompt state)  bytes that redraw the current line in place
+    (word-at-cursor state) [start word] of the symbol being typed
+    (complete state cands) Tab: fill in the shared prefix, or list the matches
+    (format-columns xs w)  matches laid out in columns for a w-wide terminal
 
   Cursor positions count characters, not bytes.")
 
@@ -26,6 +29,7 @@
    "\u0005" :end       ; Ctrl-E
    "\u0006" :right     ; Ctrl-F
    "\u0008" :backspace ; Ctrl-H
+   "\u0009" :tab       ; Tab: completion
    "\u000e" :down      ; Ctrl-N
    "\u0010" :up        ; Ctrl-P
    "\u007f" :backspace ; DEL, what most terminals send for Backspace
@@ -167,3 +171,65 @@
   (let [{:keys [buf cursor]} st
         back (- (count buf) cursor)]
     (str "\r" prompt buf esc "[K" (if (pos? back) (str esc "[" back "D") ""))))
+
+;; ── completion ──────────────────────────────────────────────────────────────
+
+(def ^:private word-breaks
+  #{" " "\t" "\n" "(" ")" "[" "]" "{" "}" "\"" "'" "`" "," ";" "@" "^" "~" "#"})
+
+(defn word-at-cursor
+  "[start word]: the symbol fragment that ends at the cursor."
+  [st]
+  (let [{:keys [buf cursor]} st
+        start (loop [i cursor]
+                (if (and (pos? i) (not (contains? word-breaks (subs buf (dec i) i))))
+                  (recur (dec i))
+                  i))]
+    [start (subs buf start cursor)]))
+
+(defn common-prefix
+  "Longest prefix shared by every string in `xs` (\"\" when empty)."
+  [xs]
+  (if (empty? xs)
+    ""
+    (reduce (fn [a b]
+              (let [n (min (count a) (count b))]
+                (loop [i 0]
+                  (if (and (< i n) (= (subs a i (inc i)) (subs b i (inc i))))
+                    (recur (inc i))
+                    (subs a 0 i)))))
+            xs)))
+
+(defn complete
+  "Tab completion for the word at the cursor, given its `candidates`.
+  Returns {:state s :matches m}:
+  - one candidate: the word is replaced by it, :matches []
+  - several sharing a longer prefix: the word is extended to it, :matches []
+  - several with nothing more to add: state unchanged, :matches = candidates
+    (the caller lists them)
+  - none: state unchanged, :matches []"
+  [st candidates]
+  (let [[start word] (word-at-cursor st)
+        cands (vec (filter #(ec.str/starts-with? (str %) word) candidates))
+        fill  (if (= 1 (count cands)) (first cands) (common-prefix cands))]
+    (cond
+      (empty? cands) {:state st :matches []}
+      (> (count fill) (count word))
+      (let [{:keys [buf cursor]} st]
+        {:state (assoc st
+                       :buf (str (subs buf 0 start) fill (subs buf cursor))
+                       :cursor (+ start (count fill)))
+         :matches []})
+      (= 1 (count cands)) {:state st :matches []}
+      :else {:state st :matches cands})))
+
+(defn format-columns
+  "Lines that lay out `xs` in columns fitting a `width`-wide terminal."
+  [xs width]
+  (if (empty? xs)
+    []
+    (let [col-w (+ 2 (reduce max (map count xs)))
+          ncols (max 1 (quot (max width 1) col-w))
+          pad   (fn [s] (str s (apply str (repeat (- col-w (count s)) " "))))]
+      (mapv (fn [row] (ec.str/trim-right (apply str (map pad row))))
+            (partition-all ncols xs)))))

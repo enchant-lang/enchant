@@ -202,6 +202,52 @@
 (check "add-history skips immediate repeat" (le/add-history ["a" "b"] "b") ["a" "b"])
 (check "add-history keeps a non-adjacent repeat" (le/add-history ["a" "b"] "a") ["a" "b" "a"])
 
+;; ── 11. Tab completion ─────────────────────────────────────────────────────
+
+(check "decode Tab as :tab" (le/decode-keys "\t") [:tab])
+(check "tab key alone does not change the line"
+       (view (typed (concat (text-keys "ma") [:tab]))) ["ma" 2])
+(check "word-at-cursor after an open paren"
+       (le/word-at-cursor (typed (text-keys "(map inc (fil"))) [10 "fil"])
+(check "word-at-cursor keeps namespace slash"
+       (le/word-at-cursor (typed (text-keys "(str/jo"))) [1 "str/jo"])
+(check "word-at-cursor mid-line stops at the cursor"
+       (le/word-at-cursor (typed (concat (text-keys "(redu xs)") [:left :left :left :left])))
+       [1 "redu"])
+(check "word-at-cursor empty after space"
+       (le/word-at-cursor (typed (text-keys "(map "))) [5 ""])
+(check "common-prefix" (le/common-prefix ["mapv" "mapcat" "map?"]) "map")
+(check "common-prefix of none" (le/common-prefix []) "")
+(check "complete single candidate replaces the word"
+       (let [r (le/complete (typed (text-keys "(redu")) ["reduce"])]
+         [(view (:state r)) (:matches r)])
+       [["(reduce" 7] []])
+(check "complete inserts before text after the cursor"
+       (let [r (le/complete (typed (concat (text-keys "(redu xs)") [:left :left :left :left])) ["reduce"])]
+         (view (:state r)))
+       ["(reduce xs)" 7])
+(check "complete extends to the shared prefix"
+       (let [r (le/complete (typed (text-keys "(ma")) ["mapv" "mapcat" "max"])]
+         [(view (:state r)) (:matches r)])
+       [["(ma" 3] ["mapv" "mapcat" "max"]])
+(check "complete extends when the shared prefix is longer"
+       (let [r (le/complete (typed (text-keys "(map")) ["mapv" "mapcat"])]
+         [(view (:state r)) (:matches r)])
+       [["(map" 4] ["mapv" "mapcat"]])
+(check "complete extends partial word to the shared prefix"
+       (let [r (le/complete (typed (text-keys "(str/jo")) ["str/join" "str/join-lines"])]
+         [(view (:state r)) (:matches r)])
+       [["(str/join" 9] []])
+(check "complete ignores candidates that do not match the word"
+       (:matches (le/complete (typed (text-keys "(zz")) ["map" "max"])) [])
+(check "complete with no candidates leaves state unchanged"
+       (view (:state (le/complete (typed (text-keys "(zz")) []))) ["(zz" 3])
+(check "format-columns fits the width"
+       (le/format-columns ["aa" "bbbb" "c" "dd"] 13) ["aa    bbbb" "c     dd"])
+(check "format-columns one per row when narrow"
+       (le/format-columns ["aa" "bb"] 3) ["aa" "bb"])
+(check "format-columns empty" (le/format-columns [] 80) [])
+
 ;; ── report ─────────────────────────────────────────────────────────────────
 
 (when (seq @failures)
