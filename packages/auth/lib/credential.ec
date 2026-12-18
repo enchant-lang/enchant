@@ -46,8 +46,9 @@
   "The application half, from a config map. Named so a caller has one place to
    look for which keys a client needs."
   [m]
-  {:client-id (get m :client-id)
-   :client-secret (get m :client-secret)})
+  (cond-> {:client-id (get m :client-id)
+           :client-secret (get m :client-secret)}
+    (get m :token-endpoint) (assoc :token-endpoint (get m :token-endpoint))))
 
 (defn expired?
   "Whether `grant`'s access token is gone, or will be within `skew-ms`.
@@ -140,9 +141,10 @@
           :disposition :reauth
           :detail "this grant has no refresh token — only a code exchange can mint one"}
        :else
-       (let [resp (post! oauth/TOKEN-ENDPOINT
+       (let [endpoint (or (:token-endpoint grant) (:token-endpoint client) oauth/TOKEN-ENDPOINT)
+             resp (post! endpoint
                          (oauth/form-encode
-                           (oauth/refresh-body {:client-id (:client-id client)
+                           (oauth/refresh-body {:client-id (or (:client-id client) (:client-id grant))
                                                 :client-secret (:client-secret client)
                                                 :refresh-token rt})))]
          (if (= 200 (:status resp))
@@ -154,7 +156,7 @@
                        :label (:label grant)           ; not re-identify anyone
                        :client-id (:client-id grant)
                        :access (:access t)
-                       ;; the response has no refresh token; keep ours
+                       ;; the response may rotate the refresh token (OpenAI) or omit it (Google)
                        :refresh (or (:refresh t) rt)
                        ;; a narrowed scope set is a real answer and is kept;
                        ;; an absent one is not a narrowing, so ours survives
@@ -162,7 +164,9 @@
                        :expires-at (:expires-at t)
                        :refreshed-at (ec.core.time/system-time :millisecond)}
                         (:connection-id grant) (assoc :connection-id (:connection-id grant))
-                        (:origin grant) (assoc :origin (:origin grant)))})
+                        (:origin grant) (assoc :origin (:origin grant))
+                        (or (:token-endpoint grant) (when (not= endpoint oauth/TOKEN-ENDPOINT) endpoint))
+                        (assoc :token-endpoint (or (:token-endpoint grant) endpoint)))})
                {:error :malformed :body (:body tok)}))
            {:error :refresh-failed
             :body (oauth/decode-error (:body resp))
@@ -173,7 +177,7 @@
   ([grant client] (refresh! grant client flow/post-form!))
   ([grant client post!]
    (let [started (ec.core.time/monotonic-time :millisecond) status (atom nil)
-         provider (if (contains? #{:google :microsoft} (:service grant)) (:service grant) :other)
+         provider (if (contains? #{:google :microsoft :openai :chatgpt} (:service grant)) (:service grant) :other)
          observed-post (fn [url body] (let [r (post! url body)] (reset! status (:status r)) r))]
      (try
        (let [r (refresh-impl! grant client observed-post)]

@@ -3,28 +3,36 @@
             [ui.components :as p] [dev.connections.components :as cx]))
 
 (defn detail [s row]
-  (let [saved (not= "absent" (:status row)) action (:confirm s) removing (= action :remove)]
+  (let [saved (not= "absent" (:status row)) action (:confirm s) removing (= action :remove)
+        prof (accounts/profile s)
+        chatgpt? (= "chatgpt" (:id s))
+        provider-label (if chatgpt? "ChatGPT" "Google")
+        registered? (if chatgpt? true (:registered s))]
     (p/element :panel
       (p/element :spread
-        (p/element :title (if (accounts/profile s) (:title (accounts/profile s))
+        (p/element :title (if prof (:title prof)
                             (get {"github" "GitHub" "openai" "OpenAI" "google" "Google · API key"} (:id s) (:id s))))
         (p/badge {:tone (if saved :success :neutral)} (if saved (:status row) "Not connected")))
       (p/element :meta (:url row))
       (p/element :prose
         (cond removing "Remove this credential? You may also need to revoke it with the provider."
-              (accounts/profile s) (str (:purpose (accounts/profile s)) ". Sign in with Google in your browser.")
+              prof (str (:purpose prof) ". Sign in with " provider-label " in your browser.")
               (and (:work? s) (= "paused" (:status row))) "Replacing this key will resume access."
               (:work? s) "Only your personal key changes. Team keys stay as they are."
               :else "Enter a key in the private password dialog. Apps use the broker."))
       (if action
         (p/element :cluster
           (p/button {:tone (if removing :danger :accent) :weight :solid :on-click [:vault :apply action]}
-                    (cond removing "Confirm removal" (and (accounts/profile s) (not (:work? s)) (not (:registered s))) "Choose desktop client JSON"
-                          (accounts/profile s) "Continue to Google" saved "Replace key" :else "Enter key"))
+                    (cond removing "Confirm removal"
+                          (and prof (not (:work? s)) (not registered?))
+                          (if chatgpt? "Enter OAuth client ID" "Choose desktop client JSON")
+                          prof (str "Continue to " provider-label)
+                          saved "Replace key"
+                          :else "Enter key"))
           (p/button {:on-click [:vault :ask nil]} "Cancel"))
         (p/element :cluster
           (p/button {:tone :accent :weight :solid :on-click [:vault :ask :save]}
-                    (if saved "Reconnect" (if (accounts/profile s) "Sign in with Google" "Add key")))
+                    (if saved "Reconnect" (if prof (str "Sign in with " provider-label) "Add key")))
           (when saved (p/button {:on-click [:vault :ask :remove]} "Disconnect")))))))
 
 (defn provider-row [s r]
@@ -40,7 +48,7 @@
 
 (defn service-list [s]
   (let [rows (:rows s) offset (or (:offset s) 0)
-        priority (if (:work? s) ["google-calendar" "github" "openai"] ["google" "github" "openai"])
+        priority (if (:work? s) ["google-calendar" "github" "openai"] ["chatgpt" "google" "github" "openai"])
         by-id (into {} (map (fn [r] [(:id r) r]) rows))
         ordered (sort-by #(if (= "absent" (:status %)) 1 0)
                   (keep #(get by-id %) (distinct (concat priority (map :id rows)))))]

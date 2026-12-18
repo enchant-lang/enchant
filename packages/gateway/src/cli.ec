@@ -6,6 +6,7 @@
             [gateway.catalog :as catalog]
             [credential.flow :as flow]
             [gateway.enrollment.google :as google]
+            [gateway.enrollment.chatgpt :as chatgpt]
             [gateway.station :as station]
             [credential.env :as env]))
 
@@ -14,6 +15,8 @@
 
   ec api settings [--station]          manage connections on this device or Workstation
   ec api register google FILE          import a Google desktop client JSON into the vault
+  ec api register chatgpt ID|FILE      register a Sign in with ChatGPT OAuth client ID
+  ec api login chatgpt                 connect your ChatGPT plan in your browser
   ec api login google                  connect Calendar availability in your browser
   ec api login google-drive            connect Drive metadata
   ec api login gmail                   connect mail metadata
@@ -194,12 +197,21 @@ From any SDK:    base URL  http://127.0.0.1:PORT/<route>  or the Unix socket, an
                      (die "Station vault unavailable"))
                    (cmd-services (broker/keys!)))
       "connect" (cmd-connect (broker/keys!) args)
-      "register" (if (and (= 2 (count args)) (= "google" (first args))
-                          (google/register! (broker/keys!) (second args)))
+      "register" (cond
+                   (and (= 2 (count args)) (= "google" (first args))
+                        (google/register! (broker/keys!) (second args)))
                    (println "Google desktop client saved")
-                   (die "Choose a Google desktop client JSON file."))
+                   (and (= 2 (count args)) (= "chatgpt" (first args))
+                        (chatgpt/register! (broker/keys!) (second args)))
+                   (println "ChatGPT OAuth client saved")
+                   :else (die "Choose `ec api register google FILE` or `ec api register chatgpt CLIENT_ID|FILE`."))
       "login" (cond
-                (not (contains? google/profiles (first args))) (die "Choose google, google-drive or gmail.")
+                (= "chatgpt" (first args))
+                (case (chatgpt/login! (broker/keys!))
+                  :saved (println "ChatGPT connected")
+                  :unregistered (die "Set up ChatGPT first with ec api register chatgpt CLIENT_ID")
+                  (die "Sign-in did not finish. Try again."))
+                (not (contains? google/profiles (first args))) (die "Choose chatgpt, google, google-drive or gmail.")
                 (flag args "--env" nil) (if (= "google" (first args)) (cmd-login (broker/keys!) args)
                                          (die "Use the shared desktop registration for this profile."))
                 :else (case (google/login! (broker/keys!) (first args))

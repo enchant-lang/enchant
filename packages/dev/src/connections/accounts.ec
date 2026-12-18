@@ -1,16 +1,20 @@
 (ns dev.connections.accounts
   (:require [clojure.string :as str] [dev.connections.permissions :as permissions]
-            [gateway :as broker] [gateway.enrollment.google :as google] [gateway.catalog :as catalog]
+            [gateway :as broker] [gateway.enrollment.google :as google]
+            [gateway.enrollment.chatgpt :as chatgpt] [gateway.catalog :as catalog]
             [gateway.station :as station]))
+
+(def oauth-profiles
+  (assoc google/profiles "chatgpt" chatgpt/profile))
 
 (defn device-rows [ks]
   (let [connected (set (broker/connected ks))
         routes (:services (broker/services))
         grants (broker/grants)]
-    (vec (for [id (distinct (concat ["github" "openai" "google"] (sort (keys routes))))
+    (vec (for [id (distinct (concat ["chatgpt" "github" "openai" "google"] (sort (keys routes))))
                :let [r (get routes id)]
                :when (and (= [id] (:pool r)) (str/starts-with? (:upstream r) "https://")
-                          (if (contains? google/profiles id)
+                          (if (contains? oauth-profiles id)
                             (and (= :oauth2 (:auth r)) (= (get-in catalog/builtin [id :upstream]) (:upstream r)))
                             (or (= :bearer (:auth r)) (:header (:auth r)))))]
            {:id id :url (:upstream r)
@@ -28,28 +32,36 @@
 
 (defn snapshot [work? id message]
   (let [rows (if work? (station-rows (station/connections) (broker/grants)) (device-rows (broker/keys!)))]
-    {:work? work? :registered (and (not work?) (boolean (google/registered (broker/keys!)))) :rows rows :id (if (some #(= id (:id %)) rows) id (:id (first rows)))
+    {:work? work?
+     :registered (and (not work?) (boolean (google/registered (broker/keys!))))
+     :chatgpt-registered (and (not work?) (boolean (chatgpt/registered (broker/keys!))))
+     :rows rows :id (if (some #(= id (:id %)) rows) id (:id (first rows)))
      :message (if (and work? (nil? rows)) "Workstation vault unavailable. Check the service and its Settings upgrade." message)}))
 
 (defn selected [s] (first (filter #(= (:id s) (:id %)) (:rows s))))
 (defn calendar? [s] (= (:id s) (if (:work? s) "google-calendar" "google")))
 
 (defn profile [s]
-  (get google/profiles (if (:work? s) (when (calendar? s) "google") (:id s))))
+  (get oauth-profiles (if (:work? s) (when (calendar? s) "google") (:id s))))
 
 (defn- prompt [options]
   (let [[value code] (ec.sys/cmd "zenity" options {})]
     (when (and (= code 0) (seq (str/trim value))) (str/trim value))))
 
 (defn- sign-in! [ks service]
-  (if (or (google/registered ks)
-          (when-let [file (prompt ["--file-selection" "--title=Choose Google desktop client JSON"])]
-            (google/register! ks file)))
-    (case (google/login! ks service)
-      :saved (str (get-in google/profiles [service :title]) " connected.")
+  (if (= "chatgpt" service)
+    (case (chatgpt/login! ks)
+      :saved "ChatGPT connected."
       :browser-unavailable "Could not open your browser."
       "Sign-in incomplete. Review the requested scope and try again.")
-    "Google needs a desktop client registration."))
+    (if (or (google/registered ks)
+            (when-let [file (prompt ["--file-selection" "--title=Choose Google desktop client JSON"])]
+              (google/register! ks file)))
+      (case (google/login! ks service)
+        :saved (str (get-in google/profiles [service :title]) " connected.")
+        :browser-unavailable "Could not open your browser."
+        "Sign-in incomplete. Review the requested scope and try again.")
+      "Google needs a desktop client registration.")))
 
 (defn save-key! [s row key]
     (if (seq key)

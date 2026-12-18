@@ -1,5 +1,5 @@
 (ns gen.chat
-  (:require [bl.json :as json] [gateway.client :as gateway]))
+  (:require [bl.json :as json] [gateway.client :as gateway] [gen.chatgpt :as chatgpt-api]))
 
 (def deepseek
   "DeepSeek's OpenAI-compatible endpoint. The first impl."
@@ -7,6 +7,11 @@
    :base-url "https://api.deepseek.com"
    :model    "deepseek-flash"
    :key-env  "DEEPSEEK_API_KEY"})
+
+(def chatgpt
+  "Sign in with ChatGPT provider using OpenAI's Responses API (`stream: true`, `store: false`).
+   Pair with `:gateway \"chatgpt\"`, `:connection conn`, or `:token access-token`."
+  (chatgpt-api/provider))
 
 (defn- ensure-apps []
   (Application/ensure_all_started :ssl)
@@ -65,15 +70,19 @@
       :else {:error (select-keys reply [:status :body])})))
 
 (defn chat
-  "Request an OpenAI-compatible completion. Set :gateway to the service name
-   to use ec api serve and its grants. :path defaults to /v1/chat/completions.
-   Direct providers use :base-url and :key or :key-env. Both accept :max-tokens,
-   :stop and :timeout-ms. Returns {:ok text} or {:error details}."
+  "Request an OpenAI-compatible completion (or OpenAI Responses API when
+   `:api :responses` or `:provider :chatgpt` is set). Set :gateway to the
+   service name to use ec api serve and its grants. :path defaults to
+   /v1/chat/completions (or /v1/responses for ChatGPT). Direct providers use
+   :base-url and :key/:token/:connection or :key-env. Returns {:ok text} or
+   {:error details}."
   ([messages] (chat deepseek messages))
   ([provider messages]
-   (let [request {:model (:model provider) :messages messages}
-         request (if (:max-tokens provider) (assoc request :max_tokens (:max-tokens provider)) request)
-         request (if (:stop provider) (assoc request :stop (to-list (:stop provider))) request)]
-     (if (contains? provider :gateway)
-       (managed-chat provider request)
-       (direct-chat provider request)))))
+   (if (or (= :responses (:api provider)) (= :chatgpt (:provider provider)))
+     (chatgpt-api/chat provider messages)
+     (let [request {:model (:model provider) :messages messages}
+           request (if (:max-tokens provider) (assoc request :max_tokens (:max-tokens provider)) request)
+           request (if (:stop provider) (assoc request :stop (to-list (:stop provider))) request)]
+       (if (contains? provider :gateway)
+         (managed-chat provider request)
+         (direct-chat provider request))))))

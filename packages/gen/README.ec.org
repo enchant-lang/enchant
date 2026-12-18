@@ -14,6 +14,21 @@ responses. A provider is needed for model calls.
 model step. =gen.harness.repl= and =gen.harness.mcp= are session adapters.
 =dev.repair= separately checks proposed changes to project source.
 
+* Sign in with ChatGPT (=gen.chatgpt=)
+
+Use =gen.chatgpt= to call OpenAI's Responses API (=POST /v1/responses= with
+=stream: true= and =store: false=) using a user's ChatGPT subscription via
+OAuth 2.0 PKCE (=chatgpt.tokens.use.direct= scope, =resource=https://api.openai.com/v1=):
+
+#+begin_src enchant
+(require '[gen.chatgpt :as chatgpt] '[gen.chat :as chat])
+;; Through the gateway broker (`ec api login chatgpt` + `ec api grant chatgpt ...`)
+(chat/chat (chatgpt/from-gateway {:model "gpt-5.4"})
+           [{:role "user" :content "Build an Enchant counter view"}])
+;; Or directly from a `credential.connection` handle (auto-refreshes & rotates tokens)
+(chatgpt/chat (chatgpt/from-connection conn {:model "gpt-5.4"}) messages)
+#+end_src
+
 * Managed chat
 
 For a service granted through =ec api serve=, pass a provider map such as

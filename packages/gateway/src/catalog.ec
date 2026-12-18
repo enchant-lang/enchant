@@ -28,6 +28,9 @@
                   :doc "Anthropic API (API key)"}
    "openai"      {:upstream "https://api.openai.com" :auth :bearer
                   :doc "OpenAI API (API key)"}
+   "chatgpt"     {:upstream "https://api.openai.com" :auth :oauth2
+                  :paths ["/v1/responses" "/v1/models"]
+                  :doc "ChatGPT plan usage (Sign in with ChatGPT: `ec api login chatgpt`)"}
    "stripe"      {:upstream "https://api.stripe.com" :auth :bearer :encoding :form
                   :doc "Stripe API (secret key)"}
    "slack"       {:upstream "https://slack.com/api" :auth :bearer
