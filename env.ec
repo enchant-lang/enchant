@@ -34,6 +34,7 @@
          "apps/editor/src"
          "apps/design/src"
          "apps/noctiluca/src"
+         "apps/calibre/src"
          "runtime/bootstrap"]
  :aliases
  {:examples {:extra-paths ["examples"]}

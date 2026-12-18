@@ -1,0 +1,284 @@
+#+title: 01 — Data Model, Unified Datom Store, Query Engine & Interop
+
+* 1. Collapsing Calibre's Storage Trilogy into One Bitemporal Datom World
+
+Calibre 9.21 spreads library state across four separate storage mechanisms
+(verified via =resources/metadata_sqlite.sql=, =resources/fts_sqlite.sql=,
+=resources/notes_sqlite.sql=, and =calibre/db/cache.py=):
+
+1. =metadata.db= (SQLite): 25+ tables (=books=, =authors=, =tags=, =series=,
+   =publishers=, =ratings=, =languages=, =comments=, =identifiers=, =data=,
+   =custom_columns= + dynamically generated =custom_column_N= tables,
+   =books_pages_link=, =book_storage=, =last_read_positions=, =annotations= +
+   FTS5, =conversion_options=, =books_plugin_data=, =feeds=, =preferences=,
+   =library_id=, =metadata_dirtied=, =annotations_dirtied=) + 10 =tag_browser_*=
+   SQL views + 30+ triggers.
+2. =full-text-search.db= (SQLite): =books_text=, =dirtied_formats=,
+   =books_fts= (exact diacritic-folded), =books_fts_stemmed= (Porter stemmed).
+3. =notes.db= (SQLite + =.calnotes/resources/=): =notes=, =resources=
+   (content-addressed by hash), =notes_resources_link=, =notes_fts=,
+   =notes_fts_stemmed=.
+4. *Mutable Filesystem Tree*: =Author Name/Book Title (id)/Book.epub=,
+   =cover.jpg=, =metadata.opf=, =data/*=, =.caltrash/=. Because SQLite and the
+   filesystem are not transactionally atomic, Calibre requires background
+   =metadata.opf= backup writers (=metadata_dirtied=), a =check_library= repair
+   tool, and path-length truncation hacks.
+
+*Enchant Calibre unifies all four into a single bitemporal =datom= database*
+backed by =datom.store.fjall= (or =datom.store.segments= for immutable archived
+runs) and =datom.blob.fs= (with seamless tiering to =datom.blob.s3= for
+cloud/multi-node libraries):
+
+- *A book file is a fact, its bytes are not* (see
+  [[file:../../docs/datom-files-a-file-is-a-fact.md][datom-files-a-file-is-a-fact]]):
+  every book format (=EPUB=, =PDF=, =AZW3=, =KEPUB=, =CBZ=, etc.), cover image,
+  rendered thumbnail, extra =data/= attachment, and note image resource is a
+  =:db.type/file= (=DFile= = 50-byte ={:sha :size :media-type}=).
+- *Zero DB/FS drift*: =check_library= reduces to cryptographic blob
+  verification (=datom.offline.blobs/inspect-store!=) and orphan GC
+  (=datom.conn/gc-files!=).
+- *Zero-copy time-travel & Trash*: Deleting a book or editing an EPUB retracts
+  facts while preserving full bitemporal history (=datom/as-of=). Calibre's
+  =.caltrash/= becomes a soft-retract flag (=:book/trashed-at=) plus
+  =datom.store.retention= expiry, with 1-click restore of any prior book
+  version or metadata state.
+- *First-class Custom Columns without DDL churn*: Calibre's dynamic
+  =custom_column_N= tables become ordinary schema-registered Datom attributes
+  under =:custom/<label>= with metadata stored on the attribute entity itself
+  (=:calibre.col/datatype=, =:calibre.col/display=, =:calibre.col/is-multiple=,
+  =:calibre.col/template=), admitted cleanly via =datom.migrate.admission=.
+
+* 2. Complete Datom Schema (1:1 Parity with Calibre 9.21)
+
+The schema below is valid Enchant EDN representing every entity, relation,
+index, and constraint in Calibre's three SQLite databases.
+
+#+begin_src enchant
+(ns calibre.db.schema
+  "Canonical Datom schema for Enchant Calibre (1:1 with Calibre 9.21).")
+
+(def library-schema
+  [;; ── Library identity & preferences ──────────────────────────────────────
+   {:db/ident :library/uuid          :db/valueType :db.type/uuid    :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :library/name          :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :library/pref-key      :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :library/pref-val      :db/valueType :db.type/edn     :db/cardinality :db.cardinality/one}
+
+   ;; ── Books (replaces `books`, `comments`, `books_pages_link`) ────────────
+   {:db/ident :book/id               :db/valueType :db.type/long    :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :book/uuid             :db/valueType :db.type/uuid    :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :book/title            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true :db/fulltext true}
+   {:db/ident :book/sort             :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :book/author-sort      :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :book/timestamp        :db/valueType :db.type/instant :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :book/pubdate          :db/valueType :db.type/instant :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :book/last-modified    :db/valueType :db.type/instant :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :book/series           :db/valueType :db.type/ref     :db/cardinality :db.cardinality/one}
+   {:db/ident :book/series-index     :db/valueType :db.type/double  :db/cardinality :db.cardinality/one}
+   {:db/ident :book/authors          :db/valueType :db.type/ref     :db/cardinality :db.cardinality/many}
+   {:db/ident :book/author-order     :db/valueType :db.type/edn     :db/cardinality :db.cardinality/one} ; ordered vector of author entity ids
+   {:db/ident :book/tags             :db/valueType :db.type/ref     :db/cardinality :db.cardinality/many}
+   {:db/ident :book/publisher        :db/valueType :db.type/ref     :db/cardinality :db.cardinality/one}
+   {:db/ident :book/rating           :db/valueType :db.type/long    :db/cardinality :db.cardinality/one :db/index true} ; 0..10 (half-stars)
+   {:db/ident :book/languages        :db/valueType :db.type/ref     :db/cardinality :db.cardinality/many}
+   {:db/ident :book/comments-html    :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/fulltext true}
+   {:db/ident :book/cover            :db/valueType :db.type/file    :db/cardinality :db.cardinality/one} ; DFile (JPEG/PNG/AVIF/JXL)
+   {:db/ident :book/cover-dominant   :db/valueType :db.type/edn     :db/cardinality :db.cardinality/one} ; [r g b] for Bookshelf spine tint
+   {:db/ident :book/pages            :db/valueType :db.type/long    :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :book/pages-algorithm  :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}
+   {:db/ident :book/pages-needs-scan :db/valueType :db.type/boolean :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :book/marked           :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true} ; session/pin mark label
+   {:db/ident :book/trashed-at       :db/valueType :db.type/instant :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :book/embedding        :db/valueType :db.type/vector  :db/cardinality :db.cardinality/one} ; Enchant native semantic search
+
+   ;; ── Normalized Categories (`authors`, `tags`, `series`, `publishers`, `languages`) ─
+   {:db/ident :cat/key               :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity} ; "<field>:<folded-name>"
+   {:db/ident :cat/field             :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one :db/index true} ; :authors :tags :series :publisher :languages or :custom/...
+   {:db/ident :cat/name              :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :cat/sort              :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :cat/link              :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+
+   ;; ── Identifiers (`isbn`, `doi`, `amazon`, `goodreads`, `uri`, etc.) ─────
+   {:db/ident :ident/key             :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity} ; "<book-id>:<type>"
+   {:db/ident :ident/book            :db/valueType :db.type/ref     :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :ident/type            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :ident/val             :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true}
+
+   ;; ── Book Formats & Extra Data Files (replaces `data` table + book dir) ──
+   {:db/ident :format/key            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity} ; "<book-id>:<FMT>"
+   {:db/ident :format/book           :db/valueType :db.type/ref     :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :format/ext            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true} ; "EPUB" "PDF" "AZW3" "KEPUB" ...
+   {:db/ident :format/file           :db/valueType :db.type/file    :db/cardinality :db.cardinality/one} ; content-addressed DFile
+   {:db/ident :format/name           :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :format/uncompressed   :db/valueType :db.type/long    :db/cardinality :db.cardinality/one}
+   {:db/ident :datafile/key          :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity} ; "<book-id>:<relpath>"
+   {:db/ident :datafile/book         :db/valueType :db.type/ref     :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :datafile/relpath      :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :datafile/file         :db/valueType :db.type/file    :db/cardinality :db.cardinality/one}
+
+   ;; ── Full-Text Extraction & Semantic Chunks (replaces `fts_db`) ──────────
+   {:db/ident :fts/key               :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity} ; "<book-id>:<FMT>"
+   {:db/ident :fts/book              :db/valueType :db.type/ref     :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :fts/format            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :fts/format-sha        :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :fts/text              :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/fulltext true}
+   {:db/ident :fts/text-sha          :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :fts/dirty?            :db/valueType :db.type/boolean :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :fts/error             :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :chunk/book            :db/valueType :db.type/ref     :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :chunk/cfi             :db/valueType :db.type/string  :db/cardinality :db.cardinality/one} ; EPUB CFI or PDF page/bbox anchor
+   {:db/ident :chunk/text            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :chunk/embedding       :db/valueType :db.type/vector  :db/cardinality :db.cardinality/one} ; passage-level semantic RAG
+
+   ;; ── Category Notes & Embedded Resources (replaces `notes_db`) ───────────
+   {:db/ident :note/key              :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity} ; "<field>:<cat-id>"
+   {:db/ident :note/category         :db/valueType :db.type/ref     :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :note/html             :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :note/searchable       :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/fulltext true}
+   {:db/ident :note/resources        :db/valueType :db.type/file    :db/cardinality :db.cardinality/many} ; DFiles auto-deduped by SHA!
+
+   ;; ── Reading Positions, Annotations & Book Storage (multi-user + CRDT) ───
+   {:db/ident :lrp/key               :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity} ; "<user>:<device>:<book-id>:<FMT>"
+   {:db/ident :lrp/book              :db/valueType :db.type/ref     :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :lrp/format            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :lrp/user              :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :lrp/device            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :lrp/cfi               :db/valueType :db.type/string  :db/cardinality :db.cardinality/one} ; EPUB CFI or PDF page/zoom/rect
+   {:db/ident :lrp/pos-frac          :db/valueType :db.type/double  :db/cardinality :db.cardinality/one}
+   {:db/ident :lrp/epoch             :db/valueType :db.type/double  :db/cardinality :db.cardinality/one}
+
+   {:db/ident :annot/key             :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :annot/book            :db/valueType :db.type/ref     :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :annot/format          :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :annot/user-type       :db/valueType :db.type/string  :db/cardinality :db.cardinality/one} ; "local" | "web" | "device"
+   {:db/ident :annot/user            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/index true}
+   {:db/ident :annot/type            :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one :db/index true} ; :highlight :bookmark :last-read
+   {:db/ident :annot/uuid            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :annot/data            :db/valueType :db.type/edn     :db/cardinality :db.cardinality/one} ; {:start-cfi :end-cfi :style :notes :highlighted-text :spine-index :toc-family-titles}
+   {:db/ident :annot/searchable      :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/fulltext true}
+   {:db/ident :annot/timestamp       :db/valueType :db.type/instant :db/cardinality :db.cardinality/one}
+
+   {:db/ident :bstore/key            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :bstore/book           :db/valueType :db.type/ref     :db/cardinality :db.cardinality/one}
+   {:db/ident :bstore/data           :db/valueType :db.type/edn     :db/cardinality :db.cardinality/one}
+
+   ;; ── Custom Columns, Conversion Options, Plugin Data & News Feeds ────────
+   {:db/ident :col/label             :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :col/name              :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :col/datatype          :db/valueType :db.type/keyword :db/cardinality :db.cardinality/one} ; :text :series :enumeration :comments :rating :int :float :bool :datetime :composite
+   {:db/ident :col/is-multiple       :db/valueType :db.type/boolean :db/cardinality :db.cardinality/one}
+   {:db/ident :col/display           :db/valueType :db.type/edn     :db/cardinality :db.cardinality/one}
+   {:db/ident :convopt/key           :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity} ; "<book-id|global>:<FMT>"
+   {:db/ident :convopt/data          :db/valueType :db.type/edn     :db/cardinality :db.cardinality/one}
+   {:db/ident :plugindata/key        :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity} ; "<book-id>:<plugin>"
+   {:db/ident :plugindata/val        :db/valueType :db.type/edn     :db/cardinality :db.cardinality/one}
+   {:db/ident :feed/title            :db/valueType :db.type/string  :db/cardinality :db.cardinality/one :db/unique :db.unique/identity}
+   {:db/ident :feed/script           :db/valueType :db.type/string  :db/cardinality :db.cardinality/one}
+   {:db/ident :feed/schedule         :db/valueType :db.type/edn     :db/cardinality :db.cardinality/one}])
+#+end_src
+
+* 3. Incremental DBSP Views (Replacing =Cache= & =EventDispatcher=)
+
+Calibre's =Cache= (=calibre/db/cache.py=, 318 symbols) exists largely to paper
+over SQLite latency: it mirrors every table in Python dicts, tracks composite
+column invalidation, recomputes =tag_browser_filtered_*= counts and average
+ratings on every edit, and broadcasts 11 =EventType= variants via
+=EventDispatcher= (=metadata_changed=, =format_added=, =formats_removed=,
+=book_created=, =books_removed=, =items_renamed=, =items_removed=,
+=book_edited=, =indexing_progress_changed=, =notes_changed=, =links_changed=).
+
+In Enchant Calibre, =datom.change.dbsp= + =datom.change.watch= +
+=datom.store.columnar= replace that entire hand-rolled caching layer with
+provably monotone O(Δ) incremental dataflow:
+
+1. *Tag Browser Counts & Average Ratings*: Compiled via
+   =datom.change.dbsp/create-group-by= and =datom.change.dbsp/create-join= over
+   the active Virtual Library predicate. Adding a tag or changing a rating on 1
+   book in a 100,000-book library updates the Tag Browser counts and average
+   star ratings in O(1) delta work instead of rescanning all books.
+2. *Virtual Libraries & Saved Search Restrictions*: A Virtual Library is a
+   named Datalog predicate compiled once via =datom.change.dbsp.compiler=.
+   Switching Virtual Library tabs filters the Book List, Cover Grid, Bookshelf,
+   and Tag Browser instantaneously via incremental Z-set intersection.
+3. *Columnar Book List Projection*: Visible table columns (=title=, =authors=,
+   =series=, =rating=, =tags=, =pubdate=, =size=, =formats=, =pages=, custom
+   columns) project into a =datom.store.columnar= SoA view with JIT-compiled
+   sorting and prefix-filtering (preserving Calibre's multi-column sort stack
+   and ICU locale-aware =title_sort= / =author_sort=).
+4. *Zero-boilerplate Event Propagation*: Desktop GUI panes, the Content Server's
+   =live.socket= clients, the FTS indexer, and connected devices all subscribe
+   to the same =datom.change.broadcast= transaction report stream—eliminating
+   the dual =LibraryBroker= / =GuiLibraryBroker= split.
+
+* 4. Search Grammar → Datalog Compiler + Hybrid FTS & Semantic Search
+
+Calibre's search bar (=calibre/db/search.py=, =Parser= / =Search=) supports a
+rich, beloved power-user grammar. Enchant Calibre compiles 100% of this grammar
+into Datom Datalog + =datom.index.text= + =datom.index.vector= plans:
+
+| Calibre Query Syntax | Enchant Compilation Target |
+|----------------------+----------------------------|
+| =author:"Ursula K. Le Guin"= | Case/diacritic-folded substring match on =:cat/name= where =:cat/field :authors= |
+| =tags:=SciFi= / =tags:=SciFi.Hard= | Exact match (=) + hierarchical dot-prefix expansion (=.=) on =:book/tags= |
+| =title:~^The\s+\d+= | Regex predicate (=~=) on =:book/title= |
+| =rating:>=4=, =size:>10M=, =pages:<300= | Range scan on AVET index (=:book/rating=, =:format/uncompressed=, =:book/pages=) |
+| =pubdate:>2020-01-01=, =date:>30daysago= | =datom.time= relative interval evaluation |
+| =formats:EPUB and not tags:read= | Boolean Z-set intersection/difference (=and=, =or=, =not=, parentheses) |
+| =#my_col:true=, =#my_col:false= | Presence/absence check on custom attribute =:custom/my_col= |
+| =identifiers:=isbn:978...= | =KeyPairSearch= on =:ident/type= + =:ident/val= |
+| =marked:true=, =in_tag_browser:true= | Virtual field join against active mark set / Tag Browser category set |
+| =search:"My Saved Search"= | Recursive macro expansion of saved search definition with cycle guard |
+| =template:"program: ..."= | Pure sandboxed template evaluation over book entity |
+| *Full-Text Search* (=Ctrl+Shift+F=) | =datom.index.text= (both exact diacritic-folded & Porter-stemmed, matching =books_fts= / =books_fts_stemmed= + snippet extraction + =annot/searchable= + =note/searchable=) |
+| *Enchant Superpower: Semantic Search* (=~?="..."=) | =datom.index.vector/search-resident= over =:book/embedding= & =:chunk/embedding= (hybrid RRF fusion with BM25 FTS!) |
+
+* 5. Calibre Template Language & Plugboards
+
+Calibre uses a template language (=calibre/utils/formatter.py=) for save-to-disk
+paths, send-to-device paths, metadata plugboards, composite custom columns
+(=#composite=), column coloring/icon rules, and book-details formatting.
+Enchant Calibre implements:
+
+1. *100% Compatible Calibre Template Compiler*: Supports all three modes:
+   - *Single-Function Mode* (={author_sort}/{title} - {authors}=)
+   - *Template Program Mode* (={series:'ifempty($, "Standalone")'}=)
+   - *General Program Mode* (=program: ...= with loops, conditionals, =raw_field=,
+     =list_union=, =re=, =format_date=, =virtual_libraries=, etc.)
+   Compiles templates to pure Enchant ASTs cached per template string, verified
+   pure (no host I/O) and runnable in the live *Template Tester* dialog.
+2. *Native Enchant Expression Mode* (=enchant: ...=): Power users can
+   optionally write composite columns, coloring rules, and plugboards directly
+   in pure sandboxed Enchant expressions with full access to entity attributes
+   and Datalog queries.
+
+* 6. Multiverse Speculative Edits & Multi-Device Sync
+
+Two Enchant-native Datom features solve classic Calibre pain points:
+
+- *Speculative Bulk Operations (=datom.db.multiverse=)*: Bulk Edit Metadata,
+  Regex Search-and-Replace across thousands of books, Author/Tag Mapper, Polish,
+  and Book Editor checkpoints fork an O(Δ) zero-copy branch first. Users inspect
+  exact before/after diffs (using =datom.inspect= 4-axis inspection) and either
+  *Commit* atomically or *Discard* with zero database corruption or slow copies.
+- *Offline-First Multi-Device Sync (=datom.offline= & =datom.replica.concurrent=)*:
+  Reading positions (=:lrp/*=), highlights/bookmarks (=:annot/*=), and library
+  edits synchronize across desktop, browser, Android (=ui.render.android=), and
+  remote servers using causal multi-writer registers (=datom.replica.concurrent=)
+  and content-addressed blob transfer—replacing Calibre's strict "never put
+  library on Dropbox/cloud sync" warning with safe, conflict-free replication.
+
+* 7. 1:1 Calibre Library Import & Export Interoperability
+
+Zero lock-in for existing Calibre users:
+
+- *Import Existing Calibre Library (=calibre.interop.import=)*: Reads standard
+  =metadata.db=, =full-text-search.db=, =notes.db=, =metadata_db_prefs_backup.json=,
+  custom column tables, =cover.jpg=, =data/*=, and all book format files via a
+  streaming =datom.store.staging= transaction (handles >100k-book libraries
+  without excessive heap).
+- *Export / Mirror to Legacy Calibre Directory (=calibre.interop.export=)*:
+  Materializes =metadata.db= + =Author/Title (id)/= + =metadata.opf= +
+  =cover.jpg= on demand for users interoperating with third-party legacy tools.
+- *Save to Disk (=S=)*: Full parity with Calibre's Save-to-Disk template engine
+  (save single/all formats, embed updated metadata/cover, separate OPF/cover,
+  ASCII-only sanitization, max path length enforcement).
