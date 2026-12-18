@@ -177,22 +177,29 @@
          :style      ""
          :style-html ""}))))
 
-(defn- resolve-from-val [v elem-val]
-  (cond
-    (and (vector? v) (= 2 (count v))
-         (= "from" (projection/term-name (first v)))
-         (= "value" (projection/term-name (second v))))
-    elem-val
+(defn- resolve-from-val
+  ([v elem-val] (resolve-from-val v elem-val nil))
+  ([v elem-val ev-kind]
+   (cond
+     (and (vector? v) (= 2 (count v))
+          (= "from" (projection/term-name (first v)))
+          (= "value" (projection/term-name (second v))))
+     elem-val
 
-    (map? v)
-    (reduce (fn [m pair] (assoc m (first pair) (resolve-from-val (second pair) elem-val)))
-            {}
-            (vec v))
+     (and (vector? v) (= 2 (count v))
+          (= "from" (projection/term-name (first v)))
+          (= "kind" (projection/term-name (second v))))
+     (if ev-kind (projection/term-name ev-kind) "")
 
-    (vector? v)
-    (mapv (fn [item] (resolve-from-val item elem-val)) v)
+     (map? v)
+     (reduce (fn [m pair] (assoc m (first pair) (resolve-from-val (second pair) elem-val ev-kind)))
+             {}
+             (vec v))
 
-    :else v))
+     (vector? v)
+     (mapv (fn [item] (resolve-from-val item elem-val ev-kind)) v)
+
+     :else v)))
 
 (defn- index-by-str [m]
   (reduce (fn [acc pair]
@@ -233,53 +240,119 @@
         (try (ex-message e) (catch _ nil))
         (str e))))
 
-(defn- apply-event-term [intents-idx term elem-val st]
-  (cond
-    (and (vector? term) (> (count term) 0) (vector? (first term)))
-    (reduce (fn [acc sub] (apply-event-term intents-idx sub elem-val acc)) st term)
+(defn- match-app-route [routes home raw-url]
+  (let [parsed (router/parse-url raw-url)
+        eff-u  (if (and (= (:path parsed) "/") home (not= home "/")) home raw-url)]
+    (router/match-route routes eff-u nil)))
 
-    (and (vector? term) (> (count term) 0))
-    (let [op (projection/term-name (first term))]
-      (cond
-        (= op "assign")
-        (let [target (nth term 1)
-              v      (resolve-from-val (if (> (count term) 2) (nth term 2) nil) elem-val)]
-          (assoc st :locals (apply-assign (:locals st) target v) :denied nil))
+(defn- raw-text-event? [ev-kind]
+  (contains? #{:commit :split :menu :remove :input :change :keydown :keydown.enter :locate} ev-kind))
 
-        (= op "intent")
-        (let [raw-nm   (projection/term-name (nth term 1))
-              raw-pay  (if (> (count term) 2) (nth term 2) {})
-              dec-val  (decode-maybe-json-val elem-val)
-              pay0     (resolve-from-val (keywordize-keys-deep raw-pay) dec-val)
-              payload  (if (and (map? pay0) (map? dec-val)) (merge dec-val pay0) pay0)
-              entry    (get intents-idx raw-nm)
-              ifn      (when entry (second entry))
-              t0       (ec.core.time/monotonic :nanosecond)]
-          (if (nil? ifn)
-            (assoc st :denied (str "unknown-intent:" raw-nm))
-            (let [outcome (try
-                            {:ok true :res (ifn {} payload (:me st))}
-                            (catch e
-                              {:ok false :why (extract-intent-error e)}))
-                  dt-ms   (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000000.0)
-                  ms-rnd  (/ (int (* dt-ms 100.0)) 100.0)
-                  spans0  (conj (or (:spans st) []) {:name raw-nm :ms ms-rnd})
-                  spans1  (if (> (count spans0) 16) (subvec spans0 (- (count spans0) 16)) spans0)]
-              (if (:ok outcome)
-                (assoc st
-                       :denied      nil
-                       :last-intent {:name raw-nm :payload payload :ms ms-rnd}
-                       :spans       spans1)
-                (assoc st :denied (:why outcome))))))
+(defn- apply-intent-effects [st res routes home]
+  (if-not (map? res)
+    st
+    (let [s1 (if (map? (:locals res))
+               (assoc st :locals (merge (:locals st) (:locals res)))
+               st)
+          s2 (if (vector? (:assign res))
+               (reduce (fn [acc pair]
+                         (if (and (vector? pair) (>= (count pair) 2))
+                           (assoc acc :locals (apply-assign (:locals acc) (nth pair 0) (nth pair 1)))
+                           acc))
+                       s1
+                       (:assign res))
+               s1)
+          s3 (if (and (string? (:focus-id res)) (not= "" (:focus-id res)))
+               (assoc s2 :focus-id (:focus-id res))
+               s2)
+          s4 (if (and (string? (:reveal-id res)) (not= "" (:reveal-id res)))
+               (assoc s3 :reveal-id (:reveal-id res))
+               s3)
+          nav (:navigate res)]
+      (if (and (string? nav) (not= "" nav) routes)
+        (let [nm (match-app-route routes home nav)]
+          (assoc s4
+                 :path   (:path nm)
+                 :query  (:query nm)
+                 :view   (:view nm)
+                 :params (:params nm)
+                 :nav-to nav))
+        s4))))
 
-        (= op "batch")
-        (reduce (fn [acc sub] (apply-event-term intents-idx sub elem-val acc))
-                st
-                (or (nth term 1) []))
+(defn- apply-event-term
+  ([intents-idx term elem-val st]
+   (apply-event-term intents-idx term elem-val st nil nil nil))
+  ([intents-idx term elem-val st ev-kind routes home]
+   (cond
+     (and (vector? term) (> (count term) 0) (vector? (first term)))
+     (reduce (fn [acc sub] (apply-event-term intents-idx sub elem-val acc ev-kind routes home)) st term)
 
-        :else st))
+     (and (vector? term) (> (count term) 0))
+     (let [op (projection/term-name (first term))]
+       (cond
+         (= op "assign")
+         (let [target (nth term 1)
+               v      (resolve-from-val (if (> (count term) 2) (nth term 2) nil) elem-val ev-kind)]
+           (assoc st :locals (apply-assign (:locals st) target v) :denied nil))
 
-    :else st))
+         (= op "focus")
+         (assoc st :focus-id (str (nth term 1)) :denied nil)
+
+         (= op "reveal")
+         (assoc st :reveal-id (str (nth term 1)) :denied nil)
+
+         (= op "navigate")
+         (let [target (if (> (count term) 1) (str (nth term 1)) (or home "/"))]
+           (if routes
+             (let [nm (match-app-route routes home target)]
+               (assoc st
+                      :path   (:path nm)
+                      :query  (:query nm)
+                      :view   (:view nm)
+                      :params (:params nm)
+                      :denied nil
+                      :nav-to target))
+             (assoc st :nav-to target :denied nil)))
+
+         (= op "intent")
+         (let [raw-nm   (projection/term-name (nth term 1))
+               raw-pay  (if (> (count term) 2) (nth term 2) {})
+               dec-val  (if (raw-text-event? ev-kind) elem-val (decode-maybe-json-val elem-val))
+               pay0     (resolve-from-val (keywordize-keys-deep raw-pay) dec-val ev-kind)
+               payload  (if (and (map? pay0) (map? dec-val)) (merge dec-val pay0) pay0)
+               entry    (get intents-idx raw-nm)
+               ifn      (when entry (second entry))
+               t0       (ec.core.time/monotonic :nanosecond)]
+           (if (nil? ifn)
+             (assoc st :denied (str "unknown-intent:" raw-nm))
+             (let [icx     {:kind ev-kind :locals (:locals st) :path (:path st) :params (:params st)}
+                   outcome (try
+                             {:ok true :res (ifn icx payload (:me st))}
+                             (catch e
+                               {:ok false :why (extract-intent-error e)}))
+                   dt-ms   (/ (- (ec.core.time/monotonic :nanosecond) t0) 1000000.0)
+                   ms-rnd  (/ (int (* dt-ms 100.0)) 100.0)
+                   spans0  (conj (or (:spans st) []) {:name raw-nm :ms ms-rnd})
+                   spans1  (if (> (count spans0) 16) (subvec spans0 (- (count spans0) 16)) spans0)]
+               (if (:ok outcome)
+                 (apply-intent-effects
+                   (assoc st
+                          :denied      nil
+                          :last-intent {:name raw-nm :payload payload :ms ms-rnd}
+                          :spans       spans1)
+                   (:res outcome)
+                   routes
+                   home)
+                 (assoc st :denied (:why outcome))))))
+
+         (= op "batch")
+         (reduce (fn [acc sub] (apply-event-term intents-idx sub elem-val acc ev-kind routes home))
+                 st
+                 (or (nth term 1) []))
+
+         :else st))
+
+     :else st)))
 
 (defn- parse-incoming-term [term-reg raw-term]
   (cond
@@ -293,11 +366,6 @@
             (if (vector? dec) dec raw-term))
           (catch _ raw-term))))
     :else raw-term))
-
-(defn- match-app-route [routes home raw-url]
-  (let [parsed (router/parse-url raw-url)
-        eff-u  (if (and (= (:path parsed) "/") home (not= home "/")) home raw-url)]
-    (router/match-route routes eff-u nil)))
 
 (defn- resolve-host [opts]
   (let [ip (:ip opts)]
@@ -485,29 +553,40 @@
                                                           :nav-to target))
 
                                                  :else
-                                                 (assoc (apply-event-term intents-idx term elem-val st)
-                                                        :nav-to nil))]
+                                                 (apply-event-term intents-idx term elem-val
+                                                                   (assoc st :nav-to nil :focus-id nil :reveal-id nil)
+                                                                   ev-kind routes home))]
                                   (if (:denied next-st)
                                     [:push :binary
                                      (ec.data.bytes/term-encode {:op :denied :why (:denied next-st)})
-                                     (assoc next-st :denied nil)]
-                                    (let [rendered (render-screen app-spec (:view next-st) (:locals next-st) (:me next-st)
-                                                                  {:params (:params next-st)
-                                                                   :path   (:path next-st)
-                                                                   :query  (:query next-st)})
-                                          raw-ops  (diff/diff (:tree st) (:tree rendered))
-                                          wire-ops (diff/wire-ops raw-ops render-hiccup-html)
-                                          new-css  (if (not= (:style rendered) (:style st)) (:style rendered) nil)
-                                          st2      (assoc next-st
-                                                          :tree     (:tree rendered)
-                                                          :term-reg (:term-reg rendered)
-                                                          :style    (:style rendered)
-                                                          :nav-to   nil)]
-                                      (if (and (empty? wire-ops) (nil? new-css))
+                                     (assoc next-st :denied nil :nav-to nil :focus-id nil :reveal-id nil)]
+                                    (let [rendered  (render-screen app-spec (:view next-st) (:locals next-st) (:me next-st)
+                                                                   {:params (:params next-st)
+                                                                    :path   (:path next-st)
+                                                                    :query  (:query next-st)})
+                                          raw-ops   (diff/diff (:tree st) (:tree rendered))
+                                          wire-ops  (diff/wire-ops raw-ops render-hiccup-html)
+                                          new-css   (if (not= (:style rendered) (:style st)) (:style rendered) nil)
+                                          nav-to    (:nav-to next-st)
+                                          focus-id  (:focus-id next-st)
+                                          reveal-id (:reveal-id next-st)
+                                          st2       (assoc next-st
+                                                           :tree      (:tree rendered)
+                                                           :term-reg  (:term-reg rendered)
+                                                           :style     (:style rendered)
+                                                           :nav-to    nil
+                                                           :focus-id  nil
+                                                           :reveal-id nil)]
+                                      (if (and (empty? wire-ops) (nil? new-css)
+                                               (nil? nav-to) (nil? focus-id) (nil? reveal-id))
                                         [:ok st2]
                                         [:push :binary
-                                         (ec.data.bytes/term-encode (cond-> {:op :dom-patch :ops wire-ops}
-                                                                 new-css (assoc :style new-css)))
+                                         (ec.data.bytes/term-encode
+                                           (cond-> {:op :dom-patch :ops wire-ops}
+                                             new-css   (assoc :style new-css)
+                                             nav-to    (assoc :path nav-to)
+                                             focus-id  (assoc :focus-id focus-id)
+                                             reveal-id (assoc :reveal-id reveal-id)))
                                          st2]))))
                                 ;; ── Legacy Text JSON Fallback (for older external WS test harnesses) ──
                                 (let [msg (try (ec.data.json/decode payload) (catch _ nil))]
