@@ -1865,6 +1865,45 @@ impl Value {
         Self::set(vec![item])
     }
 
+    /// Persistent O(log32 N) set removal backed by `ChampNode::remove_persistent`
+    /// (O(1) zero-alloc when `item` is absent; O(log N) binary search for default
+    /// `SortedSet`). Preserves `WithMeta` wrappers.
+    pub fn set_disj(self, item: &Value) -> Value {
+        if self.is_nil() {
+            return Value::nil();
+        }
+        if let Some(h) = self.as_heap() {
+            if let HeapPayload::WithMeta(inner, m) = &h.payload {
+                return inner.clone().set_disj(item).with_meta(m.clone());
+            }
+        }
+        let ck = item.canonical_key();
+        if let Some(h) = self.as_heap() {
+            match &h.payload {
+                HeapPayload::Set(n) => {
+                    if n.get(&ck).is_none() {
+                        return self;
+                    }
+                    let next = n.remove_persistent(&ck);
+                    return Self::alloc(HeapPayload::Set(Arc::new(next)));
+                }
+                HeapPayload::SortedSet { elems, cmp } if cmp.is_none() => {
+                    match elems.binary_search_by(|e| cmp_clojure(e, item)) {
+                        Ok(pos) => {
+                            let mut next = Vec::with_capacity(elems.len() - 1);
+                            next.extend_from_slice(&elems[..pos]);
+                            next.extend_from_slice(&elems[pos + 1..]);
+                            return Self::sorted_set(next, None);
+                        }
+                        Err(_) => return self,
+                    }
+                }
+                _ => {}
+            }
+        }
+        self
+    }
+
     pub fn pid(id: u64) -> Self {
         Self::alloc(HeapPayload::Pid(id))
     }

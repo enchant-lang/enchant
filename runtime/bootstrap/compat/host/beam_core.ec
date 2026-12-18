@@ -1301,6 +1301,11 @@
 (defn match [_pat] (list))
 (defn caps ([] :all) ([_e] :all))
 (defn allowed? ([_m] true) ([_e _m] true))
+(defn reachable? ([m] (some? m)) ([_e m] (some? m)))
+(defn caps_allowed?
+  ([m] (some? m))
+  ([m op] (and (some? m) (some? op)))
+  ([_e m op] (and (some? m) (some? op))))
 
 (ns BeamLisp.Loader)
 (defn source_relatives [ns]

@@ -1,0 +1,109 @@
+#+title: Talos Engine: Forensic Breakdown of Claims and Website Evidence
+#+date: 2026-12-16
+#+subtitle: Analysis of @SeanPinnock's pinned announcement (Dec 15, 2026), all 76 pages of talosengine.ai, and docs.talosengine.ai/next/for-ai/talos-main-for-ai.md
+
+Baseline checkout: =3a2d1ff09= · Sources captured: 2026-12-16
+
+* 1. Source corpus analyzed
+
+This dossier synthesizes primary evidence from three direct sources:
+
+1. *@SeanPinnock's pinned X announcement* (status =2132888284900606079=, posted =2026-12-15 17:19:28 UTC=, 4,232 characters, 921k+ views, 15.6k likes, 14.4k bookmarks, 60s showcase video).
+2. *The complete =talosengine.ai= website* — all 76 URLs from =sitemap.xml= (=why=, =ai=, =determinism=, =multiplayer=, =showdown=, =compare/engine-mcp=, =features/*=, =roadmap/*=, =guides/*=, =rendering=, =cities=, =worlds=, =water=, =clouds=, =globe=, =materials=, =sequencer=, =ship=, =training/*=, =uses/*=, =faq=, =licensing=, =llms.txt=).
+3. *The live AI knowledge pack* — =docs.talosengine.ai/next/for-ai/talos-main-for-ai.md= (99 KB, pack =140e11531d80=) and =docs.talosengine.ai/next/llms.txt= (260 KB), enumerating all 144 MCP tools, 50 scene components, the complete =@argus/api= (=ctx=) TypeScript script API, 236 error rule codes, 126 warning rule codes, 11 info rule codes, and 300+ runtime error codes.
+
+* 2. Core thesis of the pinned post
+
+Sean Pinnock frames Talos Engine (built in Rust by Cadarn Inc., v0.8.3 early access) around one structural diagnosis:
+
+#+begin_quote
+"I kept wondering why it took so long to vibe code games in Unreal when I could vibe code a website or a 3D scene in Three.js and see the results almost instantly. I realized that most game engines were designed around how humans build games. What would happen if we designed one from the ground up around how AI agents build games?"
+#+end_quote
+
+The website (=why=, =guides/what-is-an-ai-game-engine=) narrows the bottleneck to a single word: *visibility* (observability + direct programmatic control + fast closed-loop feedback). Frontier models already know Unity and Unreal from years of public training data, yet they underperform in them because the engine is an opaque GUI black box designed for human mouse clicks.
+
+* 3. Claim-by-claim decomposition and supporting evidence
+
+** Claim 1: "2-3x as fast, using roughly half to a third as many tokens" (despite zero pretraining corpus)
+
+- *Pinned post claim*: Head-to-head agent runs on a 3D platformer, classic shooter level, kart racer, arcade game, and training simulations finished 2–3× faster using 50–67% fewer tokens than Unity and Unreal (using Epic's official Unreal MCP plugin). Homepage headline metric: *11 min 42 s* from one prompt to exported platformer, *14 of 14* engine benchmark checks passed.
+- *How the website backs this mechanically*:
+  1. *Progressive tool disclosure (token budget engineering)*: 144 total MCP tools, but only *42 in the default list*; the remaining 102 live behind 19 lazy-loaded toolsets (=tools.enable= for =terrain=, =buildings=, =foliage=, =materials=, =shaders=, =profile=, =vfx=, =ui=, =view=, =assets=, etc.). The Sequencer adds *"about 40 tokens"* to an agent's tool list because shots are just scene JSON fields, requiring zero new tools.
+  2. *Self-describing single-text AI pack + inline =explain.*= oracle*: =llms.txt= points directly to =talos-main-for-ai.md= (99 KB covering every tool, component, script symbol, and rule code). Four dedicated MCP tools (=explain.search=, =explain.rule=, =explain.component=, =explain.api=) plus =example.behaviour= ("the smallest compiling behaviour module doing what you want") eliminate web-search hallucination and doc-hunting loops.
+  3. *Actionable refusal messages (closed-loop error recovery)*: Every refusal opens with a machine-readable rule code (e.g., =dangling-asset=, =ui-overlap=, =feel/controls-rotated=) and states *why* it was refused — turning multi-turn guessing into single-turn fixes.
+  4. *Session memory tool*: =notes.append= / =notes.read= persist project-specific discoveries across agent sessions.
+  5. *Important caveat surfaced on the site*: On =guides/choosing-an-ai-game-engine=, Cadarn explicitly acknowledges their published "locked door" evaluation is a *test design with no published head-to-head scores*, and =why= says "Ask us for the method and the results" rather than publishing raw transcripts. The architectural mechanisms are concrete and inspectable; the 2–3× benchmark remains self-reported.
+
+** Claim 2: "Deterministic by default — replay a bug 20 minutes into a game exactly"
+
+- *Pinned post claim*: Same build + same starting state + same inputs = bit-identical simulation. An agent can replay a bug that occurred 20 minutes in, patch the code, and replay the exact inputs to verify the fix.
+- *How the website backs this mechanically* (=determinism=, =talos-main-for-ai.md=):
+  1. *Fixed-tick simulation*: =meta.tickRate= (1..240 Hz), seeded RNG, strict separation between simulation state and render-only cosmetics (=OceanLook=, =LakeLook=, =WaterwaysLook=, =AnimFootLock= explicitly documented as "render only, never part of a replay or a physics hash").
+  2. *Self-verifying recordings with per-second, per-system fingerprints*: Recordings store only the input stream (including instructor pauses, injected events, weather changes) plus a *1 Hz state fingerprint broken down by subsystem* (vehicles, people, scripts, scores). If playback drifts, =replay-desync= / =play.desync= names the exact second and subsystem that diverged.
+  3. *Nightly cross-OS parity gate*: 7 reference scenes (including an ambulance and fire engine with ABS/ESC and a 160-person crowd) run every night on both Windows and Linux; even *1 bit of difference* in any position or velocity fails the gate. The alarm was verified with a planted fault.
+  4. *Rewind & branch*: =POST /timeline {load}= restores a keyframe and runs forward to any tick (checked by =timeline-restore-inexact= / =animator-restore-inexact=); a trainee/agent can branch a new run from that tick.
+  5. *Strict replay hygiene*: Refuses mismatched engine version (=replay-engine-mismatch=), scene hash (=replay-scene-mismatch=), seed (=replay-seed-mismatch=), or script determinism config (=peer-determinism-mismatch=).
+  6. *Fine print disclosed on =determinism=*: Nightly Windows/Linux parity runs on *one PC* (cross-CPU microarchitecture parity is not yet gated), and rendered pixels are not claimed to be bit-identical across GPUs.
+
+** Claim 3: "Extremely lightweight — sub-1s compile & launch, live hot-reload"
+
+- *Pinned post claim*: Sub-1-second warm-cache compile and editor launch; live editing of scripts, scenes, and shaders while the game runs; eliminates Unreal's minutes-long editor boot/compile wait.
+- *How the website backs this mechanically* (=index=, =ai=, =features/editor=, =talos-main-for-ai.md=):
+  1. *Small footprint*: *174 MB* Windows install including editor; *0.8 s* editor launch to playing; single standalone =.exe= / Linux AppImage / static WebGPU folder export.
+  2. *TypeScript + esbuild hot-reload with preserved state*: Gameplay logic is TypeScript (=@argus/api=), typechecked and transpiled via esbuild (=build.apply=, =build.wait=). Editing a script re-initializes *only* that script while keeping its saved state and keeping the rest of the world running.
+  3. *Atomic scene patching with diff & one-click revert*: =scene.patch= applies RFC 6902 JSON Patch as a single undoable revision; =revert= undoes any agent change as a new revision; the editor Activity feed shows every agent edit with a diff and one-click revert.
+  4. *Live shader reload with fallback safety*: Editing =*.shader.wgsl= hot-reloads the pipeline; failures emit =render.shader.reload-failed= and fall back gracefully rather than crashing the session.
+
+** Claim 4: "Parallel headless swarms without GPU contention"
+
+- *Pinned post claim*: Run 5, 10, or 20 headless instances of the game in parallel on CPU without rendering or opening an editor — enabling a swarm of agents to build and test features concurrently.
+- *How the website backs this mechanically* (=why=, =faq=, =features/ai=):
+  1. *Editor contention evidence*: In Cadarn's head-to-head test, *4 agents sharing one Unity editor triggered 131 editor reloads and disconnects*, losing over 10 minutes to contention.
+  2. *Decoupled headless runtime + CPU software rendering*: Each agent can drive its own headless instance (=play.start=, =play.step=, =play.input=, =play.query=, =play.wait_event=) and even capture rendered frames on the CPU (=play.capture= with optional overlays) without contending for a GPU or GUI window.
+  3. *Disk-mode MCP tools*: Tools like =entity.add=, =scene.patch=, =behaviour.write=, =critic.check= work directly against disk (=editor or disk=), so agents rarely need an interactive editor open at all.
+
+** Claim 5: "The Argus Layer — deep engine visibility, critics, feel probes & blame profiling"
+
+- *Pinned post claim*: *"Perhaps the most important thing we've done for AI is build a layer we call Argus that gives agents deep visibility into what's happening inside the engine. Your agents can inspect animations, physics, gameplay systems and UI, profile individual frames and take screenshots at specific points in a replay. If you hit the space bar and your character doesn't jump, your agent can even tell you if a menu ate the input or if it crossed the gap."*
+- *How the website backs this mechanically* (=talos-main-for-ai.md=, =ai=, =materials=, =guides/cloudcourt-playtesting=, =guides/choosing-an-ai-game-engine=):
+  1. *Structured HTTP Play Query API*: =play.query= inspects =/entities=, =/entity/{id}=, =/events=, =/camera/project=, =/camera/ray=, =/navmesh=, =ui.screens=, and =ui.tree= (including per-node hit-testability, clipping, occlusion, focusability, and screen stack input ownership — this is how the engine distinguishes =ui.activate.occluded=, =ui.activate.not-on-top=, =ui.activate.blocks=, and input-context ownership when spacebar fails!).
+  2. *373+ deterministic rule codes across 5 critic layers*:
+     - *Static scene contract (=critic.check=)*: 236 error codes + 126 warning codes + 11 info codes covering schema, dangling refs, parent/prefab cycles, missing colliders, floor gaps (=floor-gap=), navmesh traps (=navmesh-trap=), unreachable goals (=unreachable-goal=), budget caps (=over-budget=), input conflicts/unbound actions (=input-conflict=, =input-unbound=), shader static cost/loop bounds (=shader-loop-unbounded=, =shader-cost-over-cap=), terrain/road/water/vehicle/animator invariants.
+     - *UI matrix critic (=critic.check_ui=)*: Sweeps every screen across themes, scales, and locales checking =ui-overlap=, =ui-offscreen=, =ui-clipped=, =ui-unreachable=, =ui-no-way-back=, =ui-contrast=, =ui-text-overflow=, =ui-scroll-hidden=, =ui-target-size=, =ui-colour-only=.
+     - *Automated headless playtester (=critic.play=)*: Drives the player bot through ordered =goal= entities and detects =play/no-response=, =play/stuck=, =play/softlock=, =play/fell-out=, =play/dead-button=, =play/menu-dead-end=, =play/trigger-noop=, =play/interaction-noop=, =play/script-error=.
+     - *Kinematic & game-feel probes (=feel/*=)*: *35+ quantified game-feel checks!* Includes =feel/controls-dead=, =feel/controls-rotated= (>30° off screen direction), =feel/response-slow=, =feel/movement-slippery= (>1.5s stop time), =feel/movement-sluggish= (>1.5s to 90% top speed), =feel/anim-foot-slide=, =feel/anim-backwards=, =feel/anim-bind-pose=, =feel/anim-pop=, =feel/anim-loop-seam=, =feel/camera-clip=, =feel/camera-occluded= (>1s), =feel/camera-wall-collapse=, =feel/buried= (>0.15m interpenetration), =feel/telegraph-unreactable= (<250ms attack windup!), =feel/action-window-unreachable=, =feel/impact-no-reaction=, =feel/audio-silent=.
+     - *Scenario self-tests (=critic.selftest=)*: Declarative =selftest/<name>.json= scripted runs up to 36,000 frames (10 simulated minutes).
+  3. *Always-on flight-recorder profiler with ranked blame*: Costs "a few microseconds a frame" during dev so slow frames are already captured. =profile.capture=, =profile.diff=, =profile.blame=, and =profile.explain= return a *ranked list of likely causes with estimated ms savings* instead of dumping raw flamegraphs at an LLM.
+  4. *Closed-loop numeric visual critique (=material.compare=, =view.compare=)*: Renders materials headless under afternoon sun, backlight, and dusk against a reference image and outputs *prescriptive numeric deltas* (e.g., *"about 12% too dark: multiply baseColor by 1.14"*) or ranks up to 6 texture sets in one call.
+  5. *Geometry-level hidden-contact testing*: In the Cloudcourt guide, because Mei's skirt hid her feet from the camera, the team ran edge-vs-triangle intersection checks between robe and lining across 8 scripted routes (21,020 sampled poses, 0 crossings on Build 92).
+
+** Claim 6: "Native rollback multiplayer at ~1/100th server cost (5,000 seats on 1/3 core, 94 MB RAM)"
+
+- *Pinned post claim*: Multithreaded deterministic local simulation lets a lightweight relay forward inputs instead of world state. Private-network dev proof: *5,000 scripted connections*, *9,000 inputs/sec*, *0 mismatches across 3 machines × 5 minutes × 3 runs*, relay using *~1/3 of one CPU core and 94 MB RAM*. On =why=, Cadarn claims porting an Unreal game cut server cost ~100× and raised session scale from ~50 to ~200 players.
+- *How the website backs this mechanically* (=multiplayer=, =features/online=, =talos-main-for-ai.md=):
+  1. *Shipped vs. dev distinction*: v0.8.0 ships rollback multiplayer up to *1,024 players on LAN/tailnet* (preview); 5,000 seats is a development-branch proof; internet hosting/matchmaking is on the roadmap.
+  2. *Anti-cheat / verification via light checkers*: Rather than trusting clients blindly or running a heavy authoritative server for every physics body, =argus run --net-check-template= runs optional checker nodes that verify input bundles and state digests (=net-digest=, =net-desync=, =net-dump=).
+  3. *Built-in rollback verification tooling*: =argus net-test= and =ARGUS_NET_UNDO_CHECK=1= (=net-undo=) verify that rolling back and re-simulating restores identical state.
+
+** Claim 7: "Modern rendering + procedural recipes + guard-railed content"
+
+- *Pinned post claim*: Rust + wgpu/Vulkan pipeline with RTGI (Solstice), ray-traced shadows/reflections, virtualized geometry (Facet), volumetric clouds, GPU VFX, OpenXR VR, Windows/Linux export, WebGPU preview.
+- *How the website backs this mechanically* (=rendering=, =cities=, =worlds=, =water=, =clouds=, =globe=, =materials=, =sequencer=, =training/digital-twinning=):
+  1. *Single-recipe procedural generators*: =network.grow=, =parcels.subdivide=, =building.generate=, =settlement.generate=, =terrain.create=, =foliage.generate= let agents build entire towns/cities from compact declarative recipes (e.g., Orlando 5.31 km², 143.9 km roads, 2,035 buildings, 7,262 trees in 228.5s).
+  2. *Guard-railed WGSL shaders*: One =*.shader.wgsl= file targets both Standard and HD renderers, statically enforcing bounded loops (=shader-loop-unbounded=), no module-scope globals (=shader-forbidden=), and per-pixel static cost caps (=shader-cost-over-cap=).
+  3. *Dual market (Games + Enterprise Training Simulations)*: Same deterministic replay + after-action review + instructor console + scorecards + DIS networking + offline 1:1 digital twinning from 2D floor plans/photos.
+
+* 4. Structural ceiling: where Talos stops (and why Enchant can go much further)
+
+Talos Engine is a major leap over Retrofitted-MCP Unity/Unreal, because it treats *observability*, *determinism*, and *static/dynamic contracts* as first-class engine architecture. Yet reading its entire spec reveals six deep architectural ceilings imposed by its Rust + JSON + TypeScript + imperative-ECS substrate:
+
+| Dimension | Talos Engine (v0.8 / main) | Structural ceiling |
+|---|---|---|
+| *Parallel experimentation* | Spawns 5–20 separate OS processes (=argus run=) | Heavy process/memory footprint; cannot fork 500 counterfactuals in milliseconds or diff them algebraically in-memory. |
+| *Time-travel & rollback* | Keyframe snapshots + forward re-simulation (=POST /timeline=) | Snapshot serialization overhead; cannot compute exact O(Δ) algebraic inverses or arbitrary =temporal-diff= ("git blame") between ticks. |
+| *World representation* | Split across JSON scene files, TS heap, Rust ECS, HTTP query JSON, RFC 6902 pointers | Four data models & serialization boundaries; fragile pointer paths (=/entities/14/components/0=); 144 bespoke MCP tools + 373 ad-hoc string codes. |
+| *Playtesting & verification* | Heuristic bot (=critic.play=) + scripted scenarios (=selftest=) | *Sampling*, not *proof*. A bot reaching Goal 1 does not prove no input sequence can bypass a locked door, clip through a wall, or trigger a softlock. |
+| *Error recovery* | Script throws -> logs =script-error= -> edit TS -> esbuild -> reload -> replay from tick 0 / keyframe | Cannot suspend inside tick 72,000, inspect live closure locals, fix the broken function in place, and resume tick 72,000. |
+| *Tuning & optimization* | Empirical grid search or heuristic numeric hints (=material.compare=) | No native automatic differentiation (exact =∂loss/∂param=), no continuous interval-arithmetic collision proofs, no inverse SMT parameter synthesis. |
+
+In [[file:02-enchant-beyond-talos.ec.org][02-enchant-beyond-talos.ec.org]] and our live prototypes in [[file:proto/][proto/]], we demonstrate how native Enchant's existing primitives (=datom.db.multiverse=, =ec.col=, =datom.change.dbsp=, =smt=/Z3, =rig=, Living Realm restarts, and pure mathematical constructs) break cleanly through every one of those six ceilings.

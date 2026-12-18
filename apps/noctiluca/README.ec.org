@@ -1,0 +1,57 @@
+#+title: Noctiluca • A tidal orchestra
+
+[[file:preview/garden.png]]
+
+Listen to two winning gardens from seed 0, [[file:preview/afterglow.ogg][Afterglow]] and [[file:preview/glass-nautilus.ogg][Glass nautilus]].
+
+* Play
+From the repository root run =./bin/ec run apps/noctiluca/run.ec= and open
+[[http://127.0.0.1:4097/][the lagoon]]. Set =ENCHANT_PORT= to change ports. The local server needs
+no external assets or API keys. Each tab keeps its own run through reloads.
+
+Press Play. Let the first chord breathe, then plant a Root for bass and
+a Crab for percussion. Try a Wisp near the top, then undo and plant it low.
+The two positions change both register and rhythm. The download arrow
+renders the current garden as a stereo WAV with a three-second effects tail.
+
+- Choose a spirit with 1–4 and select a plus. Space toggles playback. Z undoes a planting.
+- Place four spirits per tide. Every connected spirit earns one harmony,
+  every link between unlike voices earns another, and each occupied gold
+  site adds three. Call the tide to check your score.
+- Red crosses forecast the next washout. Branch around them or budget a
+  seed to reconnect survivors. A disconnected spirit goes quiet.
+- Pick a lasting blessing after each of the first two tides. Bonuses stack.
+  Survive the third tide to win. Replay the seed or open ? for a new lagoon.
+
+* Compositions
+All notes, synth patches and rhythms are original. Reference tracks were
+examined outside the repository with yt-dlp, FFmpeg and spectral onset and
+band-energy measurements. No recording is needed at runtime.
+
+| Score          | Design |
+|----------------+--------|
+| Afterglow      | French 79's Hometown (intro), Hometown and The Remedy suggested a gradual low-end entrance over a steady pulse. |
+| Copper night   | Diamond Veins and Joshua suggested a more syncopated bass answer beneath a bright upper voice. |
+| Papaya moon    | Polo & Pan's Canopée and Nana informed a slower swung call and response. |
+| Migratory      | Bonobo's Kerala suggested short paired attacks and a hole in the low end. |
+| Glass nautilus | An independent 7/8 study with a 3+3+2+2+2+2 sixteenth-note melody. |
+
+* Extend
+=gaming.hd2d.reef/scene= projects an ordered axial map, with the heart first.
+=network= returns connected nodes, links and legal growth sites for a board
+where negative entries are empty. The WebGL2 water layer accepts a painted
+background and up to eight normalized ripple positions with ages and strengths.
+The still background and 2D sprites work without WebGL2.
+
+=gaming.music/phrase= compiles a chord cycle and instrument patterns to
+sixteenth-note events. Each pattern row gives offset, chord index, duration
+and velocity. Optional fixed pitches let percussion bypass chord changes.
+=noctiluca/frame= folds the action log, selects active voices and arranges
+four eight-bar sections. The browser schedules those events on the audio clock.
+The WAV renderer uses the same voices in an offline context.
+
+* Verify
+Run =./bin/ec test tests/ec/gaming/noctiluca_test.ec=. With the server
+running and Playwright available, run =node apps/noctiluca/playtest.cjs=.
+Set =CHROMIUM= to use a system browser and =RENDERS= to an existing directory
+to keep two exported scores and desktop and portrait captures.

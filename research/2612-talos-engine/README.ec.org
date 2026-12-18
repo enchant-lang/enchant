@@ -1,0 +1,53 @@
+#+title: Talos Engine Research & Enchant Game Substrate Vision
+#+date: 2026-12-16
+#+subtitle: Deep audit of @SeanPinnock's Talos Engine (pinned X post + all 76 website pages + 99 KB AI pack) and live native Enchant prototypes showing the next generation beyond it
+
+Baseline checkout: =3a2d1ff09= · Build/test host: =build= (=beam-build-station=)
+
+* 1. Abstract
+
+On December 15, 2026, Sean Pinnock announced *Talos Engine* (=talosengine.ai=), a Rust game engine built from the ground up for AI coding agents (Claude Code, Codex, Cursor), claiming *2–3× faster task completion* with *50–67% fewer tokens* than Unity or Unreal despite having no pretraining corpus.
+
+We captured the full 4,232-character pinned post, all 76 pages of =talosengine.ai=, and the complete 99 KB =talos-main-for-ai.md= specification (144 MCP tools, 50 scene components, 373 critic rule codes, 300+ runtime codes). We then mapped *every* mechanism Talos uses to back those claims — and built a *7-experiment native Enchant prototype suite* (executed on =build= and verified with Z3 5.1.0) demonstrating both *full conceptual parity* and *eight wow-level capabilities* that Enchant's algebraic, homoiconic, bitemporal substrate unlocks a generation beyond Talos.
+
+Along the way, experimentation uncovered and fixed *three real native Enchant bugs*, including a *113.4× speedup* in =core/disj= (O(N) -> O(log_32 N) CHAMP persistent set removal).
+
+* 2. Folder contents
+
+| File | Description |
+|---|---|
+| [[file:01-claims-and-evidence.ec.org]] | Forensic breakdown of all 7 claims in @SeanPinnock's pinned post, exact backing mechanisms across all 76 website pages & =talos-main-for-ai.md=, honest caveats, and Talos's 6 structural ceilings |
+| [[file:02-enchant-beyond-talos.ec.org]] | The Enchant vision: 8 wow-level native capabilities + 5 mathematical constructs & agent interfaces (Multiverse Z-sets, DBSP incremental critics, Causal Counterfactuals, Homoiconic SMT + Inverse Game Design, Bounded MTL Feel Laws, Dual-Number AutoDiff, Continuous Interval Arithmetic, In-Place Suspended Restarts, Optics, E-Graphs) |
+| [[file:03-prototypes-and-experiments.ec.org]] | Full benchmark numbers, Z3 5.1.0 proofs, 3 native Enchant bugfixes, and =ec test compat core= regression results (16/16 suites passed) |
+| [[file:04-pure-enchant-game-engine-verdict.ec.org]] | Visually stunning 1280×720 pure-Enchant SPIR-V -> Vulkan GPU prototypes, CPU vs GPU FPS benchmarks (386.9 FPS vs 0.0028 FPS), and honest Go/No-Go strategic verdict |
+| [[file:05-eidolon-game-design-octalysis-and-thrill.ec.org]] | Eidolon v0.3 Research Journal: 6-part anti-dead-time architecture, Yu-kai Chou's Octalysis & Actionable Gamification sublimated with Enchant, mathematical Thrill Formulas (=eidolon.thrill=), 10/10 verified sanctuary telemetry, and Enchant runtime improvements |
+| [[file:06-gaming-engine-and-leyforge-fantasy-factorio.ec.org]] | Engine rename (=gaming=), cel-shaded fantasy Factorio /Leyforge: The Arcane Automaton/, 4 novel mechanics with cited inspirations, and the 3-tier efficient 4.15h Z3/MTL/Multiverse Thrill Proof Ecosystem |
+| [[file:07-hd2d-sunforge-valley-pure-enchant.ec.org]] | Option A Vertical Slice: /Sunforge Valley/ — Studio-grade HD-2D hand-painted sprites + 2D tangent-space normal maps, single-source pure-Enchant WebSocket server (zero JS simulation), 4-persona empirical AI playtester swarm (96.4/100 thrill, 2.0 bits diversity, 4/4 cleared), and visually verified 1280×720 renders |
+| [[file:proto/world.ec]] | Deterministic 60 Hz world on =datom.db.multiverse= + native =ec.col= SoA + causal provenance + SHA-256 per-system fingerprints |
+| [[file:proto/argus.ec]] | Enchant Argus layer: UI stack, causal =why-not-jump?= + counterfactual multiverse proof, ranked profiler blame, 64-branch zero-copy swarm |
+| [[file:proto/critic.ec]] | Static contract rules + incremental DBSP reachability (=datom.change.dbsp.reach=) + declarative Bounded MTL feel engine |
+| [[file:proto/formal.ec]] | Homoiconic SMT-LIB (=smt/script=) + Z3 5.1.0 verification + exhaustive BMC counterexample synthesis + QF_NRA inverse game design |
+| [[file:proto/math_beyond.ec]] | Dual-Number AutoDiff, Continuous Interval Arithmetic tunneling proofs, 500-seat O(Δ) rollback netcode, invertible structural optics |
+| [[file:proto/spirv_dsl.ec]] | 100% pure-Enchant SPIR-V 1.3 3D shader compiler DSL (zero GLSL, zero shaderc, zero Rust shader code) |
+| [[file:proto/visual_scenes.ec]] | 1280×720 HD Vulkan GPU scenes: =Aethelgard Sunrise Citadel= (386.9 FPS) + =Multiverse Debugger 3D= (123.1 FPS) + CPU benchmark |
+| [[file:renders/aethelgard_citadel.png]] | 1280×720 HD render: raymarched volcanic citadel, dual golden astrolabe rings, Fresnel sunrise ocean, volumetric clouds |
+| [[file:renders/multiverse_debugger.png]] | 1280×720 HD render: 18 live =datom.db.multiverse= counterfactual trajectories rendered as glowing 3D plasma arcs |
+| [[file:proto/run_all.ec]] | Executable 7-experiment verification suite (28 assertions, runs in 923 ms) |
+
+* 3. Quick run
+
+#+begin_src sh
+./bin/ec --cold -p research/2612-talos-engine \
+  run research/2612-talos-engine/proto/run_all.ec
+#+end_src
+
+* 4. Headline highlights from our experiments
+
+- *Counterfactual Causal Debugging (1.43 ms)*: Not only reports *"modal =:ui-inventory= ate =:jump="* — automatically rewinds, forks a zero-copy multiverse branch with =:ui-inventory= closed, simulates 15 ticks, and *proves* the intervention restores jumping (=peak-y = 1.583 m=).
+- *Zero-Copy Multiverse Swarms (3.55 µs/fork over 10,000 entities)*: Evaluates *64 parallel counterfactual game timelines in 248 ms* inside one process (0 OS processes spawned, 0 bytes of base world copied) vs. spawning 5–20 headless OS processes.
+- *Formal Proofs + Inverse Game Design (Z3 5.1.0, 88.6 ms)*: Proves the buggy locked-door trigger =:sat= and synthesizes the minimal replay exploit =[:move-right :move-right]=; proves the patched rule =:unsat= across *all* trajectories; solves inverse jump design (=vy=6.0, g=16.0=) directly from level-geometry inequalities.
+- *Incremental DBSP Reachability (902 µs, 2.5% of world)*: Editing a bridge in a 240-room multi-district world updates =unreachable-goal= by visiting *only 6 of 240 rooms*.
+- *Exact Gradients & Continuous Collision Proofs*: Forward-mode Dual Numbers calibrate 3-rig PBR material brightness to =1e-8= error in *3 Newton steps* and ballistic jump arcs in *1 Newton step*; Interval Arithmetic catches 60 Hz wall tunneling missed by discrete ticks and pinpoints sub-tick impact time to < 1 µs.
+- *Bit-Exact O(Δ) Rollback Netcode*: 500 networked seats across 60 rollbacks match the zero-latency oracle *bit-for-bit* (SHA-256 =7c51e80b57cfdbf5=) and keep the native Rust =ec.col= columnar store synchronized (*778 µs/rollback*).
+- *In-Place Suspended Tick Restart*: Catches a divide-by-zero inside combat tick 50 of 100 via =ec.eval/with-condition-hook=, hot-redefines the function *on the live call stack*, and resumes tick 50 via =[:restart-frame fid nil]= without restarting!
+- *3 Native Enchant Bugfixes*: O(log_32 N) persistent CHAMP =Value::set_disj= (*113.4× speedup* on DBSP reachability), =BeamLisp.Env/caps_allowed?= + =reachable?= (unblocking =clojure.io/spit= & =slurp=), and =clojure.java.shell/sh= (=ec.sys/cmd=).

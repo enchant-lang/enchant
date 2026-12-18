@@ -547,10 +547,10 @@
      (nil? s) nil
      (not (set? s))
      (throw (ex-info "ClassCastException: disj requires a set or nil" {:value s}))
-     (ec.coll/sorted-set? s)
+     (and (ec.coll/sorted-set? s) (some? (ec.coll/sorted-cmp s)))
      (let [cmp (ec.coll/sorted-cmp s)
            m (meta s)
-           cmp-fn (or cmp compare)
+           cmp-fn cmp
            kept (vec (remove (fn [x] (zero? (let [r (cmp-fn x k)]
                                               (cond
                                                 (boolean? r) (if r -1 (if (cmp-fn k x) 1 0))
@@ -559,9 +559,7 @@
            res (ec.coll/sorted-set-raw kept cmp)]
        (if m (with-meta res m) res))
      :else
-     (let [m (meta s)
-           res (set (remove #(= % k) s))]
-       (if m (with-meta res m) res))))
+     (ec.coll/set-disj s k)))
   ([s k & ks] (reduce disj (disj s k) ks)))
 
 (ns ec.core)

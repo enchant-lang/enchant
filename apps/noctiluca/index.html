@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>Noctiluca · A tidal orchestra</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--gold:#ffda8d;--ink:#071d27;--aqua:#91ffde}
+body{margin:0;background:#032631 url(/lagoon.png) center/100% 100% no-repeat;color:#fff7d9;font:15px system-ui;height:100dvh;overflow:hidden}
+canvas.scene,#sites,.shade{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.shade{background:linear-gradient(#02131cec,transparent 20%,transparent 72%,#041620ed),radial-gradient(ellipse at center,transparent 42%,#03111e44)}
+button,select{cursor:pointer;color:inherit;font:inherit;border:1px solid #d5bb8066;border-radius:30px;background:#06202ada;padding:10px 16px}
+button:hover,button:focus-visible,select:hover{border-color:var(--gold);color:var(--gold)}
+button:disabled{opacity:.45;cursor:default}
+header,footer,nav,.row{display:flex;align-items:center;justify-content:center;gap:10px}
+header,footer{position:absolute;left:0;right:0}
+header{top:0;justify-content:space-between;padding:24px 3vw}
+h1,h2,p{margin:0}
+h1,h2{font:normal clamp(28px,3vw,52px) Georgia,serif;letter-spacing:.035em}
+small{display:block;text-transform:uppercase;letter-spacing:.22em;font:bold 10px system-ui;letter-spacing:.19em;color:var(--gold)}
+header small{margin-top:4px}
+#meter{position:absolute;top:19px;left:50%;transform:translateX(-50%);text-align:center;text-shadow:0 1px 6px #001320;background:linear-gradient(90deg,transparent,#001523ef 24% 76%,transparent);padding:8px 44px}
+#meter strong{font:24px Georgia;display:block;margin:5px}
+#bar{width:178px;height:4px;background:#adcac744;border-radius:9px;margin:auto}
+#fill{background:var(--aqua);height:100%;box-shadow:0 0 9px #5dffeb;transition:width .4s}
+#play{background:var(--gold);color:#102530;font-weight:650}
+footer{bottom:2.8vh;flex-direction:column}
+#hint{background:#051a24da;border-radius:20px;padding:6px 16px;font-size:14px;text-align:center}
+nav{background:#051b25eb;border-radius:24px;border:1px solid #ceae7066;padding:6px;gap:4px;box-shadow:0 10px 32px #00131c99}
+.voice{border-radius:18px;display:flex;align-items:center;text-align:left;gap:6px;padding:3px 13px 3px 2px;border-color:transparent;background:none}
+.voice b{font:20px Georgia;display:block}
+.voice small{font-size:9px;margin-top:3px}
+.voice[aria-pressed=true]{border-color:var(--color);background:color-mix(in srgb,var(--color) 16%,transparent)}
+#undo{border:none;font-size:23px;padding:10px}
+#sites button{position:absolute;transform:translate(-50%,-50%);background:none;border:none;pointer-events:auto;padding:0}
+#sites button:focus-visible{outline:2px solid white}
+dialog{max-width:min(94vw,490px);background:#071f2bf7;color:inherit;border:1px solid #c6a66d;padding:32px;border-radius:22px;text-align:center}
+dialog::backdrop{background:#00111ebb;backdrop-filter:blur(5px)}
+dialog p{margin:16px auto;line-height:1.55}
+dialog button{margin:4px}
+#tide{background:var(--gold);color:var(--ink);font-weight:bold}
+[hidden]{display:none!important}
+@media(max-width:850px),(max-height:620px){
+header{padding:9px 2vw;gap:5px}
+h1{font-size:23px}header small{display:none}
+button,select{padding:7px;font-size:13px}
+#meter{top:5px;padding:0 16px}#meter strong{font-size:18px}#bar{width:126px}
+.voice{padding:1px 6px;gap:0;flex-direction:column}.voice b{font-size:15px}.voice small{display:none}
+.voice canvas{width:35px;height:35px}#hint{font-size:12px}footer{bottom:6px;gap:3px}
+}
+@media(max-width:650px){
+body{background-size:cover}header{flex-wrap:wrap}header>div:first-child{display:none}.row{width:100%}#meter{top:60px}#hint{width:94vw}
+.row{gap:4px}h1{font-size:20px}select{max-width:145px}
+}
+@media(max-width:650px) and (min-height:675px){
+header>div:first-child{display:block;position:absolute;left:50%;transform:translateX(-50%);top:54px}
+#meter{top:83px}
+}
+@media(max-height:440px){
+header>div:first-child,#hint{display:none}
+#meter{left:16%;top:4px}
+.row{margin-left:auto;width:auto}
+.voice canvas{display:none}
+.voice{padding:4px 8px}
+#undo{padding:2px 8px}
+#tide{padding:4px 12px}
+}
+</style>
+<canvas class="scene" id="sea" hidden></canvas>
+<div class="shade"></div>
+<canvas class="scene" id="world"></canvas>
+<div id="sites"></div>
+<header>
+<div><h1>Noctiluca</h1><small>A tidal orchestra</small></div>
+<div class="row"><select id="tracks" aria-label="Score"></select><button id="play">▶ Play</button><button id="save" aria-label="Export WAV" title="Export WAV">⇩</button><button id="help" aria-label="How to play">?</button></div>
+</header>
+<div id="meter"><small id="stage"></small><strong id="power"></strong><div id="bar"><div id="fill"></div></div></div>
+<footer>
+<button id="tide" hidden></button>
+<div id="hint" role="status">Waking the lagoon…</div>
+<nav aria-label="Plant a voice"><button id="undo" title="Undo (Z)" aria-label="Undo">↶</button></nav>
+</footer>
+<dialog id="panel"></dialog>
+<script type="module" src="/game.js"></script>
+</html>
