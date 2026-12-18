@@ -340,26 +340,13 @@
           (and (= method "GET") (= path "/api/ledger"))
           (json-resp 200 (or (agents/ledger-summary swarm) {:basis_t 0 :runs [] :ux_audits [] :loops [] :tx_fns []}))
 
-          ;; ── Org-Schema 4-Loop Design Engine (design.loops.ec.org) ──
+          ;; ── Declarative `.ec.org` Loop Templates (apps/design/templates/*.ec.org) ──
           (and (= method "GET") (= path "/api/loops/playbook"))
           (let [pb (loops/load-playbook)]
             (json-resp 200 {:ok true
-                            :source_path (str (:source-path pb))
                             :lifecycle (:lifecycle pb)
                             :globals (:globals pb)
-                            :loops (mapv (fn [l]
-                                           {:id (name (:id l))
-                                            :label (:label l)
-                                            :summary (:summary l)
-                                            :target_score (:target-score l)
-                                            :max_turns (:max-turns l)
-                                            :ratchet_floor (:ratchet-floor l)
-                                            :requires_human (:requires-human? l)
-                                            :tags (:tags l)})
-                                         (:loops pb))
-                            :gates (:gates pb)
-                            :pareto_matrix (:pareto-matrix pb)
-                            :contract_rules (:contract-rules pb)}))
+                            :loops (mapv loops/public-template-view (:templates pb))}))
 
           (and (= method "POST") (= path "/api/loops/run"))
           (let [body (try (ec.data.json/decode (str (:body conn))) (catch _ {}))

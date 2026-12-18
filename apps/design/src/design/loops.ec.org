@@ -1,142 +1,24 @@
-#+TITLE: Enchant Design Loops — Org-Schema Closed-Loop UX & Verification Engine
+#+TITLE: Enchant Design — Generic Org-Template Loop Interpreter
 #+AUTHOR: Enchant Design
-#+TODO: QUEUED RUNNING VERIFYING REPAIRING AWAITING_HUMAN | PROVEN PROMOTED REFUTED
-#+PROPERTY: RATCHET_FLOOR 85
-#+PROPERTY: DEFAULT_MAX_TURNS 3
-#+PROPERTY: PLATEAU_EPSILON 1
 
-This literate =.ec.org= document is BOTH the human-readable specification AND
-the live executable engine for Enchant Design's four closed-loop refinement
-cycles. Every =#+TODO:= state, =:PROPERTIES:= drawer, and Org table below is
-parsed directly at runtime by =dev.source.org/read-tree= to configure loop
-gates, Pareto weights, viewport matrices, and human-in-the-loop contract rules.
+This module compiles declarative =.ec.org= Loop Templates (from
+=apps/design/templates/*.ec.org= or any user-supplied Org template string) via
+=dev.source.org/read-tree= and executes their =** Pipeline= tables, =** Checks=
+checkboxes, and =** Scoring= tables through one unified, extensible interpreter.
 
-* Shared Org Schema & Playbook Contract
-:PROPERTIES:
-:CUSTOM_ID: design-loops-schema
-:END:
+Regular users and designers never see =.ec.org= — the studio renders every
+template as a calm, plain-English card with its stage trail and Before -> After
+review gate.
 
-** Quality Gates Table
-Every candidate generated or refined by a loop is evaluated against these
-minimum quality gates. Editing a number in this Org table immediately updates
-the live verifier thresholds.
-
-| Dimension   | Min Score | Weight | Enforced By    |
-|-------------+-----------+--------+----------------|
-| functional  |        90 |     30 | inner-repair   |
-| clarity     |        85 |     30 | inner-repair   |
-| ergonomics  |        85 |     20 | pixel-geometry |
-| efficiency  |        80 |     20 | pareto-swarm   |
-
-** Pareto Frontier Axes Table
-Loop 3 ranks competing designs across four orthogonal axes rather than
-collapsing taste into a single opaque number.
-
-| Axis       | Weight | Goal     | Metric                                  |
-|------------+--------+----------+-----------------------------------------|
-| functional |   0.30 | maximize | Scenario claims + pinned contracts      |
-| clarity    |   0.30 | maximize | Page UX + Gestalt + Hick + plain copy   |
-| ergonomics |   0.20 | maximize | Phone/desktop layout + contrast + ARIA  |
-| efficiency |   0.20 | maximize | KLM-GOMS pace + logic reachability      |
-
-** Human-in-the-Loop Contract Rules Table
-Humans stay the authority on taste, intent, and promotion. Loops never silently
-overwrite the active canvas.
-
-| Rule               | Trigger                 | Action         | Override         |
-|--------------------+-------------------------+----------------+------------------|
-| pinned-flows       | any-loop-turn           | must-pass-all  | never            |
-| review-before-use  | loop-completed          | awaiting-human | never            |
-| monotonic-ratchet  | score-below-floor       | block-promote  | explicit-reason  |
-| timeline-steer     | step-or-element-pinned  | scope-to-span  | human-guided     |
-
-* Loop 1 — Auto-fix (Inner Repair Loop)                              :fast:hiccup:
-:PROPERTIES:
-:LOOP_ID: inner-repair
-:LABEL: Auto-fix
-:SUMMARY: Checks flows, clarity, and copy, then repairs issues until clean.
-:TARGET_SCORE: 90
-:MAX_TURNS: 3
-:REQUIRES_HUMAN: true
-:RATCHET_FLOOR: 85
-:END:
-
-Runs at pure-Hiccup / WASM speed (~10 ms per turn) over =design-app-world= +
-=scenario.ux/audit-journey= + =logic/run= reachability proofs + all pinned human
-contracts. When a claim is refuted or the UX score falls below =TARGET_SCORE=,
-it extracts the falsifying =scenario/bisect= step and diagnostics into a
-structured refutation witness and iterates up to =MAX_TURNS= with a plateau
-guard and no-regression retention.
-
-* Loop 2 — Screen fit (Multi-Viewport Pixel & Geometry Loop)         :browser:cdp:
-:PROPERTIES:
-:LOOP_ID: pixel-geometry
-:LABEL: Screen fit
-:SUMMARY: Checks phone and desktop layout, contrast, and tap targets, fixing tight spots surgically.
-:TARGET_SCORE: 88
-:MAX_TURNS: 2
-:VIEWPORTS: phone:390x844,desktop:1440x900
-:THEMES: dark,light
-:REQUIRES_HUMAN: true
-:RATCHET_FLOOR: 85
-:END:
-
-Audits the live rendered interface across mobile (=390x844=) and desktop
-(=1440x900=) viewports in dark and light modes. When Chromium CDP
-(=bl-browser-port=) is available, runs =browser.film/multi-world= +
-=scenario.ux/audit= with =data-design-span= attribution; otherwise evaluates
-using the OKLCH contrast & responsive Hiccup geometry model. Offending DOM
-nodes map back to their exact AST spans via =design.sourcemap= for surgical,
-reversible edits (=dev.source.change=).
-
-* Loop 3 — Best of 3 (Pareto Evolutionary Swarm Loop)                :swarm:pareto:
-:PROPERTIES:
-:LOOP_ID: pareto-swarm
-:LABEL: Best of 3
-:SUMMARY: Explores 3 directions in parallel, ranks strengths, and blends a stronger version.
-:TARGET_SCORE: 92
-:MAX_TURNS: 2
-:GENERATIONS: 2
-:PARETO_AXES: functional,clarity,ergonomics,efficiency
-:REQUIRES_HUMAN: true
-:RATCHET_FLOOR: 85
-:END:
-
-Generation 1 diverges across 3 parallel OS-thread workers (=Atelier Warm Dark=,
-=Ledger Crisp Light=, =Reactor Vivid Signal=), scoring each candidate across
-the 4 Pareto axes and every pinned human contract. Generation 2 cross-pollinates
-the clarity/hierarchy leader with the efficiency/flow leader and verifies the
-fused champion against the monotonic ratchet before presenting it for review.
-
-* Loop 4 — Guided tweak (Human-in-the-Loop Contract & NLE Critique)  :human:contract:
-:PROPERTIES:
-:LOOP_ID: human-contract
-:LABEL: Guided tweak
-:SUMMARY: Applies your note to a step or element while protecting every pinned flow.
-:TARGET_SCORE: 90
-:MAX_TURNS: 2
-:REQUIRES_HUMAN: true
-:RATCHET_FLOOR: 85
-:END:
-
-Pins recorded canvas flows into living =scenario= contracts, accepts human
-critiques anchored to any =scenario/bisect= replay step or =design.sourcemap=
-element span, repairs until both the human note and every pinned contract pass,
-and produces a Before -> After scorecard diff + downloadable =.ec.org= dossier
-awaiting explicit human approval.
-
-* Executable Engine
-:PROPERTIES:
-:CUSTOM_ID: design-loops-engine
-:END:
-
+* Interpreter Implementation
 #+begin_src enchant
 (ns ^:native design.loops
-  "Org-schema-driven 4-Loop closed-loop UX & verification engine for Enchant Design.
+  "Generic Org-template sublanguage compiler & executor for Enchant Design.
 
-   Reads its own `.ec.org` directives (`#+TODO:`, `#+PROPERTY:`, `:PROPERTIES:`,
-   and Org tables) via `dev.source.org/read-tree` so the literate Org document
-   is the live source of truth for loop gates, Pareto weights, and human contracts."
+   Compiles declarative `.ec.org` loop templates (`apps/design/templates/*.ec.org`)
+   via `dev.source.org/read-tree` — turning `:PROPERTIES:`, `** Pipeline` tables,
+   `** Checks` checklists, and `** Scoring` tables directly into executable
+   closed-loop UX & verification pipelines and dynamic UI metadata."
   (:require [clojure.string    :as str]
             [dev.source.org    :as org]
             [dev.source.change :as chg]
@@ -152,9 +34,10 @@ awaiting explicit human approval.
             [browser.page      :as bpage]
             [browser.film      :as bfilm]))
 
-(def ^:private PLAYBOOK-PATH "apps/design/src/design/loops.ec.org")
+(def ^:private TEMPLATES-DIR "apps/design/templates")
+(def ^:private DEFAULT-TEMPLATE-FILE "apps/design/templates/loops.ec.org")
 
-;; ── Org Schema Compiler (dev.source.org/read-tree -> Live Loop Spec) ────────
+;; ── Org Sublanguage Parser (dev.source.org/read-tree -> Executable Templates) ─
 
 (defn- parse-scalar [raw]
   (let [s (str/trim (str (or raw "")))]
@@ -224,6 +107,20 @@ awaiting explicit human approval.
                         (map-indexed vector hdrs)))
               (rest rows))))))
 
+(defn- parse-org-checklist [tree list-node]
+  (vec
+    (keep
+      (fn [iid]
+        (let [in (org/node tree iid)
+              txt (str/trim (node-text-slice tree in))
+              m (re-find #"^[-+*]\s+\[([ Xx-])\]\s+([a-zA-Z0-9_-]+)(?:\s*::\s*(.*))?$" txt)]
+          (when m
+            {:id (keyword (nth m 2))
+             :enabled? (contains? #{"X" "x"} (nth m 1))
+             :label (let [d (str/trim (str (or (nth m 3) "")))]
+                      (if (str/blank? d) (nth m 2) d))})))
+      (:children list-node))))
+
 (defn- section-direct-props [tree sec-node]
   (reduce
     (fn [acc cid]
@@ -241,6 +138,20 @@ awaiting explicit human approval.
                    (parse-org-table tree cn))))
              (:children sec-node))))
 
+(defn- section-checklists [tree sec-node]
+  (vec (mapcat (fn [cid]
+                 (let [cn (org/node tree cid)]
+                   (if (= :list (:kind cn))
+                     (parse-org-checklist tree cn)
+                     [])))
+               (:children sec-node))))
+
+(defn- section-subtrees [tree sec-node]
+  (vec (keep (fn [cid]
+               (let [cn (org/node tree cid)]
+                 (when (= :section (:kind cn)) cn)))
+             (:children sec-node))))
+
 (defn- parse-global-properties [tree]
   (reduce
     (fn [acc n]
@@ -254,105 +165,123 @@ awaiting explicit human approval.
     {}
     (:nodes tree)))
 
+(defn- normalize-pipeline-rows [rows]
+  (mapv (fn [r]
+          {:step    (int (or (:step r) 1))
+           :op      (keyword (str/lower-case (str (or (:op r) "evaluate"))))
+           :args    (split-csv (str (or (:args r) "")))
+           :on-fail (keyword (str/lower-case (str (or (:on-fail r) "continue"))))
+           :label   (str (or (:label r) (:op r) "Step"))})
+        (or rows [])))
+
+(defn- normalize-scoring-rows [rows]
+  (let [weights (reduce (fn [acc r]
+                          (if (and (:axis r) (number? (:weight r)))
+                            (assoc acc (keyword (str (:axis r))) (* 1.0 (:weight r)))
+                            acc))
+                        {:functional 0.30 :clarity 0.30 :ergonomics 0.20 :efficiency 0.20}
+                        (or rows []))
+        mins    (reduce (fn [acc r]
+                          (if (and (:axis r) (number? (:min r)))
+                            (assoc acc (keyword (str (:axis r))) (int (:min r)))
+                            acc))
+                        {:functional 85 :clarity 85 :ergonomics 80 :efficiency 80}
+                        (or rows []))]
+    {:weights weights :mins mins :rows (vec (or rows []))}))
+
 (defn parse-loop-playbook
-  "Compile any literate `.ec.org` playbook string into executable loop specs,
-   lifecycle TODO states, quality gates, Pareto weights, and contract rules
-   using `dev.source.org/read-tree`."
+  "Compile any literate `.ec.org` Loop Template playbook string into executable
+   templates (each with `:pipeline`, `:checks`, `:scoring`, and plain-English UI
+   metadata) using `dev.source.org/read-tree`."
   [org-src]
-  (let [tree (org/read-tree (or org-src ""))
-        todo (:todo tree)
+  (let [tree    (org/read-tree (or org-src ""))
+        todo    (:todo tree)
         globals (parse-global-properties tree)
-        secs (org/sections tree)
-        loop-defs
+        secs    (org/sections tree)
+        templates
         (vec
           (keep
             (fn [sec]
-              (let [props (section-direct-props tree sec)]
-                (when-let [lid (:loop-id props)]
-                  (let [lid-kw (keyword (str lid))]
-                    {:id lid-kw
-                     :slug (str lid)
-                     :title (:title sec)
-                     :label (or (:label props) (:title sec))
-                     :summary (or (:summary props) "")
-                     :target-score (int (or (:target-score props) 90))
-                     :max-turns (int (or (:max-turns props) (:default-max-turns globals) 3))
-                     :generations (int (or (:generations props) 1))
-                     :viewports (split-csv (:viewports props))
-                     :themes (mapv keyword (split-csv (:themes props)))
-                     :pareto-axes (mapv keyword (split-csv (:pareto-axes props)))
-                     :requires-human? (if (contains? props :requires-human)
-                                        (boolean (:requires-human props))
-                                        true)
-                     :ratchet-floor (int (or (:ratchet-floor props) (:ratchet-floor globals) 85))
-                     :tags (vec (or (:tags sec) []))
-                     :tables (section-tables tree sec)}))))
-            secs))
-        named-tables
-        (reduce
-          (fn [acc sec]
-            (let [t (str/lower-case (str (or (:title sec) "")))
-                  tbls (section-tables tree sec)]
-              (cond
-                (and (str/includes? t "quality gates") (seq tbls))
-                (assoc acc :gates (first tbls))
-
-                (and (str/includes? t "pareto") (seq tbls))
-                (assoc acc :pareto-axes (first tbls))
-
-                (and (str/includes? t "contract rules") (seq tbls))
-                (assoc acc :contract-rules (first tbls))
-
-                :else acc)))
-          {}
-          secs)]
+              (let [props (section-direct-props tree sec)
+                    raw-id (or (:template-id props) (:loop-id props))]
+                (when raw-id
+                  (let [lid-kw (keyword (str raw-id))
+                        subs   (section-subtrees tree sec)
+                        pipe-sec (first (filter #(str/includes? (str/lower-case (str (:title %))) "pipeline") subs))
+                        chk-sec  (first (filter #(str/includes? (str/lower-case (str (:title %))) "check") subs))
+                        scr-sec  (first (filter #(str/includes? (str/lower-case (str (:title %))) "scor") subs))
+                        pipeline (normalize-pipeline-rows (first (when pipe-sec (section-tables tree pipe-sec))))
+                        checks   (if chk-sec (section-checklists tree chk-sec) [])
+                        scoring  (normalize-scoring-rows (first (when scr-sec (section-tables tree scr-sec))))]
+                    {:id               lid-kw
+                     :slug             (str raw-id)
+                     :title            (:title sec)
+                     :label            (str (or (:label props) (:title sec)))
+                     :summary          (str (or (:summary props) ""))
+                     :category         (str (or (:category props) "quality"))
+                     :max-turns        (int (or (:max-turns props) (:default-max-turns globals) 3))
+                     :target-score     (int (or (:target-score props) 90))
+                     :ratchet-floor    (int (or (:ratchet-floor props) (:ratchet-floor globals) 85))
+                     :requires-human?  (if (contains? props :requires-human)
+                                         (boolean (:requires-human props))
+                                         true)
+                     :needs-note?      (boolean (:needs-note props))
+                     :note-placeholder (or (:note-placeholder props) "Optional note for this loop...")
+                     :allow-browser?   (boolean (:allow-browser props))
+                     :tags             (vec (or (:tags sec) []))
+                     :pipeline         pipeline
+                     :checks           checks
+                     :scoring          scoring}))))
+            secs))]
     {:lifecycle {:active (vec (:todo todo))
                  :terminal (vec (:done todo))}
      :globals globals
-     :loops loop-defs
-     :loops-by-id (into {} (map (fn [l] [(:id l) l]) loop-defs))
-     :gates (or (:gates named-tables) [])
-     :pareto-matrix (or (:pareto-axes named-tables) [])
-     :contract-rules (or (:contract-rules named-tables) [])
+     :loops templates
+     :templates templates
+     :loops-by-id (into {} (map (fn [l] [(:id l) l]) templates))
      :org-section-count (count secs)}))
 
-(def ^:private FALLBACK-PLAYBOOK-ORG
+(def ^:private FALLBACK-TEMPLATES-ORG
   (str "#+TODO: QUEUED RUNNING VERIFYING REPAIRING AWAITING_HUMAN | PROVEN PROMOTED REFUTED\n"
        "#+PROPERTY: RATCHET_FLOOR 85\n"
        "#+PROPERTY: DEFAULT_MAX_TURNS 3\n"
        "#+PROPERTY: PLATEAU_EPSILON 1\n"
-       "* Quality Gates Table\n"
-       "| Dimension | Min Score | Weight | Enforced By |\n"
-       "| functional | 90 | 30 | inner-repair |\n"
-       "| clarity | 85 | 30 | inner-repair |\n"
-       "| ergonomics | 85 | 20 | pixel-geometry |\n"
-       "| efficiency | 80 | 20 | pareto-swarm |\n"
-       "* Pareto Frontier Axes Table\n"
-       "| Axis | Weight | Goal | Metric |\n"
-       "| functional | 0.30 | maximize | Scenario claims + pinned contracts |\n"
-       "| clarity | 0.30 | maximize | Page UX + Gestalt + Hick + plain copy |\n"
-       "| ergonomics | 0.20 | maximize | Phone/desktop layout + contrast + ARIA |\n"
-       "| efficiency | 0.20 | maximize | KLM-GOMS pace + logic reachability |\n"
-       "* Loop 1 — Auto-fix :fast:hiccup:\n"
-       ":PROPERTIES:\n:LOOP_ID: inner-repair\n:LABEL: Auto-fix\n:SUMMARY: Checks flows, clarity, and copy, then repairs issues until clean.\n:TARGET_SCORE: 90\n:MAX_TURNS: 3\n:REQUIRES_HUMAN: true\n:RATCHET_FLOOR: 85\n:END:\n"
-       "* Loop 2 — Screen fit :browser:cdp:\n"
-       ":PROPERTIES:\n:LOOP_ID: pixel-geometry\n:LABEL: Screen fit\n:SUMMARY: Checks phone and desktop layout, contrast, and tap targets, fixing tight spots surgically.\n:TARGET_SCORE: 88\n:MAX_TURNS: 2\n:VIEWPORTS: phone:390x844,desktop:1440x900\n:THEMES: dark,light\n:REQUIRES_HUMAN: true\n:RATCHET_FLOOR: 85\n:END:\n"
-       "* Loop 3 — Best of 3 :swarm:pareto:\n"
-       ":PROPERTIES:\n:LOOP_ID: pareto-swarm\n:LABEL: Best of 3\n:SUMMARY: Explores 3 directions in parallel, ranks strengths, and blends a stronger version.\n:TARGET_SCORE: 92\n:MAX_TURNS: 2\n:GENERATIONS: 2\n:PARETO_AXES: functional,clarity,ergonomics,efficiency\n:REQUIRES_HUMAN: true\n:RATCHET_FLOOR: 85\n:END:\n"
-       "* Loop 4 — Guided tweak :human:contract:\n"
-       ":PROPERTIES:\n:LOOP_ID: human-contract\n:LABEL: Guided tweak\n:SUMMARY: Applies your note to a step or element while protecting every pinned flow.\n:TARGET_SCORE: 90\n:MAX_TURNS: 2\n:REQUIRES_HUMAN: true\n:RATCHET_FLOOR: 85\n:END:\n"))
+       "* Auto-fix :fast:quality:\n"
+       ":PROPERTIES:\n:TEMPLATE_ID: inner-repair\n:LABEL: Auto-fix\n:SUMMARY: Fixes flow, clarity, and copy issues until clean.\n:MAX_TURNS: 3\n:TARGET_SCORE: 90\n:RATCHET_FLOOR: 85\n:REQUIRES_HUMAN: true\n:END:\n"
+       "** Pipeline\n| Step | Op | Args | On Fail | Label |\n| 1 | evaluate | journey,contracts | witness | Check flows |\n| 2 | repair | witness | retry | Polish issues |\n| 3 | guard | contracts,ratchet | block | Protect flows |\n| 4 | review | human-diff | await | Ready to review |\n"
+       "** Checks\n- [X] all-contracts-kept :: Never break a pinned flow\n- [X] zero-jargon :: Keep all copy in plain English\n"))
+
+(defn- list-template-files [dir]
+  (if (and (string? dir) (ec.io.files/dir? dir))
+    (vec (sort (filter #(str/ends-with? % ".ec.org")
+                       (map #(str dir "/" %) (try (File/ls! dir) (catch _ []))))))
+    (if (ec.io.files/file? DEFAULT-TEMPLATE-FILE)
+      [DEFAULT-TEMPLATE-FILE]
+      [])))
 
 (defn load-playbook
-  "Load and compile the active `.ec.org` loop playbook (defaults to this file)."
-  ([] (load-playbook PLAYBOOK-PATH))
-  ([path]
-   (let [raw (if (and (string? path) (ec.io.files/file? path))
-               (ec.io.files/read path)
-               FALLBACK-PLAYBOOK-ORG)]
-     (assoc (parse-loop-playbook raw)
-            :source-path (if (and (string? path) (ec.io.files/file? path)) path :embedded)))))
+  "Load and compile all `.ec.org` Loop Templates from `apps/design/templates/`
+   (or a specific `.ec.org` file path)."
+  ([] (load-playbook TEMPLATES-DIR))
+  ([path-or-dir]
+   (let [files (cond
+                 (and (string? path-or-dir) (ec.io.files/file? path-or-dir)) [path-or-dir]
+                 (and (string? path-or-dir) (ec.io.files/dir? path-or-dir))  (list-template-files path-or-dir)
+                 :else (list-template-files TEMPLATES-DIR))]
+     (if (empty? files)
+       (assoc (parse-loop-playbook FALLBACK-TEMPLATES-ORG) :source-paths [:embedded])
+       (let [parsed (mapv #(parse-loop-playbook (ec.io.files/read %)) files)
+             base   (first parsed)
+             merged-templates (vec (mapcat :templates parsed))]
+         {:lifecycle (:lifecycle base)
+          :globals (:globals base)
+          :loops merged-templates
+          :templates merged-templates
+          :loops-by-id (into {} (map (fn [t] [(:id t) t]) merged-templates))
+          :source-paths files
+          :org-section-count (reduce + 0 (map :org-section-count parsed))})))))
 
-;; ── Human Pinned Contract Verifier (Loop 4 Invariant Across All Loops) ──────
+;; ── Human Pinned Contract Verifier ──────────────────────────────────────────
 
 (defn normalize-contract
   "Normalize a pinned user flow contract from JSON or Enchant map form."
@@ -379,8 +308,7 @@ awaiting explicit human approval.
      :asserts asserts}))
 
 (defn evaluate-contracts
-  "Verify every human-pinned flow contract against `compiled`.
-   Every loop runs this so automated edits can never silently regress a blessed flow."
+  "Verify every human-pinned flow contract against `compiled`."
   [compiled contracts]
   (let [norm (vec (map-indexed (fn [i c] (normalize-contract c i)) (or contracts [])))
         results
@@ -403,7 +331,7 @@ awaiting explicit human approval.
         total (count results)
         refutations (vec (keep (fn [r]
                                  (when-not (:ok? r)
-                                   (str "[Contract: " (:name r) "] "
+                                   (str "[Flow: " (:name r) "] "
                                         (or (get-in r [:failure :msg]) "Pinned flow failed"))))
                                results))]
     {:all-kept? (= kept total)
@@ -412,15 +340,14 @@ awaiting explicit human approval.
      :results results
      :refutations refutations}))
 
-;; ── Multi-Axis Candidate Evaluator (Functional, Clarity, Ergonomics, Speed) ─
+;; ── Multi-Axis Candidate Evaluator (Driven by Template `** Scoring` Table) ──
 
 (defn- clamp100 [x]
   (max 0 (min 100 (int (+ 0.5 (* 1.0 (or x 0)))))))
 
 (defn- evaluate-oklch-ergonomics
-  "Pure-Enchant multi-viewport & OKLCH contrast/touch-target geometry model.
-   Used directly in fast/offline mode and alongside Chromium CDP in Loop 2."
-  [compiled]
+  "Pure-Enchant multi-viewport & OKLCH contrast/touch-target geometry model."
+  [compiled & [viewports]]
   (let [tree (engine/normalize-hiccup-events ((:view compiled) (:init-state compiled)))
         idx  (sm/index-source (:source compiled))
         ann  (sm/annotate-hiccup tree idx nil false)
@@ -445,22 +372,22 @@ awaiting explicit human approval.
                     (swap! btns inc)
                     (when (and (str/blank? txt) (str/blank? (str (or (:aria-label attrs) ""))))
                       (swap! viols conj {:kind "unlabeled" :label "button"
-                                         :detail "Missing button label or aria-label"
+                                         :detail "Missing button label"
                                          :designPath dpath :designSpan dspan}))
                     (when (and (str/includes? cls "app-pill") (not (str/includes? cls "app-btn")))
                       (swap! viols conj {:kind "small-target" :label (if (str/blank? txt) "pill" txt)
-                                         :detail "Compact pill (<44px touch height on mobile)"
+                                         :detail "Compact tap target (<44px)"
                                          :designPath dpath :designSpan dspan})))
                   (when (contains? #{:input :textarea :select} tag)
                     (swap! inps inc)
                     (when (and (str/blank? (str (or (:aria-label attrs) "")))
                                (str/blank? (str (or (:id attrs) ""))))
                       (swap! viols conj {:kind "unlabeled" :label (name tag)
-                                         :detail "Form control missing id and aria-label"
+                                         :detail "Input missing accessible label"
                                          :designPath dpath :designSpan dspan})))
                   (when (and (contains? #{:div :span} tag) (:data-ev-click attrs))
                     (swap! viols conj {:kind "non-semantic" :label (if (str/blank? txt) (name tag) txt)
-                                       :detail "Clickable div/span should be a semantic <button>"
+                                       :detail "Clickable container should be a button"
                                        :designPath dpath :designSpan dspan}))
                   (doseq [k kids] (walk k)))))]
       (walk ann))
@@ -473,30 +400,67 @@ awaiting explicit human approval.
                              (* 14 n-unlab)
                              (* 4 (min 4 n-small))
                              (* 12 n-sem)
-                             (if oklch-ok? 0 15)))]
+                             (if oklch-ok? 0 15)))
+          vp-list (if (seq viewports)
+                    (mapv (fn [vp]
+                            (let [ps (str/split vp #":")
+                                  nm (first ps)
+                                  sz (or (second ps) "1440x900")]
+                              {:viewport nm :size sz
+                               :score (if (= nm "desktop") (min 100 (+ score 3)) score)
+                               :overflow? false}))
+                          viewports)
+                    [{:viewport "phone" :size "390x844" :score score :overflow? false}
+                     {:viewport "desktop" :size "1440x900" :score (min 100 (+ score 3)) :overflow? false}])]
       {:engine :oklch-model
        :score score
        :oklch-verified? oklch-ok?
        :interactive-count (+ @btns @inps)
-       :viewports [{:viewport "phone" :size "390x844" :score score :overflow? false}
-                   {:viewport "desktop" :size "1440x900" :score (min 100 (+ score 3)) :overflow? false}]
+       :viewports vp-list
        :span-violations (vec (take 12 vs))})))
 
+(defn evaluate-template-checks
+  "Evaluate declarative `- [X]` Org checklist invariants for a template."
+  [compiled eval-rec checks note]
+  (let [src-low (str/lower-case (str (or (:source compiled) "")))
+        ergo    (:ergonomics eval-rec)
+        crez    (:contracts eval-rec)
+        viols   (or (:span-violations ergo) [])
+        vps     (or (:viewports ergo) [])]
+    (vec
+      (keep
+        (fn [{:keys [id enabled? label]}]
+          (when enabled?
+            (let [ok?
+                  (case id
+                    :all-contracts-kept     (boolean (:all-kept? crez))
+                    :zero-jargon            (not (some #(str/includes? src-low %) ["wasm" "datom" "choreography" "bitemporal"]))
+                    :accessible-inputs      (not (some #(= "unlabeled" (:kind %)) viols))
+                    :clear-primary-cta      (or (str/includes? src-low "app-btn-solid") (not (str/includes? src-low "app-btn")))
+                    :no-horizontal-overflow (not (some :overflow? vps))
+                    :touch-targets-44px     (not (some #(= "small-target" (:kind %)) viols))
+                    :wcag-aa-contrast       (boolean (or (:oklch-verified? ergo) (= 0 (reduce + 0 (map #(or (:contrast-fails %) 0) vps)))))
+                    :honor-human-note       (if (and (string? note) (not (str/blank? note)))
+                                              (let [nl (str/lower-case note)]
+                                                (cond
+                                                  (str/includes? nl "light") (str/includes? src-low ":mode :light")
+                                                  (str/includes? nl "dark")  (str/includes? src-low ":mode :dark")
+                                                  :else true))
+                                              true)
+                    true)]
+              {:id id :label label :ok? ok?})))
+        (or checks [])))))
+
 (defn score-candidate
-  "Comprehensive 4-axis evaluation of a compiled Enchant Design app:
-   1. :functional — `design.verify/run-verification` + all human-pinned contracts
-   2. :clarity    — `design.ux/evaluate-page-ux` (Gestalt, Hick, Plain Copy, Craft)
-   3. :ergonomics — multi-viewport layout / contrast / ARIA (`oklch-model` or `chromium-cdp`)
-   4. :efficiency — `design.ux/evaluate-journey-ux` (KLM-GOMS + `logic/run` reachability)"
+  "Score `compiled` across the 4 axes using the active Org template's `** Scoring` weights."
   ([compiled] (score-candidate compiled {}))
-  ([compiled {:keys [contracts playbook browser-audit]}]
-   (let [pb    (or playbook (load-playbook))
-         ver   (ds/run-verification compiled)
+  ([compiled {:keys [contracts template browser-audit viewports note]}]
+   (let [ver   (ds/run-verification compiled)
          pux   (ux/evaluate-page-ux compiled)
          jres  (ux/evaluate-journey-ux compiled)
          jux   (:journey-ux jres)
          crez  (evaluate-contracts compiled contracts)
-         ergo  (or browser-audit (evaluate-oklch-ergonomics compiled))
+         ergo  (or browser-audit (evaluate-oklch-ergonomics compiled viewports))
          func-score (clamp100
                       (+ (if (:ok ver) 65 25)
                          (if (:all-kept? crez) 35 (if (> (:total crez) 0)
@@ -506,16 +470,14 @@ awaiting explicit human approval.
          clar-score (clamp100 (:overall pux))
          ergo-score (clamp100 (:score ergo))
          eff-score  (clamp100 (:overall jux))
-         ;; Read axis weights straight from the Org Pareto Matrix table!
-         w-map (into {:functional 0.30 :clarity 0.30 :ergonomics 0.20 :efficiency 0.20}
-                     (keep (fn [row]
-                             (when (and (:axis row) (number? (:weight row)))
-                               [(keyword (str (:axis row))) (* 1.0 (:weight row))]))
-                           (:pareto-matrix pb)))
-         overall (clamp100 (+ (* (:functional w-map) func-score)
-                              (* (:clarity w-map)    clar-score)
-                              (* (:ergonomics w-map) ergo-score)
-                              (* (:efficiency w-map) eff-score)))
+         w-map (merge {:functional 0.30 :clarity 0.30 :ergonomics 0.20 :efficiency 0.20}
+                      (get-in template [:scoring :weights]))
+         w-sum (max 0.01 (+ (:functional w-map) (:clarity w-map) (:ergonomics w-map) (:efficiency w-map)))
+         overall (clamp100 (/ (+ (* (:functional w-map) func-score)
+                                 (* (:clarity w-map)    clar-score)
+                                 (* (:ergonomics w-map) ergo-score)
+                                 (* (:efficiency w-map) eff-score))
+                              w-sum))
          grade (cond (>= overall 92) "A"
                      (>= overall 82) "B"
                      (>= overall 70) "C"
@@ -528,32 +490,30 @@ awaiting explicit human approval.
                         (:refutations crez)
                         (:diagnostics pux)
                         (:diagnostics jux)
-                        (mapv (fn [v] (str "[Geometry/" (:kind v) "] " (:label v) ": " (:detail v)))
+                        (mapv (fn [v] (str "[Layout/" (:kind v) "] " (:label v) ": " (:detail v)))
                               (take 6 (:span-violations ergo))))))
-         proven? (and (:ok ver) (:all-kept? crez) (get-in jux [:logic-proof :proven?] true))]
-     {:overall overall
-      :grade grade
-      :proven? proven?
-      :verdict (if proven? :proven :refuted)
-      :axes {:functional func-score
-             :clarity    clar-score
-             :ergonomics ergo-score
-             :efficiency eff-score}
-      :verification ver
-      :page-ux pux
-      :journey-ux jux
-      :journey-res jres
-      :contracts crez
-      :ergonomics ergo
-      :diagnostics diags
-      :certificate-html (or (:certificate-html jres) (ds/render-certificate ver))})))
+         base-eval {:overall overall
+                    :grade grade
+                    :proven? (and (:ok ver) (:all-kept? crez) (get-in jux [:logic-proof :proven?] true))
+                    :verdict (if (and (:ok ver) (:all-kept? crez)) :proven :refuted)
+                    :axes {:functional func-score
+                           :clarity    clar-score
+                           :ergonomics ergo-score
+                           :efficiency eff-score}
+                    :verification ver
+                    :page-ux pux
+                    :journey-ux jux
+                    :journey-res jres
+                    :contracts crez
+                    :ergonomics ergo
+                    :diagnostics diags
+                    :certificate-html (or (:certificate-html jres) (ds/render-certificate ver))}
+         chk-res (evaluate-template-checks compiled base-eval (:checks template) note)]
+     (assoc base-eval :check-results chk-res))))
 
-;; ── Structured Refutation Witness & Deterministic + Live AI Repair ──────────
+;; ── Witness Construction, Surgical Span Fixes & Deterministic/Live Repair ───
 
-(defn build-refutation-witness
-  "Synthesize a structured witness from `eval-rec` (`scenario/bisect` step,
-   failing diagnostics, span violations, pinned contracts, and optional human note)."
-  [compiled eval-rec {:keys [note step-n target contracts]}]
+(defn build-refutation-witness [compiled eval-rec {:keys [note step-n target]}]
   (let [ver (:verification eval-rec)
         bad (first (scenario/refuted (:result ver)))
         f-step (or step-n (:step bad) 1)
@@ -565,71 +525,55 @@ awaiting explicit human approval.
      :overall (:overall eval-rec)
      :axes (:axes eval-rec)
      :diagnostics (vec (take 10 (:diagnostics eval-rec)))
+     :failed-checks (vec (remove :ok? (:check-results eval-rec)))
      :span-violations span-viols
      :contracts-refuted (get-in eval-rec [:contracts :refutations])
      :human-note note
      :target target
      :title (:title compiled)}))
 
-(defn witness->repair-prompt
-  "Render a structured witness into a crisp prompt for live ChatGPT repair."
-  [compiled witness]
-  (str "CLOSED-LOOP DESIGN REPAIR (preserve every pinned human contract):\n"
+(defn witness->repair-prompt [compiled witness]
+  (str "DESIGN LOOP REPAIR (preserve every pinned flow):\n"
        "- App: " (:title compiled) "\n"
        "- Current score: " (:overall witness) "/100 " (pr-str (:axes witness)) "\n"
        (when (:human-note witness)
-         (str "- Human guidance (HIGHEST PRIORITY): " (:human-note witness) "\n"))
+         (str "- Designer note (HIGHEST PRIORITY): " (:human-note witness) "\n"))
        (when (:target witness)
          (str "- Selected element: " (get-in witness [:target :tag])
               " (line " (get-in witness [:target :line]) ")\n"
               "  Snippet: " (get-in witness [:target :snippet]) "\n"))
        (when (:refuted-claim witness)
-         (str "- Refuted scenario claim at step " (:step witness) ": " (:refuted-claim witness) "\n"
-              "- Falsifying state: " (pr-str (:frame-state witness)) "\n"))
+         (str "- Failing step " (:step witness) ": " (:refuted-claim witness) "\n"
+              "- State: " (pr-str (:frame-state witness)) "\n"))
+       (when (seq (:failed-checks witness))
+         (str "- Template checks to satisfy:\n  * "
+              (str/join "\n  * " (map :label (:failed-checks witness))) "\n"))
        (when (seq (:contracts-refuted witness))
-         (str "- Broken pinned human contracts (MUST FIX): " (str/join "; " (:contracts-refuted witness)) "\n"))
+         (str "- Broken pinned flows (MUST FIX): " (str/join "; " (:contracts-refuted witness)) "\n"))
        (when (seq (:diagnostics witness))
-         (str "- Diagnostics to resolve:\n  * " (str/join "\n  * " (:diagnostics witness)) "\n"))
-       (when (seq (:span-violations witness))
-         (str "- Pixel/DOM span violations:\n  * "
-              (str/join "\n  * "
-                (map (fn [v] (str (:kind v) " on " (:label v) " (" (:detail v) ") span=" (:designSpan v)))
-                     (:span-violations witness)))
-              "\n"))
+         (str "- Diagnostics:\n  * " (str/join "\n  * " (:diagnostics witness)) "\n"))
        "\nReturn ONLY the complete updated Enchant app map `{...}`.\n\n"
-       "Current Enchant source:\n" (:source compiled)))
+       "Current source:\n" (:source compiled)))
 
-(defn- deterministic-repair-source
-  "Real, deterministic Enchant AST/source repair so all 4 loops genuinely
-   improve interfaces offline & in tests (as well as serving as a safe fallback)."
-  [src witness]
+(defn- deterministic-repair-source [src witness]
   (let [s0 (str (or src ""))
-        ;; 1. Strip leaked jargon terms and cryptic glyphs from visible copy
-        s1 (reduce (fn [acc g] (str/replace acc g ""))
-                   s0 ux/BROKEN-OR-CRYPTIC-GLYPHS)
+        s1 (reduce (fn [acc g] (str/replace acc g "")) s0 ux/BROKEN-OR-CRYPTIC-GLYPHS)
         s2 (reduce (fn [acc term]
                      (str/replace acc (re-pattern (str "(?i)\\b" term "\\b")) "workspace"))
                    s1 ["wasm" "datoms" "datom" "bitemporal" "choreography" "oklch" "wcag" "harness"])
-        ;; 2. Add missing aria-label + id to bare [:input {...}] / [:textarea {...}]
         s3 (str/replace s2
              #"\[:(input|textarea|select)\s+\{([^\}]*)\}"
              (fn [[full tag body]]
                (if (or (str/includes? body ":aria-label") (str/includes? body ":id"))
                  full
                  (str "[:" tag " {:id \"field-input\" :aria-label \"Input field\" " body "}"))))
-        ;; 3. Convert clickable [:div {:on-click ...}] into semantic [:button ...]
-        s4 (str/replace s3
-             #"\[:div\s+(\{[^\}]*:on-click[^\}]*\})"
-             "[:button $1")
-        ;; 4. Upgrade compact .app-pill controls to accessible touch height when flagged
+        s4 (str/replace s3 #"\[:div\s+(\{[^\}]*:on-click[^\}]*\})" "[:button $1")
         s5 (if (some #(= "small-target" (:kind %)) (:span-violations witness))
              (str/replace s4 "\"app-pill\"" "\"app-btn app-pill\"")
              s4)
-        ;; 5. Ensure at least one clear primary CTA button exists
-        s6 (if (and (str/includes? s5 "\"app-btn\"") (not (str/includes? s5 "app-btn-solid")))
-             (str/replace-first s5 "\"app-btn\"" "\"app-btn app-btn-solid\"")
+        s6 (if (and (str/includes? s5 "app-btn") (not (str/includes? s5 "app-btn-solid")))
+             (str/replace-first s5 "app-btn" "app-btn app-btn-solid")
              s5)
-        ;; 6. Honor simple deterministic human guidance notes (light/dark, calm/vivid, title)
         note-low (str/lower-case (str (or (:human-note witness) "")))
         s7 (cond
              (and (not (str/blank? note-low)) (str/includes? note-low "light"))
@@ -644,20 +588,10 @@ awaiting explicit human approval.
              (str/replace s7 #":system\s+:[a-zA-Z0-9_-]+" ":system :atelier")
              (and (not (str/blank? note-low)) (or (str/includes? note-low "crisp") (str/includes? note-low "clean")))
              (str/replace s7 #":system\s+:[a-zA-Z0-9_-]+" ":system :ledger")
-             :else s7)
-        ;; 7. If :on-event failed to change state on click, ensure state tracks interaction counter
-        s9 (if (and (:refuted-claim witness)
-                    (str/includes? (str (:refuted-claim witness)) "visibly updates"))
-             (str/replace s8
-               #":on-event\s+\(fn\s+\[([^\]]+)\]"
-               ":on-event (fn [$1]")
-             s8)]
-    s9))
+             :else s7)]
+    s8))
 
-(defn- apply-span-surgical-fix
-  "Map a `data-design-span` violation back through `design.sourcemap` and apply
-   a reversible `dev.source.change` span edit."
-  [src violation]
+(defn- apply-span-surgical-fix [src violation]
   (let [idx (sm/index-source src)
         dpath (:designPath violation)
         dspan (:designSpan violation)
@@ -670,8 +604,7 @@ awaiting explicit human approval.
                                                    (= (second (:span n)) sp-end)))
                                       (:hiccup-nodes idx))))
                      (first (:hiccup-nodes idx)))
-        sel (when hit-node
-              (sm/resolve-selection idx (or dpath "0") (:node-id hit-node)))]
+        sel (when hit-node (sm/resolve-selection idx (or dpath "0") (:node-id hit-node)))]
     (when (and sel (string? (:snippet sel)))
       (let [orig (:snippet sel)
             patched (cond
@@ -689,17 +622,12 @@ awaiting explicit human approval.
                       (str/replace-first orig #"^\[:(?:div|span)" "[:button")
 
                       :else orig)]
-        (when (and (not= patched orig) (:ok (engine/compile-ui-source (:source (sm/apply-span-edit src sel patched)) nil)))
+        (when (and (not= patched orig)
+                   (:ok (engine/compile-ui-source (:source (sm/apply-span-edit src sel patched)) nil)))
           (let [ed (sm/apply-span-edit src sel patched)]
-            {:source (:source ed)
-             :inverse (:inverse ed)
-             :selection (:selection ed)
-             :violation violation}))))))
+            {:source (:source ed) :inverse (:inverse ed) :selection (:selection ed) :violation violation}))))))
 
-(defn- repair-candidate
-  "Produce an improved Enchant source for `compiled` using live ChatGPT when
-   `handle` is available, otherwise applying deterministic Enchant AST repairs."
-  [compiled witness {:keys [handle model]}]
+(defn- repair-candidate [compiled witness {:keys [handle model]}]
   (if handle
     (let [reply (try
                   (let [prov (chatgpt/from-connection handle {:model (or model chatgpt/DEFAULT-MODEL)})]
@@ -707,12 +635,11 @@ awaiting explicit human approval.
                                         {:role "user"   :content (witness->repair-prompt compiled witness)}]))
                   (catch _ nil))]
       (if (:ok reply)
-        (let [ext (engine/extract-enchant-source (:ok reply))]
-          {:source (or ext (:ok reply)) :via :chatgpt})
+        {:source (or (engine/extract-enchant-source (:ok reply)) (:ok reply)) :via :chatgpt}
         {:source (deterministic-repair-source (:source compiled) witness) :via :deterministic-fallback}))
     {:source (deterministic-repair-source (:source compiled) witness) :via :deterministic}))
 
-;; ── Loop 2 Headless Chromium Multi-Viewport Probe (browser.film/multi-world) ─
+;; ── Headless Chromium CDP Multi-Viewport Probe ──────────────────────────────
 
 (defn- find-browser-binaries []
   (let [port-bin (or (ec.sys/env "BL_BROWSER_PORT")
@@ -721,32 +648,26 @@ awaiting explicit human approval.
         chrome   (or (ec.sys/env "CHROMIUM")
                      (let [p "/home/othman/.nix-profile/bin/chromium"]
                        (when (ec.io.files/file? p) p)))]
-    (when (and port-bin chrome)
-      {:port-bin port-bin :chromium chrome})))
+    (when (and port-bin chrome) {:port-bin port-bin :chromium chrome})))
 
 (defn- render-ephemeral-preview-html [compiled]
   (let [idx  (sm/index-source (:source compiled))
         norm (engine/normalize-hiccup-events ((:view compiled) (:init-state compiled)))
         ann  (sm/annotate-hiccup norm idx nil false)
         body (ec.html/render [:div {:class "ds-stage-wrap" :style "padding:16px;background:#0b0c0f;min-height:100vh"}
-                              [:main {:class "design-canvas"}
-                               ann]])
+                              [:main {:class "design-canvas"} ann]])
         base-css (if (ec.io.files/file? "apps/design/dist/design.css")
                    (ec.io.files/read "apps/design/dist/design.css")
-                   "body{margin:0;background:#0b0c0f;color:#f3f4f6;font:14px/1.5 sans-serif}.design-canvas{padding:16px}.app-btn{min-height:44px;min-width:44px;padding:8px 14px}")
+                   "body{margin:0;background:#0b0c0f;color:#f3f4f6;font:14px/1.5 sans-serif}")
         theme-css (or (get-in compiled [:theme :css]) "")]
     (str "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
          "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
          "<title>" (or (:title compiled) "Enchant Preview") "</title>"
-         "<style>" base-css "\n" theme-css
-         "\n.design-canvas .app-btn,.design-canvas .app-input{min-height:44px}"
-         "</style></head><body>" body "</body></html>")))
+         "<style>" base-css "\n" theme-css "\n.design-canvas .app-btn,.design-canvas .app-input{min-height:44px}</style>"
+         "</head><body>" body "</body></html>")))
 
 (defn run-chromium-viewport-audit
-  "Spin up an ephemeral loopback preview of `compiled` and audit `:phone`
-   (390x844) + `:desktop` (1440x900) via `browser.page/open!` +
-   `browser.film/multi-world` + `scenario.ux/probe`. Returns nil if headless
-   Chromium is unavailable or disabled."
+  "Audit `:phone` (390x844) + `:desktop` (1440x900) via headless Chromium CDP."
   [compiled & [{:keys [allow-browser?]}]]
   (when (and (not= false allow-browser?) (find-browser-binaries))
     (try
@@ -757,31 +678,25 @@ awaiting explicit human approval.
             scratch (str "/tmp/design-loop2-" (ec.system/unique-id))
             _ (ec.io.files/mkdir-p scratch)
             srv  (ec.http/serve! "127.0.0.1" 0
-                   (fn [_conn]
-                     {:status 200
-                      :headers {"content-type" "text/html; charset=utf-8"}
-                      :resp-body html}))
+                   (fn [_] {:status 200 :headers {"content-type" "text/html; charset=utf-8"} :resp-body html}))
             url (str "http://127.0.0.1:" (:port srv) "/")
             p-phone (atom nil)
             p-desk  (atom nil)]
         (try
           (reset! p-phone (bpage/open! {:width 390 :height 844 :mobile? true :has-touch? true :color-scheme "dark"
-                                        :launch {"displayBackend" "headless"
-                                                 "chromium" chromium
+                                        :launch {"displayBackend" "headless" "chromium" chromium
                                                  "profile" (str scratch "/phone/profile")
                                                  "runtime" (str scratch "/phone/runtime")}}))
           (reset! p-desk  (bpage/open! {:width 1440 :height 900 :color-scheme "dark"
-                                        :launch {"displayBackend" "headless"
-                                                 "chromium" chromium
+                                        :launch {"displayBackend" "headless" "chromium" chromium
                                                  "profile" (str scratch "/desk/profile")
                                                  "runtime" (str scratch "/desk/runtime")}}))
           (bpage/navigate! @p-phone url)
           (bpage/navigate! @p-desk url)
           (let [mw (bfilm/multi-world {:phone @p-phone :desktop @p-desk} scratch {:screenshots? false})
                 scen (s/scenario (str (:title compiled) " — Multi-Viewport Audit")
-                       {:phone   {:role :mobile-reviewer}
-                        :desktop {:role :desktop-reviewer}}
-                       [(sux/probe :phone   "phone-390")
+                       {:phone {:role :mobile-reviewer} :desktop {:role :desktop-reviewer}}
+                       [(sux/probe :phone "phone-390")
                         (sux/probe :desktop "desktop-1440")
                         (sux/audit-semantics :phone)])
                 res  (sux/attach-score (s/run-world scen mw))
@@ -818,521 +733,376 @@ awaiting explicit human approval.
             (try (ec.sys/cmd "rm" ["-rf" scratch]) (catch _ nil)))))
       (catch _ nil))))
 
-;; ── Literate `.ec.org` Loop Dossier Emitter ─────────────────────────────────
+;; ── Pareto Frontier & Parallel Divergence Helpers ───────────────────────────
 
-(defn render-loop-dossier-org
-  "Render a completed loop run into a clean, self-documenting `.ec.org` dossier
-   with Org TODO state, `:PROPERTIES:`, score diff tables, contract tables,
-   and an executable `#+begin_src enchant` block."
-  [loop-res]
-  (let [bef (:before loop-res)
-        aft (:after loop-res)
-        delta (- (:overall aft) (:overall bef))
-        delta-s (if (>= delta 0) (str "+" delta) (str delta))
-        state-kw (or (:org-state loop-res) "AWAITING_HUMAN")
-        turns (vec (or (:turns loop-res) []))
-        crez  (:contracts aft)
-        cands (vec (or (:candidates loop-res) []))]
-    (str "#+TITLE: Enchant Design Loop Dossier — " (or (:title loop-res) "Interface") "\n"
-         "#+TODO: QUEUED RUNNING VERIFYING REPAIRING AWAITING_HUMAN | PROVEN PROMOTED REFUTED\n\n"
-         "* " state-kw " " (or (:loop-label loop-res) (name (:loop-id loop-res))) " — " (or (:title loop-res) "Interface") "\n"
-         ":PROPERTIES:\n"
-         ":LOOP_ID: " (name (:loop-id loop-res)) "\n"
-         ":RUN_ID: " (or (:id loop-res) "loop") "\n"
-         ":BEFORE_SCORE: " (:overall bef) "\n"
-         ":AFTER_SCORE: " (:overall aft) "\n"
-         ":DELTA: " delta-s "\n"
-         ":RATCHET_FLOOR: " (or (:ratchet-floor loop-res) 85) "\n"
-         ":RATCHET_OK: " (boolean (:ratchet-ok? loop-res)) "\n"
-         ":CONTRACTS_KEPT: " (:kept crez) "/" (:total crez) "\n"
-         ":ENGINE: " (name (or (get-in aft [:ergonomics :engine]) :oklch-model)) "\n"
-         (when (:human-note loop-res) (str ":HUMAN_NOTE: " (:human-note loop-res) "\n"))
-         ":END:\n\n"
-         "** Before vs After Scorecard\n"
-         "| Axis       | Before | After | Delta |\n"
-         "|------------+--------+-------+-------|\n"
-         (str/join "\n"
-           (map (fn [[k lbl]]
-                  (let [b (get-in bef [:axes k] 0)
-                        a (get-in aft [:axes k] 0)
-                        d (- a b)]
-                    (str "| " lbl " | " b " | " a " | " (if (>= d 0) (str "+" d) (str d)) " |")))
-                [[:functional "Functional"]
-                 [:clarity    "Clarity"]
-                 [:ergonomics "Ergonomics"]
-                 [:efficiency "Efficiency"]]))
-         "\n| *Overall*  | *" (:overall bef) "* | *" (:overall aft) "* | *" delta-s "* |\n\n"
-         (when (seq turns)
-           (str "** Turn-by-Turn Progression\n"
-                "| Turn | Phase | Score | Verdict | Notes |\n"
-                "|------+-------+-------+---------+-------|\n"
-                (str/join "\n"
-                  (map (fn [t]
-                         (str "| " (:turn t) " | " (:phase t) " | " (:score t)
-                              " | " (name (or (:verdict t) :unknown))
-                              " | " (str/replace (str (or (:summary t) "")) #"[\n\|]" " ") " |"))
-                       turns))
-                "\n\n"))
-         (when (> (:total crez) 0)
-           (str "** Pinned Human Contracts\n"
-                "| Contract | Steps | Assertions | Status |\n"
-                "|----------+-------+------------+--------|\n"
-                (str/join "\n"
-                  (map (fn [c]
-                         (str "| " (:name c) " | " (:steps c) " | " (:asserts c)
-                              " | " (if (:ok? c) "PROVEN" "REFUTED") " |"))
-                       (:results crez)))
-                "\n\n"))
-         (when (seq cands)
-           (str "** Pareto Candidates\n"
-                "| Candidate | Gen | Functional | Clarity | Ergonomics | Efficiency | Overall | Frontier |\n"
-                "|-----------+-----+------------+---------+------------+------------+---------+----------|\n"
-                (str/join "\n"
-                  (map (fn [c]
-                         (str "| " (:role c) " | " (:gen c)
-                              " | " (get-in c [:axes :functional])
-                              " | " (get-in c [:axes :clarity])
-                              " | " (get-in c [:axes :ergonomics])
-                              " | " (get-in c [:axes :efficiency])
-                              " | " (:overall c)
-                              " | " (if (:frontier? c) "YES" "no") " |"))
-                       cands))
-                "\n\n"))
-         "** Verified Enchant Interface Source\n"
-         "#+begin_src enchant\n"
-         (or (:source loop-res) "")
-         "\n#+end_src\n")))
-
-;; ── Loop 1: Inner Repair Loop ───────────────────────────────────────────────
-
-(defn run-inner-repair-loop
-  "Loop 1 (`:inner-repair`): Pure-Hiccup + `scenario.ux/audit-journey` +
-   `logic/run` + pinned human contracts, looping with `scenario/bisect`
-   refutation witnesses up to `:MAX_TURNS` (from Org schema) with plateau guard."
-  [{:keys [source contracts handle model playbook target-score max-turns ledger-conn]}]
-  (let [pb     (or playbook (load-playbook))
-        spec   (get-in pb [:loops-by-id :inner-repair])
-        target (int (or target-score (:target-score spec) 90))
-        limit  (int (or max-turns (:max-turns spec) 3))
-        floor  (int (or (:ratchet-floor spec) 85))
-        eps    (int (or (get-in pb [:globals :plateau-epsilon]) 1))
-        c0-r   (engine/compile-ui-source source nil)]
-    (if (:error c0-r)
-      {:ok false :error (:error c0-r) :org-state "REFUTED"}
-      (let [comp0 (:ok c0-r)
-            eval0 (score-candidate comp0 {:contracts contracts :playbook pb})
-            t0    {:turn 0 :phase "baseline" :score (:overall eval0) :verdict (:verdict eval0)
-                   :summary (str (count (:diagnostics eval0)) " diagnostic(s)")}]
-        (loop [turn 1
-               cur-comp comp0
-               cur-eval eval0
-               best-comp comp0
-               best-eval eval0
-               turns [t0]]
-          (let [done-clean? (and (:proven? cur-eval)
-                                 (>= (:overall cur-eval) target)
-                                 (get-in cur-eval [:contracts :all-kept?]))]
-            (if (or done-clean? (> turn limit))
-              (let [ratchet-ok? (and (get-in best-eval [:contracts :all-kept?])
-                                     (>= (:overall best-eval) (min floor (:overall eval0))))
-                    rid (str "loop1-" (ec.system/unique-id))
-                    out {:ok true
-                         :id rid
-                         :loop-id :inner-repair
-                         :loop-label (:label spec)
-                         :title (:title best-comp)
-                         :org-state "AWAITING_HUMAN"
-                         :before eval0
-                         :after best-eval
-                         :delta (- (:overall best-eval) (:overall eval0))
-                         :turns turns
-                         :source (:source best-comp)
-                         :ratchet-floor floor
-                         :ratchet-ok? ratchet-ok?
-                         :requires-human? (:requires-human? spec)
-                         :certificate-html (:certificate-html best-eval)}]
-                (let [dossier (render-loop-dossier-org out)
-                      out2 (assoc out :dossier-org dossier)]
-                  (when ledger-conn
-                    (try
-                      (ledger/record-loop! ledger-conn out2)
-                      (catch _ nil)))
-                  out2))
-              (let [wit (build-refutation-witness cur-comp cur-eval {:contracts contracts})
-                    rep (repair-candidate cur-comp wit {:handle handle :model model})
-                    next-r (engine/compile-ui-source (:source rep) nil)]
-                (if (:error next-r)
-                  (recur (+ turn 1) cur-comp cur-eval best-comp best-eval
-                         (conj turns {:turn turn :phase "repair-error" :score (:overall cur-eval)
-                                      :verdict :refuted :summary (:error next-r)}))
-                  (let [next-comp (:ok next-r)
-                        next-eval (score-candidate next-comp {:contracts contracts :playbook pb})
-                        improved? (and (>= (:overall next-eval) (:overall best-eval))
-                                       (or (get-in next-eval [:contracts :all-kept?])
-                                           (not (get-in best-eval [:contracts :all-kept?]))))
-                        nb-comp (if improved? next-comp best-comp)
-                        nb-eval (if improved? next-eval best-eval)
-                        delta   (- (:overall next-eval) (:overall cur-eval))
-                        t-rec   {:turn turn :phase (str "repair (" (name (:via rep)) ")")
-                                 :score (:overall next-eval) :verdict (:verdict next-eval)
-                                 :summary (str (if (>= delta 0) "+" "") delta " pts · "
-                                               (count (:diagnostics next-eval)) " remaining")}]
-                    (if (and (>= turn 2) (< delta eps) (= (:source next-comp) (:source cur-comp)))
-                      ;; Plateau guard — stop early when nothing else changes
-                      (recur (+ limit 1) next-comp next-eval nb-comp nb-eval (conj turns t-rec))
-                      (recur (+ turn 1) next-comp next-eval nb-comp nb-eval (conj turns t-rec)))))))))))))
-
-;; ── Loop 2: Multi-Viewport Pixel & Geometry Loop ────────────────────────────
-
-(defn run-pixel-geometry-loop
-  "Loop 2 (`:pixel-geometry`): Audits `:phone` (390x844) + `:desktop` (1440x900)
-   using Chromium CDP (`browser.film/multi-world` + `scenario.ux/audit`) when
-   available or the OKLCH geometry model, then applies surgical reversible
-   `design.sourcemap` span edits for every attributed `data-design-span`."
-  [{:keys [source contracts handle model playbook allow-browser? ledger-conn]}]
-  (let [pb    (or playbook (load-playbook))
-        spec  (get-in pb [:loops-by-id :pixel-geometry])
-        floor (int (or (:ratchet-floor spec) 85))
-        limit (int (or (:max-turns spec) 2))
-        c0-r  (engine/compile-ui-source source nil)]
-    (if (:error c0-r)
-      {:ok false :error (:error c0-r) :org-state "REFUTED"}
-      (let [comp0 (:ok c0-r)
-            b0    (run-chromium-viewport-audit comp0 {:allow-browser? allow-browser?})
-            eval0 (score-candidate comp0 {:contracts contracts :playbook pb :browser-audit b0})
-            t0    {:turn 0 :phase (str "audit (" (name (get-in eval0 [:ergonomics :engine])) ")")
-                   :score (:overall eval0) :verdict (:verdict eval0)
-                   :summary (str (count (get-in eval0 [:ergonomics :span-violations])) " span finding(s)")}]
-        (loop [turn 1
-               cur-comp comp0
-               cur-eval eval0
-               best-comp comp0
-               best-eval eval0
-               span-fixes []
-               turns [t0]]
-          (let [viols (vec (or (get-in cur-eval [:ergonomics :span-violations]) []))]
-            (if (or (empty? viols) (> turn limit))
-              (let [ratchet-ok? (and (get-in best-eval [:contracts :all-kept?])
-                                     (>= (:overall best-eval) (min floor (:overall eval0))))
-                    rid (str "loop2-" (ec.system/unique-id))
-                    out {:ok true
-                         :id rid
-                         :loop-id :pixel-geometry
-                         :loop-label (:label spec)
-                         :title (:title best-comp)
-                         :org-state "AWAITING_HUMAN"
-                         :before eval0
-                         :after best-eval
-                         :delta (- (:overall best-eval) (:overall eval0))
-                         :turns turns
-                         :span-fixes span-fixes
-                         :viewports (get-in best-eval [:ergonomics :viewports])
-                         :engine (get-in best-eval [:ergonomics :engine])
-                         :source (:source best-comp)
-                         :ratchet-floor floor
-                         :ratchet-ok? ratchet-ok?
-                         :requires-human? (:requires-human? spec)
-                         :certificate-html (:certificate-html best-eval)}
-                    out2 (assoc out :dossier-org (render-loop-dossier-org out))]
-                (when ledger-conn
-                  (try (ledger/record-loop! ledger-conn out2) (catch _ nil)))
-                out2)
-              ;; Apply surgical span edits for attributed violations, then fall back to witness repair
-              (let [[patched-src applied]
-                    (reduce (fn [[s fixes] v]
-                              (if-let [fx (apply-span-surgical-fix s v)]
-                                [(:source fx) (conj fixes {:kind (:kind v) :label (:label v)
-                                                           :line (get-in fx [:selection :line])
-                                                           :inverse (:inverse fx)})]
-                                [s fixes]))
-                            [(:source cur-comp) []]
-                            (take 4 viols))
-                    final-src (if (not= patched-src (:source cur-comp))
-                                patched-src
-                                (:source (repair-candidate cur-comp
-                                                           (build-refutation-witness cur-comp cur-eval {:contracts contracts})
-                                                           {:handle handle :model model})))
-                    next-r (engine/compile-ui-source final-src nil)]
-                (if (:error next-r)
-                  (recur (+ limit 1) cur-comp cur-eval best-comp best-eval span-fixes
-                         (conj turns {:turn turn :phase "span-error" :score (:overall cur-eval)
-                                      :verdict :refuted :summary (:error next-r)}))
-                  (let [next-comp (:ok next-r)
-                        bn (run-chromium-viewport-audit next-comp {:allow-browser? allow-browser?})
-                        next-eval (score-candidate next-comp {:contracts contracts :playbook pb :browser-audit bn})
-                        keep? (and (>= (:overall next-eval) (:overall best-eval))
-                                   (or (get-in next-eval [:contracts :all-kept?])
-                                       (not (get-in best-eval [:contracts :all-kept?]))))
-                        t-rec {:turn turn
-                               :phase (if (seq applied) "surgical-span-fix" "geometry-repair")
-                               :score (:overall next-eval)
-                               :verdict (:verdict next-eval)
-                               :summary (str (count applied) " span fix(es), "
-                                             (count (get-in next-eval [:ergonomics :span-violations])) " left")}]
-                    (recur (+ turn 1) next-comp next-eval
-                           (if keep? next-comp best-comp)
-                           (if keep? next-eval best-eval)
-                           (into span-fixes applied)
-                           (conj turns t-rec))))))))))))
-
-;; ── Loop 3: Pareto Evolutionary Swarm Loop ──────────────────────────────────
-
-(defn pareto-dominates?
-  "True when candidate `a` is >= `b` on all 4 Pareto axes and strictly > on at least one."
-  [a b]
+(defn pareto-dominates? [a b]
   (let [axes [:functional :clarity :ergonomics :efficiency]
-        av (:axes a)
-        bv (:axes b)]
+        av (:axes a) bv (:axes b)]
     (and (every? (fn [k] (>= (get av k 0) (get bv k 0))) axes)
          (boolean (some (fn [k] (> (get av k 0) (get bv k 0))) axes)))))
 
-(defn mark-pareto-frontier
-  "Annotate each candidate map with `:frontier?` (non-dominated in 4D Pareto space)."
-  [candidates]
+(defn mark-pareto-frontier [candidates]
   (mapv (fn [c]
-          (let [dom? (boolean (some (fn [other]
-                                      (and (not= (:id other) (:id c))
-                                           (pareto-dominates? other c)))
+          (let [dom? (boolean (some (fn [o] (and (not= (:id o) (:id c)) (pareto-dominates? o c)))
                                     candidates))]
             (assoc c :frontier? (not dom?))))
         candidates))
 
+(defn- parse-diverge-spec [idx token]
+  (let [ps (str/split (str/trim (str token)) #":")
+        sys (keyword (or (first ps) "atelier"))
+        md  (keyword (or (second ps) "dark"))
+        hues {:atelier 28 :ledger 152 :reactor 215 :pebble 285}
+        role (cond
+               (and (= sys :atelier) (= md :dark))  "Warm Dark"
+               (and (= sys :ledger)  (= md :light)) "Crisp Light"
+               (= sys :reactor)                     "High Contrast"
+               :else (str (engine/system-label sys) " " (str/capitalize (name md))))]
+    {:id (str "gen1-" idx "-" (name sys))
+     :role role :system sys :mode md :accent-hue (get hues sys 36)}))
+
 (defn- make-variant-source [base-src prompt {:keys [system mode accent-hue]}]
   (let [raw (if (and (string? base-src) (not (str/blank? base-src)))
               base-src
-              (engine/synthesize-for-prompt (or prompt "Build an interactive workspace")))
-        s1 (str/replace raw #":system\s+:[a-zA-Z0-9_-]+" (str ":system :" (name system)))
-        s2 (str/replace s1 #":mode\s+:(?:dark|light)" (str ":mode :" (name mode)))
-        s3 (str/replace s2 #":accent-hue\s+\d+" (str ":accent-hue " accent-hue))]
-    s3))
+              (engine/synthesize-for-prompt (or prompt "Build an interactive workspace")))]
+    (-> raw
+        (str/replace #":system\s+:[a-zA-Z0-9_-]+" (str ":system :" (name system)))
+        (str/replace #":mode\s+:(?:dark|light)" (str ":mode :" (name mode)))
+        (str/replace #":accent-hue\s+\d+" (str ":accent-hue " accent-hue)))))
 
-(defn- cross-pollinate-leaders [clarity-leader flow-leader {:keys [handle model contracts]}]
-  (let [merged-offline
-        (-> (:source flow-leader)
-            (str/replace #":system\s+:[a-zA-Z0-9_-]+" (str ":system :" (name (:system clarity-leader))))
-            (str/replace #":mode\s+:(?:dark|light)" (str ":mode :" (name (:mode clarity-leader))))
-            (str/replace #":accent-hue\s+\d+" (str ":accent-hue " (or (:accent-hue clarity-leader) 32)))
-            (deterministic-repair-source {:span-violations (get-in flow-leader [:eval :ergonomics :span-violations])
-                                          :contracts-refuted (get-in flow-leader [:eval :contracts :refutations])}))]
-    (if handle
-      (let [reply (try
-                    (let [prov (chatgpt/from-connection handle {:model (or model chatgpt/DEFAULT-MODEL)})
-                          p (str "GEN-2 PARETO CROSS-POLLINATION:\n"
-                                 "Combine the visual hierarchy & palette of Branch A (" (:role clarity-leader)
-                                 ", clarity=" (get-in clarity-leader [:axes :clarity]) ", system=:" (name (:system clarity-leader))
-                                 ", mode=:" (name (:mode clarity-leader)) ")\n"
-                                 "with the interaction flow & speed of Branch B (" (:role flow-leader)
-                                 ", efficiency=" (get-in flow-leader [:axes :efficiency]) ").\n"
-                                 "Preserve all pinned human contracts and return ONLY the Enchant map `{...}`.\n\n"
-                                 "Base source:\n" merged-offline)]
-                      (chatgpt/chat prov [{:role "system" :content engine/SYSTEM-PROMPT}
-                                          {:role "user" :content p}]))
-                    (catch _ nil))]
-        (if (:ok reply)
-          (or (engine/extract-enchant-source (:ok reply)) (:ok reply))
-          merged-offline))
-      merged-offline)))
+;; ── Generic Pipeline Stage Interpreter ──────────────────────────────────────
 
-(defn run-pareto-swarm-loop
-  "Loop 3 (`:pareto-swarm`): Gen-1 parallel divergence across 3 aesthetic/role
-   directions -> 4D Pareto frontier ranking -> Gen-2 cross-pollination fusion
-   -> monotonic ratchet check."
-  [{:keys [source prompt contracts handle model playbook ledger-conn]}]
-  (let [pb    (or playbook (load-playbook))
-        spec  (get-in pb [:loops-by-id :pareto-swarm])
-        floor (int (or (:ratchet-floor spec) 85))
-        c0-r  (engine/compile-ui-source source nil)]
-    (if (:error c0-r)
-      {:ok false :error (:error c0-r) :org-state "REFUTED"}
-      (let [comp0 (:ok c0-r)
-            eval0 (score-candidate comp0 {:contracts contracts :playbook pb})
-            branch-specs [{:id "gen1-atelier" :role "Warm Dark"     :system :atelier :mode :dark  :accent-hue 28}
-                          {:id "gen1-ledger"  :role "Crisp Light"   :system :ledger  :mode :light :accent-hue 152}
-                          {:id "gen1-reactor" :role "High Contrast" :system :reactor :mode :dark  :accent-hue 215}]
-            ;; Evaluate Gen-1 branches in parallel OS threads
+(defn- exec-stage [state stage opts]
+  (let [op (:op stage)
+        args (:args stage)
+        lbl (:label stage)
+        tpl (:template state)
+        contracts (:contracts opts)
+        note (:note opts)
+        cur-comp (:cur-comp state)
+        cur-eval (:cur-eval state)]
+    (case op
+      :evaluate
+      (let [ev (score-candidate cur-comp {:contracts contracts :template tpl :note note})]
+        (-> state
+            (assoc :cur-eval ev)
+            (update :turns conj {:turn (count (:turns state)) :phase lbl
+                                 :score (:overall ev) :verdict (:verdict ev)
+                                 :summary (str (count (:diagnostics ev)) " item(s) noted")})))
+
+      :probe
+      (let [allow-br? (if (contains? opts :allow-browser?) (:allow-browser? opts) (:allow-browser? tpl))
+            b-aud (run-chromium-viewport-audit cur-comp {:allow-browser? allow-br?})
+            ev (score-candidate cur-comp {:contracts contracts :template tpl
+                                          :browser-audit b-aud :viewports args :note note})]
+        (-> state
+            (assoc :cur-eval ev :engine (get-in ev [:ergonomics :engine])
+                   :viewports (get-in ev [:ergonomics :viewports]))
+            (update :turns conj {:turn (count (:turns state)) :phase lbl
+                                 :score (:overall ev) :verdict (:verdict ev)
+                                 :summary (str (count (get-in ev [:ergonomics :span-violations])) " layout spot(s) found")})))
+
+      :span-fix
+      (let [max-n (or (some (fn [a] (when (str/starts-with? a "max:")
+                                      (try (int (read-string (subs a 4))) (catch _ nil))))
+                            args)
+                      4)
+            viols (vec (take max-n (or (get-in cur-eval [:ergonomics :span-violations]) [])))
+            [patched-src applied]
+            (reduce (fn [[s fixes] v]
+                      (if-let [fx (apply-span-surgical-fix s v)]
+                        [(:source fx) (conj fixes {:kind (:kind v) :label (:label v)
+                                                   :line (get-in fx [:selection :line])
+                                                   :inverse (:inverse fx)})]
+                        [s fixes]))
+                    [(:source cur-comp) []]
+                    viols)
+            next-r (when (not= patched-src (:source cur-comp))
+                     (engine/compile-ui-source patched-src nil))]
+        (if (:ok next-r)
+          (let [nc (:ok next-r)
+                allow-br? (if (contains? opts :allow-browser?) (:allow-browser? opts) (:allow-browser? tpl))
+                b-aud (run-chromium-viewport-audit nc {:allow-browser? allow-br?})
+                nev (score-candidate nc {:contracts contracts :template tpl :browser-audit b-aud :note note})
+                keep? (and (>= (:overall nev) (:overall cur-eval))
+                           (or (get-in nev [:contracts :all-kept?])
+                               (not (get-in cur-eval [:contracts :all-kept?]))))]
+            (-> state
+                (assoc :cur-comp (if keep? nc cur-comp)
+                       :cur-eval (if keep? nev cur-eval)
+                       :span-fixes (into (:span-fixes state) applied))
+                (update :turns conj {:turn (count (:turns state)) :phase lbl
+                                     :score (:overall (if keep? nev cur-eval))
+                                     :verdict (:verdict (if keep? nev cur-eval))
+                                     :summary (str "Adjusted " (count applied) " element(s)")})))
+          (update state :turns conj {:turn (count (:turns state)) :phase lbl
+                                     :score (:overall cur-eval) :verdict (:verdict cur-eval)
+                                     :summary "Layout already clean"})))
+
+      :diverge
+      (let [specs (mapv (fn [[i tok]] (parse-diverge-spec i tok))
+                        (map-indexed vector (if (seq args) args ["atelier:dark" "ledger:light" "reactor:dark"])))
             parent (ec.system.process/self)
-            _ (doseq [bs branch-specs]
+            base-src (:source cur-comp)
+            _ (doseq [bs specs]
                 (ec.system.process/spawn
                   (fn []
                     (let [fallback {:id (:id bs) :role (:role bs) :gen 1
                                     :system (:system bs) :mode (:mode bs) :accent-hue (:accent-hue bs)
-                                    :source source :overall (:overall eval0)
-                                    :axes (:axes eval0) :verdict (:verdict eval0) :eval eval0}
+                                    :source base-src :overall (:overall cur-eval)
+                                    :axes (:axes cur-eval) :verdict (:verdict cur-eval) :eval cur-eval}
                           rec (try
-                                (let [vsrc0 (make-variant-source source prompt bs)
-                                      vsrc  (if handle
-                                              (let [prov (chatgpt/from-connection handle {:model (or model chatgpt/DEFAULT-MODEL)})
+                                (let [vsrc0 (make-variant-source base-src (:prompt opts) bs)
+                                      vsrc  (if (:handle opts)
+                                              (let [prov (chatgpt/from-connection (:handle opts) {:model (or (:model opts) chatgpt/DEFAULT-MODEL)})
                                                     r (chatgpt/chat prov [{:role "system" :content engine/SYSTEM-PROMPT}
-                                                                          {:role "user" :content (str "Variant (" (:role bs) ", :system :" (name (:system bs))
-                                                                                                      ", :mode :" (name (:mode bs)) "). Improve clarity & craft.\n\n"
-                                                                                                      (or prompt "") "\n\n" source)}])]
+                                                                          {:role "user" :content (str "Direction: " (:role bs) " (:system :" (name (:system bs))
+                                                                                                      ", :mode :" (name (:mode bs)) ").\n\n"
+                                                                                                      (or (:prompt opts) "") "\n\n" base-src)}])]
                                                 (if (:ok r) (or (engine/extract-enchant-source (:ok r)) (:ok r)) vsrc0))
                                               (deterministic-repair-source vsrc0 {:span-violations []}))
                                       cr (engine/compile-ui-source vsrc nil)]
                                   (if (:ok cr)
                                     (let [c (:ok cr)
-                                          ev (score-candidate c {:contracts contracts :playbook pb})]
+                                          ev (score-candidate c {:contracts contracts :template tpl :note note})]
                                       {:id (:id bs) :role (:role bs) :gen 1
                                        :system (:system c) :mode (:mode c) :accent-hue (:accent-hue c)
                                        :source (:source c) :overall (:overall ev)
                                        :axes (:axes ev) :verdict (:verdict ev) :eval ev})
                                     fallback))
                                 (catch _ fallback))]
-                      (ec.system.process/send parent [:gen1-done rec])))))
+                      (ec.system.process/send parent [:diverge-done rec])))))
             gen1 (loop [acc []]
-                   (if (>= (count acc) (count branch-specs))
+                   (if (>= (count acc) (count specs))
                      acc
-                     (let [msg (receive
-                                 [:gen1-done rec] rec
-                                 (after 15000 nil))]
-                       (if msg (recur (conj acc msg)) acc))))
-            gen1-f (mark-pareto-frontier gen1)
-            clarity-leader (apply max-key #(get-in % [:axes :clarity] 0) gen1-f)
-            flow-leader    (apply max-key #(+ (get-in % [:axes :efficiency] 0)
-                                              (get-in % [:axes :functional] 0)) gen1-f)
-            ;; Gen-2 Cross-Pollination
-            fused-src (cross-pollinate-leaders clarity-leader flow-leader
-                                               {:handle handle :model model :contracts contracts})
-            fused-r   (engine/compile-ui-source fused-src nil)
-            fused-cand (if (:ok fused-r)
-                         (let [fc (:ok fused-r)
-                               fev (score-candidate fc {:contracts contracts :playbook pb})]
-                           {:id "gen2-fusion" :role (str "Blended (" (:role clarity-leader) " + " (:role flow-leader) ")")
-                            :gen 2 :system (:system fc) :mode (:mode fc) :accent-hue (:accent-hue fc)
-                            :source (:source fc) :overall (:overall fev) :axes (:axes fev)
-                            :verdict (:verdict fev) :eval fev})
-                         clarity-leader)
-            all-cands (mark-pareto-frontier (conj gen1-f fused-cand))
-            eligible  (let [ok-cs (filter #(get-in % [:eval :contracts :all-kept?]) all-cands)]
-                        (if (seq ok-cs) ok-cs all-cands))
-            champion  (apply max-key :overall eligible)
-            best-eval (:eval champion)
-            ratchet-ok? (and (get-in best-eval [:contracts :all-kept?])
-                             (>= (:overall best-eval) (min floor (:overall eval0))))
-            turns [{:turn 0 :phase "baseline" :score (:overall eval0) :verdict (:verdict eval0)
-                    :summary "Starting interface"}
-                   {:turn 1 :phase "gen-1 diverge (3 parallel)"
-                    :score (apply max (map :overall gen1-f))
-                    :verdict :proven
-                    :summary (str (count (filter :frontier? gen1-f)) " top options · leaders: "
-                                  (:role clarity-leader) " & " (:role flow-leader))}
-                   {:turn 2 :phase "gen-2 cross-pollinate"
-                    :score (:overall best-eval)
-                    :verdict (:verdict best-eval)
-                    :summary (str "Champion: " (:role champion))}]
-            rid (str "loop3-" (ec.system/unique-id))
-            public-cands (mapv (fn [c] (dissoc c :eval)) all-cands)
-            out {:ok true
-                 :id rid
-                 :loop-id :pareto-swarm
-                 :loop-label (:label spec)
-                 :title (:title comp0)
-                 :org-state "AWAITING_HUMAN"
-                 :before eval0
-                 :after best-eval
-                 :delta (- (:overall best-eval) (:overall eval0))
-                 :turns turns
-                 :candidates public-cands
-                 :champion-role (:role champion)
-                 :source (:source champion)
-                 :ratchet-floor floor
-                 :ratchet-ok? ratchet-ok?
-                 :requires-human? (:requires-human? spec)
-                 :certificate-html (:certificate-html best-eval)}
-            out2 (assoc out :dossier-org (render-loop-dossier-org out))]
-        (when ledger-conn
-          (try (ledger/record-loop! ledger-conn out2) (catch _ nil)))
-        out2))))
+                     (let [m (receive [:diverge-done r] r (after 15000 nil))]
+                       (if m (recur (conj acc m)) acc))))]
+        (-> state
+            (assoc :candidates gen1)
+            (update :turns conj {:turn (count (:turns state)) :phase lbl
+                                 :score (if (seq gen1) (apply max (map :overall gen1)) (:overall cur-eval))
+                                 :verdict :proven
+                                 :summary (str "Explored " (count gen1) " directions in parallel")})))
 
-;; ── Loop 4: Human-in-the-Loop Contract & NLE Critique Loop ──────────────────
+      :rank
+      (let [ranked (mark-pareto-frontier (:candidates state))
+            top-n  (count (filter :frontier? ranked))]
+        (-> state
+            (assoc :candidates ranked)
+            (update :turns conj {:turn (count (:turns state)) :phase lbl
+                                 :score (if (seq ranked) (apply max (map :overall ranked)) (:overall cur-eval))
+                                 :verdict :proven
+                                 :summary (str top-n " top direction(s) stood out")})))
 
-(defn run-human-contract-loop
-  "Loop 4 (`:human-contract`): Applies a human critique pinned to a `scenario/bisect`
-   step or `design.sourcemap` element span while strictly verifying all pinned
-   human flow contracts and producing a Before -> After certificate diff for
-   explicit human approval."
-  [{:keys [source note step-n target contracts handle model playbook ledger-conn]}]
-  (let [pb    (or playbook (load-playbook))
-        spec  (get-in pb [:loops-by-id :human-contract])
-        floor (int (or (:ratchet-floor spec) 85))
-        limit (int (or (:max-turns spec) 2))
-        c0-r  (engine/compile-ui-source source nil)]
+      :blend
+      (let [cands (or (:candidates state) [])]
+        (if (empty? cands)
+          state
+          (let [cl-leader (apply max-key #(get-in % [:axes :clarity] 0) cands)
+                fl-leader (apply max-key #(+ (get-in % [:axes :efficiency] 0)
+                                             (get-in % [:axes :functional] 0)) cands)
+                offline-blend (-> (:source fl-leader)
+                                  (str/replace #":system\s+:[a-zA-Z0-9_-]+" (str ":system :" (name (:system cl-leader))))
+                                  (str/replace #":mode\s+:(?:dark|light)" (str ":mode :" (name (:mode cl-leader))))
+                                  (str/replace #":accent-hue\s+\d+" (str ":accent-hue " (or (:accent-hue cl-leader) 32)))
+                                  (deterministic-repair-source {:human-note note}))
+                blend-src (if (:handle opts)
+                            (let [r (try
+                                      (let [prov (chatgpt/from-connection (:handle opts) {:model (or (:model opts) chatgpt/DEFAULT-MODEL)})]
+                                        (chatgpt/chat prov [{:role "system" :content engine/SYSTEM-PROMPT}
+                                                            {:role "user" :content (str "Blend the visual polish of " (:role cl-leader)
+                                                                                        " with the smooth flow of " (:role fl-leader)
+                                                                                        ". Return ONLY the Enchant map `{...}`.\n\n" offline-blend)}]))
+                                      (catch _ nil))]
+                              (if (:ok r) (or (engine/extract-enchant-source (:ok r)) (:ok r)) offline-blend))
+                            offline-blend)
+                cr (engine/compile-ui-source blend-src nil)
+                fused (if (:ok cr)
+                        (let [fc (:ok cr)
+                              fev (score-candidate fc {:contracts contracts :template tpl :note note})]
+                          {:id "gen2-blend"
+                           :role (if (= (:role cl-leader) (:role fl-leader))
+                                   (str "Polished " (:role cl-leader))
+                                   (str "Blended (" (:role cl-leader) " + " (:role fl-leader) ")"))
+                           :gen 2 :system (:system fc) :mode (:mode fc) :accent-hue (:accent-hue fc)
+                           :source (:source fc) :overall (:overall fev) :axes (:axes fev)
+                           :verdict (:verdict fev) :eval fev})
+                        cl-leader)
+                all-c (mark-pareto-frontier (conj cands fused))
+                elig  (let [ok-cs (filter #(get-in % [:eval :contracts :all-kept?]) all-c)]
+                        (if (seq ok-cs) ok-cs all-c))
+                champ (apply max-key :overall elig)
+                c-comp (:ok (engine/compile-ui-source (:source champ) nil))]
+            (-> state
+                (assoc :candidates all-c
+                       :champion-role (:role champ)
+                       :cur-comp (or c-comp cur-comp)
+                       :cur-eval (:eval champ))
+                (update :turns conj {:turn (count (:turns state)) :phase lbl
+                                     :score (:overall (:eval champ))
+                                     :verdict (:verdict (:eval champ))
+                                     :summary (str "Selected: " (:role champ))})))))
+
+      :repair
+      (let [use-note? (some #(= "note" %) args)
+            eff-note  (when use-note? note)
+            limit     (int (or (:max-turns opts) (:max-turns tpl) 3))
+            target    (int (or (:target-score opts) (:target-score tpl) 90))
+            eps       (int (or (:plateau-epsilon state) 1))]
+        (loop [turn 1
+               cc cur-comp
+               ce cur-eval
+               bc cur-comp
+               be cur-eval
+               ts (:turns state)]
+          (let [all-chk? (every? :ok? (:check-results ce))
+                clean? (and (:proven? ce) (>= (:overall ce) target)
+                            (get-in ce [:contracts :all-kept?]) all-chk?
+                            (or (not use-note?) (> turn 1) (str/blank? (str (or eff-note "")))))]
+            (if (or clean? (> turn limit))
+              (assoc state :cur-comp bc :cur-eval be :turns ts)
+              (let [wit (build-refutation-witness cc ce {:note eff-note :step-n (:step-n opts) :target (:target opts)})
+                    rep (repair-candidate cc wit {:handle (:handle opts) :model (:model opts)})
+                    nr  (engine/compile-ui-source (:source rep) nil)]
+                (if (:error nr)
+                  (recur (+ turn 1) cc ce bc be
+                         (conj ts {:turn (count ts) :phase lbl :score (:overall ce)
+                                   :verdict :refuted :summary (:error nr)}))
+                  (let [nc (:ok nr)
+                        ne (score-candidate nc {:contracts contracts :template tpl :note eff-note})
+                        keep? (and (>= (:overall ne) (:overall be))
+                                   (or (get-in ne [:contracts :all-kept?])
+                                       (not (get-in be [:contracts :all-kept?]))))
+                        nbc (if keep? nc bc)
+                        nbe (if keep? ne be)
+                        d   (- (:overall ne) (:overall ce))
+                        tr  {:turn (count ts) :phase lbl :score (:overall ne) :verdict (:verdict ne)
+                             :summary (str (if (and use-note? (not (str/blank? (str (or eff-note "")))))
+                                             "Applied your note"
+                                             (str (if (>= d 0) "+" "") d " pts"))
+                                           " · " (count (remove :ok? (:check-results ne))) " check(s) left")}]
+                    (if (and (>= turn 2) (< d eps) (= (:source nc) (:source cc)))
+                      (recur (+ limit 1) nc ne nbc nbe (conj ts tr))
+                      (recur (+ turn 1) nc ne nbc nbe (conj ts tr))))))))))
+
+      :guard
+      (let [floor (int (or (:ratchet-floor tpl) 85))
+            kept? (get-in cur-eval [:contracts :all-kept?])
+            bef   (get-in state [:before :overall] 0)
+            rat?  (and kept? (>= (:overall cur-eval) (min floor bef)))]
+        (assoc state :ratchet-ok? rat? :ratchet-floor floor))
+
+      :review
+      (assoc state :org-state "AWAITING_HUMAN")
+
+      state)))
+
+;; ── Literate `.ec.org` Dossier Emitter (Internal / Optional Export) ─────────
+
+(defn render-loop-dossier-org [loop-res]
+  (let [bef (:before loop-res)
+        aft (:after loop-res)
+        delta (- (:overall aft) (:overall bef))
+        delta-s (if (>= delta 0) (str "+" delta) (str delta))
+        crez (:contracts aft)]
+    (str "#+TITLE: Enchant Design Loop Dossier — " (or (:title loop-res) "Interface") "\n"
+         "#+TODO: QUEUED RUNNING VERIFYING REPAIRING AWAITING_HUMAN | PROVEN PROMOTED REFUTED\n\n"
+         "* " (or (:org-state loop-res) "AWAITING_HUMAN") " " (or (:loop-label loop-res) (name (:loop-id loop-res))) "\n"
+         ":PROPERTIES:\n"
+         ":TEMPLATE_ID: " (name (:loop-id loop-res)) "\n"
+         ":BEFORE_SCORE: " (:overall bef) "\n"
+         ":AFTER_SCORE: " (:overall aft) "\n"
+         ":DELTA: " delta-s "\n"
+         ":RATCHET_OK: " (boolean (:ratchet-ok? loop-res)) "\n"
+         ":CONTRACTS_KEPT: " (:kept crez) "/" (:total crez) "\n"
+         ":END:\n\n"
+         "#+begin_src enchant\n" (or (:source loop-res) "") "\n#+end_src\n")))
+
+;; ── Unified Template Executor & Public API ──────────────────────────────────
+
+(defn execute-template!
+  "Execute ANY Org-parsed Loop Template (`template` map from `parse-loop-playbook`)
+   by interpreting its declarative `** Pipeline`, `** Checks`, and `** Scoring`."
+  [template opts]
+  (let [c0-r (engine/compile-ui-source (:source opts) nil)]
     (if (:error c0-r)
       {:ok false :error (:error c0-r) :org-state "REFUTED"}
       (let [comp0 (:ok c0-r)
-            eval0 (score-candidate comp0 {:contracts contracts :playbook pb})
-            t0    {:turn 0 :phase "human-brief"
-                   :score (:overall eval0) :verdict (:verdict eval0)
-                   :summary (str (if step-n (str "Step " step-n " · ") "")
-                                 (if target (str (:tag target) " · ") "")
-                                 (or note "Verify & polish contracts"))}]
-        (loop [turn 1
-               cur-comp comp0
-               cur-eval eval0
-               turns [t0]]
-          (if (> turn limit)
-            (let [ratchet-ok? (and (get-in cur-eval [:contracts :all-kept?])
-                                   (>= (:overall cur-eval) (min floor (:overall eval0))))
-                  rid (str "loop4-" (ec.system/unique-id))
-                  out {:ok true
-                       :id rid
-                       :loop-id :human-contract
-                       :loop-label (:label spec)
-                       :title (:title cur-comp)
-                       :org-state "AWAITING_HUMAN"
-                       :human-note note
-                       :step-n step-n
-                       :target target
-                       :before eval0
-                       :after cur-eval
-                       :delta (- (:overall cur-eval) (:overall eval0))
-                       :turns turns
-                       :source (:source cur-comp)
-                       :ratchet-floor floor
-                       :ratchet-ok? ratchet-ok?
-                       :requires-human? true
-                       :certificate-html (:certificate-html cur-eval)}
-                  out2 (assoc out :dossier-org (render-loop-dossier-org out))]
-              (when ledger-conn
-                (try (ledger/record-loop! ledger-conn out2) (catch _ nil)))
-              out2)
-            (let [wit (build-refutation-witness cur-comp cur-eval
-                        {:note note :step-n step-n :target target :contracts contracts})
-                  rep (repair-candidate cur-comp wit {:handle handle :model model})
-                  next-r (engine/compile-ui-source (:source rep) nil)]
-              (if (:error next-r)
-                (recur (+ limit 1) cur-comp cur-eval
-                       (conj turns {:turn turn :phase "compile-error" :score (:overall cur-eval)
-                                    :verdict :refuted :summary (:error next-r)}))
-                (let [next-comp (:ok next-r)
-                      next-eval (score-candidate next-comp {:contracts contracts :playbook pb})
-                      kept? (get-in next-eval [:contracts :all-kept?])
-                      t-rec {:turn turn
-                             :phase (str "guided (" (name (:via rep)) ")")
-                             :score (:overall next-eval)
-                             :verdict (:verdict next-eval)
-                             :summary (str (if kept? "All pinned contracts kept" "Contract issue — retrying")
-                                           " · " (:overall next-eval) "/100")}]
-                  (if (and kept? (:proven? next-eval) (>= (:overall next-eval) (:overall eval0)))
-                    (recur (+ limit 1) next-comp next-eval (conj turns t-rec))
-                    (recur (+ turn 1) next-comp next-eval (conj turns t-rec))))))))))))
-
-;; ── Unified Dispatcher & Public API Summary ─────────────────────────────────
+            eval0 (score-candidate comp0 {:contracts (:contracts opts)
+                                          :template template
+                                          :note (:note opts)})
+            st0   {:template template
+                   :before eval0
+                   :cur-comp comp0
+                   :cur-eval eval0
+                   :turns [{:turn 0 :phase "Starting version" :score (:overall eval0)
+                            :verdict (:verdict eval0) :summary "Starting score"}]
+                   :candidates []
+                   :span-fixes []
+                   :viewports (get-in eval0 [:ergonomics :viewports])
+                   :engine (get-in eval0 [:ergonomics :engine])
+                   :ratchet-floor (int (or (:ratchet-floor template) 85))
+                   :ratchet-ok? true
+                   :org-state "AWAITING_HUMAN"
+                   :plateau-epsilon (int (or (:plateau-epsilon opts) 1))}
+            final-st (reduce (fn [st stage] (exec-stage st stage opts))
+                             st0
+                             (:pipeline template))
+            aft      (:cur-eval final-st)
+            rid      (str (name (:id template)) "-" (ec.system/unique-id))
+            out      {:ok true
+                      :id rid
+                      :loop-id (:id template)
+                      :loop-label (:label template)
+                      :title (:title (:cur-comp final-st))
+                      :org-state (:org-state final-st)
+                      :before eval0
+                      :after aft
+                      :delta (- (:overall aft) (:overall eval0))
+                      :turns (:turns final-st)
+                      :check-results (:check-results aft)
+                      :candidates (mapv #(dissoc % :eval) (:candidates final-st))
+                      :champion-role (:champion-role final-st)
+                      :span-fixes (:span-fixes final-st)
+                      :viewports (or (:viewports final-st) (get-in aft [:ergonomics :viewports]))
+                      :engine (or (:engine final-st) (get-in aft [:ergonomics :engine]))
+                      :source (:source (:cur-comp final-st))
+                      :ratchet-floor (:ratchet-floor final-st)
+                      :ratchet-ok? (:ratchet-ok? final-st)
+                      :requires-human? (:requires-human? template)
+                      :certificate-html (:certificate-html aft)}
+            out2     (assoc out :dossier-org (render-loop-dossier-org out))]
+        (when-let [lconn (:ledger-conn opts)]
+          (try (ledger/record-loop! lconn out2) (catch _ nil)))
+        out2))))
 
 (defn run-loop!
-  "Dispatch any of the 4 Org-schema Design Loops by keyword or string id:
-   `:inner-repair`, `:pixel-geometry`, `:pareto-swarm`, or `:human-contract`."
+  "Look up `loop-id` in the loaded `.ec.org` templates (or pass a custom `:template`
+   parsed from any `.ec.org` string) and run its Org-defined pipeline."
   [loop-id opts]
-  (let [lid (if (keyword? loop-id) loop-id (keyword (str loop-id)))]
-    (case lid
-      :inner-repair   (run-inner-repair-loop opts)
-      :pixel-geometry (run-pixel-geometry-loop opts)
-      :pareto-swarm   (run-pareto-swarm-loop opts)
-      :human-contract (run-human-contract-loop opts)
-      {:ok false :error (str "Unknown design loop: " loop-id) :org-state "REFUTED"})))
+  (let [pb  (or (:playbook opts) (load-playbook))
+        lid (if (keyword? loop-id) loop-id (keyword (str loop-id)))
+        tpl (or (:template opts) (get-in pb [:loops-by-id lid]))]
+    (if (nil? tpl)
+      {:ok false :error (str "Unknown loop template: " loop-id) :org-state "REFUTED"}
+      (execute-template! tpl (assoc opts :plateau-epsilon (or (get-in pb [:globals :plateau-epsilon]) 1))))))
+
+(defn public-template-view
+  "Minimal, zero-jargon UI metadata for one `.ec.org` template.
+   End users only ever see the clean label, summary, and optional note hint."
+  [tpl]
+  {:id (name (:id tpl))
+   :label (:label tpl)
+   :summary (:summary tpl)
+   :category (:category tpl)
+   :needs_note (boolean (:needs-note? tpl))
+   :note_placeholder (:note-placeholder tpl)
+   :allow_browser (boolean (:allow-browser? tpl))
+   :stages (mapv :label (:pipeline tpl))
+   :checks (mapv :label (filter :enabled? (:checks tpl)))})
 
 (defn public-loop-response
-  "Project a loop result into a clean JSON-ready map for Enchant Design's UI."
+  "Project a completed loop run into clean JSON for Enchant Design's UI."
   [res]
   (if-not (:ok res)
     {:ok false :error (:error res) :org_state (or (:org-state res) "REFUTED")}
@@ -1356,13 +1126,14 @@ awaiting explicit human approval.
        :contracts_kept (:kept crez)
        :contracts_total (:total crez)
        :contracts_all_kept (:all-kept? crez)
-       :contract_results (:results crez)
+       :check_results (mapv (fn [c] {:id (name (:id c)) :label (:label c) :ok (boolean (:ok? c))})
+                            (or (:check-results res) []))
        :ratchet_floor (:ratchet-floor res)
        :ratchet_ok (:ratchet-ok? res)
        :requires_human (:requires-human? res)
-       :engine (name (or (:engine res) (get-in aft [:ergonomics :engine]) :oklch-model))
-       :viewports (or (:viewports res) (get-in aft [:ergonomics :viewports]) [])
-       :span_fixes (mapv (fn [f] (dissoc f :inverse)) (or (:span-fixes res) []))
+       :engine (name (or (:engine res) :oklch-model))
+       :viewports (or (:viewports res) [])
+       :span_fixes (mapv #(dissoc % :inverse) (or (:span-fixes res) []))
        :candidates (or (:candidates res) [])
        :champion_role (:champion-role res)
        :turns (mapv (fn [t] {:turn (:turn t) :phase (:phase t) :score (:score t)
@@ -1370,6 +1141,5 @@ awaiting explicit human approval.
                     (or (:turns res) []))
        :diagnostics (vec (take 8 (:diagnostics aft)))
        :source (:source res)
-       :dossier_org (:dossier-org res)
        :certificate_html (:certificate-html res)})))
 #+end_src

@@ -360,13 +360,13 @@
         [:button {:class "ds-inline-signin" :data-ev-click "quick-sign-in"}
          "Sign in with ChatGPT for live AI generation"])]]))
 
-;; ── Panel 2: Check (Verification, Design Loops & Human Contracts) ───────────
+;; ── Panel 2: Check (Dynamic Loop Templates & Human Contracts) ───────────────
 
-(def ^:private LOOP-CARDS
-  [["inner-repair"   "Auto-fix"     "Fixes flow & copy issues"]
-   ["pixel-geometry" "Screen fit"   "Phone & desktop layout"]
-   ["pareto-swarm"   "Best of 3"    "Explores & blends 3 ideas"]
-   ["human-contract" "Guided tweak" "Applies your note safely"]])
+(def ^:private DEFAULT-LOOP-TEMPLATES
+  [{:id "inner-repair"   :label "Auto-fix"     :summary "Fixes flow, clarity, and copy issues until clean." :needs-note? false :allow-browser? false}
+   {:id "pixel-geometry" :label "Screen fit"   :summary "Checks phone and desktop fit, fixing tight spots." :needs-note? false :allow-browser? true}
+   {:id "pareto-swarm"   :label "Best of 3"    :summary "Explores 3 directions and blends the best parts."  :needs-note? false :allow-browser? false}
+   {:id "human-contract" :label "Guided tweak" :summary "Applies your note while protecting pinned flows."  :needs-note? true  :allow-browser? false}])
 
 (defn- render-loop-review-card [locals]
   (let [busy? (boolean (:loop-busy? locals))
@@ -393,6 +393,7 @@
             ds    (if (>= delta 0) (str "+" delta) (str delta))
             axes  (or (:after-axes lr) {})
             turns (vec (or (:turns lr) []))
+            chks  (vec (or (:check-results lr) []))
             cands (vec (or (:candidates lr) []))
             vps   (vec (or (:viewports lr) []))
             ck    (or (:contracts-kept lr) 0)
@@ -433,12 +434,22 @@
                      [:span {:class "ds-muted-sm"} (str (:overall c) "/100")]])
                   cands)])
 
+         ;; Template checks (plain English, no format internals)
+         (when (> (count chks) 0)
+           [:div {:class "ds-turn-list"}
+            (mapv (fn [ck-item]
+                    [:div {:key (:id ck-item) :class "ds-turn-row"}
+                     [:span {:class "ds-row"}
+                      [:span {:class (if (:ok? ck-item) "ds-dot-ok" "ds-dot-err")}]
+                      [:span (:label ck-item)]]])
+                  chks)])
+
          ;; Turn progression
          (when (> (count turns) 0)
            [:div {:class "ds-turn-list"}
             (mapv (fn [t]
                     [:div {:key (str "t-" (:turn t)) :class "ds-turn-row"}
-                     [:span (str "Turn " (:turn t) " · " (:summary t))]
+                     [:span (str (:phase t) " · " (:summary t))]
                      [:span {:class "ds-muted-sm"} (str (:score t))]])
                   turns)])
 
@@ -452,12 +463,13 @@
                      :value ov
                      :data-ev-input "set-loop-override"}]])
 
-         ;; Explicit human approval actions
+         ;; Explicit human approval actions (zero format jargon!)
          [:div {:class "ds-row"}
           [:button {:class "ds-btn" :data-ev-click "loop-preview"} "Preview result"]
           [:button {:class "ds-btn ds-btn-primary" :data-ev-click "loop-approve"}
            (if rat? "Approve & use" "Keep anyway")]
-          [:button {:class "ds-btn" :data-ev-click "loop-export-org"} "Save .ec.org"]
+          (when (and (string? (:certificate-html lr)) (not= "" (:certificate-html lr)))
+            [:button {:class "ds-btn" :data-ev-click "loop-export-report"} "Export report"])
           [:button {:class "ds-link-muted" :data-ev-click "loop-dismiss"} "Discard loop"]]])
 
       :else nil)))
@@ -481,30 +493,32 @@
       [:p {:class "ds-muted-sm"}
        "Run quality loops, pin flows you want protected, or step through every action."]]
 
-     ;; 4 Org-Schema Design Loops Card
-     [:div {:class "ds-card"}
-      [:div {:class "ds-between"}
-       [:span {:class "ds-section-h"} "Design loops"]
-       [:span {:class "ds-muted-sm"}
-        (cond at  (str "Anchored to step " at)
-              sel (str "Anchored to " (:tag sel))
-              :else "Reviews before applying")]]
-      [:div {:class "ds-loop-grid"}
-       (mapv (fn [[lid lbl desc]]
-               [:button {:key lid
-                         :class "ds-loop-tile"
-                         :data-ev-click (str "loop-run:" lid)}
-                [:span {:class "ds-loop-name"} lbl]
-                [:span {:class "ds-loop-desc"} desc]])
-             LOOP-CARDS)]
-      [:input {:id "design-loop-note"
-               :aria-label "Guidance for loop"
-               :class "ds-input ds-loop-in"
-               :placeholder (if at
-                              (str "What should improve at step " at "?")
-                              "Optional note for Guided tweak...")
-               :value loop-note
-               :data-ev-input "set-loop-note"}]]
+     ;; Dynamic Design Loops Card (populated live from templates — zero hardcoded list!)
+     (let [tpls (let [lt (:loop-templates locals)]
+                  (if (and (vector? lt) (> (count lt) 0)) lt DEFAULT-LOOP-TEMPLATES))]
+       [:div {:class "ds-card"}
+        [:div {:class "ds-between"}
+         [:span {:class "ds-section-h"} "Design loops"]
+         [:span {:class "ds-muted-sm"}
+          (cond at  (str "Anchored to step " at)
+                sel (str "Anchored to " (:tag sel))
+                :else "Reviews before applying")]]
+        [:div {:class "ds-loop-grid"}
+         (mapv (fn [tpl]
+                 [:button {:key (:id tpl)
+                           :class "ds-loop-tile"
+                           :data-ev-click (str "loop-run:" (:id tpl))}
+                  [:span {:class "ds-loop-name"} (:label tpl)]
+                  [:span {:class "ds-loop-desc"} (:summary tpl)]])
+               tpls)]
+        [:input {:id "design-loop-note"
+                 :aria-label "Guidance for loop"
+                 :class "ds-input ds-loop-in"
+                 :placeholder (if at
+                                (str "What should improve at step " at "?")
+                                "Optional note to guide the loop...")
+                 :value loop-note
+                 :data-ev-input "set-loop-note"}]])
 
      ;; Active / Completed Loop Review Card (Awaiting Human Approval)
      (render-loop-review-card locals)
@@ -1210,9 +1224,28 @@
                                              (vec (or (:pinned-contracts locals) [])))
                   :toast "Removed pinned flow."}})
 
+      (= term "loops-templates-loaded")
+      (let [rows (let [s (str (or raw-val ""))]
+                   (if (= "" s) [] (filterv (fn [x] (not= "" x)) (vec (ec.str/split s "\u001e")))))
+            tpls (mapv (fn [r]
+                         (let [fs (vec (ec.str/split r "\u001f"))
+                               at (fn [i d] (if (< i (count fs)) (let [x (nth fs i)] (if (= "" x) d x)) d))]
+                           {:id (at 0 "inner-repair")
+                            :label (at 1 "Loop")
+                            :summary (at 2 "")
+                            :needs-note? (= "1" (at 3 "0"))
+                            :allow-browser? (= "1" (at 4 "0"))}))
+                       rows)]
+        (if (> (count tpls) 0)
+          {:locals {:loop-templates tpls}}
+          {}))
+
       (ec.str/starts-with? term "loop-run:")
       (let [lid (ec.str/subs term 9 (count term))
-            lbl (or (some (fn [[k l _]] (when (= k lid) l)) LOOP-CARDS) "Design loop")
+            tpls (let [lt (:loop-templates locals)]
+                   (if (and (vector? lt) (> (count lt) 0)) lt DEFAULT-LOOP-TEMPLATES))
+            tpl  (some (fn [t] (when (= (:id t) lid) t)) tpls)
+            lbl  (or (:label tpl) "Design loop")
             sel (:selection locals)
             t-map (when sel
                     {:path (:path sel) :node_id (:node-id sel)
@@ -1233,7 +1266,7 @@
                              :step-n (:scenario-at locals)
                              :target t-map
                              :contracts contracts
-                             :allow-browser (= lid "pixel-geometry")
+                             :allow-browser (boolean (or (:allow-browser? tpl) (= lid "pixel-geometry")))
                              :model (or (:model locals) DEFAULT-MODEL-ID)}}})
 
       (= term "loop-result")
@@ -1250,8 +1283,10 @@
                             (if (= "" s) [] (filterv (fn [x] (not= "" x)) (vec (ec.str/split s "\u001e")))))
                 turn-rows (let [s (if (> (count secs) 3) (nth secs 3) "")]
                             (if (= "" s) [] (filterv (fn [x] (not= "" x)) (vec (ec.str/split s "\u001e")))))
-                src-str   (if (> (count secs) 4) (nth secs 4) code)
-                org-str   (if (> (count secs) 5) (nth secs 5) "")
+                chk-rows  (let [s (if (> (count secs) 4) (nth secs 4) "")]
+                            (if (= "" s) [] (filterv (fn [x] (not= "" x)) (vec (ec.str/split s "\u001e")))))
+                src-str   (if (> (count secs) 5) (nth secs 5) code)
+                cert-str  (if (> (count secs) 6) (nth secs 6) "")
                 res {:id (at hdr 0 "loop")
                      :loop-id (at hdr 1 "inner-repair")
                      :loop-label (at hdr 2 "Loop")
@@ -1278,8 +1313,11 @@
                      :turns (mapv (fn [r] (let [fs (vec (ec.str/split r "\u001f"))]
                                             {:turn (pint fs 0 0) :phase (at fs 1 "") :score (pint fs 2 0) :summary (at fs 3 "")}))
                                   turn-rows)
+                     :check-results (mapv (fn [r] (let [fs (vec (ec.str/split r "\u001f"))]
+                                                    {:id (at fs 0 "chk") :label (at fs 1 "") :ok? (= "1" (at fs 2 "1"))}))
+                                          chk-rows)
                      :source (if (= "" src-str) code src-str)
-                     :dossier-org org-str}]
+                     :certificate-html cert-str}]
             {:locals {:loop-busy? false
                       :loop-error nil
                       :loop-result res
@@ -1318,13 +1356,13 @@
                   (assoc-in [:locals :toast] (str "Approved " (:loop-label lr) " (" (:after-score lr) "/100)."))))))
         {})
 
-      (= term "loop-export-org")
+      (= term "loop-export-report")
       (if-let [lr (:loop-result locals)]
-        {:locals {:toast "Saved loop dossier (.ec.org)."
+        {:locals {:toast "Saved loop report (.html)."
                   :export-cmd {:id (next-id)
-                               :op "download-org"
-                               :title (str (or (:title lr) "design") "-" (or (:loop-id lr) "loop"))
-                               :code (or (:dossier-org lr) "")}}}
+                               :op "download-html"
+                               :title (str (or (:title lr) "design") "-" (or (:loop-id lr) "loop") "-report")
+                               :code (or (:certificate-html lr) "")}}}
         {})
 
       (= term "loop-dismiss")

@@ -1019,7 +1019,10 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
             const turns = (Array.isArray(j.turns) ? j.turns : []).map(t =>
               [String(t.turn || 0), sanitizeField(t.phase), String(t.score || 0), sanitizeField(t.summary)].join('\\x1f')
             ).join('\\x1e');
-            const payload = [hdr, vps, cands, turns, String(j.source || ''), String(j.dossier_org || '')].join('\\x1d');
+            const chks = (Array.isArray(j.check_results) ? j.check_results : []).map(c =>
+              [sanitizeField(c.id), sanitizeField(c.label), c.ok ? '1' : '0'].join('\\x1f')
+            ).join('\\x1e');
+            const payload = [hdr, vps, cands, turns, chks, String(j.source || ''), String(j.certificate_html || '')].join('\\x1d');
             dispatchFn('loop-result', payload);
           } else {
             dispatchFn('loop-error', j.error || ('Loop failed (HTTP ' + r.status + ')'));
@@ -1070,6 +1073,25 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
   let bootPromise = null;
   let stickyToast = null;
 
+  async function loadLoopTemplates() {
+    if (!serverAvailable || !dispatchFn) return;
+    try {
+      const r = await fetch('/api/loops/playbook', { headers: { Accept: 'application/json' } });
+      if (!r.ok) return;
+      const j = await r.json();
+      const list = Array.isArray(j.loops) ? j.loops : [];
+      if (!list.length) return;
+      const rows = list.map(t => [
+        sanitizeField(t.id),
+        sanitizeField(t.label),
+        sanitizeField(t.summary),
+        t.needs_note ? '1' : '0',
+        t.allow_browser ? '1' : '0'
+      ].join('\\x1f')).join('\\x1e');
+      dispatchFn('loops-templates-loaded', rows);
+    } catch (_) {}
+  }
+
   function register() {
     if (!window.Live || !window.Live.registerRegion) {
       setTimeout(register, 20);
@@ -1087,12 +1109,14 @@ html,body{margin:0;height:100%;background:var(--ds-bg);color:var(--ds-text);font
           const handled = await handleReturnFromAuth();
           if (!handled) pushAuth(null, stickyToast);
           loadCachedModels();
+          loadLoopTemplates();
           if (currentAuthSnapshot(null, null).connected) refreshModels(false);
         })();
       } else {
         bootPromise.then(() => {
           pushAuth(null, stickyToast);
           loadCachedModels();
+          loadLoopTemplates();
         });
       }
       bootPromise.then(() => syncModel(model));

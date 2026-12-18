@@ -1,0 +1,155 @@
+#+TITLE: Enchant Design — Loop Templates Sublanguage
+#+AUTHOR: Enchant Design
+#+TODO: QUEUED RUNNING VERIFYING REPAIRING AWAITING_HUMAN | PROVEN PROMOTED REFUTED
+#+PROPERTY: RATCHET_FLOOR 85
+#+PROPERTY: DEFAULT_MAX_TURNS 3
+#+PROPERTY: PLATEAU_EPSILON 1
+
+Each top-level headline below defines a reusable *Design Loop Template* in
+Enchant Design's declarative Org sublanguage. Adding or editing a template
+here (or dropping another =*.ec.org= file in =apps/design/templates/=)
+automatically updates both the live execution pipeline and the intuitive cards
+shown inside Enchant Design — without changing any UI code, and without ever
+exposing this format to end users or designers.
+
+* Auto-fix                                                      :fast:quality:
+:PROPERTIES:
+:TEMPLATE_ID: inner-repair
+:LABEL: Auto-fix
+:SUMMARY: Fixes flow, clarity, and copy issues until clean.
+:CATEGORY: quality
+:MAX_TURNS: 3
+:TARGET_SCORE: 90
+:RATCHET_FLOOR: 85
+:REQUIRES_HUMAN: true
+:NEEDS_NOTE: false
+:END:
+
+** Pipeline
+| Step | Op       | Args              | On Fail | Label           |
+|------+----------+-------------------+---------+-----------------|
+|    1 | evaluate | journey,contracts | witness | Check flows     |
+|    2 | repair   | witness           | retry   | Polish issues   |
+|    3 | guard    | contracts,ratchet | block   | Protect flows   |
+|    4 | review   | human-diff        | await   | Ready to review |
+
+** Checks
+- [X] all-contracts-kept :: Never break a pinned flow
+- [X] zero-jargon        :: Keep all copy in plain English
+- [X] accessible-inputs  :: Label every control clearly
+- [X] clear-primary-cta  :: Keep one unmistakable main action
+
+** Scoring
+| Axis       | Weight | Min |
+|------------+--------+-----|
+| functional |   0.35 |  90 |
+| clarity    |   0.35 |  85 |
+| ergonomics |   0.15 |  80 |
+| efficiency |   0.15 |  80 |
+
+* Screen fit                                                   :layout:mobile:
+:PROPERTIES:
+:TEMPLATE_ID: pixel-geometry
+:LABEL: Screen fit
+:SUMMARY: Checks phone and desktop fit, fixing tight spots.
+:CATEGORY: layout
+:MAX_TURNS: 2
+:TARGET_SCORE: 88
+:RATCHET_FLOOR: 85
+:REQUIRES_HUMAN: true
+:NEEDS_NOTE: false
+:ALLOW_BROWSER: true
+:END:
+
+** Pipeline
+| Step | Op       | Args                           | On Fail  | Label             |
+|------+----------+--------------------------------+----------+-------------------|
+|    1 | probe    | phone:390x844,desktop:1440x900 | span-fix | Inspect viewports |
+|    2 | span-fix | max:4                          | repair   | Fix tight spots   |
+|    3 | evaluate | journey,contracts              | witness  | Verify layout     |
+|    4 | guard    | contracts,ratchet              | block    | Protect flows     |
+|    5 | review   | human-diff                     | await    | Ready to review   |
+
+** Checks
+- [X] all-contracts-kept     :: Never break a pinned flow
+- [X] no-horizontal-overflow :: Fit cleanly on 390px phone screens
+- [X] touch-targets-44px     :: Keep buttons easy to tap
+- [X] wcag-aa-contrast       :: Keep text crisp and readable
+
+** Scoring
+| Axis       | Weight | Min |
+|------------+--------+-----|
+| functional |   0.25 |  85 |
+| clarity    |   0.20 |  80 |
+| ergonomics |   0.40 |  88 |
+| efficiency |   0.15 |  80 |
+
+* Best of 3                                                 :explore:creative:
+:PROPERTIES:
+:TEMPLATE_ID: pareto-swarm
+:LABEL: Best of 3
+:SUMMARY: Explores 3 directions and blends the best parts.
+:CATEGORY: explore
+:MAX_TURNS: 2
+:TARGET_SCORE: 92
+:RATCHET_FLOOR: 85
+:REQUIRES_HUMAN: true
+:NEEDS_NOTE: false
+:END:
+
+** Pipeline
+| Step | Op      | Args                                 | On Fail  | Label              |
+|------+---------+--------------------------------------+----------+--------------------|
+|    1 | diverge | atelier:dark,ledger:light,reactor:dark | continue | Explore 3 styles   |
+|    2 | rank    | pareto                               | continue | Compare strengths  |
+|    3 | blend   | clarity+flow                         | witness  | Blend best parts   |
+|    4 | guard   | contracts,ratchet                    | block    | Protect flows      |
+|    5 | review  | human-diff                           | await    | Ready to review    |
+
+** Checks
+- [X] all-contracts-kept :: Never break a pinned flow
+- [X] zero-jargon        :: Keep all copy in plain English
+- [X] clear-primary-cta  :: Keep one unmistakable main action
+
+** Scoring
+| Axis       | Weight | Min |
+|------------+--------+-----|
+| functional |   0.30 |  90 |
+| clarity    |   0.30 |  88 |
+| ergonomics |   0.20 |  85 |
+| efficiency |   0.20 |  85 |
+
+* Guided tweak                                                :human:contract:
+:PROPERTIES:
+:TEMPLATE_ID: human-contract
+:LABEL: Guided tweak
+:SUMMARY: Applies your note while protecting pinned flows.
+:CATEGORY: guided
+:MAX_TURNS: 2
+:TARGET_SCORE: 90
+:RATCHET_FLOOR: 85
+:REQUIRES_HUMAN: true
+:NEEDS_NOTE: true
+:NOTE_PLACEHOLDER: Tell me what to refine (e.g. switch to crisp light mode)...
+:END:
+
+** Pipeline
+| Step | Op       | Args              | On Fail | Label             |
+|------+----------+-------------------+---------+-------------------|
+|    1 | evaluate | journey,contracts | witness | Capture baseline  |
+|    2 | repair   | witness,note      | retry   | Apply your note   |
+|    3 | guard    | contracts,ratchet | block   | Protect flows     |
+|    4 | review   | human-diff        | await   | Ready to review   |
+
+** Checks
+- [X] all-contracts-kept :: Never break a pinned flow
+- [X] honor-human-note   :: Apply the designer's guidance faithfully
+- [X] zero-jargon        :: Keep all copy in plain English
+
+** Scoring
+| Axis       | Weight | Min |
+|------------+--------+-----|
+| functional |   0.35 |  90 |
+| clarity    |   0.30 |  85 |
+| ergonomics |   0.15 |  80 |
+| efficiency |   0.20 |  80 |
