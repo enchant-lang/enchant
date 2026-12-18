@@ -42,6 +42,7 @@
 ; never touched — the bug this closes.
 
 (ns ui.patterns.forms
+  "Derive accessible, validated UI forms directly from Datom schemas or defrecords."
   (:require [ui.components.controls :as ui]
             [ui.layout :as b]
             [ui.style.tokens :as t]))

@@ -1,4 +1,6 @@
-(ns scene.choreo (:require [scene.core :as s] [scene.camera :as camera] [scene.geometry :as geometry]))
+(ns scene.choreo
+  "Multi-object camera tracking and timeline animation choreography for 2D/3D scenes."
+  (:require [scene.core :as s] [scene.camera :as camera] [scene.geometry :as geometry]))
 (defn point? [p] (and (vector? p) (= 2 (count p)) (every? s/finite? p)))
 (defn formation [nodes]
   (when-not (and (vector? nodes) (seq nodes)) (s/fail "Formation needs an ordered node vector" {}))

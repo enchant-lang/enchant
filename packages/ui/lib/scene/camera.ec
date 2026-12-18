@@ -1,4 +1,6 @@
-(ns scene.camera (:require [scene.core :as s] [scene.geometry :as g]))
+(ns scene.camera
+  "2D/3D scene camera tracking, pose interpolation, sampling, and projection matrices."
+  (:require [scene.core :as s] [scene.geometry :as g]))
 (defn point? [value] (and (vector? value) (= 2 (count value)) (every? s/finite? value)))
 (defn pose! [pose]
   (when-not (and (point? (:center pose)) (s/finite? (:zoom pose)) (< 0 (:zoom pose))

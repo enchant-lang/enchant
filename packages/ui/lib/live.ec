@@ -20,6 +20,7 @@
 ; the reason — never a silent refusal, never a guess.
 
 (ns live
+  "Provably monotone live Datalog query watches with declared effects and purity verification."
   (:require [typed] [effects] [datom.change.watch]
             [compiler.datalog.parse :as parse]))
 

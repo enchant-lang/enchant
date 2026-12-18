@@ -23,7 +23,9 @@
 ;
 ; Deterministic: same style anywhere ⇒ same class ⇒ one rule.
 
-(ns ui.style.tokens (:require [data.bounded-cache :as cache-data]))
+(ns ui.style.tokens
+  "Design system tokens: spacing scale, color ramp, border radius, shadows, typography, and atomic styles."
+  (:require [data.bounded-cache :as cache-data]))
 
 ;; ════════════════════════════════════════════════════════════════════
 ;; 1. TOKENS

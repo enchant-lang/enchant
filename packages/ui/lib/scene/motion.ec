@@ -1,4 +1,6 @@
-(ns scene.motion (:require [scene.core :as s] [scene.geometry :as g]))
+(ns scene.motion
+  "Keyframe, easing, and spring motion sampling for 2D/3D scene objects."
+  (:require [scene.core :as s] [scene.geometry :as g]))
 (defn tween [opts t]
   (let [start (get opts :at 0) duration (get opts :duration 0.6)]
     (when-not (and (s/finite? t) (s/finite? start) (s/finite? duration) (>= duration 0))

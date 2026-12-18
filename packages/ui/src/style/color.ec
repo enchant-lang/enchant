@@ -29,6 +29,7 @@
 ; BEAM-side: colour maths goes through ui.style.color.tone (float maths on :math).
 
 (ns ui.style.color
+  "Perceptual color system, tone/weight paint roles, palettes, and CSS shadow formatting."
   (:require [ui.style.color.tone :as tone]
             [ui.style.protocols :as proto]))
 

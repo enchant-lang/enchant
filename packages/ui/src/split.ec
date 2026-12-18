@@ -64,6 +64,7 @@
 ;;   (split/start! app opts)      the authority alone, with a durable log
 ;;   (split/serve apps opts)      the JSON + event-stream face, for other clients
 (ns ui.split
+  "Split-authority desktop/web application host with resizable panes, sidebars, and live multi-seat sync."
   (:require [ui.internal.split.protocol :as wire]
             [ui.internal.split.authority :as authority]
             [ui.internal.split.seat :as seat]))

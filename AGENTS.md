@@ -20,7 +20,13 @@ servers, CLI tools, or UI apps—**always develop interactively inside the livin
 realm REPL** via `ec mcp` (the project realm tools) or `ec repl` / `ec realm
 serve` rather than running blind edit-file → batch-test → restart loops:
 
-1. **Develop inside the live Enchant project realm REPL:** Start by exploring
+1. **Discover Enchant APIs first with `enchant_ask` / `ec ask`:** Before grepping
+   files or guessing namespaces, query `enchant_ask` (modes: `search`, `modules`,
+   `doc`, `guide`, `callers`, `impact`, `similar`) or `./bin/ec ask "<question>"`
+   (supports `--ns <prefix>`, `--pure`, `--all`, `--json`). Run
+   `./bin/ec index --fetch-model` to enable local Model2Vec (`potion-code-16M-v2`)
+   semantic search and `./bin/ec index --stdlib` for zero-codebase-access fallback.
+2. **Develop inside the live Enchant project realm REPL:** Start by exploring
    and testing via `enchant_repl_eval` and `enchant_repl_discover` (or `ec repl`
    / `ec realm serve`). `ec mcp` automatically attaches to `.enchant/realm.sock`
    or boots a persistent project realm configured from `env.ec` (`:paths`,

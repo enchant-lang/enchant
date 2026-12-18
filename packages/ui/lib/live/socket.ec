@@ -38,6 +38,7 @@
 ; wraps these in a defserver.
 
 (ns live.socket
+  "LiveView WebSocket server process binding a pure Hiccup view to shared and session Datom connections."
   (:require [live.hiccup :as hiccup]
             [live.measure :as measure]
             [live.projection :as projection]
