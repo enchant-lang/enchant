@@ -7,6 +7,7 @@
 ;;   - CPU framebuffer fallback (`ec.gfx/*`)
 ;;   - Headless visual tests & HD-2D gaming viewports (`[:canvas ...]`)
 (ns ^:native ui.render.engine.scene
+  "Unified portable 7-op UI display-list IR compiler for GLES3, Vulkan SPIR-V, CPU framebuffer, and HD-2D canvases."
   (:require [compute.shader :as cshader]
             [ui.render.engine.layout :as layout]
             [ui.render.engine.geometry :as geom]

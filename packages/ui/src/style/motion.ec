@@ -5,7 +5,8 @@
 ;; and `gl_ec.rs` integrates `[x y w h alpha]` natively in Rust at display refresh
 ;; rate (60/120 FPS) without per-frame Enchant re-layout.
 
-(ns ui.style.motion)
+(ns ui.style.motion
+  "Declarative 120 FPS spring physics, easing transitions, and motion choreography for UI nodes.")
 
 (def springs
   "Critically-damped & expressive spring presets (`stiffness`, `damping`, `mass`)."

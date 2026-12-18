@@ -4,6 +4,7 @@
 ;; hand-assembled opcode duplication, supporting both 8-word legacy quads and
 ;; 12-word gradient-enabled quads!) and dispatches on Vulkan (`compute.gpu/*`).
 (ns ^:native ui.render.engine.shader
+  "Pure-Enchant SPIR-V 1.3 GPU UI rounded-quad and gradient compute shader compiler."
   (:require [compute.shader :as cshader]))
 
 (defn emit-ui-quad-shader

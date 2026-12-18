@@ -4,7 +4,9 @@
 ;; surface discipline as first-class reusable material tokens across Android,
 ;; Wayland (`ecwm`), and Loomux.
 
-(ns ui.style.material)
+(ns ui.style.material
+  "Optical glassmorphism and tactile surface material presets (:frosted-glass, :liquid-aero,
+   :obsidian-veil, :pill-glass, :tactile-paper, :braun-matte) with blur, specular, and corner radius.")
 
 (def materials
   "Named optical material presets consumed by `ui.render.engine.gl` -> `gl_ec.rs`."

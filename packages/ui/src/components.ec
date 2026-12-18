@@ -16,6 +16,8 @@
 ; identically in a static page and over a live socket.
 
 (ns ui.components
+  "Compound UI components: overlays (dialog, modal, drawer), navigation (tabs),
+   data display (table, facts, timeline, progress, kbd), and feedback (toast, empty/error states)."
   (:require [ui.style.tokens :as t]
             [ui.layout :as b]
             [ui.components.controls :as ui]

@@ -10,6 +10,8 @@
 ;;   • Wayland / Linux `ecwm` (`wl_egl_window` / DRM GBM + `gl_ec.rs`)
 
 (ns ui.render.engine.gl
+  "OpenGL ES 3.0 UI layout, hit-test, and GPU display-list compiler (backdrop shader,
+   Dual-Kawase frosted glass blur, SDF rounded rectangles, and native-DPI text)."
   (:require [clojure.string :as str]
             [ui.render.engine.scene :as scene]
             [ui.style.color :as paint]
