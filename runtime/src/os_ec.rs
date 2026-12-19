@@ -416,6 +416,7 @@ fn clone_exec(spec: &Value) -> Result<Value, String> {
         .map(|v| str_vec(&v).iter().filter_map(|s| parse_cap_num(s)).collect())
         .unwrap_or_default();
     let umask_val = opt(spec, "umask").and_then(|v| v.as_int()).map(|u| u as u32);
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let limit_nofile = opt(spec, "limit-nofile").and_then(|v| v.as_int()).filter(|&n| n > 0).map(|n| n as u64);
     let drop_groups = uid.is_some() || gid.is_some();
     let no_new_privs = opt(spec, "no-new-privs").map_or(uid.is_some() && ambient_caps.is_empty(), |v| v.is_truthy());
@@ -490,12 +491,15 @@ fn clone_exec(spec: &Value) -> Result<Value, String> {
     let attach_ctty = tty_fd_opt.is_some();
 
     // Pre-allocate CStrings for direct execvpe when LISTEN_PID must equal the forked child PID.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let need_listen_pid_exec = !inherit_fds.is_empty();
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let c_argv: Vec<CString> = if need_listen_pid_exec {
         argv.iter().map(|s| CString::new(s.as_str()).map_err(|_| "NUL in argv")).collect::<Result<_, _>>()?
     } else {
         Vec::new()
     };
+    #[cfg(any(target_os = "linux", target_os = "android"))]
     let c_env_base: Vec<CString> = if need_listen_pid_exec {
         env_pairs.iter()
             .map(|(k, v)| CString::new(format!("{}={}", k, v)).map_err(|_| "NUL in env"))
