@@ -119,10 +119,24 @@
               {:ns "browser.film" :doc "Replay actions in browser worlds"}
               {:ns "scenario" :doc "Describe multi-user histories, check outcomes, and replay demos"}
               {:ns "scenario.ux" :doc "UX auditing and DOM verification"}]
-    :example "(ns my.e2e (:require [browser.page :as page] [scenario.ux :as ux]))"}})
+    :example "(ns my.e2e (:require [browser.page :as page] [scenario.ux :as ux]))"}
+
+   "vc"
+   {:title   "Enchant Datom-Native Version Control (`ec vc`)"
+    :summary "Pure-Enchant SHA-256 version control with JJ workflows, polyglot structural merge, uKanren proofs, SSH/HTTP replication, and opt-in Git interop."
+    :tags    ["vc" "vcs" "evc" "git" "jj" "jujutsu" "commit" "rebase" "merge" "branch" "bookmark" "diff" "log" "undo" "bisect" "evchub"]
+    :modules [{:ns "vc" :doc "Public facade for opening, committing, rebasing, merging, querying, and replicating repositories"}
+              {:ns "vc.repo" :doc "Core repository lifecycle: init, takeover, status, commit, rebase, merge, undo, workspaces, attestations"}
+              {:ns "vc.merge" :doc "Algebraic conflict trees, patience line merge, structural Lisp merge, and recursive tree merge"}
+              {:ns "vc.polyglot" :doc "Tree-sitter and pure-Enchant structural parser for TypeScript, JS, Rust, Python, Go, and JSON"}
+              {:ns "vc.logic" :doc "uKanren DAG invariant verification, automated culprit bisect, and conflict-free merge planning"}
+              {:ns "vc.proto" :doc "Native EVC1 Datom-to-Datom replication over local, SSH, and HTTP evchub transports"}
+              {:ns "vc.hub" :doc "Hosted multi-repository evchub HTTP server"}
+              {:ns "vc.bridge.git" :doc "Opt-in Git SHA-1 boundary import, export, and index stat-cache seeding"}]
+    :example "(ns my.vc (:require [vc]))\n(let [r (:repo (vc/init! \"/tmp/demo\"))]\n  (vc/status! r))"}})
 
 (def top-level-module-hints
-  ["ui" "live" "scene" "gaming" "ec" "datom" "compute" "rig" "logic" "browser" "scenario" "dev" "gen" "auth" "integrations" "gateway" "compiler" "ecvm" "editor"])
+  ["ui" "live" "scene" "gaming" "ec" "datom" "compute" "rig" "vc" "logic" "browser" "scenario" "dev" "gen" "auth" "integrations" "gateway" "compiler" "ecvm" "editor"])
 
 (defn search-recipes
   "Match a natural-language query against curated capability guides and runnable recipes."

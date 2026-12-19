@@ -1,0 +1,100 @@
+#+TITLE: vc — Datom-Native Version Control for Enchant (`ec vc`)
+#+DESCRIPTION: Pure-Enchant SHA-256 version control with JJ workflows, polyglot structural merge, µKanren logic proofs, native SSH/HTTP replication, and opt-in Git compatibility.
+
+* Overview
+
+=vc= is Enchant's built-in, pure-Enchant version control package exposed both as
+a library (=vc=, =vc.*=) and via the =ec vc= CLI command.
+
+Instead of shelling out to =git= or storing mutable lockfiles on the hot path,
+=vc= models the entire repository inside a durable Datom temporal database
+(=.evc/db=) backed by hardware-accelerated SHA-256 content-addressed blobs and
+persistent trees (=.evc/blobs=, =.evc/trees=, =.evc/commits=).
+
+* Highlights
+
+- *Zero-index JJ workflow:* The working copy is always an active commit with a
+  stable Change ID (=ec vc status=, =new=, =describe=, =commit=, =edit=,
+  =squash=, =abandon=, =rebase=, =bookmark=). Rewriting an ancestor
+  automatically rebases active descendants, and =ec vc undo= / =ec vc op restore=
+  time-travels any mutation atomically via =datom/as-of=.
+- *Mergiraf-style polyglot structural merge:* 3-way merges operate over parsed
+  top-level definitions for Enchant/Lisp (=vc.merge=) and non-Lisp languages
+  (=vc.polyglot=, using native Tree-sitter =ec.ts= for TypeScript, JavaScript,
+  Rust, Python, Go, and JSON with a pure-Enchant structural fallback). True
+  conflicts are stored algebraically as first-class conflict trees rather than
+  blocking a rebase or merge.
+- *µKanren relational reasoning (=vc.logic=):* Verify DAG invariants, find
+  regression culprits (=bisect=), and compute conflict-free merge plans
+  declaratively over Datom facts.
+- *High-throughput concurrent pushes (=vc.push=):* Group-commit coordinator that
+  batches simultaneous pushes to the same bookmark and auto-merges disjoint
+  changes without ref lock contention.
+- *Native Datom-to-Datom replication (=vc.proto=, =vc.hub=):* Replicates SHA-256
+  commits, trees, blobs, bookmarks, Change IDs, and =:proof/*= verification
+  attestations over local bare folders, plain SSH (=user@host:/srv/repo.evc=,
+  invoking =ec vc upload-pack= / =receive-pack=), or the built-in HTTP =evchub=
+  server (=ec vc hub serve=).
+- *Opt-in Git boundary (=vc.bridge.git=):* Take over any existing Git repo
+  once (=ec vc takeover=), work 100% natively in Datom thereafter, and export
+  or sync bit-exact Git SHA-1 objects/refs only when collaborating with legacy
+  Git clients (=ec vc export-git=, =ec vc sync-git=, =ec vc init --git=).
+- *Supervised live topology (=vc.system=):* Declarative =rig= blueprint wiring
+  the object store, durable Datom owner, and optional native =inotify= watcher.
+
+* CLI Quick Start
+
+#+begin_src sh
+# Create a new pure Datom-native repository (no .git/ created)
+ec vc init
+
+# Or take over an existing Git repository
+ec vc takeover
+
+# Everyday workflow (all commands support --json)
+ec vc status --json
+ec vc describe -m "Implement feature"
+ec vc new -m "Next change"
+ec vc log
+ec vc undo
+
+# Relational reasoning & verification
+ec vc logic verify --json
+ec vc attest test --passed --note "ec test vc"
+
+# Native SSH / local / evchub replication
+ec vc init --bare /srv/repos/app.evc
+ec vc remote add origin /srv/repos/app.evc
+ec vc push origin main
+ec vc hub serve --dir /srv/repos --port 7890
+
+# Opt-in Git compatibility at the edge
+ec vc export-git
+ec vc sync-git
+#+end_src
+
+* Public Namespaces
+
+| Namespace | Purpose |
+|-----------+---------|
+| =vc= | Curated public facade for programmatic repository use |
+| =vc.repo= | Core repository operations (init, takeover, commit, rebase, merge, undo, workspaces, attestations) |
+| =vc.store= | Native SHA-256 content-addressed blob, tree, and commit store |
+| =vc.schema= | Datom schema for commits, changes, bookmarks, workspaces, stat cache, defs, and proofs |
+| =vc.dag= | Generation-numbered DAG algorithms, LCA, revset evaluator, and Datalog queries |
+| =vc.merge= | Algebraic conflict trees, patience line merge, structural Lisp merge, recursive tree merge |
+| =vc.polyglot= | Tree-sitter and pure-Enchant structural parser for TS/JS/Rust/Python/Go/JSON |
+| =vc.worktree= | Batched =ls-stat= worktree scanner, sharded stat cache, selective materializer, def indexer |
+| =vc.logic= | µKanren relational verification, automated culprit search, and conflict-free merge planning |
+| =vc.push= | Group-commit concurrent push coordinator with automatic disjoint merging |
+| =vc.proto= | Native =EVC1:= Datom-to-Datom wire protocol over local, SSH, and HTTP transports |
+| =vc.hub= | Multi-repository HTTP =evchub= server |
+| =vc.system= | Rig-supervised live repository component topology |
+| =vc.bridge.git= | Opt-in Git SHA-1 boundary import, export, and index stat-cache seeding |
+| =vc.cli= | =ec vc= CLI argument parser, command dispatcher, and JSON/human formatters |
+
+* Internal Namespaces
+
+=vc.internal.main=, =vc.internal.sha1=, =vc.internal.git.objects=, and
+=vc.internal.git.refs= are package-private internals used by the CLI entrypoint
+and the opt-in Git boundary bridge.

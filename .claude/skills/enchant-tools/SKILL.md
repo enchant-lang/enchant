@@ -10,6 +10,8 @@ Run `./bin/ec smell --json` at the repository root. Use `--git REV` for all chan
 
 For declarative blueprint reconciliation (`rig.core/step`), Datom-backed state & history (`rig.store`), managed OS process trees, and fuzz/exhaustive testing (`rig.sim`, `rig.explore`), use `rig` (`ec ask modules rig --tree`, `packages/rig/README.ec.org`, `examples/rig/run.ec`).
 
+For Datom-native SHA-256 version control with JJ workflows, polyglot structural merge, uKanren proofs, SSH/HTTP (`evchub`) replication, and opt-in Git compatibility, use `ec vc` (`ec vc status --json`, `ec ask modules vc --tree`, `packages/vc/README.ec.org`).
+
 
 # Enchant Practical Development Toolbelt — Deep Understanding, Live Experimentation & Automatic Guarantees
 

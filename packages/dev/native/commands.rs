@@ -493,6 +493,12 @@ const NAMED_SUITES: &[NamedSuite] = &[
         paths: &["tests/ec/workspace"],
         doc: "Living workspace, transactions, and editing",
     },
+    NamedSuite {
+        name: "vc",
+        aliases: &[],
+        paths: &["tests/ec/vc"],
+        doc: "Datom-native version control, structural merge, and replication",
+    },
 ];
 
 fn lookup_named_suite(token: &str) -> Option<&'static NamedSuite> {
@@ -520,6 +526,7 @@ fn native_group_info(group: &str) -> (usize, String, &'static str) {
         "reactive" => (3, "Reactive".to_string(), "DBSP, lenses, DOM"),
         "runtime" => (4, "Runtime".to_string(), "Actors, MPK, io_uring"),
         "ml" => (5, "ML & GPU".to_string(), "Tensors, SPIR-V, AVX2"),
+        "vc" => (6, "VC".to_string(), "Datom VCS, merge, replication"),
         other => {
             let mut chars = other.chars();
             let title = match chars.next() {

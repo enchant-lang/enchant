@@ -16,7 +16,7 @@ echo '(ns example.local)' >src/example/local.ec
 "$ec" ask modules ec --json >ec.json
 "$ec" ask modules dev --json >dev.json
 "$ec" ask modules ui --tree --json >ui.json
-for root in integrations gateway auth datom ecvm editor rig; do
+for root in integrations gateway auth datom ecvm editor rig vc; do
   "$ec" ask modules "$root" --json >"$root.json"
 done
 "$ec" ask modules --all --json >all.json
@@ -26,7 +26,7 @@ def modules(file):
     data = json.load(open(file + '.json'))
     assert not data['errors'], data['errors']
     return {r['name']:r for r in data['results']}
-assert set(modules('roots')) == {'ec', 'ecvm', 'ui', 'datom', 'auth', 'logic', 'integrations', 'gateway', 'compiler', 'dev', 'compute', 'gen', 'scenario', 'browser', 'editor', 'rig', 'live', 'scene', 'example'}
+assert set(modules('roots')) == {'ec', 'ecvm', 'ui', 'datom', 'auth', 'logic', 'integrations', 'gateway', 'compiler', 'dev', 'compute', 'gen', 'scenario', 'browser', 'editor', 'rig', 'vc', 'live', 'scene', 'example'}
 assert set(modules('ec')) == {'ec.'+n for n in 'core data io protocol system'.split()}
 assert set(modules('dev')) == {'dev.'+n for n in 'ask benchmark build cli cluster connections install math mcp mesh migrate notebook perf-smells prim-oracle realm repair repl review smell source test verify workspace'.split()}
 assert {'gateway.client', 'gateway.catalog', 'gateway.policy'} <= set(modules('gateway'))
@@ -40,12 +40,13 @@ for root, children in {
     'ecvm': 'control device guest hypervisor network test',
     'editor': 'experiment notebook review view web workspace',
     'rig': 'core ecinit explore mesh podman sim store',
+    'vc': 'bridge cli dag hub logic merge polyglot proto push repo schema store system worktree',
 }.items():
     names = modules(root)
     assert set(names) == {root + '.' + part for part in children.split()}, names
     assert all(module['doc'] for module in names.values()), names
 all_names = modules('all')
-for internal in ['editor.internal.components', 'dev.review.internal.main', 'dev.review.internal.edit', 'dev.connections.cli', 'gateway.protocol', 'gateway.main']:
+for internal in ['editor.internal.components', 'dev.review.internal.main', 'dev.review.internal.edit', 'dev.connections.cli', 'gateway.protocol', 'gateway.main', 'vc.internal.main', 'vc.internal.sha1']:
     assert all_names[internal]['visibility'] == 'internal'
 assert {'integrations.gateway.client', 'integrations.gateway.protocol', 'integrations.catalog', 'apis.wire', 'workbench', 'workbench.editor.views', 'workbench.editor.view', 'auth.password',
         'ecvm.boot', 'datom.store-fjall'}.isdisjoint(all_names)

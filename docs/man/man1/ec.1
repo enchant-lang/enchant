@@ -299,6 +299,140 @@ Examples:
   ec review run fare
 .fi
 .RE
+.TP
+.B ec vc <command> [ARGS...] [\-\-json]
+Pure\-Enchant version control backed by a durable Datom temporal database (.evc/db) and native SHA\-256 content\-addressed storage. Features JJ\-style working\-copy commits, stable Change IDs, auto\-rebasing descendants, atomic undo via datom/as\-of, Mergiraf\-style polyglot structural 3\-way merge (Enchant + Tree\-sitter), uKanren logic proofs, native SSH/local/HTTP (evchub) replication, and opt\-in Git boundary interop.
+.RS
+.TP
+.B init
+Initialize a pure Datom\-native SHA\-256 repository (or \-\-bare / \-\-git)
+.TP
+.B takeover
+Take over an existing Git repo into Datom SHA\-256 storage once
+.TP
+.B clone
+Clone a native local, SSH, or evchub repository
+.TP
+.B status
+Snapshot working copy via sharded stat cache and show status
+.TP
+.B log
+Render commit DAG with stable Change IDs, bookmarks, and proofs
+.TP
+.B diff
+Show file and structural definition diffs
+.TP
+.B new
+Create a new working\-copy change on top of a revision
+.TP
+.B describe
+Update the description of a change (auto\-rebases descendants)
+.TP
+.B commit
+Finalize current change with a message and open a fresh working copy
+.TP
+.B edit
+Switch working copy to edit an existing change
+.TP
+.B squash
+Squash working\-copy changes into its parent
+.TP
+.B abandon
+Abandon a change and auto\-rebase descendants onto its parents
+.TP
+.B rebase
+Rebase a revision onto a destination (\-\-dry\-run for zero\-write preview)
+.TP
+.B merge
+Structural 3\-way merge with algebraic conflict trees
+.TP
+.B bookmark
+List, set, or delete named bookmarks
+.TP
+.B op
+Inspect Datom operation log or restore any historical transaction
+.TP
+.B undo
+Atomically undo the last mutation via datom/as\-of
+.TP
+.B workspace
+Manage isolated multi\-agent working copies sharing one Datom store
+.TP
+.B attest
+Attach or list cryptographic :proof/* verification attestations
+.TP
+.B logic
+Run uKanren DAG verification, culprit bisect, or conflict\-free merge planning
+.TP
+.B revset
+Evaluate a JJ\-style revset expression
+.TP
+.B q
+Execute a raw Datalog query directly against the repository DB
+.TP
+.B remote
+Manage native local, SSH, HTTP evchub, or opt\-in Git remotes
+.TP
+.B fetch
+Fetch commits, refs, and proofs from a remote
+.TP
+.B pull
+Fetch from a remote and advance or merge the working copy
+.TP
+.B push
+Push bookmarks to a remote (with server\-side auto\-merge on contention)
+.TP
+.B hub
+Run the hosted multi\-repository evchub HTTP server (`hub serve`)
+.TP
+.B export\-git
+Opt\-in boundary export of bit\-exact Git SHA\-1 objects and refs
+.TP
+.B sync\-git
+Opt\-in boundary import of external commits/refs from .git/
+.RE
+.RS
+.TP
+.B \-\-json
+Emit canonical JSON output for agents and scripts
+.TP
+.B \-\-bare
+Create a bare Datom\-native SHA\-256 repository (init)
+.TP
+.B \-\-git
+Opt in to exporting a colocated .git/ mirror (init)
+.TP
+.B \-m, \-\-message <MSG>
+Commit or change description message
+.TP
+.B \-r, \-\-rev <REV>
+Target revision, change ID, bookmark, or revset
+.TP
+.B \-d, \-\-dest <REV>
+Destination revision for rebase
+.TP
+.B \-\-dry\-run
+Speculatively evaluate rebase via datom/with without mutating
+.TP
+.B \-\-port <PORT>
+HTTP port for `ec vc hub serve` (default 7890)
+.TP
+.B \-\-dir <DIR>
+Repository root directory for `ec vc hub serve`
+.RE
+.RS
+.PP
+Examples:
+.nf
+  ec vc init
+  ec vc takeover
+  ec vc status \-\-json
+  ec vc commit \-m "Add feature"
+  ec vc logic verify \-\-json
+  ec vc hub serve \-\-dir /srv/repos \-\-port 7890
+  ec vc export\-git
+.fi
+.RE
 .SS DISCOVER • explore code without running it
 .TP
 .B ec ask [OPTIONS] <question|modules|doc|callers|impact|reachable|symbols|dead\-code> [target] [paths...]
@@ -538,6 +672,9 @@ Runs named test subcommands (all, compat, clojure, clojurescript, sci, jank, jol
 
 .TP
 .B workspace
+
+.TP
+.B vc
 
 .TP
 .B list

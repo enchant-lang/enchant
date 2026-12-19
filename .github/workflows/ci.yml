@@ -301,7 +301,7 @@ jobs:
             tests/ec/runtime/package_boundaries_test.ec \
             tests/ec/datom tests/ec/data tests/ec/code \
             tests/ec/workspace tests/ec/repl "${api_tests[@]}" \
-            tests/ec/auth tests/ec/live --json
+            tests/ec/auth tests/ec/live tests/ec/vc --json
       - name: Rehearse self-install, standalone app install, and qualification
         run: |
           set -euo pipefail
