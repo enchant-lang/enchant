@@ -47,6 +47,11 @@
         :> (str "(" (emit-glsl-expr (nth args 0)) " > " (emit-glsl-expr (nth args 1)) ")")
         :<= (str "(" (emit-glsl-expr (nth args 0)) " <= " (emit-glsl-expr (nth args 1)) ")")
         :>= (str "(" (emit-glsl-expr (nth args 0)) " >= " (emit-glsl-expr (nth args 1)) ")")
+        :== (str "(" (emit-glsl-expr (nth args 0)) " == " (emit-glsl-expr (nth args 1)) ")")
+        :!= (str "(" (emit-glsl-expr (nth args 0)) " != " (emit-glsl-expr (nth args 1)) ")")
+        :and (str "(" (str/join " && " (map emit-glsl-expr args)) ")")
+        :or (str "(" (str/join " || " (map emit-glsl-expr args)) ")")
+        :not (str "(!" (emit-glsl-expr (nth args 0)) ")")
         :if (str "(" (emit-glsl-expr (nth args 0)) " ? " (emit-glsl-expr (nth args 1)) " : " (emit-glsl-expr (nth args 2)) ")")
         :vec2 (call-glsl "vec2" args)
         :vec3 (call-glsl "vec3" args)
@@ -90,10 +95,26 @@ float ecSdChamferBox(vec2 p, vec2 b, float cut) {
   return max(boxD, diagD);
 }")
 
-(defn- glsl-type [t]
+(defn- canonical-type [t]
   (case t
+    (:f32 :float) :f32
+    (:i32 :int) :i32
+    (:u32 :uint) :u32
+    :bool :bool
+    :vec2 :vec2
+    :vec3 :vec3
+    :vec4 :vec4
+    :mat3 :mat3
+    :mat4 :mat4
+    :sampler2d :sampler2d
+    t))
+
+(defn- glsl-type [t]
+  (case (canonical-type t)
     :f32 "float"
     :i32 "int"
+    :u32 "uint"
+    :bool "bool"
     :vec2 "vec2"
     :vec3 "vec3"
     :vec4 "vec4"
@@ -113,11 +134,91 @@ float ecSdChamferBox(vec2 p, vec2 b, float cut) {
     (str "  if (" (emit-glsl-expr (nth stmt 1)) ") discard;")
     (and (vector? stmt) (= :return-color (first stmt)))
     (str "  fragColor = " (emit-glsl-expr (nth stmt 1)) ";")
+    (and (vector? stmt) (= :return (first stmt)))
+    (str "  return " (emit-glsl-expr (nth stmt 1)) ";")
+    (and (vector? stmt) (= :set-position (first stmt)))
+    (str "  gl_Position = " (emit-glsl-expr (nth stmt 1)) ";")
+    (and (vector? stmt) (= :set-point-size (first stmt)))
+    (str "  gl_PointSize = " (emit-glsl-expr (nth stmt 1)) ";")
+    (and (vector? stmt) (= :when (first stmt)))
+    (str "  if (" (emit-glsl-expr (nth stmt 1)) ") {\n"
+         (str/join "\n" (map emit-glsl-stmt (subvec stmt 2)))
+         "\n  }")
+    (and (vector? stmt) (= :if (first stmt)))
+    (str "  if (" (emit-glsl-expr (nth stmt 1)) ") {\n"
+         (str/join "\n" (map emit-glsl-stmt (nth stmt 2)))
+         "\n  } else {\n"
+         (str/join "\n" (map emit-glsl-stmt (nth stmt 3)))
+         "\n  }")
     :else (str "  " (emit-glsl-expr stmt) ";")))
+
+(defn- emit-glsl-fn
+  "Emit a declarative pure-Enchant GLSL helper function `{:name :returns :params :stmts}`."
+  [{:keys [name returns params stmts]}]
+  (let [sig (str (glsl-type returns) " " (glsl-sym name) "("
+                 (str/join ", " (map (fn [[t p]] (str (glsl-type t) " " (glsl-sym p))) (or params [])))
+                 ") {")]
+    (str/join "\n" (concat [sig] (map emit-glsl-stmt (or stmts [])) ["}"]))))
+
+(defn- normalize-typed-decl [[t s]]
+  [(canonical-type t) (glsl-sym s)])
+
+(defn- emit-attr-decl [attr]
+  (let [t (glsl-type (nth attr 0))
+        s (glsl-sym (nth attr 1))
+        loc (when (>= (count attr) 3) (nth attr 2))]
+    (if (integer? loc)
+      (str "layout(location = " loc ") in " t " " s ";")
+      (str "in " t " " s ";"))))
+
+(defn compile-vertex-glsl-es300
+  "Compile a declarative Enchant vertex shader spec into a cached `#version 300 es`
+   GLSL string + typed interface metadata + deterministic SHA-256 hash.
+
+   Spec map:
+     :name        optional shader name
+     :attributes  vector of `[type sym]` or `[type sym location]` vertex inputs
+     :outputs     vector of `[type sym]` varyings passed to fragment stage
+     :uniforms    vector of `[type sym]` uniforms
+     :textures    optional vector of sampler2D names
+     :helpers     optional extra GLSL helper code
+     :stmts       ordered vector of statements (`[:def ...]`, `[:set sym expr]`,
+                  `[:set-position expr]`, `[:when ...]`, `[:if ...]`) or `:position` expr."
+  [spec]
+  (let [attrs    (or (:attributes spec) [])
+        outputs  (or (:outputs spec) [])
+        uniforms (or (:uniforms spec) [])
+        textures (or (:textures spec) [])
+        stmts    (or (:stmts spec)
+                     (when-let [p (:position spec)] [[:set-position p]])
+                     [[:set-position [:vec4 0.0 0.0 0.0 1.0]]])
+        lines    (concat
+                   ["#version 300 es"
+                    "precision highp float;"
+                    "precision highp int;"]
+                   (map emit-attr-decl attrs)
+                   (map (fn [[t s]] (str "out " (glsl-type t) " " (glsl-sym s) ";")) outputs)
+                   (map (fn [[t s]] (str "uniform " (glsl-type t) " " (glsl-sym s) ";")) uniforms)
+                   (map (fn [s] (str "uniform sampler2D " (glsl-sym s) ";")) textures)
+                   (map emit-glsl-fn (or (:fns spec) []))
+                   (when-let [h (:helpers spec)] [h])
+                   ["void main() {"]
+                   (map emit-glsl-stmt stmts)
+                   ["}"])
+        src      (str/join "\n" lines)]
+    {:name (or (:name spec) :unnamed)
+     :stage :vertex
+     :target :glsl-es-300
+     :attributes (mapv (fn [a] [(canonical-type (nth a 0)) (glsl-sym (nth a 1))]) attrs)
+     :outputs (mapv normalize-typed-decl outputs)
+     :uniforms (mapv normalize-typed-decl uniforms)
+     :textures (mapv glsl-sym textures)
+     :glsl src
+     :hash (ec.io.crypto/sha256 src)}))
 
 (defn compile-glsl-es300
   "Compile a declarative Enchant fragment shader spec into a cached `#version 300 es`
-   GLSL string + deterministic key hash.
+   GLSL string + typed interface metadata + deterministic SHA-256 hash.
 
    Spec map:
      :name      optional shader name
@@ -143,15 +244,71 @@ float ecSdChamferBox(vec2 p, vec2 b, float cut) {
                    (map (fn [[t s]] (str "uniform " (glsl-type t) " " (glsl-sym s) ";")) uniforms)
                    (map (fn [s] (str "uniform sampler2D " (glsl-sym s) ";")) textures)
                    [glsl-sdf-helpers]
+                   (map emit-glsl-fn (or (:fns spec) []))
                    (when-let [h (:helpers spec)] [h])
                    ["void main() {"]
                    (map emit-glsl-stmt stmts)
                    ["}"])
         src      (str/join "\n" lines)]
     {:name (or (:name spec) :unnamed)
+     :stage :fragment
      :target :glsl-es-300
+     :inputs (mapv normalize-typed-decl inputs)
+     :uniforms (mapv normalize-typed-decl uniforms)
+     :textures (mapv glsl-sym textures)
      :glsl src
      :hash (ec.io.crypto/sha256 src)}))
+
+(defn compile-program
+  "Compile a paired vertex + fragment GLSL ES 3.00 program from Enchant shader specs
+   (or already-compiled stage maps) and statically verify stage interfaces:
+   every fragment `:inputs` varying must be produced by vertex `:outputs` with the
+   same name and type, and shared `:uniforms` must agree on type across stages."
+  [spec]
+  (let [vs-in (:vertex spec)
+        fs-in (:fragment spec)
+        _ (when-not (and (map? vs-in) (map? fs-in))
+            (throw (ex-info "Program requires :vertex and :fragment shader specs"
+                            {:kind :shader-program-invalid})))
+        vs (if (and (= :vertex (:stage vs-in)) (string? (:glsl vs-in)))
+             vs-in
+             (compile-vertex-glsl-es300 vs-in))
+        fs (if (and (= :fragment (:stage fs-in)) (string? (:glsl fs-in)))
+             fs-in
+             (compile-glsl-es300 fs-in))
+        out-map (into {} (map (fn [[t n]] [n t]) (:outputs vs)))
+        _ (doseq [[in-t in-n] (:inputs fs)]
+            (let [out-t (get out-map in-n)]
+              (when-not out-t
+                (throw (ex-info (str "Fragment input '" in-n "' is not written by vertex shader")
+                                {:kind :shader-interface-mismatch
+                                 :varying in-n :expected-type in-t :vertex-outputs (:outputs vs)})))
+              (when-not (= out-t in-t)
+                (throw (ex-info (str "Varying '" in-n "' type mismatch: vertex emits " out-t ", fragment expects " in-t)
+                                {:kind :shader-interface-mismatch
+                                 :varying in-n :vertex-type out-t :fragment-type in-t})))))
+        uniform-acc
+        (reduce (fn [{:keys [seen order]} [t n]]
+                  (if-let [prev (get seen n)]
+                    (if (= prev t)
+                      {:seen seen :order order}
+                      (throw (ex-info (str "Uniform '" n "' type conflict across stages: " prev " vs " t)
+                                      {:kind :shader-uniform-conflict
+                                       :uniform n :vertex-type prev :fragment-type t})))
+                    {:seen (assoc seen n t) :order (conj order [t n])}))
+                {:seen {} :order []}
+                (concat (:uniforms vs) (:uniforms fs)))
+        textures (vec (distinct (concat (:textures vs) (:textures fs))))]
+    {:name (or (:name spec) (:name vs) (:name fs) :unnamed)
+     :target :glsl-es-300
+     :vertex vs
+     :fragment fs
+     :attributes (:attributes vs)
+     :outputs (:outputs vs)
+     :inputs (:inputs fs)
+     :uniforms (:order uniform-acc)
+     :textures textures
+     :hash (ec.io.crypto/sha256 (str (:hash vs) ":" (:hash fs)))}))
 
 ;; ── Paint Stack -> GLSL ES 3.00 Lowering ────────────────────────────────────
 
