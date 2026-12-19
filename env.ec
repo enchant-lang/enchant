@@ -37,6 +37,7 @@
          "apps/noctiluca/src"
          "apps/calibre/src"
          "apps/enchantos/systools/src"
+         "apps/remarkable/src"
          "runtime/bootstrap"]
  :aliases
  {:examples {:extra-paths ["examples"]}

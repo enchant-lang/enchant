@@ -601,3 +601,63 @@
            :one-place-app one-place-app
            :design-adherence adherence-by-page
            :scale-report scale-report)))
+
+;; ── Spatial Orientation, Entity Context & First-Paint Contrast Oracle ───────
+
+(defn evaluate-spatial-and-context
+  "Audit higher-order workspace ergonomics across a multi-screen Hiccup map
+   `{page-key hiccup-tree}` and optional stylesheet string:
+     1. Bird's-Eye Spatial Sidebar (penalizes single-column traps with no <aside>/sidebar)
+     2. Gestalt Nav-vs-Filter Separation (penalizes mixing `?filter=`/`?venture=` query
+        filters inside sidebar navigation links instead of a dedicated in-page filter bar)
+     3. Entity Context Completeness (penalizes dead-end detail panels lacking cross-links)
+     4. First-Paint Anti-Washout (penalizes opacity:0 entrance keyframes on hero content)
+     5. Zero-Context Page Lede & Clear Entry CTA"
+  [{:keys [pages css detail-pages] :or {detail-pages []}}]
+  (let [walk-flags
+        (fn [tree]
+          (let [st (atom {:sidebar? false :mixed-nav-filter? false :context? false :lede? false :cta? false})]
+            (letfn [(go [n in-sb?]
+                      (cond
+                        (and (vector? n) (seq n) (keyword? (first n)))
+                        (let [tag (first n)
+                              attrs (if (and (> (count n) 1) (map? (second n))) (second n) {})
+                              kids (if (and (> (count n) 1) (map? (second n))) (subvec n 2) (subvec n 1))
+                              cls (str/lower-case (str (or (:class attrs) "")))
+                              href (str (or (:href attrs) ""))
+                              now-sb? (or in-sb? (= tag :aside) (str/includes? cls "sidebar"))]
+                          (when (or (= tag :aside) (str/includes? cls "sidebar"))
+                            (swap! st assoc :sidebar? true))
+                          (when (and now-sb? (= tag :a)
+                                     (or (str/includes? href "filter=") (str/includes? href "venture=")))
+                            (swap! st assoc :mixed-nav-filter? true))
+                          (when (or (str/includes? cls "context-links") (str/includes? cls "linked"))
+                            (swap! st assoc :context? true))
+                          (when (or (str/includes? cls "lede") (str/includes? cls "subtitle"))
+                            (swap! st assoc :lede? true))
+                          (when (or (str/includes? cls "btn-primary") (= tag :button))
+                            (swap! st assoc :cta? true))
+                          (doseq [k kids] (go k now-sb?)))
+                        (sequential? n) (doseq [k n] (go k in-sb?))))]
+              (go tree false)
+              @st)))
+        per-page (into {} (for [[k t] pages] [k (walk-flags t)]))
+        sidebar-ok? (and (seq per-page) (every? :sidebar? (vals per-page)))
+        nav-sep-ok? (and (seq per-page) (not-any? :mixed-nav-filter? (vals per-page)))
+        context-ok? (if (seq detail-pages)
+                      (every? #(:context? (get per-page %)) detail-pages)
+                      (boolean (some :context? (vals per-page))))
+        lede-ok? (and (seq per-page) (every? :lede? (vals per-page)))
+        no-washout? (not (str/includes? (str (or css "")) "from{opacity:0"))
+        score (+ (if sidebar-ok? 24 4)
+                 (if nav-sep-ok? 22 4)
+                 (if context-ok? 20 6)
+                 (if no-washout? 18 6)
+                 (if lede-ok? 16 6))]
+    {:score score
+     :passed? (and (>= score 85) sidebar-ok? nav-sep-ok? no-washout?)
+     :checks {:birdseye-sidebar sidebar-ok?
+              :gestalt-nav-filter-separation nav-sep-ok?
+              :entity-context-completeness context-ok?
+              :first-paint-anti-washout no-washout?
+              :zero-context-lede lede-ok?}}))

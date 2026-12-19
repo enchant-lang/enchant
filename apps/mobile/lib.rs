@@ -55,6 +55,8 @@ pub mod ft_font;
 pub mod ttf_font;
 #[path = "../../packages/ui/native/wl_ec.rs"]
 pub mod wl_ec;
+#[path = "../../packages/ui/native/rm_ec.rs"]
+pub mod rm_ec;
 #[path = "../../packages/ui/native/wl_font8x8.rs"]
 pub mod wl_font8x8;
 #[path = "../../packages/ui/native/gl_ec.rs"]

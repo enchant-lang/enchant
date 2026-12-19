@@ -187,12 +187,100 @@
       (str/replace "\r" "\\r")
       (str/replace "${" "\\${")))
 
+(defn- escape-indented [s]
+  (-> (str s)
+      (str/replace "''" "'''")
+      (str/replace "${" "''${")))
+
+(defn- valid-nix-path? [s]
+  (and (string? s)
+       (> (count s) 0)
+       (boolean (re-find #"^[A-Za-z0-9._/+~-]+$" s))))
+
+(defn- valid-attr-chain? [s]
+  (and (string? s)
+       (> (count s) 0)
+       (boolean (re-find #"^[A-Za-z_][A-Za-z0-9_'-]*(\.[A-Za-z_][A-Za-z0-9_'-]*)*$" s))))
+
 (defn- emit-key [k]
   (let [s (if (keyword? k) (name k) (str k))]
     (if (safe-ident? s) s (str "\"" (escape-nix-str s) "\""))))
 
+(declare emit)
+
+(defn- emit-interp-part [p]
+  (cond
+    (string? p) (escape-nix-str p)
+    (and (map? p) (:nix/expr p)) (str "${" (:nix/expr p) "}")
+    (and (map? p) (:nix/pkg p))
+    (let [pkg (name (:nix/pkg p))]
+      (when-not (valid-attr-chain? pkg)
+        (throw (ex-info "Invalid :nix/pkg name" {:pkg pkg})))
+      (str "${pkgs." pkg "}"))
+    (and (map? p) (:nix/bin p))
+    (let [[pkg bin] (:nix/bin p)
+          pname (name pkg)]
+      (when-not (valid-attr-chain? pname)
+        (throw (ex-info "Invalid :nix/bin pkg" {:pkg pname})))
+      (str "${pkgs." pname "}/bin/" (escape-nix-str (str bin))))
+    (and (map? p) (:nix/path p))
+    (let [pt (:nix/path p)]
+      (when-not (valid-nix-path? pt)
+        (throw (ex-info "Invalid :nix/path" {:path pt})))
+      (str "${" pt "}"))
+    :else (escape-nix-str (str p))))
+
+(defn- emit-tagged [v indent]
+  (cond
+    (contains? v :nix/expr)
+    (str (:nix/expr v))
+
+    (contains? v :nix/path)
+    (let [p (:nix/path v)]
+      (when-not (valid-nix-path? p)
+        (throw (ex-info "Invalid :nix/path literal" {:path p})))
+      p)
+
+    (contains? v :nix/pkg)
+    (let [pkg (name (:nix/pkg v))]
+      (when-not (valid-attr-chain? pkg)
+        (throw (ex-info "Invalid :nix/pkg literal" {:pkg pkg})))
+      (str "pkgs." pkg))
+
+    (contains? v :nix/bin)
+    (let [[pkg bin] (:nix/bin v)
+          pname (name pkg)]
+      (when-not (valid-attr-chain? pname)
+        (throw (ex-info "Invalid :nix/bin pkg" {:pkg pname})))
+      (str "\"${pkgs." pname "}/bin/" (escape-nix-str (str bin)) "\""))
+
+    (contains? v :nix/interp)
+    (str "\"" (apply str (map emit-interp-part (:nix/interp v))) "\"")
+
+    (contains? v :nix/multiline)
+    (let [body (escape-indented (:nix/multiline v))]
+      (str "''\n" body (when-not (str/ends-with? body "\n") "\n") "''"))
+
+    (contains? v :nix/raw-multiline)
+    (let [body (str (:nix/raw-multiline v))]
+      (str "''\n" body (when-not (str/ends-with? body "\n") "\n") "''"))
+
+    (contains? v :nix/mk-force)
+    (str "(lib.mkForce " (emit (:nix/mk-force v) indent) ")")
+
+    (contains? v :nix/mk-default)
+    (str "(lib.mkDefault " (emit (:nix/mk-default v) indent) ")")
+
+    (contains? v :nix/import)
+    (let [target (:nix/import v)
+          args (:args v)]
+      (str "(import " (if (map? target) (emit target indent) (emit {:nix/path target} indent))
+           (when args (str " " (emit args indent))) ")"))
+
+    :else nil))
+
 (defn emit
-  "Emit an Enchant value as clean, formatted Nix syntax."
+  "Emit an Enchant value (including tagged Nix AST nodes) as clean, formatted Nix syntax."
   ([v] (emit v 0))
   ([v indent]
    (let [pad (apply str (repeat indent "  "))
@@ -207,16 +295,18 @@
        (vector? v)
        (if (empty? v)
          "[ ]"
-         (if (every? #(or (string? %) (number? %) (boolean? %)) v)
+         (if (every? #(or (string? %) (number? %) (boolean? %) (and (map? %) (or (contains? % :nix/pkg) (contains? % :nix/expr) (contains? % :nix/bin)))) v)
            (str "[ " (str/join " " (map #(emit % 0) v)) " ]")
            (str "[\n" (str/join "\n" (map #(str pad2 (emit % (inc indent))) v)) "\n" pad "]")))
        (map? v)
-       (if (empty? v)
-         "{ }"
-         (str "{\n"
-              (str/join "\n"
-                        (map (fn [[k x]]
-                               (str pad2 (emit-key k) " = " (emit x (inc indent)) ";"))
-                             (sort-by (comp str first) v)))
-              "\n" pad "}"))
+       (if-let [tagged (emit-tagged v indent)]
+         tagged
+         (if (empty? v)
+           "{ }"
+           (str "{\n"
+                (str/join "\n"
+                          (map (fn [[k x]]
+                                 (str pad2 (emit-key k) " = " (emit x (inc indent)) ";"))
+                               (sort-by (comp str first) v)))
+                "\n" pad "}")))
        :else (throw "Nix compilation accepts literal data only")))))

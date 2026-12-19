@@ -1,7 +1,7 @@
 (ns test.ec.repl.line-editor-test
   "Unit tests for the pure line editor behind `ec repl` (dev.repl.line-editor).
 
-  Contract: research/repl-line-editing/iex-analogue.md section 6.
+  Contract: research/repl-line-editing/iex-analogue.ec.org section 6.
     (decode-keys s)        -> vector of key events (:left :right :up :down :home :end
                               :backspace :delete :enter :eof :interrupt, or {:char c})
     (new-state history)    -> {:buf \"\" :cursor 0 :history history :hist-idx nil}

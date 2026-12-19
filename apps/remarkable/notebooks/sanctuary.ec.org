@@ -1,0 +1,22 @@
+#+title: Inner Space
+#+subtitle: Daily Sanctuary · Journal, Intentions & Braindump
+
+* Morning Intentions
+A quiet page for clear thought. Tap any intention or checkbox to mark it done, run the Enchant cell below, or write directly on the lined paper with your pen.
+
+- [ ] Breathe, read slowly, and pick one meaningful thing to finish today
+- [ ] Capture stray thoughts in the braindump instead of holding them in working memory
+- [X] Open Enchant Paper on e-ink and enjoy calm, distraction-free craft
+
+* Sanctuary Pulse
+#+begin_src enchant
+(let [s (paper.ink/doc-stats @paper.org/*ink-store*)
+      d @paper.org/*active-doc*]
+  [(str "Sanctuary: " (:title d) "  |  Intentions: " (:todo-count d))
+   (str "Datom ink: " (:total-active s) " active, "
+        (:total-recorded s) " in history (" (:tx-count s) " txs)")])
+#+end_src
+
+* Braindump
+#+begin_paper lined Freehand journal & margin ink — strokes persist as immutable Datoms
+#+end_paper

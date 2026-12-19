@@ -1,0 +1,18 @@
+#+title: Number Notes
+#+subtitle: Literate Computation on Paper
+
+* Prime Sieve
+A compact prime generator written in Enchant. Tap Run to compute on device; only this cell region refreshes on the e-ink panel.
+
+#+begin_src enchant
+(defn prime? [n]
+  (and (> n 1) (not-any? (fn [d] (zero? (rem n d))) (range 2 (inc (quot n 2))))))
+
+(let [ps (take 50 (filter prime? (range)))]
+  (into ["The first 50 primes:"]
+        (map (fn [row] (clojure.string/join "  " row)) (partition-all 10 ps))))
+#+end_src
+
+* Scratch Calculations
+#+begin_paper dots Work out equations or sketches by hand below
+#+end_paper
