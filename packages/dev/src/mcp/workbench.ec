@@ -247,23 +247,50 @@
               {:ok true :mode "datalog" :step (datom/basis-t db) :basis_t (datom/basis-t db)
                :valid_at valid-t :count (count rows) :rows rows})
 
+            (= kind "stats")
+            (let [file-eids (mapv first (datom/q '[:find ?e :where [?e :wb.file/path _]] db))
+                  sym-eids  (mapv first (datom/q '[:find ?e :where [?e :code.sym/key _]] db))
+                  fact-eids (mapv first (datom/q '[:find ?e :where [?e :wb.fact/id _]] db))
+                  tx-eids   (mapv first (datom/q '[:find ?e :where [?e :wb.tx/id _]] db))
+                  diag-eids (mapv first (datom/q '[:find ?e :where [?e :code.diag/key _]] db))
+                  langs     (frequencies (map second (datom/q '[:find ?e ?l :where [?e :code.sym/lang ?l]] db)))]
+              {:ok true :kind "stats" :step (datom/basis-t db)
+               :files_count (count file-eids)
+               :symbols_count (count sym-eids)
+               :facts_count (count fact-eids)
+               :changes_count (count tx-eids)
+               :diagnostics_count (count diag-eids)
+               :languages langs})
+
             (= kind "symbols")
             (let [q (when-let [s (get args "search")] (str/lower-case (str s)))
                   f-filter (get args "file")
-                  rows (->> (wb-view/pull-all db :code.sym/key)
+                  lim (let [l (get args "limit")] (if (and (int? l) (> l 0)) l 200))
+                  exact-file? (and (string? f-filter) (seq f-filter) (not (str/ends-with? f-filter "/")))
+                  pulled (if exact-file?
+                           (let [eids (vec (datom/eids-by db :code.sym/file f-filter))]
+                             (if (seq eids) (datom/pull-many db '[*] eids) []))
+                           (wb-view/pull-all db :code.sym/key))
+                  rows (->> pulled
                             (filter (fn [r]
-                                      (and (if (seq f-filter) (= f-filter (:code.sym/file r)) true)
+                                      (and (cond
+                                             (not (and (string? f-filter) (seq f-filter))) true
+                                             exact-file? (= f-filter (:code.sym/file r))
+                                             :else (str/starts-with? (str (:code.sym/file r)) f-filter))
                                            (if (seq q)
                                              (str/includes? (str/lower-case (str (:code.sym/file r) " " (:code.sym/name r) " " (:code.sym/kind r))) q)
                                              true))))
                             (sort-by (fn [r] [(:code.sym/file r) (or (:code.sym/line r) 0)]))
-                            vec)]
-              {:ok true :kind "symbols" :step (datom/basis-t db) :count (count rows)
+                            vec)
+                  total (count rows)
+                  page (vec (take lim rows))]
+              {:ok true :kind "symbols" :step (datom/basis-t db)
+               :count (count page) :total total :truncated? (> total (count page))
                :symbols (mapv (fn [r] {"file" (:code.sym/file r) "name" (:code.sym/name r)
                                        "kind" (:code.sym/kind r) "lang" (:code.sym/lang r)
                                        "line" (:code.sym/line r) "source" (:code.sym/source r)
                                        "basis" (:code.sym/basis r)})
-                              rows)})
+                              page)})
 
             (= kind "diagnostics")
             (let [rows (vec (sort-by (fn [r] [(:code.diag/file r) (or (:code.diag/line r) 0)])
@@ -470,57 +497,64 @@
 
 (defn- index-files-batch-cst!
   "Incrementally index `rel-files` (skipping files whose SHA-256 basis is
-   unchanged in Datom) via Tree-sitter/CST in ONE atomic Datom transaction,
+   unchanged in Datom) via Tree-sitter/CST in chunked atomic Datom transactions,
    populating symbols, call edges, and import edges."
   ([wb rel-files] (index-files-batch-cst! wb rel-files {}))
   ([wb rel-files opts]
    (let [conn (:conn (:memory wb))
-         db (datom/db conn)
          force? (boolean (:force? opts))
+         chunk-sz (let [cs (:chunk-size opts)] (if (and (int? cs) (> cs 0)) cs 32))
          file-results (atom [])
-         tx-ops (atom [])
-         next-tid (atom -1)
-         skipped (atom 0)]
-     (doseq [rel rel-files]
-       (let [abs (resolve-under-root (:root wb) rel)
-             src (ec.io.files/read abs)
-             cur-basis (poly/basis src)
-             prev-ent (datom/entity db [:wb.file/path rel])]
-         (if (and (not force?) prev-ent (= cur-basis (:wb.file/basis prev-ent)))
-           (do
-             (swap! skipped inc)
-             (swap! file-results conj {:ok true :file rel :basis cur-basis :unchanged? true
-                                       :engine (or (:wb.file/engine prev-ent) "cached")
-                                       :source "cached" :symbols_count 0 :edges_count 0 :diagnostics_count 0}))
-           (let [tree (poly/read-tree src rel opts)
-                 lang (:lang tree)
-                 eng (name (or (:engine tree) :cst))
-                 outline (poly/outline tree)
-                 old-eids (datom/eids-by db :code.sym/file rel)]
-             (doseq [eid old-eids]
-               (swap! tx-ops conj [:db/retractEntity eid]))
-             (doseq [nd outline]
-               (swap! tx-ops conj {:db/id (swap! next-tid dec)
-                                   :code.sym/key (str rel "#" (or (:qname nd) (:name nd)) "#" (:line nd))
-                                   :code.sym/file rel
-                                   :code.sym/lang (name lang)
-                                   :code.sym/name (or (:qname nd) (:name nd))
-                                   :code.sym/kind (name (:kind nd))
-                                   :code.sym/line (:line nd)
-                                   :code.sym/start (:start nd)
-                                   :code.sym/end (:end nd)
-                                   :code.sym/basis cur-basis
-                                   :code.sym/source eng}))
-             (let [edges (file-edges rel tree)]
-               (swap! tx-ops conj {:db/id (swap! next-tid dec)
-                                   :wb.file/path rel :wb.file/basis cur-basis
-                                   :wb.file/engine eng :wb.file/edges edges})
-               (swap! file-results conj {:ok true :file rel :lang (name lang) :basis cur-basis
-                                         :engine eng :source eng :symbols_count (count outline)
-                                         :edges_count (count edges) :diagnostics_count 0}))))))
-     (when (seq @tx-ops)
-       (datom/transact! conn @tx-ops)
-       (when (:store (:memory wb)) (durable/sync! (:store (:memory wb)))))
+         skipped (atom 0)
+         chunks (loop [xs (vec rel-files) acc []]
+                  (if (empty? xs)
+                    acc
+                    (recur (subvec xs (min chunk-sz (count xs)))
+                           (conj acc (subvec xs 0 (min chunk-sz (count xs)))))))]
+     (doseq [chunk chunks]
+       (let [db (datom/db conn)
+             tx-ops (atom [])
+             next-tid (atom -1)]
+         (doseq [rel chunk]
+           (let [abs (resolve-under-root (:root wb) rel)
+                 src (ec.io.files/read abs)
+                 cur-basis (poly/basis src)
+                 prev-ent (datom/entity db [:wb.file/path rel])]
+             (if (and (not force?) prev-ent (= cur-basis (:wb.file/basis prev-ent)))
+               (do
+                 (swap! skipped inc)
+                 (swap! file-results conj {:ok true :file rel :basis cur-basis :unchanged? true
+                                           :engine (or (:wb.file/engine prev-ent) "cached")
+                                           :source "cached" :symbols_count 0 :edges_count 0 :diagnostics_count 0}))
+               (let [tree (poly/read-tree src rel opts)
+                     lang (:lang tree)
+                     eng (name (or (:engine tree) :cst))
+                     outline (poly/outline tree)
+                     old-eids (datom/eids-by db :code.sym/file rel)]
+                 (doseq [eid old-eids]
+                   (swap! tx-ops conj [:db/retractEntity eid]))
+                 (doseq [nd outline]
+                   (swap! tx-ops conj {:db/id (swap! next-tid dec)
+                                       :code.sym/key (str rel "#" (or (:qname nd) (:name nd)) "#" (:line nd))
+                                       :code.sym/file rel
+                                       :code.sym/lang (name lang)
+                                       :code.sym/name (or (:qname nd) (:name nd))
+                                       :code.sym/kind (name (:kind nd))
+                                       :code.sym/line (:line nd)
+                                       :code.sym/start (:start nd)
+                                       :code.sym/end (:end nd)
+                                       :code.sym/basis cur-basis
+                                       :code.sym/source eng}))
+                 (let [edges (file-edges rel tree)]
+                   (swap! tx-ops conj {:db/id (swap! next-tid dec)
+                                       :wb.file/path rel :wb.file/basis cur-basis
+                                       :wb.file/engine eng :wb.file/edges edges})
+                   (swap! file-results conj {:ok true :file rel :lang (name lang) :basis cur-basis
+                                             :engine eng :source eng :symbols_count (count outline)
+                                             :edges_count (count edges) :diagnostics_count 0}))))))
+         (when (seq @tx-ops)
+           (datom/transact! conn @tx-ops)
+           (when (:store (:memory wb)) (durable/sync! (:store (:memory wb)))))))
      (wb-view/notify! wb)
      {:results @file-results :skipped_unchanged @skipped})))
 
@@ -567,63 +601,115 @@
              "source" (:wb.fact/source f)})
           deduped)))
 
-(defn- query-code-graph [wb query target file]
-  (let [db (datom/db (:conn (:memory wb)))
-        edges (wb-view/all-edges db)
-        t-str (str (or target ""))
-        t-short (if (str/includes? t-str ".") (last (str/split t-str #"\.")) t-str)]
-    (case query
-      "callers"
-      (let [hits (filterv (fn [e]
-                            (and (= "calls" (:code.edge/kind e))
-                                 (let [to (str (:code.edge/to e))]
-                                   (or (= to t-str) (= to t-short)
-                                       (str/ends-with? to (str "." t-short))
-                                       (str/ends-with? to (str "::" t-short))))))
-                          edges)]
-        {:ok true :query "callers" :target t-str :count (count hits)
-         :callers (mapv (fn [e] {:file (:code.edge/file e) :caller (:code.edge/from e)
-                                 :callee (:code.edge/to e) :line (:code.edge/line e)})
-                        (sort-by (fn [e] [(:code.edge/file e) (:code.edge/line e)]) hits))})
+(defn- edges-for-file [db file]
+  (if-let [ent (datom/entity db [:wb.file/path file])]
+    (vec (or (:wb.file/edges ent) []))
+    []))
 
-      "callees"
-      (let [hits (filterv (fn [e]
-                            (and (= "calls" (:code.edge/kind e))
-                                 (or (nil? file) (str/blank? file) (= file (:code.edge/file e)))
-                                 (let [fr (str (:code.edge/from e))]
-                                   (or (= fr t-str) (= fr t-short)
-                                       (str/ends-with? fr (str "." t-short))))))
-                          edges)]
-        {:ok true :query "callees" :target t-str :count (count hits)
-         :callees (mapv (fn [e] {:file (:code.edge/file e) :caller (:code.edge/from e)
-                                 :callee (:code.edge/to e) :line (:code.edge/line e)})
-                        (sort-by (fn [e] [(:code.edge/file e) (:code.edge/line e)]) hits))})
+(defn- query-code-graph
+  ([wb query target file] (query-code-graph wb query target file nil))
+  ([wb query target file limit]
+   (let [db (datom/db (:conn (:memory wb)))
+         lim (if (and (int? limit) (> limit 0)) limit 200)
+         single-file? (and (string? file) (seq file) (not (str/ends-with? file "/")))
+         edges (if (and single-file? (contains? #{"callees" "imports"} query))
+                 (edges-for-file db file)
+                 (wb-view/all-edges db))
+         t-str (str (or target ""))
+         t-short (if (str/includes? t-str ".") (last (str/split t-str #"\.")) t-str)]
+     (case query
+       "callers"
+       (let [hits (->> edges
+                       (filter (fn [e]
+                                 (and (= "calls" (:code.edge/kind e))
+                                      (let [to (str (:code.edge/to e))]
+                                        (or (= to t-str) (= to t-short)
+                                            (str/ends-with? to (str "." t-short))
+                                            (str/ends-with? to (str "::" t-short)))))))
+                       (sort-by (fn [e] [(:code.edge/file e) (:code.edge/line e)]))
+                       vec)
+             page (vec (take lim hits))]
+         {:ok true :query "callers" :target t-str
+          :count (count page) :total (count hits) :truncated? (> (count hits) (count page))
+          :callers (mapv (fn [e] {:file (:code.edge/file e) :caller (:code.edge/from e)
+                                  :callee (:code.edge/to e) :line (:code.edge/line e)})
+                         page)})
 
-      "imports"
-      (let [hits (filterv (fn [e]
-                            (and (= "imports" (:code.edge/kind e))
-                                 (or (nil? file) (str/blank? file) (= file (:code.edge/file e)))))
-                          edges)]
-        {:ok true :query "imports" :file file :count (count hits)
-         :imports (mapv (fn [e] {:file (:code.edge/file e) :module (:code.edge/to e) :line (:code.edge/line e)})
-                        (sort-by (fn [e] [(:code.edge/file e) (:code.edge/line e)]) hits))})
+       "callees"
+       (let [hits (->> edges
+                       (filter (fn [e]
+                                 (and (= "calls" (:code.edge/kind e))
+                                      (or (nil? file) (str/blank? file) (= file (:code.edge/file e)))
+                                      (let [fr (str (:code.edge/from e))]
+                                        (or (= fr t-str) (= fr t-short)
+                                            (str/ends-with? fr (str "." t-short)))))))
+                       (sort-by (fn [e] [(:code.edge/file e) (:code.edge/line e)]))
+                       vec)
+             page (vec (take lim hits))]
+         {:ok true :query "callees" :target t-str
+          :count (count page) :total (count hits) :truncated? (> (count hits) (count page))
+          :callees (mapv (fn [e] {:file (:code.edge/file e) :caller (:code.edge/from e)
+                                  :callee (:code.edge/to e) :line (:code.edge/line e)})
+                         page)})
 
-      "importers"
-      (let [needle (str/lower-case (str (or target file "")))
-            hits (filterv (fn [e]
-                            (and (= "imports" (:code.edge/kind e))
-                                 (str/includes? (str/lower-case (str (:code.edge/to e))) needle)))
-                          edges)]
-        {:ok true :query "importers" :target (or target file) :count (count hits)
-         :importers (mapv (fn [e] {:file (:code.edge/file e) :module (:code.edge/to e) :line (:code.edge/line e)})
-                          (sort-by (fn [e] [(:code.edge/file e) (:code.edge/line e)]) hits))})
+       "imports"
+       (let [hits (->> edges
+                       (filter (fn [e]
+                                 (and (= "imports" (:code.edge/kind e))
+                                      (or (nil? file) (str/blank? file) (= file (:code.edge/file e))))))
+                       (sort-by (fn [e] [(:code.edge/file e) (:code.edge/line e)]))
+                       vec)
+             page (vec (take lim hits))]
+         {:ok true :query "imports" :file file
+          :count (count page) :total (count hits) :truncated? (> (count hits) (count page))
+          :imports (mapv (fn [e] {:file (:code.edge/file e) :module (:code.edge/to e) :line (:code.edge/line e)})
+                         page)})
 
-      {:ok false :error (str "unknown graph query: " query)})))
+       "importers"
+       (let [needle (str/lower-case (str (or target file "")))
+             hits (->> edges
+                       (filter (fn [e]
+                                 (and (= "imports" (:code.edge/kind e))
+                                      (str/includes? (str/lower-case (str (:code.edge/to e))) needle))))
+                       (sort-by (fn [e] [(:code.edge/file e) (:code.edge/line e)]))
+                       vec)
+             page (vec (take lim hits))]
+         {:ok true :query "importers" :target (or target file)
+          :count (count page) :total (count hits) :truncated? (> (count hits) (count page))
+          :importers (mapv (fn [e] {:file (:code.edge/file e) :module (:code.edge/to e) :line (:code.edge/line e)})
+                           page)})
+
+       {:ok false :error (str "unknown graph query: " query)}))))
+
+(defn- resolve-target-files [wb file files max-files]
+  (cond
+    (and (vector? files) (seq files))
+    (mapv str files)
+
+    (and (string? file) (seq file))
+    (let [abs (resolve-under-root (:root wb) file)]
+      (if (ec.io.files/dir? abs)
+        (let [pfx (if (str/ends-with? file "/") file (str file "/"))]
+          (mapv #(str pfx %) (wb-env/discover-files abs {:max-files (or max-files 120)})))
+        [file]))
+
+    :else
+    (wb-env/discover-files (:root wb) {:max-files (or max-files 60)})))
+
+(defn- captures->map [caps]
+  (cond
+    (map? caps) caps
+    (sequential? caps)
+    (reduce (fn [m c]
+              (let [k (or (:name c) (:capture c) (get c "name") (get c "capture"))
+                    v (or (:text c) (get c "text"))]
+                (if k (assoc m (str k) v) m)))
+            {}
+            caps)
+    :else {}))
 
 (defn- run-ts-query-workspace [wb scm-query file opts]
-  (let [targets (if (and (string? file) (seq file))
-                  [file]
-                  (wb-env/discover-files (:root wb) {:max-files (or (:max-files opts) 60)}))
+  (let [targets (resolve-target-files wb file (:files opts) (or (:max-files opts) 60))
         all-matches (atom [])
         max-total (or (:limit opts) 200)]
     (doseq [rel targets]
@@ -635,8 +721,12 @@
           (when (:ok qr)
             (doseq [m (:matches qr)]
               (when (< (count @all-matches) max-total)
-                (swap! all-matches conj (assoc m :file rel :lang (name lang)))))))))
-    {:ok true :query "ts_query" :scm scm-query :count (count @all-matches) :matches @all-matches}))
+                (swap! all-matches conj (assoc m
+                                               :file rel
+                                               :lang (name lang)
+                                               :captures_map (captures->map (:captures m))))))))))
+    {:ok true :query "ts_query" :scm scm-query :files_scanned (count targets)
+     :count (count @all-matches) :matches @all-matches}))
 
 (defn- enclosing-symbol-for-line [outline-items ln]
   (let [cands (filter #(<= (:line %) ln) outline-items)]
@@ -647,9 +737,7 @@
 (defn- search-workspace [wb pattern opts]
   (let [needle (str/lower-case (str pattern))
         max-hits (or (:limit opts) 50)
-        targets (if-let [f (:file opts)]
-                  [f]
-                  (wb-env/discover-files (:root wb) {:max-files (or (:max-files opts) 80)}))
+        targets (resolve-target-files wb (:file opts) (:files opts) (or (:max-files opts) 80))
         hits (atom [])]
     (doseq [rel targets]
       (when (< (count @hits) max-hits)
@@ -666,7 +754,44 @@
                     (swap! hits conj {:file rel :line ln
                                       :symbol (enclosing-symbol-for-line out ln)
                                       :text (str/trim line-txt)})))))))))
-    {:ok true :query pattern :count (count @hits) :matches @hits}))
+    {:ok true :query pattern :files_scanned (count targets) :count (count @hits) :matches @hits}))
+
+(defn- check-delimiter-balance
+  "Fast delimiter balance scanner returning `{:ok true}` or pinpointing the exact
+   unclosed opening delimiter line/column and enclosing top-level line."
+  [src]
+  (let [n (count src)]
+    (loop [i 0 line 1 col 1 in-str? false esc? false in-cmt? false stack []]
+      (if (>= i n)
+        (if (empty? stack)
+          {:ok true :balanced? true :unclosed []}
+          {:ok false :balanced? false
+           :unclosed (vec (take-last 5 stack))
+           :hint (let [top (peek stack)]
+                   (str "Unclosed '" (:ch top) "' opened at line " (:line top) ", col " (:col top)))})
+        (let [ch (subs src i (inc i))]
+          (cond
+            (= ch "\n") (recur (inc i) (inc line) 1 in-str? false false stack)
+            in-cmt?     (recur (inc i) line (inc col) false false true stack)
+            in-str?
+            (cond
+              esc?       (recur (inc i) line (inc col) true false false stack)
+              (= ch "\\") (recur (inc i) line (inc col) true true false stack)
+              (= ch "\"") (recur (inc i) line (inc col) false false false stack)
+              :else      (recur (inc i) line (inc col) true false false stack))
+            (= ch ";")  (recur (inc i) line (inc col) false false true stack)
+            (= ch "\"") (recur (inc i) line (inc col) true false false stack)
+            (contains? #{"(" "[" "{"} ch)
+            (recur (inc i) line (inc col) false false false (conj stack {:ch ch :line line :col col}))
+            (contains? #{")" "]" "}"} ch)
+            (let [want (case ch ")" "(" "]" "[" "}" "{")
+                  top (peek stack)]
+              (if (and top (= (:ch top) want))
+                (recur (inc i) line (inc col) false false false (pop stack))
+                {:ok false :balanced? false
+                 :mismatch {:found ch :line line :col col :expected_open (:ch top) :opened_line (:line top)}}))
+            :else
+            (recur (inc i) line (inc col) false false false stack)))))))
 
 (defn- handle-inspect! [wb args]
   (try
@@ -679,20 +804,28 @@
           files (get args "files")
           node (get args "node")]
       (cond
-        ;; Fast symbol-aware code search across repo (or single file)
+        ;; Fast symbol-aware code search across repo, directory prefix, file list, or single file
         (and (string? search-q) (not (str/blank? search-q)))
         (search-workspace wb search-q {:file (when (and (string? file) (seq file)) file)
+                                       :files (when (and (vector? files) (seq files)) files)
                                        :max-files (get args "max_files")
                                        :limit (get args "limit")})
 
-        ;; Live Tree-sitter S-expression query across file or repo
+        ;; Live Tree-sitter S-expression query across file, directory, file list, or repo
         (or (= query "ts_query") (and (string? (get args "ts_query")) (seq (get args "ts_query"))))
         (let [scm (str (or (get args "ts_query") ""))]
           (if (str/blank? scm)
             {:ok false :error "provide 'ts_query' Tree-sitter S-expression string"}
             (run-ts-query-workspace wb scm file {:allow-nix? allow-nix?
+                                                 :files (when (and (vector? files) (seq files)) files)
                                                  :max-files (get args "max_files")
                                                  :limit (get args "limit")})))
+
+        ;; Fast delimiter balance diagnostics (pinpoints exact unclosed line/col!)
+        (and (= query "balance") (string? file) (seq file))
+        (let [abs (resolve-under-root (:root wb) file)
+              src (ec.io.files/read abs)]
+          (assoc (check-delimiter-balance src) :file file :query "balance"))
 
         ;; Named Tree-sitter AST dump for a file
         (and (= query "ast") (string? file) (seq file))
@@ -705,7 +838,7 @@
 
         ;; Living Datom code-graph queries (callers / callees / imports / importers)
         (contains? #{"callers" "callees" "imports" "importers"} query)
-        (query-code-graph wb query node file)
+        (query-code-graph wb query node file (get args "limit"))
 
         ;; Whole-repo auto-detect & incremental Tree-sitter index (single batched Datom tx)
         (= scope "repo")
@@ -1383,13 +1516,36 @@
      (let [[out code] (ec.sys/cmd (str prog) (mapv str args) {:stderr_to_stdout true})]
        {:exit code :out out}))
    (defn wb-db [] (dev.mcp.workbench/current-db))
-   (defn wb-q [query] (datom/q query (wb-db)))")
+   (defn wb-q [query] (datom/q query (wb-db)))
+   (defn wb-edges
+     ([] (dev.mcp.workbench/current-edges nil))
+     ([file] (dev.mcp.workbench/current-edges file)))
+   (defn wb-symbols
+     ([] (dev.mcp.workbench/current-symbols nil))
+     ([file] (dev.mcp.workbench/current-symbols file)))")
 
 (defn current-db
   "Return the current Datom DB value of the active workbench."
   []
   (when-let [wb @active-wb]
     (datom/db (:conn (:memory wb)))))
+
+(defn current-edges
+  "Return indexed Tree-sitter call/import edges (for one file or whole repo)."
+  [file]
+  (when-let [db (current-db)]
+    (if (and (string? file) (seq file))
+      (edges-for-file db file)
+      (wb-view/all-edges db))))
+
+(defn current-symbols
+  "Return indexed Tree-sitter symbols (for one file or whole repo)."
+  [file]
+  (when-let [db (current-db)]
+    (if (and (string? file) (seq file))
+      (let [eids (vec (datom/eids-by db :code.sym/file file))]
+        (if (seq eids) (datom/pull-many db '[*] eids) []))
+      (wb-view/pull-all db :code.sym/key))))
 
 (def tool-specs
   [{:name        "inspect"
@@ -1400,7 +1556,7 @@
                                "files"     {:type "array" :items {:type "string"}}
                                "node"      {:description "Symbol name, qualified name (Class.method), kind:name (impl:Buffer), name:line, or node id"}
                                "search"    {:type "string" :description "Fast case-insensitive search across repo/file returning line + enclosing symbol"}
-                               "query"     {:type "string" :enum ["callers" "callees" "imports" "importers" "ts_query" "ast" "references" "hover"]}
+                               "query"     {:type "string" :enum ["callers" "callees" "imports" "importers" "ts_query" "ast" "balance" "references" "hover"]}
                                "ts_query"  {:type "string" :description "Tree-sitter S-expression pattern like '(function_item name: (identifier) @fn)'"}
                                "limit"     {:type "integer"}
                                "force"     {:type "boolean" :description "Force re-index unchanged files on scope='repo'"}
@@ -1441,9 +1597,9 @@
                                "valid_to"   {:description "Effective end date (ISO-8601 like '2026-01-01' or epoch ms)"}}}}
 
    {:name        "recall"
-    :description "Query durable workspace memory across facts, code symbols, diagnostics, past changes, or the living audit transcript. Supports plain filters, human effective dates (on='2025-06-15'), step time-travel (as_of=N), or raw Datalog joins."
+    :description "Query durable workspace memory across facts, code symbols, codebase stats, diagnostics, past changes, or the living audit transcript. Supports plain filters, file/directory prefixes, human effective dates (on='2025-06-15'), step time-travel (as_of=N), or raw Datalog joins."
     :inputSchema {:type "object"
-                  :properties {"kind"    {:type "string" :enum ["facts" "symbols" "diagnostics" "changes" "transcript"]}
+                  :properties {"kind"    {:type "string" :enum ["facts" "symbols" "stats" "diagnostics" "changes" "transcript"]}
                                "entity"  {:type "string"}
                                "attr"    {:type "string"}
                                "tag"     {:type "string"}
@@ -1468,7 +1624,7 @@
                   :required ["mode"]}}
 
    {:name        "scratchpad"
-    :description "Persistent ~12 ms living workspace REPL for exact BigInt/Decimal/Ratio math, JSON/file transforms, and Datalog queries (`wb-db`, `wb-q`, `slurp`, `spit`, `read-json`, `sh`, `#json|...|`, `#time\"...\"`, `#d[...]`). Every run is captured with stdout and auto-recorded into the replayable audit notebook. Pass debug_id+action to inspect or resume a suspended error in place."
+    :description "Persistent ~12 ms living workspace REPL for exact BigInt/Decimal/Ratio math, JSON/file transforms, and Datalog/code-graph queries (`wb-db`, `wb-q`, `wb-edges`, `wb-symbols`, `slurp`, `spit`, `read-json`, `sh`, `#json|...|`, `#time\"...\"`, `#d[...]`). Every run is captured with stdout and auto-recorded into the replayable audit notebook. Pass debug_id+action to inspect or resume a suspended error in place."
     :inputSchema {:type "object"
                   :properties {"code"       {:type "string"}
                                "ns"         {:type "string"}

@@ -1,0 +1,291 @@
+#+title: 03 — Formats, Conversion Pipeline, Content Server, Plugins, Devices, AI & Roadmap
+
+* 1. Format Support, OEB Conversion & Polish Pipeline
+
+Calibre's format conversion architecture (=calibre/ebooks/conversion/plumber.py=
++ =calibre/ebooks/oeb/=) uses a clean star topology: *N Input Plugins →
+Canonical OEB (Open E-Book HTML/CSS/OPF IR) → Transform Pipeline → M Output
+Plugins*. Enchant Calibre preserves this exact star topology while replacing
+Calibre's mutable temp directories and =calibre-parallel= IPC workers with pure
+immutable OEB data structures and =rig= + =datom.queue= durable supervised jobs.
+
+** 1.1 Conversion Pipeline Stages (1:1 with =Plumber.run=)
+
+1. *Preprocess FileType Plugins*: Sandboxed =ec.system.realm= hooks
+   (e.g., =HTML2ZIP=, =PML2PMLZ=, =TXT2TXTZ=, custom import hooks).
+2. *Input Decoding → Canonical OEB IR*:
+   - *Tier 1 (Launch-Critical)*: =EPUB= (2 & 3), =PDF= (text reflow engine +
+     header/footer removal + scanned page-image engine), =KEPUB=, =AZW3/KF8=,
+     =MOBI/PRC=, =DOCX=, =HTML/HTMLZ=, =TXT/TXTZ/Markdown=, =CBZ/CBR/CB7/CBC=,
+     =FB2=, =RTF=, =ODT=, =OPF/Recipe=.
+   - *Tier 2 (Full Long-Tail Parity)*: =DJVU=, =CHM=, =LIT=, =LRF=, =PDB=,
+     =PML=, =RB=, =SNB=, =TCR=, =AZW4=, =KPF=.
+3. *Pure Enchant OEB Transform Passes* (composable, deterministic, inspectable
+   with =--debug-pipeline= snapshots stored as Multiverse branches!):
+   - *Heuristic Processing*: Unwrap lines, detect scene breaks, italicize
+     patterns, de-hyphenate, smarten punctuation.
+   - *Structure Detection*: XPath chapter detection, page breaks, cover
+     insertion/removal, metadata jacket generation.
+   - *Table of Contents*: XPath/heading/link ToC generation, max links, flatten
+     threshold.
+   - *Look & Feel*: Font size key rescaling, base font size, line height, CSS
+     flattening & subsetting, extra CSS injection, filter style properties,
+     font embedding & subsetting, hyphenation, justification, paragraph spacing.
+   - *Search & Replace*: Ordered regex transforms over raw HTML/XHTML.
+   - *Page Setup*: All Calibre input/output device profiles (Kindle Scribe/
+     Paperwhite/Oasis, Kobo Libra/Clara/Elipsa, PocketBook, iPad, Generic e-ink,
+     Tablet, Custom margins/DPI).
+4. *Output Encoding*: =EPUB= (2 & 3), =PDF= (paged HTML/CSS → PDF with custom
+   paper sizes, headers/footers, ToC outline, embedded fonts, PDF/A), =KEPUB=,
+   =AZW3=, =MOBI=, =DOCX=, =FB2=, =HTMLZ=, =OEB=, =RTF=, =TXT/TXTZ=, =PDB=,
+   =PMLZ=, =RB=, =SNB=, =TCR=, =LRF=.
+5. *Non-Destructive Polish (=ebook-polish= / =P=)*:
+   Subset embedded fonts, smarten punctuation, update metadata & cover inside
+   EPUB/AZW3/KEPUB without full re-conversion, add/remove book jacket,
+   remove unused CSS rules, losslessly compress images, upgrade EPUB 2 → 3,
+   download external resources, add/remove soft hyphens, fix ToC.
+
+** 1.2 Explicit Native Rationale Boundaries (Per =docs/architecture/conventions.ec.org=)
+
+Following Enchant's rule ("Write behavior and policy in Enchant. Keep host calls
+narrow. Put native code beside its owner with a =Native rationale:= comment"),
+ALL orchestration, OEB DOM/CSS manipulation, metadata rules, template evaluation,
+conversion options, search, and UI live in *pure Enchant*. Only narrow,
+justified native Rust FFI crates live under =packages/calibre-*/native/=:
+
+| Native Extension | Owning Package | Native Rationale |
+|------------------+----------------+------------------|
+| =pdf_engine= (PDFium or MuPDF + PoDoFo-equivalent) | =packages/calibre-formats/native/pdf/= | PDF rendering (vector graphics, CFF/CID fonts, JBIG2/JPX streams, transparency groups, text extraction with glyph bboxes, PDF writing/imposition) requires battle-tested C/C++ rendering & PDF object engines; cannot be practically re-implemented in Enchant for 1:1 fidelity. |
+| =archive_codecs= (zip/deflate/brotli/7z/rar/lzx/bzz/palmdoc) | =packages/calibre-formats/native/archive/= | Binary decompression algorithms (LZMA, RAR, LZX, DjVu BZZ, PalmDOC, Huffman/CDIC for MOBI/KF8) have strict SIMD/byte-level performance and legacy format interop requirements. |
+| =image_ops= (JPEG/PNG/WebP/AVIF/JXL/dither/quantize) | =packages/calibre-formats/native/image/= | Hardware-accelerated cover decoding, high-quality Lanczos thumbnailing, e-ink ordered dithering, and AVIF/JXL codecs rely on native codec ABIs. |
+| =font_subset= (FreeType/HarfBuzz/subsetter) | =packages/calibre-formats/native/fonts/= | TrueType/OpenType/WOFF2 glyph subsetting and complex-script shaping (Arabic/Indic/CJK/ligatures) reuse Enchant's existing =ft_font.rs= + narrow subsetter FFI. |
+| =spell_hyphen= (Hunspell + libhyphen) | =packages/calibre-formats/native/ling/= | Standard Hunspell =.dic=/=.aff= dictionary and TeX hyphenation table compatibility for Book Editor & Polish. |
+| =tts_worker= (Piper / Kokoro ONNX + OS audio) | =packages/calibre-viewer/native/tts/= | Neural local TTS inference delegates to Enchant's existing =packages/compute/native/onnx_worker/= + narrow audio playback stream. |
+| =device_usb= (libusb + libmtp + udev/IOKit/WPD) | =packages/calibre-devices/native/usb/= | USB/MTP e-reader hotplug detection and MTP object transfers require OS hardware ABIs. |
+
+Every native crate exposes a small, capability-checked EDN/bytes ABI to Enchant
+and passes deterministic fixture round-trip tests.
+
+* 2. Content Server (=calibre-server=) on =live= + =auth=
+
+Calibre's Content Server (=calibre/srv/=) exposes *89 HTTP endpoints* (all
+extracted via Workbench MCP Tree-sitter query in our audit). Enchant Calibre
+rebuilds the Content Server on =live= (=live.socket=, =live.dual-view=,
+=live.wire-patch=) + =ec.io.http= + =auth=, gaining real-time O(Δ) push updates
+to all connected browsers AND 100% backwards compatibility with third-party
+clients (OPDS apps, KOReader, =calibredb --with-library=http://...=, Calibre
+Companion, mobile browsers).
+
+** 2.1 Complete Endpoint Parity Groups (All 89 Routes)
+
+1. *Native Enchant LiveView UI & PWA* (=/=, =/manifest.json=,
+   =/service_worker.js=, =/static/*=, =/icon/*=):
+   LiveView WebSocket-driven Library Manager & Web Reader sharing the exact
+   Enchant UI components with desktop, plus offline-capable Service Worker book
+   caching and reader profile sync (=/reader-profiles/get-all=, =/save=).
+2. *AJAX JSON API* (=/ajax/library-info=, =/ajax/books=, =/ajax/book/:id=,
+   =/ajax/categories=, =/ajax/category/:name=, =/ajax/books_in/:cat/:item=,
+   =/ajax/search=, plus =/interface-data/*=):
+   100% wire-compatible with existing scripts & browser extensions.
+3. *Book Serving, Manifest, Annotations & Sync* (=/book-manifest/:id/:fmt=,
+   =/book-file/:id/:fmt/:size/:mtime/:name=, =/comic-manifest/:id=,
+   =/comic-page/:id/:page=, =/get/:what/:id=, =/book-get-last-read-position/*=,
+   =/book-set-last-read-position/*=, =/book-get-annotations/*=,
+   =/book-update-annotations/*=, =/book-get-storage/*=, =/book-set-storage/*=,
+   =/mathjax/*=):
+   Streams directly from =datom.blob.fs= (=BlobStream= / =BlobUrl=) with ETag =
+   content SHA-256 (zero stale cache bugs, zero redundant disk copies!).
+4. *Notes & Extra Data Files* (=/get-note/*=, =/get-note-from-item-val/*=,
+   =/get-note-resource/*=, =/set-note/*=, =/data-files/get/*=, =/upload/*=,
+   =/remove/*=).
+5. *Remote =calibredb= RPC* (=/cdb/cmd/:which/:ver=, =/cdb/add-book/*=,
+   =/cdb/delete-books/*=, =/cdb/set-cover/*=, =/cdb/set-fields/*=,
+   =/cdb/copy-to-library/*=):
+   Supports both MsgPack and JSON, enabling remote =calibredb= CLI parity.
+6. *Remote FTS, Conversion & Metadata Download* (=/fts/search=, =/fts/snippets/*=,
+   =/fts/reindex=, =/fts/indexing=, =/fts/disable=, =/conversion/start/:id=,
+   =/conversion/status/:job=, =/conversion/book-data/:id=,
+   =/metadata-download/start/:id=, =/start-covers/:id=, =/status/:job=,
+   =/cover/:job/:num=).
+7. *OPDS 1.2 & 2.0 Atom Feeds* (=/opds=, =/opds/navcatalog/:which=,
+   =/opds/category/:cat/:which=, =/opds/categorygroup/:cat/:which=,
+   =/opds/fts=, =/opds/search/:q=) + Legacy =/mobile=, =/browse/*=, =/stanza/*=,
+   =/legacy/*= for old e-ink browsers (Kindle Experimental Browser, Kobo Web).
+8. *KOReader Sync (=kosync=)* (=/kosync/healthcheck=, =/kosync/users/create=,
+   =/kosync/users/auth=, =/kosync/syncs/progress/:doc=):
+   Bidirectional reading-progress sync with KOReader devices, backed directly
+   by =:lrp/*= in Datom!
+9. *Bonjour / mDNS Discovery*: Announces Content Server and Wireless Device
+   endpoints on LAN just like =calibre/srv/bonjour.py=.
+
+** 2.2 Capability Auth & Per-User Virtual Library RLS (=auth=)
+
+Replaces Calibre's flat SQLite user table with =auth.session=, =auth.factor.password=
+(plus optional =auth.factor.totp=), =auth.biscuit= capability tokens, and
+=auth.policy.rls=:
+- Each user account has declarative read/write grants and *per-library Virtual
+  Library row-level security* (a child/guest account literally cannot observe
+  Datoms outside their permitted Virtual Library predicate—enforced inside the
+  query layer, not ad-hoc route checks!).
+- Backward-compatible HTTP Basic/Digest auth supported for OPDS/KOReader
+  clients, alongside modern session cookies and Biscuit API tokens.
+
+* 3. Capability-Sandboxed Plugins & News Recipes (=ec.system.realm=)
+
+Calibre's ecosystem thrives on plugins (verified 161 built-in classes across 10
+plugin families in =calibre/customize/__init__.py= & =builtins.py=):
+=FileTypePlugin=, =MetadataReaderPlugin=, =MetadataWriterPlugin=,
+=InputFormatPlugin=, =OutputFormatPlugin=, =CatalogPlugin=, =DevicePlugin=,
+=MetadataSourcePlugin=, =InterfaceActionBase=, =PreferencesPlugin=, =StoreBase=,
+=EditBookToolPlugin=, =LibraryClosedPlugin=, and =AIProviderPlugin=.
+
+Enchant Calibre turns plugins from an unsandboxed security hazard into a
+*capability-governed, hot-reloadable Enchant plugin protocol*:
+
+1. *Pure Enchant Plugin Protocols (=ec.protocol.engine=)*: Every plugin family
+   is a formal Enchant protocol with typed EDN contracts, declarative
+   preferences schemas, and zero-restart installation/updates.
+2. *Isolated Realm Sandboxing (=ec.system.realm=)*: Third-party plugins and
+   news recipes execute inside =ec.realm/run-isolated= with explicit,
+   user-auditable capability grants:
+   - =:net/domains= (e.g., a news recipe for =economist.com= may ONLY contact
+     =*.economist.com= via =gateway= / =browser.page=!)
+   - =:book/read-only= vs =:book/tx-propose= (plugins propose Datom transactions
+     validated by host policy; they cannot wipe unrelated files or steal creds).
+   - =:ui/actions= (declarative toolbar/menu/dialog intents).
+3. *News Recipes & Scheduler (=calibre.news=)*:
+   - Declarative Enchant news recipe DSL (1:1 feature parity with
+     =BasicNewsRecipe=: RSS/Atom feeds, CSS/XPath =keep_only_tags= /
+     =remove_tags=, login via =gateway= credential broker, multi-page article
+     following, image compression, cover/masthead generation, per-domain rate
+     limits, and optional headless browser rendering via =browser.page= for
+     JS-heavy sites!).
+   - Scheduled fetching runs on =datom.time.schedule= + =rig.mesh.process=
+     durable timers, with optional auto-delivery to e-readers or email.
+4. *Optional Legacy Python Plugin Bridge*: For users migrating niche community
+   Python plugins, an opt-in out-of-process worker adapter bridges Calibre's
+   JSON/file plugin hooks over Unix socket without polluting the Enchant VM.
+
+* 4. Device Integration, Metadata Fetching & Store Search
+
+- *Device Drivers (=packages/calibre-devices/=)*:
+  - *USB Mass Storage (USBMS)*: Kindle (including APNX/thumbnails), Kobo
+    (reading/writing Kobo's SQLite shelves/collections, reading status,
+    annotations, KEPUB auto-conversion), PocketBook, Boox, Generic USB.
+  - *MTP*: Android tablets, Kindle Scribe / 12th-gen MTP Kindles, Supernote.
+  - *Wireless Smart Device*: Wire-compatible with Calibre's smart-device
+    protocol (Calibre Companion / BookFusion / KOReader wireless connect).
+  - *Connect to Folder & Content-Server Sync*.
+  - *Send by Email (=calibre-smtp=)*: Built on =integrations.domains.mail= /
+    SMTP with Send-to-Kindle / PocketBook email rules, auto-conversion, and
+    rate limiting.
+  - *Metadata Plugboards & Save Templates*: Dynamically rewrite title/series/
+    author metadata on-the-fly during device send without mutating library data.
+- *Online Metadata & Cover Sources (=packages/calibre-metadata/=)*:
+  Parallel supervised =rig= fetch fan-out across OpenLibrary, Google Books,
+  Amazon, Edelweiss, Crossref/DOI, arXiv, Google Images, and custom plugins,
+  with configurable field merge priority, identifier lookup, and interactive
+  cover comparison picker.
+- *Get Books Store Search*: Parallel price/DRM/format search across all 46
+  built-in e-book retailers (Project Gutenberg, Standard Ebooks, Archive.org,
+  Smashwords, Kobo, Amazon regional stores, Baen, etc.) using declarative
+  scraper specs.
+
+* 5. Native AI Companion & Semantic Library (=gen= + =compute= + =datom.index.vector=)
+
+Calibre 9.21 introduced =calibre/ai/= (Anthropic, OpenAI, Google, Grok,
+Ollama, LM Studio, OpenRouter, Nvidia, Venice, OpenAI-compatible) plus
+*Discuss Book with AI* (=Ctrl+Alt+A=), *AI Cover Generation*, and *CYOA*.
+
+Enchant Calibre delivers 1:1 parity and elevates it with Enchant's native AI
+and compute stack:
+
+- *Cloud Providers via =gen.chat= & =gateway=*: Zero-leak credential brokering
+  (OpenAI / Sign-in-with-ChatGPT PKCE, Anthropic, Google Gemini, OpenRouter,
+  OpenAI-compatible endpoints) with =gateway.audit= and =gateway.dlp=.
+- *Offline Local AI via =packages/compute/native/llm_gguf.rs= & =onnx_worker=*:
+  Run local GGUF LLMs and local embedding models (Vulkan/CPU) with zero cloud
+  dependency—your private reading library never leaves your machine!
+- *Spoiler-Safe Passage RAG*: =datom.index.vector= indexes =:chunk/embedding=
+  anchored to =:chunk/cfi=. Asking "Who is this character?" in the Viewer
+  automatically filters chunks to =cfi <= current_reading_position= so the AI
+  never spoils later chapters!
+- *AI Cover Generation & CYOA*: Matches =llm_cover.py= (generate/iterate covers
+  and commit as =:book/cover= DFile with Multiverse undo) and =cyoa.py=
+  (interactive branching fiction mode powered by =gen.harness= + Datom history).
+
+* 6. Complete CLI & GUI Entry-Point Parity (All 20 Binaries)
+
+All 20 official Calibre binaries (verified from =src/calibre/linux.py=) are
+exposed both as a unified =ec-calibre <subcommand>= CLI and as drop-in
+compatibility shims:
+
+| Upstream Binary | Enchant Entry Point | Scope |
+|-----------------+---------------------+-------|
+| =calibre= | =calibre.app/main= | Main Desktop/Web/TUI Library Manager |
+| =ebook-viewer= | =calibre.viewer/main= | Standalone E-Book, PDF & Comic Reader |
+| =ebook-edit= | =calibre.editor/main= | Standalone EPUB/AZW3/KEPUB Editor |
+| =lrfviewer= | =calibre.viewer/main --format lrf= | Legacy Sony LRF viewer compatibility |
+| =calibredb= | =calibre.cli.db/main= | All 29 subcommands (=list=, =add=, =remove=, =add_format=, =remove_format=, =show_metadata=, =set_metadata=, =export=, =catalog=, =saved_searches=, =add_custom_column=, =custom_columns=, =remove_custom_column=, =set_custom=, =restore_database=, =check_library=, =list_categories=, =backup_metadata=, =clone=, =embed_metadata=, =search=, =fts_index=, =fts_search=, =notes=, =items=, =virtual_libraries=, =annotations=, =trash=, =data_files=) + =--json= & =--with-library= remote support |
+| =ebook-convert= | =calibre.cli.convert/main= | Full OEB conversion pipeline CLI |
+| =ebook-meta= | =calibre.cli.meta/main= | Read/write embedded metadata & covers in any book file |
+| =ebook-polish= | =calibre.cli.polish/main= | Non-destructive EPUB/AZW3/KEPUB polish CLI |
+| =calibre-server= | =calibre.server/main= | Standalone Content Server (LiveView + 89 routes + OPDS + KOSync) |
+| =ebook-device= | =calibre.cli.device/main= | Device ls/cp/mkdir/rm/info/books CLI |
+| =fetch-ebook-metadata= | =calibre.cli.fetch-meta/main= | CLI metadata & cover fetcher |
+| =calibre-customize= | =calibre.cli.plugins/main= | Plugin list/install/enable/disable/grants CLI |
+| =calibre-smtp= | =calibre.cli.smtp/main= | SMTP / Send-to-Kindle mail CLI |
+| =web2disk= | =calibre.cli.web2disk/main= | Recursive web page archiver CLI |
+| =calibre-debug= | =ec repl -p apps/calibre/src= | Living Enchant realm REPL, debugger & script runner |
+| =calibre-parallel= | =rig= worker supervision | Supervised worker processes (internal) |
+| =calibre-complete= | =calibre.cli.complete/main= | Shell completion generator |
+| =markdown-calibre=, =lrf2lrs=, =lrs2lrf= | =calibre.cli.compat/main= | Format utility shims |
+
+* 7. Package Layout (Per =docs/architecture/packages.ec.org=)
+
+Explicit, acyclic dependency graph separating reusable libraries (=packages/=)
+from the end-user application (=apps/calibre/=):
+
+#+begin_src text
+packages/
+  calibre-db/          # Datom schema, DBSP Tag Browser/VL views, Search->Datalog, Template engine, Calibre SQLite import/export
+  calibre-formats/     # OEB IR, Conversion Plumber, Polish, Metadata R/W, narrow native/ (pdf, archive, image, fonts, ling)
+  calibre-server/      # Content Server (LiveView + 89 compat routes + OPDS + KOSync + auth.biscuit RLS)
+  calibre-devices/     # USBMS, MTP, Kindle, Kobo, Smart Device, Folder, SMTP + narrow native/usb/
+  calibre-ecosystem/   # Sandboxed plugin realms, News recipes/scheduler, Metadata sources, Store search, AI/RAG companion
+
+apps/
+  calibre/
+    env.ec             # Declares deps on calibre-*, datom, ui, live, rig, auth, gen, gateway, browser, scenario
+    README.ec.org
+    ROADMAP.ec.org
+    src/
+      calibre/
+        main.ec        # Entry point (--target gui|web|tui|android, calibre:// URLs, single-instance IPC)
+        shell.ec       # Main window (7 layout toggles, toolbars, 55 actions, shortcuts, status bar)
+        views/
+          book_list.ec # Columnar virtualized table, inline edit, column coloring/icons/tooltips
+          cover_grid.ec
+          bookshelf.ec # GPU spine renderer with page-count thickness & dominant color themes
+          cover_browser.ec # 3D perspective carousel
+          tag_browser.ec
+          book_details.ec
+          quickview.ec
+        viewer/        # E-Book & PDF Viewer (6 docks, WebView EPUB + GPU PDF, CFI, highlights, TTS, AI)
+        editor/        # E-Book Editor (10 docks, ui.edit, live preview/CSS, Multiverse checkpoints, check book)
+        dialogs/       # Metadata single/bulk, Convert single/bulk, Preferences (21 panels), FTS, Notes, Annots, Catalog
+        cli/           # calibredb (29 cmds), ebook-convert, ebook-meta, ebook-polish, etc.
+    test/
+      parity_test.ec   # Unit, round-trip format, DBSP, search grammar, and scenario.ux parity suites
+#+end_src
+
+* 8. Phased Implementation Roadmap & Verification Gates
+
+| Phase | Milestone | Deliverable & Verification Gate |
+|-------+-----------+---------------------------------|
+| *Phase 1* | *Datom Core, Search & Import* | =calibre-db= schema, =:db.type/file= blob storage, DBSP Tag Browser & Virtual Libraries, 100% Search Grammar → Datalog compiler, Calibre Template Language, =calibredb= 29 subcommands, 1:1 SQLite/OPF importer. Gate: import a 10,000-book Calibre library with 0 metadata loss; =ec prove= laws on search/sort determinism; =ec test=. |
+| *Phase 2* | *Native E-Book & PDF Reader* | =calibre-formats= Tier-1 readers (=EPUB=, =PDF= native GPU renderer + reflow, =KEPUB=, =AZW3=, =MOBI=, =CBZ=, =TXT/MD=, =DOCX=) + =ebook-viewer= with all 6 docks, Paged/Flow modes, CFI/PDF highlights & bookmarks, footnotes, lookup, profiles, and Piper/Kokoro TTS. Gate: 60 FPS PDF/EPUB page turns, 100% CFI round-trip tests, =scenario.ux= keyboard & layout certs. |
+| *Phase 3* | *Desktop Library Manager UX* | Full =apps/calibre= main window with all 7 toggleable layout panes (Book List, Cover Grid, Bookshelf Spine View, Cover Browser, Tag Browser, Quickview, Book Details), all 55 =InterfaceAction=s + shortcuts, single/bulk Metadata Editor, FTS + Semantic Search, Category Notes, =calibre://= deep links, Multiverse undo. Gate: 100k-book virtualization benchmark + =scenario.ux= Gestalt/ARIA/keyboard proof certificates. |
+| *Phase 4* | *Conversion, Polish & Book Editor* | Full OEB =Plumber= pipeline (=ebook-convert=, =ebook-polish=, =ebook-meta=), all Tier-1 & Tier-2 formats, =ebook-edit= with all 10 docks (Live Preview, Live CSS, Check Book, Spell/Grammar, Manage Fonts, Multiverse Checkpoints). Gate: EPUB↔AZW3↔KEPUB↔PDF↔DOCX golden corpus round-trip suite. |
+| *Phase 5* | *Content Server, Sync & Mobile* | =calibre-server= with LiveView O(Δ) Web UI/Reader, all 89 REST/AJAX/OPDS/KOSync/CDB endpoints, =auth.biscuit= + =auth.policy.rls= per-user Virtual Libraries, =datom.offline= / =datom.replica= multi-device sync, Android (=ui.render.android=) & TUI (=ui.render.terminal=) targets. Gate: OPDS/KOReader/remote-=calibredb= protocol compliance tests + deterministic simulation testing (=rig.mesh.sim=). |
+| *Phase 6* | *Devices, Sandboxed Plugins, News & AI* | USBMS/MTP/Kindle/Kobo/Smart-Device/SMTP drivers, =ec.system.realm= sandboxed plugin manager + News Recipe scheduler (=browser.page= + =gateway=), Online Metadata & 46 Store scrapers, Hybrid local GGUF + cloud =gen.chat= spoiler-safe RAG & AI Cover/CYOA. Gate: =ec gate --json=, =ec smell --git HEAD=, =ec verify --deep=, and full =ec test all --json=. |

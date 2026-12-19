@@ -119,7 +119,14 @@
 
   ;; 2f. Single-source markdown instructions render cleanly
   (assert-true! "markdown instructions non-empty"
-                (ec.str/contains? (instr/render-markdown-section) "Living Project Realm REPL")))
+                (ec.str/contains? (instr/render-markdown-section) "Living Project Realm REPL"))
+
+  ;; 2g. enchant_ask mode="modules" honors `ns`, mode="dir" lists native runtime builtins
+  (let [m-resp (call-mcp-tool srv 901 "enchant_ask" {"mode" "modules" "ns" "ui.render" "tree" true})
+        d-resp (call-mcp-tool srv 902 "enchant_ask" {"mode" "dir" "ns" "ec.io.crypto"})]
+    (assert-eq! "enchant_ask modules honors ns parameter" (get m-resp "prefix") "ui.render")
+    (assert-true! "enchant_ask dir lists native ec.io.crypto builtins" (>= (get d-resp "count") 5))))
 
 (ec.io.files/rm-rf project-root)
+
 (println "ALL SLICE 3 REALM HOST & PURE-ENCHANT MCP TESTS PASSED!")

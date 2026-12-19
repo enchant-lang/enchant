@@ -1,0 +1,269 @@
+#+title: 02 — UX, Multi-Surface GUI Parity, E-Book/PDF Viewer & Book Editor
+
+* 1. Portable Multi-Surface UI Architecture
+
+Calibre 9 maintains *two completely separate UI stacks*: PyQt6/C++ widgets for
+desktop (=src/calibre/gui2/=) and a 157-file RapydScript SPA for the browser
+and WebEngine viewer (=src/pyj/=).
+
+Enchant Calibre collapses this duplication onto *one declarative Enchant UI
+architecture* powered by =ui=, =ui.patterns.shell=, =ui.split=,
+=ui.components.prose=, =ui.edit=, =ui.style= (checked OKLCH themes & optical
+materials), and =ui.render.session= (zero-restart live REPL session):
+
+| Surface Target | Enchant Renderer | Role in Enchant Calibre |
+|----------------+------------------+-------------------------|
+| Native Desktop | =ui.render.desktop= (=wayland= + =gpu= GLES3 + =ui.render.engine.atlas= FreeType) | Main Library Manager, Cover Grid, Bookshelf Spine View, Tag Browser, Book Details, Quickview, Toolbars, Dialogs, PDF GPU Canvas |
+| Embedded HTML/CSS3 Engine | =ui.render.desktop.webview= (=wry_webview=) | High-fidelity reflowable EPUB 2/3, CSS3 Paged Media, MathML, SVG, Fixed-Layout EPUB, and Book Editor Live Preview inside native desktop windows |
+| Web / Content Server SPA | =ui.render.web= + =live= (=live.socket=, =live.dual-view=, =live.wire-patch=) | Full browser Library Manager + Web E-Book/PDF Reader + PWA offline reading, sharing the exact same pure view & reducer logic |
+| Terminal TUI | =ui.render.terminal= | Fast SSH/headless library browsing, FTS search, metadata editing, and plain-text/reflowed reading over terminal |
+| Mobile / Tablet | =ui.render.android= + =ui.patterns.shell= responsive bottom tabbar + =ui.patterns.sheet= | Touch-first mobile library browser, offline synced reader, highlight/bookmark sync |
+
+Every GUI window registers a live =ui.render.session= with =--repl-port=
+support, enabling instant =(gui/reload!)=, =(gui/theme! ...)=,
+=(gui/screenshot ...)=, and 4-axis =datom.inspect= inspection of any book,
+query, or layout node without ever restarting the app.
+
+* 2. Main Library Manager UX (1:1 Parity with =calibre/gui2/=)
+
+Derived directly from =calibre/gui2/layout.py= (=MainWindowMixin=),
+=calibre/gui2/init.py= (=LayoutMixin=), =calibre/gui2/ui.py= (=Main=), and all
+55 =InterfaceAction= classes in =calibre/gui2/actions/*.py=.
+
+** 2.1 Window Chrome & 7 Toggleable Layout Regions
+
+Matches Calibre's exact Wide and Narrow layout modes, persisting splitter
+ratios and panel visibility in =:library/pref-val=, toggled from the bottom-right
+Status Bar layout buttons (exact order from =LayoutMixin.place_layout_buttons=:
+wide =sb, tb, cb, bs, gv, qv, bd=; narrow =sb, tb, bd, gv, cb, bs, qv=):
+
+1. *Customizable Main & Secondary Toolbars* (=ui.patterns.navigation=):
+   Primary toolbar, optional secondary toolbar, context menus (book list, cover
+   grid, bookshelf, device view, tag browser), and menubar—all user-customizable
+   (add/remove/reorder/separator any of the 55+ built-in and plugin actions).
+   Separate toolbar profiles automatically swap when a physical device is
+   connected (=LocationManager=: Library vs. Main Memory vs. Card A vs. Card B).
+2. *Virtual Library Tab Bar & Search Bar (=sb=)*:
+   - Virtual Library selector button + optional tab strip across the top of the
+     book list (with per-tab saved search & book count).
+   - Search input with syntax highlighting, autocomplete of fields/values/saved
+     searches, search history dropdown, *Highlight Search Results* toggle
+     (filter vs. highlight mode + =N=/=F3= Next Match), *Saved Searches* button,
+     *Full-Text Search* (=Ctrl+Shift+F= / =FT= icon) button, and *Advanced
+     Search* modal builder.
+3. *Tag Browser (=tb=, Left Dock)*:
+   - Hierarchical collapsible tree of all standard & custom categories:
+     Authors, Languages, Series, Formats, Publishers, Rating, News, Tags,
+     Identifiers, User Categories, Saved Searches.
+   - Displays *live DBSP book count* + *average rating* per item, category
+     *Notes icon* (when =:note/category= exists), and *Link icon* (when
+     =:cat/link= exists).
+   - Tri-state click cycling: *Include (+)* → *Exclude (−)* → *Clear*, plus
+     *Match Any / Match All* selector, *Alter Tag Browser* menu (sort by
+     name/popularity/rating, partition by first letter / disabled, hide empty
+     categories, manage categories/notes/user categories), and inline find bar.
+4. *Central View Stack (4 Interchangeable Library Views)*:
+   - *Book List Table (Default)* (=calibre/gui2/library/views.py=):
+     Virtualized high-FPS table over =datom.store.columnar=, inline cell
+     editing (=F2=), drag-and-drop column reorder/resize/visibility,
+     multi-column sort indicators, conditional row/cell *Column Coloring* &
+     *Column Icons* & *Column Tooltips* (compiled from templates), drag-and-drop
+     files to add books or formats, *On Device* checkmark column, and *Auto
+     Scroll*.
+   - *Cover Grid (=gv=)* (=alternate_views.py=):
+     GPU-accelerated cover thumbnail grid (=ui.render.engine.atlas= +
+     =ui.render.engine.gl=), configurable cover aspect ratio, spacing, field
+     captions under covers, custom *Emblems* overlay badges (via template
+     rules), and instant keyboard type-to-jump.
+   - *Bookshelf Spine View (=bs=)* (Calibre 9.x =bookshelf_view.py=):
+     Rendered natively on =ui.render.engine.gl= / =scene=: realistic wooden or
+     themed flat bookshelves, procedural book spine thickness scaled
+     logarithmically from =:book/pages= (fallback to format size), spine tint
+     derived from =:book/cover-dominant=, rotated crisp FreeType spine titles &
+     authors, group-by shelf dividers (Author, Series, Tag, Publisher, Year,
+     Rating, Custom Column), and smooth spring-animated *Expanded Cover* hover /
+     selection popout (=ui.style.motion=).
+   - *Cover Browser (=cb=)* (replaces C++ =PictureFlow=):
+     Smooth 60–120 FPS hardware-accelerated 3D perspective cover carousel via
+     =ui.render.engine.scene= & =ui.render.engine.projection= (docked above the
+     book list or popped into its own window, with configurable reflection,
+     template subtitle, and full-screen cover browsing).
+5. *Quickview (=qv=, Bottom Dock, Shortcut =Q=)*:
+   Instantly shows all books sharing the currently focused cell's value
+   (e.g., cursor on an Author or Series cell shows every book by that author or
+   in that series, with double-click to open and lock-column toggle).
+6. *Book Details (=bd=, Right/Bottom Dock or Popout =I=)*:
+   Cover art (right-click: Copy, Paste, Save, Download, Trim Borders, Manual
+   Crop, Undo Trim, Open With), clickable metadata fields (click any author/tag/
+   series/publisher to search, or click custom link / category note icon),
+   formats list (click to view, right-click to open-with/save/delete/compare),
+   identifiers (clickable ISBN/DOI/Goodreads/Amazon URLs), rich HTML comments,
+   extra data files folder, and customizable field display order.
+7. *Status Bar*:
+   Library book count (total / selected / filtered / virtual library),
+   active device indicator, *Jobs* progress indicator button (opens supervised
+   =rig= job inspector with live logs & cancel), *Notifications* badge, and the
+   7 layout toggle buttons.
+
+** 2.2 Complete 55-Action Parity Matrix & Keyboard Shortcuts
+
+Every =InterfaceAction= extracted via Workbench MCP Tree-sitter query from
+=calibre/gui2/actions/*.py= is implemented with identical default shortcuts
+(fully rebindable via =ui.patterns.keyboard= + Preferences → Shortcuts):
+
+| Category | Actions & Default Shortcuts |
+|----------+-----------------------------|
+| Library & Adding | *Add books* (=A= / multi-mode: single dir, recursive 1-book-per-dir, ISBN, empty book, from clipboard, auto-add watched folder), *Choose/Switch/Create library*, *Copy to library*, *Remove books* (=Del= / =Backspace= on macOS, with Trash restore), *Mark books* (=Ctrl+M=), *Pick random book*, *Open book folder* (=O=), *Manage data files*, *Restart* (=Ctrl+R=) |
+| Metadata & Taxonomy | *Edit metadata* (=E= single / bulk / regex search-replace / download metadata & covers =Ctrl+D= / merge records =M=), *Embed metadata*, *Manage categories*, *Author mapper*, *Tag mapper*, *Browse notes*, *Browse annotations*, *Column tooltips*, *Template tester*, *Template functions* |
+| Reading & Discovery | *View* (=V= / =Alt+V= specific format), *Show book details* (=I=), *Quickview* (=Q=), *Full-text search* (=Ctrl+Shift+F=), *Similar books* (=Alt+A= author, =Alt+T= tag, =Alt+P= publisher, =Alt+S= series), *Virtual library*, *Saved searches*, *Sort by*, *Next match* (=N=, =F3=), *Auto scroll*, *Get books* (46 store search providers) |
+| Conversion & Editing | *Convert books* (=C= single / bulk), *Polish books* (=P=), *Edit book* (=T=), *Edit ToC* (=K=), *Unpack book* (=U=), *Create catalog* (EPUB/AZW3/MOBI/CSV/XML/BibTeX) |
+| Devices, Sharing & News | *Send to device* (=D= main / card A / card B / specific format), *Connect/share* (Content Server, Wireless Device, Connect to Folder, Email), *Fetch annotations*, *Match book to library*, *Show matched book*, *Manage collections*, *AirDrop / OS Share*, *Fetch news* (scheduled & on-demand) |
+| AI & Interactive (Calibre 9) | *Discuss book with AI* (=Ctrl+Alt+A=), *AI generate cover*, *Create Your Own Adventure (CYOA)* |
+| System & Layout | *Preferences* (=Ctrl+P= — all 21 preference panels), *All actions* command palette, *Layout actions* (save/restore named workspace presets), *Plugin updater*, *Help* (=F1=) |
+
+** 2.3 =calibre://= Deep-Link URL Protocol
+
+Full 1:1 handler matching =parse_calibre_url= & =Main.handle_url_action= in
+=calibre/gui2/ui.py=:
+- =calibre://switch-library/<lib_id>= and =calibre://switch-library-by-path/<path>=
+- =calibre://show-book/<lib_id>/<book_id>?virtual_library=...=
+- =calibre://book-details/<lib_id>/<book_id>=
+- =calibre://view-book/<lib_id>/<book_id>/<fmt>?open_at=<cfi|toc>=
+- =calibre://search/<lib_id>?q=<query>&eq=<hex>&vl=<vl>=
+- =calibre://show-note/<lib_id>/<field>/<id_|val_|hex_>=
+- =calibre://hex-view/...= (hex-encoded deep links from external note apps like
+  Obsidian/Org-mode!)
+
+* 3. E-Book & PDF Viewer UX (=ebook-viewer=, 1:1 Parity)
+
+Calibre's E-Book Viewer (=calibre/gui2/viewer/= + =src/pyj/read_book/=) is a
+flagship reading environment. Crucially, because PDF is a fixed-layout page
+format while EPUB/AZW3/KEPUB/FB2/HTMLZ are reflowable HTML/CSS formats, Enchant
+Calibre provides a *dual-engine unified reader* with identical chrome,
+annotations, bookmarks, search, TTS, and keyboard shortcuts across BOTH:
+
+** 3.1 Dual Rendering Core
+
+1. *Reflowable / Fixed-Layout EPUB & OEB Engine*:
+   - Powered by =ui.render.desktop.webview= (=wry_webview=) on desktop and native
+     DOM iframe on web/mobile, using Calibre's exact book-manifest resource
+     protocol (=clbr://= / custom scheme serving content-addressed DFile
+     chapters, fonts, images, SVG, MathML, SMIL Media Overlays).
+   - *Paged Mode* (multi-column CSS pagination, 1–4 pages per screen in
+     landscape/portrait, smooth page flip animations, zero orphan clipping) AND
+     *Flow Mode* (continuous smooth vertical scrolling).
+2. *Native High-Speed PDF & Comic (CBZ/CBR/CB7/DjVu) Engine*:
+   - *Native PDF Rendering* via a narrow Rust native extension
+     (=packages/calibre-formats/native/pdf_render/= wrapping PDFium or MuPDF —
+     see Doc 03 Native Rationale) rasterizing crisp HiDPI GPU tiles directly
+     into =ui.render.engine.gl= textures!
+   - *True PDF Reader UX* (going beyond Calibre's slow PDF-to-HTML conversion
+     when viewing PDFs, while still supporting "Reflow PDF" mode!):
+     - Instant opening of 1,000-page / 500 MB PDFs with progressive tile cache.
+     - Single page, continuous scroll, 2-page facing spread (with cover offset),
+       fit-width / fit-page / custom zoom, auto-crop white margins, dark-mode
+       smart color inversion (preserving images), native PDF outline/ToC, text
+       selection & highlight anchoring by page + normalized bounding-box rects
+       (=pdf-cfi:p=42;r=x1,y1,x2,y2=), clickable internal/external PDF links,
+       and optional live "Reflow to EPUB/HTML" toggle!
+   - *Comic / Manga Reader*: Single/double page spread, RTL manga reading order,
+     guided panel zoom, lossless WebP/AVIF/JXL decoding.
+
+** 3.2 All 6 Viewer Docks & Full Feature Parity
+
+Verified from =calibre/gui2/viewer/ui.py::dock_defs= and =src/pyj/read_book/=:
+
+1. *Table of Contents (=toc=, Left)*: Nested hierarchical ToC with live active
+   section tracking, filter box, expand/collapse all, and jump-to-anchor.
+2. *Search (=search=, Left)*: Exact, case-sensitive, regex, whole-word, and
+   fuzzy search across all spine files/PDF pages with contextual snippets, match
+   highlighting, and =F3=/=Shift+F3= navigation.
+3. *Bookmarks (=bookmarks=, Right)*: Named bookmarks anchored by EPUB CFI or PDF
+   page/rect, stored in =:annot/*= and synced live to the library Datom DB.
+4. *Highlights & Annotations (=highlights=, Right)*:
+   - Selection popup bar on text selection (customizable highlight colors,
+     underline/squiggly/strikethrough styles, attach rich Markdown/Org note,
+     Copy, Lookup, Search, Ask AI, Read Aloud from here).
+   - Export highlights (Markdown, Org-mode, HTML, Plain text, Calibre JSON) and
+     global *Browse All Annotations* across the entire library.
+5. *Lookup (=lookup=, Right)*: Instant dictionary, Wikipedia, Wiktionary,
+   local StarDict/XDXF dictionaries, and customizable web lookup sources.
+6. *Inspector (=inspector=, Dockable anywhere)*: DOM/CSS inspector for reflowable
+   books and PDF object/font/page-box inspector for PDFs.
+
+Additional Viewer Features (1:1 with =src/pyj/read_book/=):
+- *Top/Bottom Headers & Footers*: Configurable 3-slot (left/center/right)
+  templates showing title, chapter, time, progress %, pages left in chapter,
+  estimated reading time (calibrated to user's live WPM!).
+- *Typography & Appearance*: Font family (=ui.style.font=), size, line-height,
+  margins, publisher-CSS override, user CSS stylesheet, color schemes (Day,
+  Sepia, Sepia Dark, Night, OLED Black, System Auto, custom background image),
+  and *Named Profiles* (switch reading presets with 1 shortcut).
+- *Footnote Popups*: Automatic detection of EPUB3 =epub:type="noteref"= and
+  heuristic back-link footnotes rendered in a non-intrusive bottom popup.
+- *Image Lightbox*: Double-click any illustration/diagram to zoom, pan, rotate.
+- *Read Aloud (TTS)*: Word-by-word synchronized highlighting with Piper / Kokoro
+  neural local voices (=packages/compute= ONNX/native worker) + OS speech APIs +
+  EPUB3 SMIL Media Overlay audio-ebook playback!
+- *Reference Mode*: Numbered paragraph markers (=12.4=) for academic citation.
+- *Reading Statistics & Last-Read Sync*: Per-user/device =:lrp/*= synced in
+  real time to Datom, Content Server, and KOReader (=kosync=).
+- *Viewer AI Panel*: Select any passage and invoke =Discuss with AI= (=gen.chat=
+  or local =llm_gguf=) with automatic book/chapter context without spoilers
+  past current reading position (=:lrp/pos-frac=)!
+- *Full Keyboard & Touch Parity*: Exact shortcuts from =pyj/read_book/shortcuts.pyj=
+  (=Space=/=PageDown=, =Shift+Space=/=PageUp=, =Arrow= keys, =Home=/=End=,
+  =Ctrl+Home=/=Ctrl+End=, =Ctrl+PageUp=/=Ctrl+PageDown= prev/next section,
+  =Ctrl+F= search, =Ctrl+T= ToC, =Ctrl+B= bookmark, =F11= fullscreen,
+  =Esc= controls overlay, customizable touch tap zones & swipe gestures).
+
+* 4. E-Book Editor UX (=ebook-edit=, 1:1 Parity with =tweak_book/=)
+
+Verified from =calibre/gui2/tweak_book/ui.py::Main= and =boss.py::Boss=
+(166 symbols). Edits EPUB 2/3, AZW3, and KEPUB containers directly against
+content-addressed Datom blobs:
+
+** 4.1 All 10 Editor Docks
+
+1. *Files Browser (=files_browser_dock=)*: Grouped by Text (spine order with
+   drag-to-reorder), Styles, Images, Fonts, Audio/Video, Misc, OPF/NCX.
+2. *Central Multi-Tab Code Editor* (built on =ui.edit=): Syntax-highlighted
+   XHTML, CSS, XML/OPF/NCX, SVG, JS with tag completion, auto-close,
+   jump-to-CSS-class, split-chapter at cursor, beautify HTML/CSS, insert
+   special character, insert image.
+3. *Live Preview (=preview_dock=)*: Synchronized scroll + live WYSIWYG render
+   via =ui.render.desktop.webview= updated on every keystroke debounce.
+4. *Live CSS (=live_css_dock=)*: Shows exact computed & matched CSS rules for
+   the element under the editor cursor with 1-click jump to stylesheet line.
+5. *Check Book (=check_book_dock=)*: Automated EPUB/OPF/CSS/HTML/link/image/
+   accessibility validator with 1-click auto-fix for common errors.
+6. *Inspector (=inspector_dock=)*: Full WebView DevTools inspector on Live Preview.
+7. *Table of Contents (=toc_viewer_dock=)*: Visual hierarchical ToC editor +
+   auto-generate ToC from headings/XPath/links.
+8. *Text Search & Regex/Function Replace (=text_search_dock=)*: Multi-file
+   Normal / Regex / Case-sensitive / *Enchant Function Replace* (replaces
+   Calibre's Python function-mode replace with pure sandboxed Enchant functions!).
+9. *Saved Searches (=saved_searches_dock=)*: Named multi-step search/replace
+   chains.
+10. *Checkpoints & Diff (=checkpoints_dock=)*: Powered directly by
+    =datom.db.multiverse= snapshots! Zero temp-dir copying, instant side-by-side
+    patience-diff comparison between any two checkpoints, and non-destructive
+    revert.
+11. *Spell Check, Grammar/Rewrite Suggestions (=rewrite_suggestions_dock=),
+    Manage Fonts, Reports, Check External Links, Polish, & Accessibility Audit*:
+    Complete parity with =tweak_book/spell.py=, =grammar.py=, =manage_fonts.py=,
+    =reports.py=, =check_links.py=, =polish.py=, and =accessibility.py=.
+
+* 5. Quantitative UX Parity Verification (=scenario.ux=)
+
+Every screen and interaction flow ships with deterministic =scenario= journeys
+(=scenario/run-world= + =scenario.ux=):
+- *Layout & Density Parity*: Verify all 7 panels toggle without clipping,
+  overflow, or focus loss across 1280×720, 1920×1080, 3840×2160 HiDPI, and
+  390×844 mobile viewports.
+- *Keyboard-Only Workflows*: Scripted journeys proving every primary action
+  (=A=, =E=, =V=, =C=, =P=, =T=, =K=, =Q=, =S=, =D=, =Ctrl+Shift+F=, =Ctrl+P=)
+  completes with zero mouse interaction and deterministic state transitions.
+- *Zero-Frame-Drop Virtualization*: Benchmark 100,000-book table scrolling,
+  Cover Grid panning, and Bookshelf spine layout at ≥60 FPS via =gui/stats= and
+  =ec memory= retention gates.

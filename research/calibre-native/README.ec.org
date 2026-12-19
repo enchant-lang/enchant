@@ -1,0 +1,84 @@
+#+title: Enchant Calibre — Native 1:1 E-Book & PDF Suite Specification
+
+* Overview
+
+This specification defines *Enchant Calibre* (working package family =calibre.*=,
+application root =apps/calibre/=), a native Enchant implementation of
+*Calibre 9.21.0* (audited from upstream commit =876d9b24829b161f03f6ac9c6744438b3d0bc4c1=).
+
+The goal is dual:
+
+1. *1:1 Feature & UX Parity* with Calibre across its entire surface: all 4 GUI
+   applications (=calibre=, =ebook-viewer=, =ebook-edit=, =lrfviewer=), all 16
+   CLI tools (including all 29 =calibredb= subcommands), all 55 desktop
+   =InterfaceAction= workflows and keyboard shortcuts, all 7 layout panes
+   (including Calibre 9's Bookshelf spine view, Cover Grid, Cover Browser,
+   Tag Browser, Quickview, Book Details, and Search Bar), full EPUB/PDF/AZW3/
+   KEPUB/CBZ/DOCX/MOBI viewing & conversion, and all 89 Content Server HTTP /
+   AJAX / OPDS / KOReader-Sync (=kosync=) / PWA endpoints.
+2. *First-Class Enchant Architecture* that replaces Calibre's legacy
+   Python/Qt/SQLite/filesystem compromises with Enchant's native substrates:
+   unified bitemporal =datom= storage with content-addressed =:db.type/file=
+   blobs (=datom.blob.fs= / =datom.blob.s3=), =datom.change.dbsp= O(Δ)
+   incremental views, =datom.db.multiverse= speculative branches for instant
+   undo/preview, =ui= + =ui.render.desktop= (Wayland/GLES3 + Wry WebView) +
+   =ui.render.web= + =ui.render.terminal= + =ui.render.android= portable
+   multi-surface rendering, =live= O(Δ) Content Server & Web Reader,
+   =rig= + =datom.queue= durable supervised jobs, =auth.biscuit= +
+   =auth.policy.rls= per-user Virtual Library isolation, =ec.system.realm=
+   capability-sandboxed plugins and news recipes, and =gen= + =compute= +
+   =datom.index.vector= hybrid local/cloud AI & semantic book search.
+
+* Evidence & Polyglot MCP Audit Provenance
+
+All upstream Calibre findings in this specification were extracted directly from
+a shallow clone of =https://github.com/kovidgoyal/calibre= in the gitignored
+directory =.tmp/calibre= using Enchant's polyglot non-Enchant Workbench MCP
+(=./bin/ec mcp --workbench --root .tmp/calibre/src --dir .tmp/calibre-workbench=):
+
+- *Tree-sitter Polyglot Indexing (=inspect scope="repo"=)*: 332 core
+  architectural Python modules across 8 subsystems (=db=, =customize=/=library=,
+  =gui2= views/layout, =gui2= actions/viewer, =gui2= =tweak_book=/dialogs,
+  =ebooks= conversion/OEB/PDF/polish, =srv= content server, =devices=/=web=/=ai=)
+  indexed into an ECR2 paged-range Datom store (=.tmp/calibre-workbench=,
+  113 MB).
+- *AST Spine Outlines & Method Extraction (=inspect file= / =node=)*:
+  Structural outlines and symbol bodies for =Cache= (318 symbols), =DB= (244),
+  =Main= (77), =MainWindowMixin= (22), =BooksView= (127), =BookshelfView= (192),
+  =BookDetails= (132), =EbookViewer= (83), =Boss= (166), =Plumber= (31),
+  =Container= (142), =LibraryBroker= (36), =ServerLoop= (64), =DevicePlugin=
+  (63), =BasicNewsRecipe= (79), and =EventType=.
+- *Live Tree-sitter S-Expression Queries (=inspect query="ts_query"=)*:
+  Exact extraction of 89 Content Server =@endpoint= routes across =calibre/srv/*.py=,
+  55 =InterfaceAction= classes with =action_spec= labels/icons/shortcuts across
+  =calibre/gui2/actions/*.py=, and 161 built-in plugin classes across
+  =calibre/customize/builtins.py=.
+- *Durable Bitemporal Knowledge (=remember=)*: Distilled architectural
+  invariants committed to =.tmp/calibre-workbench= at =basis_t= 1000014.
+- *Enchant Capability Audit (=enchant_ask= via =./bin/ec mcp=)*: Verified
+  against all live Enchant packages (=datom=, =ui=, =live=, =rig=, =ec=, =auth=,
+  =gen=, =gateway=, =browser=, =integrations=, =compute=, =logic=, =scenario=).
+
+* Specification Documents
+
+| Document | Scope |
+|----------+-------|
+| [[file:01-data-model-and-datom.ec.org][01-data-model-and-datom.ec.org]] | Complete Datom schema (1:1 over =metadata.db=, =fts.db=, =notes.db=), =:db.type/file= content-addressed books/covers/resources, DBSP incremental Tag Browser & Virtual Libraries, Multiverse undo/staging, Calibre Search Grammar → Datalog compiler, Calibre Template Language, and 1:1 SQLite/OPF import & export |
+| [[file:02-ux-and-gui-parity.ec.org][02-ux-and-gui-parity.ec.org]] | 1:1 Desktop/Web/TUI/Mobile UX specification for Main Manager (all 7 layout toggles, 55 actions, shortcuts, =calibre://= deep links, Bookshelf/Grid/Cover Browser/Quickview/Book Details), E-Book & PDF Viewer (6 docks, Paged/Flow, CFI, highlights, PDF native rendering, TTS, AI), E-Book Editor (10 docks, live preview/CSS, checkpoints), and =scenario.ux= verification |
+| [[file:03-formats-pipeline-server-and-ecosystem.ec.org][03-formats-pipeline-server-and-ecosystem.ec.org]] | OEB conversion & polish pipeline (=rig= + =datom.queue=), explicit Native Rationale boundaries (PDFium/MuPDF, archive codecs, HarfBuzz/FreeType, Piper/Kokoro TTS, USB/MTP), Content Server (all 89 endpoints + =live= O(Δ) + =auth.biscuit= RLS + OPDS + KOSync), capability-sandboxed Plugins & News Recipes (=ec.system.realm=), Devices, AI Companion, all 20 CLI/GUI entry points, package layout, and phased roadmap |
+
+* Architectural Shift: Calibre 9 vs. Enchant Calibre
+
+| Concern | Calibre 9.21 (Python/Qt/SQLite) | Enchant Calibre (Native Enchant) |
+|---------+---------------------------------+----------------------------------|
+| Library DB | 3 separate SQLite DBs (=metadata.db=, =fts.db=, =notes.db=) + in-memory =Cache= + manual =EventDispatcher= | Single bitemporal =datom= DB (=datom.store.fjall= / =segments=) + =datom.index.text= + =datom.index.vector= + reactive tx deltas |
+| Book files & covers | Mutable filesystem tree (=Author/Title (id)/book.fmt=, =cover.jpg=, =metadata.opf=) prone to DB/FS drift | Content-addressed =:db.type/file= (=DFile=) in =datom.blob.fs= / =datom.blob.s3=; immutable, deduplicated, zero drift, time-travelable; optional Calibre-dir export |
+| Tag Browser & Virtual Libraries | SQL views (=tag_browser_*=) + Python filter loops + cache invalidation | =datom.change.dbsp= O(Δ) incremental Z-set group-by counts & average ratings, automatically filtered by active Virtual Library |
+| Bulk edit / Convert / Editor checkpoints | Manual temp-dir cloning (=clone_dir=) and destructive DB writes | Zero-copy =datom.db.multiverse= speculative branches: preview diffs, bisect, promote atomically, or discard with zero I/O churn |
+| Desktop UI & Cross-surface | PyQt6 + QWebEngineView + custom C++ =PictureFlow= + separate RapydScript (=src/pyj=) web UI | Single =ui= + =ui.patterns.shell= + =ui.split= + =ui.render.desktop= (Wayland/GLES3 GPU + Wry WebView for EPUB/CSS3/MathML) + =ui.render.web= + =ui.render.terminal= + =ui.render.android= |
+| Content Server & Web Reader | Custom Python async =ServerLoop= + RapydScript SPA polling AJAX endpoints | =live= (=live.socket=, =live.dual-view=, =live.wire-patch=) O(Δ) reactive push + 100% compatible REST/AJAX/OPDS/KOSync/CDB compatibility routes |
+| Multi-user & Remote Sync | SQLite user DB + Basic/Digest HTTP auth + ad-hoc last-read POSTs | =auth.biscuit= + =auth.policy.rls= per-user Virtual Library row-level security + =datom.offline= / =datom.replica.concurrent= multi-device annotation & position CRDT sync |
+| Background Jobs | Multiprocess =calibre-parallel= IPC workers | =rig= + =rig.mesh.process= + =datom.queue= durable supervised processes with progress streams, restart supervision, and cancellation |
+| Plugins & News Recipes | Unsandboxed Python =exec= in host process (with =--ignore-plugins= escape hatch) | Capability-sandboxed =ec.system.realm= (=ec.realm/run-isolated=) with explicit grants (network domains, read-only book bytes, metadata tx intents) |
+| AI & Semantic Discovery | External provider HTTP wrappers (=calibre/ai/*.py=) | =gen.chat= + =gateway= (cloud providers) + =compute= (=llm_gguf.rs=, =onnx_worker=) + =datom.index.vector= (offline semantic book & passage RAG) |
+| Live Customization & Debugging | =calibre-debug= script runner + restart required for plugin edits | Living project realm REPL (=ec repl= / =(gui/reload!)= / =datom.inspect= 4-axis moldable inspector) — zero-restart live UI, theme, and template hacking |

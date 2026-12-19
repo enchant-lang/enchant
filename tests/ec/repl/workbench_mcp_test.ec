@@ -145,6 +145,22 @@
             (assert (str/includes? (get ts-node "text") "not a { brace }") "structural node slice returns exact body")
             (assert (>= (get syms-rec "count") 6) "recall kind=symbols lists polyglot symbols")
             (assert (>= (get dl-syms "count") 6) "Datalog queries indexed polyglot symbols!")
+            ;; 5b. Recall kind=stats, file-filtered recall with limit/truncated, per-file imports, and wb-edges!
+            (let [st-rec (call-tool! srv 187 "recall" {"kind" "stats"})
+                  py-rec (call-tool! srv 188 "recall" {"kind" "symbols" "file" "billing.py" "limit" 2})
+                  wb-e   (call-tool! srv 189 "scratchpad" {"code" "(vector? (wb-edges \"billing.py\"))"})
+                  tq-dir (call-tool! srv 190 "inspect" {"files" ["billing.py"] "query" "ts_query"
+                                                        "ts_query" "(function_definition name: (identifier) @fn)"})
+                  bal-ok (call-tool! srv 191 "inspect" {"file" "sample.ec" "query" "balance"})]
+              (assert-eq! "recall kind=stats ok" (get st-rec "ok") true)
+              (assert (>= (get st-rec "files_count") 4) "stats reports indexed files count")
+              (assert-eq! "file-filtered recall honors limit" (get py-rec "count") 2)
+              (assert (>= (get py-rec "total") 3) "file-filtered recall reports total")
+              (assert-eq! "file-filtered recall marks truncated?" (get py-rec "truncated?") true)
+              (assert-eq! "wb-edges helper works in scratchpad" (get wb-e "value") "true")
+              (assert (>= (get tq-dir "count") 1) "ts_query supports files array")
+              (assert (string? (get-in tq-dir ["matches" 0 "captures_map" "fn"])) "ts_query includes captures_map")
+              (assert-eq! "balance diagnostics ok on sample.ec" (get bal-ok "balanced?") true))
             ;; 5a. Dogfooded CST accuracy: TS default `{}` arrow params, one-line arrow, qualified names, search!
             (let [mh  (call-tool! srv 181 "inspect" {"file" "payments.ts" "node" "mergeHeaders"})
                   im  (call-tool! srv 182 "inspect" {"file" "payments.ts" "node" "isMergeable"})

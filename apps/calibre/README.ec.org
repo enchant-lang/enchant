@@ -1,0 +1,34 @@
+#+title: Enchant Calibre
+
+Native 1:1 Enchant implementation of Calibre (e-book & PDF library manager,
+viewer, EPUB editor, format converter, content server, OPDS/KOSync, sandboxed
+plugins, news recipes, devices, and spoiler-safe AI companion).
+
+* Run
+
+#+begin_src sh
+# Launch Portable Web UI (with auto-seeded Quick Start Guide EPUB & PDF)
+./bin/ec run apps/calibre/src/calibre/main.ec -- --target web --port 8088
+
+# Launch Native Desktop GUI (Wayland + GPU)
+./bin/ec run apps/calibre/src/calibre/main.ec -- --target gui --library ./my-books
+
+# Launch Standalone Content Server (Web Reader SPA + AJAX + OPDS + KOSync)
+./bin/ec run apps/calibre/src/calibre/main.ec -- --serve --port 8080 --library ./my-books
+
+# Run CLI tools (calibredb, ebook-convert, ebook-meta, ebook-polish, ...)
+./bin/ec run apps/calibre/src/calibre/main.ec -- --tool calibredb list --library ./my-books
+./bin/ec run apps/calibre/src/calibre/main.ec -- --tool ebook-convert book.md book.epub
+#+end_src
+
+* Tests
+
+#+begin_src sh
+./bin/ec run apps/calibre/test/db_test.ec
+./bin/ec run apps/calibre/test/formats_test.ec
+./bin/ec run apps/calibre/test/server_test.ec
+./bin/ec run apps/calibre/test/ecosystem_test.ec
+./bin/ec run apps/calibre/test/ui_and_cli_test.ec
+#+end_src
+
+See [[file:../../research/calibre-native/README.ec.org][the full Enchant Calibre specification]].

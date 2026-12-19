@@ -1,5 +1,6 @@
 (ns ^:native dev.mcp.server
-  (:require [dev.install.update :as update]
+  (:require [clojure.string :as str]
+            [dev.install.update :as update]
             [dev.source.edit :as edit]
             [dev.mcp.instructions :as instr]
             [dev.mcp.workbench :as wb]
@@ -114,7 +115,7 @@
     :description "Discover Enchant packages, modules, UI components, 2D/3D graphics, shaders, LiveView, Datom, stdlib APIs, runnable recipes, and project functions by natural language or structured query. Use FIRST before grepping files or guessing namespaces. Supports modes: `search` (default NL query via pure-Enchant concept map + RRF), `modules` (in-memory namespace tree), `doc` (in-memory definition & docstring), `guide` (curated recipes for `ui`|`graphics`|`liveview`|`io`|`datom`|`rig`|`logic`|`browser`|`all`), `examples` (search runnable recipes), `callers`, `impact`, and `similar`."
     :inputSchema {:type "object"
                   :properties {"query"           {:type "string" :description "Natural-language question (search/examples), namespace prefix (modules), qualified symbol `ns/fn` (doc/callers/impact/similar), or topic (guide: ui|graphics|liveview|io|datom|rig|logic|browser|all)"}
-                               "mode"            {:type "string" :enum ["search" "modules" "doc" "guide" "examples" "callers" "impact" "similar"] :description "Discovery mode (default: search)"}
+                               "mode"            {:type "string" :enum ["search" "modules" "dir" "doc" "guide" "examples" "callers" "impact" "similar"] :description "Discovery mode (default: search; `dir` lists all defs & native builtins in a namespace)"}
                                "ns"              {:type "string" :description "Optional namespace prefix filter (e.g. 'ui', 'datom', 'gaming')"}
                                "k"               {:type "integer" :description "Max results to return (default: 10)"}
                                "pure"            {:type "boolean" :description "Restrict search results to pure functions"}
@@ -301,9 +302,29 @@
       "enchant_verify"
       (let [f (str (or (get a "file") ""))]
         (if (ec.io.files/exists? f)
-          (let [info (ec.anf/inspect (ec.io.files/read f))]
+          (let [raw  (ec.io.files/read f)
+                src  (if (or (str/ends-with? f ".ec.org") (str/ends-with? f ".bl.org"))
+                       (let [lines (str/split-lines raw)]
+                         (loop [i 0 in-ec? false acc []]
+                           (if (>= i (count lines))
+                             (str/join "\n" acc)
+                             (let [ln (nth lines i)
+                                   low (str/lower-case (str/trim ln))]
+                               (cond
+                                 (or (str/starts-with? low "#+begin_src enchant")
+                                     (str/starts-with? low "#+begin_src beam-lisp"))
+                                 (recur (inc i) true acc)
+                                 (str/starts-with? low "#+end_src")
+                                 (recur (inc i) false acc)
+                                 in-ec?
+                                 (recur (inc i) true (conj acc ln))
+                                 :else
+                                 (recur (inc i) false acc))))))
+                       raw)
+                info (ec.anf/inspect src)]
             {:ok        true
              :file      f
+             :literate? (or (str/ends-with? f ".ec.org") (str/ends-with? f ".bl.org"))
              :summaries (:summaries info)
              :witnesses (:witnesses (:deep info))
              :aara      (:aara (:deep info))})
@@ -414,7 +435,10 @@
               (let [params  (or (get req "params") {})
                     tname   (or (get params "name") "")
                     targs   (or (get params "arguments") {})
-                    payload (call-tool! srv tname targs)]
+                    payload (try
+                              (call-tool! srv tname targs)
+                              (catch e
+                                {:ok false :tool tname :error (str e)}))]
                 {"jsonrpc" "2.0"
                  "id"      id
                  "result"  {"content" [{"type" "text"
