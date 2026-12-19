@@ -89,6 +89,8 @@ mod ft_font;
 mod ttf_font;
 #[path = "../../packages/ui/native/wl_ec.rs"]
 mod wl_ec;
+#[path = "../../packages/ui/native/rm_ec.rs"]
+mod rm_ec;
 #[path = "../../packages/ui/native/wl_font8x8.rs"]
 mod wl_font8x8;
 #[path = "../../packages/ui/native/gl_ec.rs"]

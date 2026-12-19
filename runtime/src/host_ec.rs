@@ -4183,6 +4183,12 @@ pub fn dispatch_ec_native(
         }
         return crate::wl_ec::dispatch(name, args);
     }
+    if name.starts_with("ec.rm/") {
+        if rt.world.read().unwrap().caps.is_some() {
+            return Err(format!(":capability-denied {}", name));
+        }
+        return crate::rm_ec::dispatch(name, args);
+    }
     if name == "ec.mcp/call" {
         if rt.world.read().unwrap().caps.is_some() {
             return Err(format!(":capability-denied {}", name));

@@ -1,0 +1,54 @@
+#+title: Enchant Paper (reMarkable 1 / 2 / Paper Pro + Companion Atelier)
+
+Native Enchant e-ink Bullet Journal, Sanctuary, and Companion Paper Atelier
+built directly on latest Enchant:
+
+- *Xochitl-Grade EPD Display Control* (=packages/ui/native/rm_ec.rs=, =remarkable.eink=):
+  - Native per-rectangle hardware waveforms on =rm2fb-server= (=/dev/shm/swtfb.01=
+    + SysV msgq) and =mxcfb= (=/dev/fb0= =MXCFB_SEND_UPDATE=): 12ms =:du= live
+    stylus ink + flashless 16-level =:gl16= pen-up settle & UI toggles + clean
+    single-flash =:gc16= (zero double-flash, zero 1-second mode-switch sleep!).
+  - Enhanced AppLoad =qtfb= backend with ordered 4×4 Bayer dithering and
+    optional XOVI dual-layer =DisplayMethodArea= bridge (=xovi/DisplayMethodOverlay.qml=).
+- *Decluttered Xochitl-Style Interface* (=remarkable.ui-tablet=):
+  - 94%+ pure archival paper canvas (100% when the slim 76px left rail
+    collapses to its quiet top-left corner dot).
+  - First-class *Bullet Journal (N.A.M.E. + T.A.M.E.)*: 1-tap signifier cycle
+    (=• × > < ~=), Top-3 focus band, handwritten proofreader gestures
+    (=✓= done, =—= irrelevant, =>= migrate, =○= Top-3), and slide-over T.A.M.E.
+    ritual drawer powered live by O(Δ) Epistemic DBSP.
+- *Durable Datom & Multi-World* (=remarkable.store=, =remarkable.ink=):
+  - Replaces 12s =ink.edn= replay with =datom.store.durable= (<50ms boot).
+  - Pre-Drop Zones (Prism · BuJo · Interbeing) preview exact forward blast
+    radius via =datom.world/speculate= before the human gate commits.
+  - Pure-Enchant =.rm= v3/v5/v6 + =.metadata=/=.content= xochitl library reader
+    and native Enchant Calibre PDF 1.4 brief generation (=remarkable.rm-format=).
+- *Portable Companion Atelier* (=remarkable.atelier=):
+  - Zero raw HTML/JS strings — runs on Web, Desktop GUI, and Terminal TUI via
+    =ui.render.portable=, with native =gen.chat= DeepSeek/ChatGPT support.
+
+* Run
+
+#+begin_src sh
+# Companion Web Atelier (Bullet Journal + Drop Zones + Interbeing + Library)
+./bin/ec run apps/remarkable/src/remarkable/main.ec -- --target web --port 8788
+
+# Desktop Wayland/GPU or Terminal TUI
+./bin/ec run apps/remarkable/src/remarkable/main.ec -- --target gui
+./bin/ec run apps/remarkable/src/remarkable/main.ec -- --target tui
+
+# Headless Tablet Emulator + Live Mirror
+./bin/ec run apps/remarkable/src/remarkable/main.ec -- --target emulate --port 8080
+
+# Cross-build for reMarkable 1/2 (armv7) or Paper Pro (aarch64)
+./bin/ec run apps/remarkable/build.ec -- armv7
+#+end_src
+
+* Tests
+
+#+begin_src sh
+./bin/ec test apps/remarkable/test/store_bujo_test.ec
+./bin/ec test apps/remarkable/test/rm_format_test.ec
+./bin/ec test apps/remarkable/test/tablet_ux_test.ec
+./bin/ec test apps/remarkable/test/atelier_ux_test.ec
+#+end_src

@@ -36,11 +36,27 @@ struct SockAddrIn {
     sin_zero: [u8; 8],
 }
 
-fn make_sockaddr_in(port: u16) -> SockAddrIn {
+fn ipv4_addr(host: &str) -> Option<u32> {
+    let mut parts = host.split('.');
+    let a: u8 = parts.next()?.parse().ok()?;
+    let b: u8 = parts.next()?.parse().ok()?;
+    let c: u8 = parts.next()?.parse().ok()?;
+    let d: u8 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(u32::from_ne_bytes([a, b, c, d]))
+}
+
+fn make_sockaddr_in_addr(port: u16, sin_addr: u32) -> SockAddrIn {
     #[cfg(any(target_os = "linux", target_os = "android"))]
-    { SockAddrIn { sin_family: AF_INET as u16, sin_port: port.to_be(), sin_addr: 0, sin_zero: [0; 8] } }
+    { SockAddrIn { sin_family: AF_INET as u16, sin_port: port.to_be(), sin_addr, sin_zero: [0; 8] } }
     #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    { SockAddrIn { sin_len: std::mem::size_of::<SockAddrIn>() as u8, sin_family: AF_INET as u8, sin_port: port.to_be(), sin_addr: 0, sin_zero: [0; 8] } }
+    { SockAddrIn { sin_len: std::mem::size_of::<SockAddrIn>() as u8, sin_family: AF_INET as u8, sin_port: port.to_be(), sin_addr, sin_zero: [0; 8] } }
+}
+
+fn make_sockaddr_in(port: u16) -> SockAddrIn {
+    make_sockaddr_in_addr(port, 0)
 }
 
 const AF_INET: i32 = 2;
@@ -354,6 +370,12 @@ struct WlState {
     next_rfb_id: i64,
     ws_clients: HashMap<i64, WsClient>,
     next_ws_id: i64,
+}
+
+/// Lend a framebuffer's ARGB pixels to another display transport (e.g. `rm_ec`).
+pub(crate) fn with_fb<R>(id: i64, f: impl FnOnce(usize, usize, &[u32]) -> R) -> Option<R> {
+    let st = state().lock().unwrap();
+    st.fbs.get(&id).map(|fb| f(fb.w, fb.h, &fb.pixels))
 }
 
 fn state() -> &'static Mutex<WlState> {
@@ -2743,6 +2765,10 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                         if c.in_buf.len() < 12 {
                             break;
                         }
+                        if !c.in_buf.starts_with(b"RFB ") {
+                            c.closed = true;
+                            break;
+                        }
                         c.in_buf.drain(..12);
                         // 1 security type: None (1)
                         c.out_buf.extend(&[1u8, 1u8]);
@@ -3019,13 +3045,20 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         // ec.ws/* — Native Wayland-Damage Delta WebSocket Server (Zero websockify!)
         // ════════════════════════════════════════════════════════════════════
         "ec.ws/listen" => {
-            if args.len() != 1 { return Err("ec.ws/listen expects (port)".into()); }
+            if args.is_empty() || args.len() > 2 {
+                return Err("ec.ws/listen expects (port [ipv4-address])".into());
+            }
             let port = as_i64(&args[0], "ec.ws/listen")? as u16;
+            let host_ip = match args.get(1) {
+                Some(h) if !h.is_nil() => ipv4_addr(&as_str(h, "ec.ws/listen")?)
+                    .ok_or("ec.ws/listen: expected an IPv4 address like 127.0.0.1")?,
+                _ => 0,
+            };
             let fd = unsafe { make_tcp_nb_cloexec() };
             if fd < 0 { return Err(format!("ec.ws/listen socket failed: errno={}", errno())); }
             let one: i32 = 1;
             unsafe { setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &one as *const i32 as *const core::ffi::c_void, 4); }
-            let addr = make_sockaddr_in(port);
+            let addr = make_sockaddr_in_addr(port, host_ip);
             if unsafe { bind(fd, &addr as *const SockAddrIn as *const core::ffi::c_void, std::mem::size_of::<SockAddrIn>() as u32) } < 0 {
                 let e = errno(); unsafe { close(fd) }; return Err(format!("ec.ws/listen bind failed: errno={e}"));
             }
@@ -3050,8 +3083,9 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
         }
 
         "ec.ws/poll" => {
-            if args.len() != 1 { return Err("ec.ws/poll expects (cid)".into()); }
+            if args.is_empty() || args.len() > 2 { return Err("ec.ws/poll expects (cid [serve-http?])".into()); }
             let cid = as_i64(&args[0], "ec.ws/poll")?;
+            let serve_http = args.get(1).map(|v| v.is_truthy()).unwrap_or(false);
             let mut st = state().lock().unwrap();
             let c = match st.ws_clients.get_mut(&cid) {
                 Some(c) => c,
@@ -3086,6 +3120,16 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                         ws_flush(c);
                         c.upgraded = true;
                         events.push(mk_map(vec![("type", Value::keyword("ready"))]));
+                    } else if serve_http {
+                        let first = req.lines().next().unwrap_or("");
+                        let mut parts = first.split_whitespace();
+                        let method = parts.next().unwrap_or("GET");
+                        let path = parts.next().unwrap_or("/");
+                        events.push(mk_map(vec![
+                            ("type", Value::keyword("http")),
+                            ("method", Value::string(method)),
+                            ("path", Value::string(path)),
+                        ]));
                     } else {
                         c.closed = true;
                     }
@@ -3210,6 +3254,104 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
                 return Ok(Some(mk_map(vec![("raw", Value::int(raw_len as i64)), ("wire", Value::int(wire_len as i64))])));
             }
             Ok(Some(mk_map(vec![("raw", Value::int(0)), ("wire", Value::int(0))])))
+        }
+
+        "ec.ws/send-http" => {
+            if args.len() != 4 { return Err("ec.ws/send-http expects (cid status content-type body)".into()); }
+            let cid = as_i64(&args[0], "ec.ws/send-http")?;
+            let status = as_i64(&args[1], "ec.ws/send-http")?;
+            let ctype = as_str(&args[2], "ec.ws/send-http")?;
+            let body_bytes: Vec<u8> = if let Some(b) = args[3].as_bytes() {
+                b.to_vec()
+            } else {
+                as_str(&args[3], "ec.ws/send-http")?.into_bytes()
+            };
+            let reason = match status {
+                200 => "OK",
+                404 => "Not Found",
+                400 => "Bad Request",
+                _ => "OK",
+            };
+            let head = format!(
+                "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body_bytes.len()
+            );
+            let mut st = state().lock().unwrap();
+            if let Some(c) = st.ws_clients.get_mut(&cid) {
+                c.out_buf.extend(head.as_bytes());
+                c.out_buf.extend(&body_bytes);
+                ws_flush(c);
+                return Ok(Some(Value::bool(true)));
+            }
+            Ok(Some(Value::bool(false)))
+        }
+
+        "ec.ws/send-frame" => {
+            // (ec.ws/send-frame cid fb x y w h [:grey|:rgb])
+            if args.len() != 6 && args.len() != 7 {
+                return Err("ec.ws/send-frame expects (cid fb x y w h [:grey|:rgb])".into());
+            }
+            let cid = as_i64(&args[0], "ec.ws/send-frame")?;
+            let fid = as_i64(&args[1], "ec.ws/send-frame")?;
+            let x = as_i64(&args[2], "ec.ws/send-frame")?.max(0) as usize;
+            let y = as_i64(&args[3], "ec.ws/send-frame")?.max(0) as usize;
+            let w = as_i64(&args[4], "ec.ws/send-frame")?.max(0) as usize;
+            let h = as_i64(&args[5], "ec.ws/send-frame")?.max(0) as usize;
+            let rgb_mode = args.get(6).map(|v| {
+                as_str(v, "ec.ws/send-frame").map(|s| s.trim_start_matches(':') == "rgb").unwrap_or(false)
+            }).unwrap_or(false);
+            let mut st = state().lock().unwrap();
+            let upgraded = st.ws_clients.get(&cid).map(|c| c.upgraded && c.out_buf.len() < 4 * 1024 * 1024).unwrap_or(false);
+            let payload = if upgraded {
+                st.fbs.get(&fid).and_then(|fb| {
+                    let x1 = (x + w).min(fb.w);
+                    let y1 = (y + h).min(fb.h);
+                    if x >= x1 || y >= y1 {
+                        return None;
+                    }
+                    let cw = x1 - x;
+                    let ch = y1 - y;
+                    let raw = if rgb_mode {
+                        let mut out = Vec::with_capacity(cw * ch * 3);
+                        for row in y..y1 {
+                            for &p in &fb.pixels[row * fb.w + x..row * fb.w + x1] {
+                                out.push(((p >> 16) & 0xff) as u8);
+                                out.push(((p >> 8) & 0xff) as u8);
+                                out.push((p & 0xff) as u8);
+                            }
+                        }
+                        out
+                    } else {
+                        let mut out = Vec::with_capacity(cw * ch);
+                        for row in y..y1 {
+                            for &p in &fb.pixels[row * fb.w + x..row * fb.w + x1] {
+                                let r = ((p >> 16) & 0xff) as u16;
+                                let g = ((p >> 8) & 0xff) as u16;
+                                let b = (p & 0xff) as u16;
+                                out.push(((r * 77 + g * 150 + b * 29) >> 8) as u8);
+                            }
+                        }
+                        out
+                    };
+                    let comp = deflate_raw_final(&raw);
+                    let mut pkt = Vec::with_capacity(8 + comp.len());
+                    pkt.extend_from_slice(&(x as u16).to_le_bytes());
+                    pkt.extend_from_slice(&(y as u16).to_le_bytes());
+                    pkt.extend_from_slice(&(cw as u16).to_le_bytes());
+                    pkt.extend_from_slice(&(ch as u16).to_le_bytes());
+                    pkt.extend_from_slice(&comp);
+                    Some(pkt)
+                })
+            } else {
+                None
+            };
+            if let Some(pkt) = payload {
+                if let Some(c) = st.ws_clients.get_mut(&cid) {
+                    ws_queue_frame(c, 2, &pkt);
+                    return Ok(Some(Value::bool(true)));
+                }
+            }
+            Ok(Some(Value::bool(false)))
         }
 
         "ec.ws/flush" => {

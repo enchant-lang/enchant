@@ -1,0 +1,23 @@
+#+title: Welcome to Enchant Paper
+#+subtitle: Living Literate Notebooks & First-Class Datom Ink
+
+* What Makes This Different
+Enchant Paper is not a flat PDF viewer. Every page is a live Enchant realm: headings and checkboxes splice cleanly back into the .ec.org file, code cells evaluate in place with surgical e-ink partial refreshes, and every pen stroke is an immutable Datom anchored to its section.
+
+* TODO Try Interactive Org Editing
+Tap the TODO badge above to cycle it to DONE, or tap the checklist below. Changes save straight to disk.
+
+- [ ] Tap the Run button on the Enchant cell below
+- [ ] Switch to Ink or Indigo in the top bar and circle this paragraph
+- [ ] Tap Undo to watch Datom retract the stroke without losing history
+
+* Live Executable Cell
+#+begin_src enchant
+(let [fibs (take 10 (map first (iterate (fn [[a b]] [b (+ a b)]) [1 1])))]
+  [(str "Computed live on Enchant Paper: " (clojure.string/join ", " fibs))
+   (str "Sum of first 10 Fibonacci numbers = " (reduce + fibs))])
+#+end_src
+
+* Margin Notes
+#+begin_paper dots Sketch a diagram or write a margin annotation — anchored to this section
+#+end_paper
