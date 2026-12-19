@@ -1,0 +1,65 @@
+#+title: Contributing to Enchant
+
+Thank you for contributing to Enchant. Before diving in, please read
+[[file:GOVERNANCE.ec.org][GOVERNANCE.ec.org]] to understand how the project is
+led (BDFL + Core Team) and how decisions are made. Formal proposal and RFC
+workflows are tracked separately as part of project management.
+
+* Before writing code
+- *Small fixes:* Bug fixes, regression tests, and documentation improvements
+  can be opened directly as pull requests.
+- *Larger changes:* Before investing heavy effort in a new capability, public
+  API change, or architectural shift, open a short issue or discussion first.
+  We want to respect your time and align on direction before code is written.
+
+* Contributor Agreement
+All accepted contributions require signing the Enchant Contributor Agreement
+([[file:CONTRIBUTOR-AGREEMENT.ec.org][CONTRIBUTOR-AGREEMENT.ec.org]]) before
+merge.
+
+- *Signing workflow:* =[TBD — e.g., automated CLA check on your first PR or
+  signed contributor registry]=.
+
+* Author responsibility and tools (including AI assistants)
+You are welcome to use whatever editors, live REPL workflows, or AI/agent
+assistants help you do strong work. However:
+
+- *You are fully responsible for your code — legally and technically.*
+- You must read, understand, test, and verify every line you submit, and be
+  able to explain its tradeoffs during code review.
+- You represent that you have the legal right to contribute the work (see
+  [[file:CONTRIBUTOR-AGREEMENT.ec.org][CONTRIBUTOR-AGREEMENT.ec.org]]).
+- Unreviewed automated dumps or pull requests the author cannot explain or
+  stand behind will be closed.
+
+* Technical standards and local verification
+Do not duplicate architecture or review standards here — follow the canonical
+documents directly:
+- [[file:docs/architecture/review.ec.org][docs/architecture/review.ec.org]] —
+  PR review standards (small honest PRs, one owner, minimal kernel, no theater,
+  fail-closed security boundaries, small pure cores).
+- [[file:docs/architecture/conventions.ec.org][docs/architecture/conventions.ec.org]] —
+  architecture conventions, module ownership, and Enchant-first rules.
+- [[file:docs/architecture/packages.ec.org][docs/architecture/packages.ec.org]] —
+  package and namespace layout.
+
+Run the required verification gates from the repository root before pushing or
+requesting review:
+
+#+begin_src sh
+./bin/ec smell --git "$(git merge-base HEAD origin/main)"
+./bin/ec migrate --check
+./bin/ec test all --json
+#+end_src
+
+- Use =./bin/ec gate PATH...= for targeted source checks during iteration.
+- When changing CLI commands or flags, keep =packages/dev/src/cli.ec= and
+  =docs/man/man1/ec.1= in sync (regenerate with
+  =./bin/ec man -o docs/man/man1/ec.1=).
+
+* How reviews feel
+We keep reviews direct, kind, and respectful of everyone's time:
+- Keep pull requests small, focused, and easy to audit.
+- Critique the code and design, never the person.
+- Assume good intent and ask clarifying questions before rejecting.
+- Expect honest feedback and clear loop-closing when a decision is reached.

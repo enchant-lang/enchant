@@ -286,3 +286,9 @@ Run `./bin/ec test all --json` for the native suite and `./bin/ec dev boot-core`
 for compiler and runtime checks. Build a distribution with
 `scripts/package-enchant runtime/target/release/enchant-native PREFIX`
 using an empty destination, then run `scripts/qualify-enchant PREFIX`.
+
+## Contributing & Governance
+
+- [Contributing guidelines](CONTRIBUTING.ec.org)
+- [Governance and Core Team](GOVERNANCE.ec.org)
+- [Contributor Agreement](CONTRIBUTOR-AGREEMENT.ec.org)

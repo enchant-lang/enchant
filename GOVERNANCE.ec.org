@@ -1,0 +1,104 @@
+#+title: Enchant Governance and Core Team
+
+This document describes how Enchant is led, how the BDFL and Core Team work
+together, and how contributors earn trust and join the Core Team. It focuses on
+human-to-human expectations rather than directory ownership or bureaucracy.
+
+* Leadership model: BDFL
+Enchant is led under a *Benevolent Dictator For Life (BDFL)* model, with
+*Othman Benkiran* (=timinou=) as BDFL.
+
+We state this plainly up front because honesty prevents resentment:
+- Discussions are open, and community feedback genuinely shapes how Enchant
+  evolves.
+- Decisions are *not* made by vote.
+- The BDFL holds final authority over long-term vision, language and runtime
+  taste, architectural direction, governance changes, and Core Team membership.
+
+* The BDFL social contract
+Authority only works long-term when it is paired with restraint and clarity:
+- *Clarity over fake democracy:* Never invite people to debate as if a decision
+  were a vote and then overrule them without explanation.
+- *Respect for people's time:* Say "no" early and kindly — before someone
+  spends days or weeks writing code that does not fit the project. When saying
+  no, explain the underlying principle so contributors learn Enchant's taste.
+- *Coherence over ego:* BDFL authority exists to protect the integrity of the
+  project and break deadlocks, not to win arguments. When a better idea
+  emerges — even one that overturns the BDFL's initial take — it should win
+  loudly and visibly.
+
+* Roles and current roster
+Today, Enchant keeps its structure deliberately small:
+
+| Role | Members |
+|------+---------|
+| BDFL | Othman Benkiran (=timinou=) |
+| Core Team | Othman Benkiran (=timinou=), [TBD — Core Team member name / GitHub handle] |
+| Contributors | Anyone who files issues, improves docs, reviews changes, or submits accepted patches |
+
+We may introduce additional intermediate roles (such as Triagers or Subsystem
+Maintainers) only if community scale genuinely calls for them.
+
+* How the BDFL and Core Team work together
+The relationship between the BDFL and the Core Team is built on shared judgment
+and mutual trust, not territorial folder silos:
+
+- *Peer-level honesty and disagree-and-commit:* Core Team members are trusted
+  stewards, not subordinates. Part of the job is challenging the BDFL's blind
+  spots and pushing back bluntly when something smells wrong. We debate as
+  equals; once a decision is made after hearing each other out, we commit
+  cleanly and move forward without lingering politics.
+- *Autonomy by judgment, not territory:* Core Team members review PRs, mentor
+  contributors, merge routine work, and speak for the project wherever they
+  feel confident. They loop the BDFL in whenever a change touches language
+  direction, architectural taste, core semantics, or breaking philosophy.
+- *Shared public front:* Never undercut another Core Team member in public
+  threads. If Core members disagree with a call made publicly, talk
+  human-to-human privately first, then align on how to follow up gracefully.
+- *BDFL-Delegates:* For specific decisions, designs, or initiatives, the BDFL
+  may explicitly delegate final decision authority to a Core Team member.
+
+* Joining the Core Team
+Core Team membership is *by invitation only* — extended by the BDFL with input
+from existing Core Team members. The title recognizes trust that already
+exists; it does not manufacture it.
+
+Membership is never an automatic scoreboard (such as a PR count). We invite
+people based on sustained human qualities:
+- *Aligned taste and restraint:* Understands /why/ Enchant is built the way it
+  is, and knows what /not/ to add.
+- *Makes others better:* Files clear issues, writes thoughtful and kind
+  reviews, and helps newcomers without condescension.
+- *Calm under disagreement:* Argues technical ideas firmly without making
+  debates personal or dragging out deadlocks.
+- *Ownership and follow-through:* Stays engaged after landing a change and
+  cares about maintenance, regressions, and unglamorous polish.
+
+* How humans interact and handle disagreement
+- *Critique the artifact, never the person.* Talk about coupling, clarity,
+  correctness, and tradeoffs — never attack someone's intelligence or motives.
+- *Assume good intent and steelman first.* Ask a clarifying question before
+  dismissing an idea, and represent the strongest version of a proposal before
+  saying no.
+- *Close loops cleanly.* When a discussion stops producing new insight, the
+  Core Team or BDFL summarizes the tradeoffs, makes the call, thanks everyone
+  for pushing on it, and moves on. Avoid ghosting open threads, and avoid
+  endlessly rehashing settled decisions unless genuinely new evidence appears.
+
+* Emeritus status and boundaries
+- *Graceful stepping back (Emeritus):* Life changes, and stepping back carries
+  zero stigma. Any Core Team member may transition to *Emeritus* at any time —
+  or may transition gracefully after an extended quiet period (e.g., 6–12
+  months; =[TBD]= exact window) — keeping full credit for their stewardship
+  while retiring active commit keys for security. Returning later is always
+  welcome.
+- *Cultural boundary:* Technical brilliance never excuses disrespectful,
+  manipulative, or draining behavior. Core Team membership is a trust role, not
+  lifetime tenure; the BDFL (with Core Team input) may revoke membership if
+  someone consistently breaks the human trust of the group.
+
+* Succession and continuity
+If the BDFL formally steps down or becomes unreachable for an extended period
+(e.g., 6 months; =[TBD]= exact window), the active Core Team assumes
+stewardship of the project and may appoint a successor BDFL or adopt an updated
+governance model to keep Enchant healthy.
