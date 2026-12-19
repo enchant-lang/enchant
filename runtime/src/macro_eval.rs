@@ -63,6 +63,7 @@ pub const PACKAGE_ROOTS: &[&str] = &[
     "packages/scenario/src",
     "packages/gateway/src",
     "packages/rig/src",
+    "packages/vc/src",
     "packages/gaming/src",
     "apps/editor/src",
     "apps/design/src",

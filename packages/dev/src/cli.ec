@@ -137,6 +137,7 @@
                   {:name "reactive"      :description "DBSP, live DOM, lenses, and sync suites"}
                   {:name "ml"            :description "Tensor, autodiff, and SPIR-V/GPU suites"}
                   {:name "workspace"     :description "Document editing, history and workspace transactions"}
+                  {:name "vc"            :description "Datom-native version control, structural merge, and replication"}
                   {:name "list"          :description "List available test subcommands and file counts"}]
     :examples ["{cli} test"
                "{cli} test compat"
@@ -318,6 +319,59 @@
                "{cli} mesh speculate --dir .enchant/mesh --advance-ms 4500 --freeze-out /tmp/repro_test.ec --json"
                "{cli} mesh inspect --dir .enchant/mesh --path '[:db [:entity 1]]' --as-of 1000001"
                "{cli} mesh backup --dir .enchant/mesh --out /tmp/mesh-bak"]
+    :aliases []}
+
+   {:name "vc"
+    :group :run
+    :summary "Datom-native SHA-256 version control, structural merge, and replication"
+    :description "Pure-Enchant version control backed by a durable Datom temporal database (.evc/db) and native SHA-256 content-addressed storage. Features JJ-style working-copy commits, stable Change IDs, auto-rebasing descendants, atomic undo via datom/as-of, Mergiraf-style polyglot structural 3-way merge (Enchant + Tree-sitter), uKanren logic proofs, native SSH/local/HTTP (evchub) replication, and opt-in Git boundary interop."
+    :usage "{cli} vc <command> [ARGS...] [--json]"
+    :supports-json true
+    :options [{:short nil :long "--json" :arg nil :description "Emit canonical JSON output for agents and scripts"}
+              {:short nil :long "--bare" :arg nil :description "Create a bare Datom-native SHA-256 repository (init)"}
+              {:short nil :long "--git"  :arg nil :description "Opt in to exporting a colocated .git/ mirror (init)"}
+              {:short "-m" :long "--message" :arg "MSG" :description "Commit or change description message"}
+              {:short "-r" :long "--rev" :arg "REV" :description "Target revision, change ID, bookmark, or revset"}
+              {:short "-d" :long "--dest" :arg "REV" :description "Destination revision for rebase"}
+              {:short nil :long "--dry-run" :arg nil :description "Speculatively evaluate rebase via datom/with without mutating"}
+              {:short nil :long "--port" :arg "PORT" :description "HTTP port for `ec vc hub serve` (default 7890)"}
+              {:short nil :long "--dir" :arg "DIR" :description "Repository root directory for `ec vc hub serve`"}]
+    :subcommands [{:name "init"         :summary "Initialize a pure Datom-native SHA-256 repository (or --bare / --git)"}
+                  {:name "takeover"     :summary "Take over an existing Git repo into Datom SHA-256 storage once"}
+                  {:name "clone"        :summary "Clone a native local, SSH, or evchub repository"}
+                  {:name "status"       :summary "Snapshot working copy via sharded stat cache and show status"}
+                  {:name "log"          :summary "Render commit DAG with stable Change IDs, bookmarks, and proofs"}
+                  {:name "diff"         :summary "Show file and structural definition diffs"}
+                  {:name "new"          :summary "Create a new working-copy change on top of a revision"}
+                  {:name "describe"     :summary "Update the description of a change (auto-rebases descendants)"}
+                  {:name "commit"       :summary "Finalize current change with a message and open a fresh working copy"}
+                  {:name "edit"         :summary "Switch working copy to edit an existing change"}
+                  {:name "squash"       :summary "Squash working-copy changes into its parent"}
+                  {:name "abandon"      :summary "Abandon a change and auto-rebase descendants onto its parents"}
+                  {:name "rebase"       :summary "Rebase a revision onto a destination (--dry-run for zero-write preview)"}
+                  {:name "merge"        :summary "Structural 3-way merge with algebraic conflict trees"}
+                  {:name "bookmark"     :summary "List, set, or delete named bookmarks"}
+                  {:name "op"           :summary "Inspect Datom operation log or restore any historical transaction"}
+                  {:name "undo"         :summary "Atomically undo the last mutation via datom/as-of"}
+                  {:name "workspace"    :summary "Manage isolated multi-agent working copies sharing one Datom store"}
+                  {:name "attest"       :summary "Attach or list cryptographic :proof/* verification attestations"}
+                  {:name "logic"        :summary "Run uKanren DAG verification, culprit bisect, or conflict-free merge planning"}
+                  {:name "revset"       :summary "Evaluate a JJ-style revset expression"}
+                  {:name "q"            :summary "Execute a raw Datalog query directly against the repository DB"}
+                  {:name "remote"       :summary "Manage native local, SSH, HTTP evchub, or opt-in Git remotes"}
+                  {:name "fetch"        :summary "Fetch commits, refs, and proofs from a remote"}
+                  {:name "pull"         :summary "Fetch from a remote and advance or merge the working copy"}
+                  {:name "push"         :summary "Push bookmarks to a remote (with server-side auto-merge on contention)"}
+                  {:name "hub"          :summary "Run the hosted multi-repository evchub HTTP server (`hub serve`)"}
+                  {:name "export-git"   :summary "Opt-in boundary export of bit-exact Git SHA-1 objects and refs"}
+                  {:name "sync-git"     :summary "Opt-in boundary import of external commits/refs from .git/"}]
+    :examples ["{cli} vc init"
+               "{cli} vc takeover"
+               "{cli} vc status --json"
+               "{cli} vc commit -m \"Add feature\""
+               "{cli} vc logic verify --json"
+               "{cli} vc hub serve --dir /srv/repos --port 7890"
+               "{cli} vc export-git"]
     :aliases []}
    {:name "nix"
     :group :build

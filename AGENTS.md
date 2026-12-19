@@ -185,3 +185,13 @@ TypeScript/JS, Rust, Go, C/C++, SQL, JSON, plus Enchant/Org), use
 - **Targeted verification:** pass `verify: "affected"` on `change` to walk the
   reverse Datom graph and run only impacted tests inside a zero-pollution WAL
   transaction with unified multi-hunk diffs and auto-rollback.
+
+## Datom-native version control (`ec vc`)
+
+Enchant ships a pure-Enchant, Datom-native SHA-256 version control system in
+`packages/vc/` exposed via `ec vc` (see `packages/vc/README.ec.org`):
+
+- `ec vc init [--bare] [--git] | takeover | status | log | diff | commit | new | rebase | merge | undo | logic | push | pull | fetch | hub serve | export-git | sync-git [--json]`
+- Pure Datom `.evc/` storage by default (zero `.git/` I/O on the hot path);
+  use `ec vc takeover`, `ec vc export-git`, and `ec vc sync-git` for opt-in Git
+  boundary compatibility.

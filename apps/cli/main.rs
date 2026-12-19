@@ -2010,6 +2010,7 @@ fn main() {
         }
         "review" => cmd_builtin(&discover_core_bl(core_override.as_deref()), &sub_args, "dev/src/review/internal/main.ec"),
         "mesh" => cmd_builtin(&discover_core_bl(core_override.as_deref()), &sub_args, "dev/src/mesh/main.ec"),
+        "vc" => cmd_builtin(&discover_core_bl(core_override.as_deref()), &sub_args, "vc/src/internal/main.ec"),
         "bench" => cmd_bench(&cli_name, raw_sub_args),
         "dev" => cmd_dev(&cli_name, raw_sub_args, core_override.as_deref()),
         // Backwards-compatible legacy top-level aliases

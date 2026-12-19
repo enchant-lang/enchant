@@ -12,7 +12,7 @@
 (def protocol-steps
   [{:id    "discover-first"
     :title "0. Discover Enchant APIs & modules first with `enchant_ask`"
-    :text  "Before grepping files or guessing namespaces, call `enchant_ask` with a natural-language query (e.g. `query: \"frosted glass material blur\"` or `query: \"draw vector paths and circles\"`), `mode: \"modules\"` (browse packages/submodules), `mode: \"guide\"` (curated recipes for `ui`, `graphics`, `liveview`, `io`, `datom`, `rig`), or `mode: \"doc\"` (read any definition without loading it). Works across all installed Enchant packages (UI, 2D/3D graphics, shaders, LiveView, Datom, stdlib) even without codebase access."}
+    :text  "Before grepping files or guessing namespaces, call `enchant_ask` with a natural-language query (e.g. `query: \"frosted glass material blur\"` or `query: \"draw vector paths and circles\"`), `mode: \"modules\"` (browse packages/submodules), `mode: \"guide\"` (curated recipes for `ui`, `graphics`, `liveview`, `io`, `datom`, `rig`, `vc`), or `mode: \"doc\"` (read any definition without loading it). Works across all installed Enchant packages (UI, 2D/3D graphics, shaders, LiveView, Datom, VC, stdlib) even without codebase access."}
 
    {:id    "realm-first"
     :title "1. Develop inside the live Enchant project realm REPL"
@@ -41,6 +41,10 @@
    {:id    "moldable-mesh"
     :title "Inspect Datom Next and mesh stores via datafy/nav and ec mesh"
     :text  "Use `clojure.datafy` (`datafy`/`nav`), `enchant_repl_inspect` (which walks 4-axis structural/causal/epistemic/bitemporal `nav` paths), and `ec mesh status|outbox|inspect|views|act|backup|restore|scrub [--dir DIR] [--json]` to inspect live stores, Epistemic DBSP views, Datom-stored living `:mesh.view/*` queries, and durable outbox queues."}
+
+   {:id    "version-control"
+    :title "Use Datom-native version control via `ec vc` and the `vc` package"
+    :text  "Use `ec vc` (`init`, `takeover`, `status`, `log`, `diff`, `commit`, `new`, `rebase`, `merge`, `undo`, `logic`, `push`, `hub serve`, `export-git`, `sync-git`; all support `--json`) or `(require 'vc)` for Datom-native SHA-256 version control with JJ workflows, polyglot structural merge, uKanren proofs, and opt-in Git compatibility (`ec ask modules vc --tree`, `packages/vc/README.ec.org`)."}
 
    {:id    "architecture"
     :title "Check architecture and migration coverage"

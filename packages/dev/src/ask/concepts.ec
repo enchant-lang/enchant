@@ -203,7 +203,17 @@
    "automate"      ["browser" "page" "film" "kernel"]
    "scenario"      ["scenario" "runner" "ux" "replay"]
    "replay"        ["scenario" "runner" "ux" "replay"]
-   "migrate"       ["migrate" "smell" "source" "edit" "dev"]})
+   "migrate"       ["migrate" "smell" "source" "edit" "dev"]
+   "vc"            ["vc" "repo" "dag" "merge" "polyglot" "proto" "hub"]
+   "vcs"           ["vc" "repo" "dag" "merge" "polyglot" "proto" "hub"]
+   "evc"           ["vc" "repo" "dag" "merge" "polyglot" "proto" "hub"]
+   "git"           ["vc" "bridge" "git" "repo" "proto" "merge"]
+   "commit"        ["vc" "repo" "dag" "store" "worktree"]
+   "rebase"        ["vc" "repo" "dag" "merge"]
+   "merge"         ["vc" "merge" "polyglot" "repo" "logic"]
+   "branch"        ["vc" "repo" "dag" "bookmark"]
+   "bookmark"      ["vc" "repo" "dag"]
+   "evchub"        ["vc" "hub" "proto" "push"]})
 
 (defn tokenize
   "Split a natural-language query into lowercase alphanumeric tokens (>= 2 chars)."

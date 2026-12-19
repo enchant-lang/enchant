@@ -64,6 +64,7 @@ are needed in addition to validating those manifests.
 - =browser= owns [[file:../../packages/browser/README.ec.org][browser automation]]. The helper executable is optional.
 - =scenario= owns [[file:../../packages/scenario/README.ec.org][multi-user histories and playback]].
 - =rig= owns [[file:../../packages/rig/README.ec.org][declarative blueprint reconciliation, Datom worlds and process trees]].
+- =vc= owns [[file:../../packages/vc/README.ec.org][Datom-native SHA-256 version control (=ec vc=), polyglot structural merge, replication and opt-in Git interop]].
 - =auth= owns access control and credentials.
 - =ecvm= owns the guest and hypervisor interfaces.
 - =apps/editor= owns the Enchant Edit application and its screens.
@@ -103,6 +104,7 @@ inventory and does not guarantee that every provider can run natively.
 |------+------------+---------|
 | Implement a provider | integrations.provider | Bind a versioned domain operation to a handler |
 | Reconcile blueprints & process trees | rig, rig.core, rig.store | Pure step reconciler, Datom world, whole-tree cgroup/pgrp stop, fuzzing |
+| Version control & structural merge | vc, vc.repo, ec vc | Datom-native SHA-256 commits, JJ workflows, Tree-sitter merge, SSH/HTTP replication, opt-in Git bridge |
 | Declare a distributed UI | ui/defapp | UI binds the server and client roles and derives a shared contract |
 | Connect a provider | integrations | Connections, credentials and service capabilities |
 | Request a broker operation | gateway.client | The client and server share gateway.protocol |

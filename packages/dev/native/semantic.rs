@@ -1483,6 +1483,9 @@ fn concept_expansions(tok: &str) -> &'static [&'static str] {
         "browser" | "automate" | "playwright" | "click" | "film" => &["browser", "page", "film", "kernel"],
         "scenario" | "scenarios" | "replay" => &["scenario", "runner", "ux", "replay"],
         "migrate" | "migration" | "lint" | "smell" | "refactor" => &["migrate", "smell", "source", "edit", "dev"],
+        "vc" | "vcs" | "evc" | "git" | "jujutsu" | "jj" | "commit" | "rebase" | "merge" | "branch" | "bookmark" | "evchub" => {
+            &["vc", "repo", "dag", "merge", "polyglot", "proto", "hub", "bridge", "git"]
+        }
 
         _ => &[],
     }
