@@ -84,8 +84,22 @@
     :modules [{:ns "rig.core" :doc "Pure blueprint validation, diffing, and reconciler step function"}
               {:ns "rig.store" :doc "Datom-backed blueprint world and history queries"}
               {:ns "rig.mesh" :doc "Developer-facing distributed Datom mesh API"}
+              {:ns "rig.podman" :doc "Pure-Enchant Podman compatibility shim, :kind :podman, Plane B Unix-socket proxy, Biscuit gate, Z3 proofs & multi-world epistemic Datalog"}
               {:ns "rig.sim" :doc "Seeded fuzzing with reordered and lost messages"}]
-    :example "(ns my.rig (:require [rig.core :as rig] [rig.sim :as sim]))"}
+    :example "(ns my.rig (:require [rig.core :as rig] [rig.podman :as rp] [rig.sim :as sim]))"}
+
+   "podman"
+   {:title   "Enchant × Podman Compatibility Shim, Epistemic Multi-World Ops & On-Ramp to ecvm"
+    :summary "On-ramp & living showcase wrapping Podman with 1:1 CLI/socket fidelity, bitemporal Datom, three-valued epistemic views, Biscuit tokens, Z3 proofs, CL restarts, and one-command eject. Pure-Enchant apps privilege `ecvm` (hardware KVM microVMs + fibers) as the path to a distributed supercomputer."
+    :tags    ["podman" "docker" "container" "containers" "oci" "compose" "ecpod" "systools" "epistemic" "blast-radius" "biscuit" "z3" "ecvm" "supercomputer" "socket" "proxy" "workbench" "datafy"]
+    :modules [{:ns "rig.podman" :doc "Lossless CLI parser, :kind :podman compiler, durable Datom world, Plane B podman.sock HTTP/1.1 + hijack proxy, Biscuit gate, Z3 isolation prover, CL restarts, epistemic views & certified agent actions"}
+              {:ns "rig" :doc "Unified live owner supervising :kind :podman alongside :kind :proc and :kind :value"}
+              {:ns "dev.mesh.podman-workbench" :doc "Live OKLCH Browser & Loom TUI Moldable Podman Workbench (Fleet 4-Axis, Speculate, Epistemic Worlds, Biscuit & Z3, Restarts, 4-Rung Eject)"}
+              {:ns "systools.podman" :doc "EnchantOS ecpod systool: drop-in Podman shim + top, web, proxy, sync, blast, prove, eject"}
+              {:ns "datom.change.dbsp.epistemic" :doc "Three-valued (:present / :absent-complete / :unknown) incremental DBSP views with per-entity & per-host coverage"}
+              {:ns "datom.world" :doc "Multi-world O(Δ) speculation (:advance-time-ms, :coverage-faults, :principal-diff, freeze-as-test)"}
+              {:ns "rig.mesh.agent" :doc "Proof-carrying self-correcting durable container agents (commit-belief-step!, reconcile-beliefs!)"}]
+    :example "(ns my.ops (:require [rig.podman :as rp]))\n(let [w (rp/open-world {:dir \"/tmp/ecpod\"})]\n  (rp/record-container! w {:name \"db\" :image \"postgres:16\" :host \"prod-us\" :status :running :ports [5432]})\n  (rp/speculate-multiworld w {:now 1000 :advance-time-ms 4500}))"}
 
    "logic"
    {:title   "Enchant Relational Logic, Proofs & Verification"

@@ -37,9 +37,11 @@ owner fiber, and a Datom-backed world.
   port clashes, memory budget) as queries and committed only if they pass.
   History, =as-of= and downstream impact are plain queries. Passing =:dir=
   makes the world durable so a new OS process can reopen and =(rig/resume! h)=.
-- *Whole process trees.* =:proc= components run in their own cgroup v2 when
-  available (else their own process group), so stopping a component kills
-  every descendant it spawned.
+- *Whole process trees & Podman containers.* =:proc= components run in their
+  own cgroup v2 when available (else their own process group), so stopping a
+  component kills every descendant it spawned. =:podman= components compile
+  through =rig.podman/run-argv= with generation-scoped names and labels and are
+  supervised alongside =:proc= and =:value= components in one reconciler.
 - *ecinit compatibility (=rig.ecinit=).* =(rig.ecinit/blueprint svc)=
   translates an ecinit service map (=after=, =memoryMax=, =listenPorts=) into
   a =rig= blueprint.
@@ -52,6 +54,7 @@ owner fiber, and a Datom-backed world.
 | =rig.core= | Pure blueprint & reconciler step | =canon=, =spec-hash=, =normalize=, =problems=, =stale=, =step=, =why=, =settled?=, =plan= |
 | =rig.store= | Datom-backed world & queries | =open=, =world=, =db-problems=, =preview=, =commit-want!=, =record!=, =downstream=, =timeline= |
 | =rig.ecinit= | ecinit service translator | =blueprint= |
+| =rig.podman= | Pure-Enchant Podman shim, =:kind :podman= compiler, durable Datom mirror, multi-world epistemic Datalog, certified agent actions, Z3 prover, CL restarts, Biscuit gate & =podman.sock= proxy | =parse-argv=, =run-argv=, =open-world=, =close-world!=, =sync-ps-json!=, =speculate-create=, =blast-radius=, =epistemic-views=, =speculate-multiworld=, =open-agent-world=, =certify-running-container=, =commit-certified-action!=, =reconcile-agent-actions!=, =prove-isolation=, =exec-resumable!=, =datafy-container=, =authorize-spec=, =start-socket-proxy!=, =stop-socket-proxy!=, =eject->ecvm-spec=, =eject->realm-spec= |
 | =rig.mesh= | Distributed Datom topology driver | =blueprint=, =start!=, =status=, =db=, =read-db=, =q=, =transact!=, =acquire-lease!=, =handoff-lease!=, =transact-fenced!=, =import-stage!=, =put-register!=, =sync-register!=, =sync-all!=, =step-process!=, =fire-deadlines!=, =dispatch-obligations!=, =serve-register-unix!=, =pull-register-unix!=, =close!= |
 | =rig.mesh.process= | Durable processes & outbox obligations | =schema=, =step!=, =read-process=, =read-receipt=, =fire-deadlines!=, =list-obligations=, =dispatch-pending!= |
 | =rig.mesh.agent= | Self-correcting agents over certified beliefs | =schema=, =commit-belief-step!=, =reconcile-beliefs!=, =dispatch-verified-actions!= |
@@ -59,3 +62,49 @@ owner fiber, and a Datom-backed world.
 | =rig.mesh.sim= | Real-disk distributed mesh DST | =run-seed=, =fuzz= |
 | =rig.sim= | Seeded fuzzing with reorder/loss | =random-blueprint=, =scenario=, =run-seed=, =ok?=, =fuzz= |
 | =rig.explore= | Exhaustive schedule exploration | =explore= |
+
+* Podman & Multi-World Epistemic Supervision (=rig.podman=)
+
+=:kind :podman= lets legacy OCI containers live in the same declarative =rig=
+blueprint as native =:proc= cgroup trees and =:value= Enchant fibers, while
+=rig.podman= lifts observed container state into three-valued Multi-World
+Epistemic Datalog (=datom.change.dbsp.epistemic= + =datom.world= +
+=rig.mesh.world= + =rig.mesh.agent=):
+
+#+begin_src enchant
+(require '[rig :as r]
+         '[rig.podman :as rp])
+
+;; 1. Hybrid blueprint: Podman Postgres + native cgroup worker + Enchant fiber API
+(def bp {:db     {:kind :podman :image "postgres:16-alpine" :ports [5432] :memory 536870912}
+         :worker {:kind :proc   :argv ["ec" "run" "services/worker.ec"] :needs [:db]}
+         :api    {:kind :value  :start 'my.app/start-api :needs [:worker] :ports [8080]}})
+
+;; 2. Durable Datom mirror + three-valued epistemic views (:present / :absent-complete / :unknown)
+(def w (rp/open-world {:dir "/var/lib/my-app/ecpod" :limits {:memory 1073741824}}))
+(def views (rp/epistemic-views w {:now 1000
+                                  :scope-coverages {["prod-eu" :ctr/status] {:complete? true :expires-at 4000}}}))
+
+;; 3. Zero-write clock fast-forward & chaos fault injection before touching containers
+(rp/speculate-multiworld w {:views views :now 1000 :advance-time-ms 4500})
+(rp/speculate-multiworld w {:views views :now 1000
+                            :coverage-faults {:scope {["prod-eu" :ctr/status] {:error :socket-unreachable}}}})
+
+;; 4. Proof-carrying container actions (auto-cancelled if supporting belief expires or retracts)
+(def aw (rp/open-agent-world))
+;; (rp/commit-certified-action! aw "sre-agent" "cmd-1" cert {:op :restart :container "worker"} 1000)
+;; (rp/reconcile-agent-actions! aw 5000)
+#+end_src
+
+When a remote =podman.sock= host disconnects or a container's health lease
+expires, only the affected rows degrade to =:unknown= (never falsely treated as
+=:absent-complete= in =[:not ...]= queries). Pending agent outbox obligations
+whose supporting belief certificate is invalidated are automatically cancelled
+and marked =:needs-replan=.
+
+** When to Use Podman vs. =ecvm= (Distributed Supercomputer Strategy)
+
+| Target | Role | When to Choose |
+|---|---|---|
+| =ecvm= + native =:value= fibers / =:proc= | *Privileged default for Pure-Enchant apps* | Hardware KVM isolation, read-only EROFS images, millisecond snapshots, Biscuit-sandboxed realms, and direct fiber messaging — *this is how Enchant scales a fleet of machines into a single distributed supercomputer*. |
+| =:kind :podman= (=rig.podman= / =ecpod=) | *Zero-friction on-ramp & living showcase* | Adopting existing OCI images (=postgres=, =redis=, vendor binaries) with zero rewrites — and humblebragging about Enchant's superpowers (bitemporal history, dry-runs, epistemic truth, Biscuit tokens, Z3 proofs, live moldable UI) on the container workflows teams already know. |

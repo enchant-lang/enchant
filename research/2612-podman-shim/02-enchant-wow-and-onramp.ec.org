@@ -1,0 +1,139 @@
+#+title: The Enchant "Wow" Superstructure & 4-Rung Graduation On-Ramp
+#+date: 2026-12-18
+
+* 1. What Makes Wrapping Podman in Enchant a Genuine "Wow" Experience
+
+A normal wrapper around Podman gives you nicer colors or a YAML preprocessor. Wrapping Podman in Enchant turns an opaque pile of imperative Linux namespaces into a *living, queryable, time-traveling, formally provable, resumable system*.
+
+Below are the 7 concrete Enchant superpowers — every single one prototyped and verified live in [[file:proto/run_all.ec]]:
+
+** 1. Speculative Forward Blast Radius Before Touching a Container (=datom/with=)
+Before =podman run=, =podman stop=, or =podman rm= executes, the shim transacts the proposed change into a zero-side-effect speculative Datom world (=datom/with=) and evaluates Datalog invariants:
+- Port collisions across running containers
+- Aggregate host memory budget overruns (using =[:find (sum ?m) :with ?e ...]=)
+- Missing networks or volumes
+- Dangerous privilege/mount lint (=--privileged=, =podman.sock=, =/=)
+- Exact downstream blast radius of stopping or removing a dependency
+
+*Verified in EXP 2*: Caught all 5 simultaneous hazards in *32.7 ms* with zero containers created, and identified =["api" "worker"]= + exposed ports =[5432 8080]= as the blast radius of stopping =postgres=.
+
+** 2. O(Δ) Incremental DBSP Topology & Lateral-Leak Detection (=datom.change.dbsp.reach=)
+Container networks and =depends_on= graphs are maintained incrementally as Z-set deltas using Enchant's native =datom.change.dbsp.reach=. Instead of re-scanning all containers on every change, DBSP visits *only the source and its transitive ancestors*.
+
+*Verified in EXP 2*: Across a 60-container multi-tier microservice fleet (10 shards × 6 tiers), accidentally bridging =s0-api -> s9-db= detected the cross-shard security leak (=s0-ingress -> s9-db=) by visiting only *2 of 60 containers (3.3%)* in *369 µs*, and retracted the leak cleanly in *201 µs*.
+
+** 3. Bitemporal Time-Travel & Algebraic =git blame= (=datom/as-of= + =datom.db.multiverse=)
+Every container create, upgrade, env tweak, network attach, stop, and external drift event is recorded as immutable bitemporal facts. When =api= starts returning 502 at 14:07:
+- =ec pod ps --ec-as-of <tx>= shows the exact fleet as it existed at 14:02.
+- =datom.db.multiverse/temporal-diff= computes the exact net algebraic attribute diff between any two points in time — ignoring intermediate noise that canceled out!
+
+*Verified in EXP 2*: Rewound query cleanly recovered =ghcr.io/acme/api:1.0= at =tx-healthy=, and =temporal-diff= isolated the exact *5 attribute deltas* across =#{"api" "worker"}= between healthy and broken states.
+
+** 4. 4-Axis Moldable Inspection (=clojure.datafy= + =rig.mesh.inspect=)
+Every container, pod, network, and volume implements =clojure.core.protocols/datafy=, =nav=, and =:ec.inspect/views= — the exact same protocol powering =ec mesh inspect=, REPL inspection, MCP tools, and Enchant LiveView!
+- *Structural axis*: =:networks=, =:mounts=, =:env=, =:ports=
+- *Causal axis*: =:dependents=, =:blast-radius=, =:why=
+- *Bitemporal axis*: =[:as-of tx]=, =:timeline=
+- *Epistemic axis*: =:speculative-stop=, =:drift-origin=
+
+*Verified in EXP 2*: =datafy/nav= navigated both =:dependents= (=["api" "worker"]=) and =[:as-of tx-healthy]= (=:running=) on the same container handle.
+
+** 5. Offline-Attenuable Biscuit Capability Tokens Replacing Ambient Socket God-Mode (=auth=)
+Today, giving an AI coding agent, CI runner, or coworker access to =podman.sock= (or =docker.sock=) grants full ambient authority over every container, volume, and host mount.
+
+With Enchant's native Ed25519 =auth= Biscuit tokens, an operator mints a root capability token and *offline-attenuates* it before handing it to an agent or CI job:
+- Allowed image repository prefix (=ghcr.io/acme/*=)
+- Cryptographic expiry (=check if time($t), $t < T=)
+- Mandatory =privileged("false")= and =host_mount("false")= checks
+- Pure, offline Datalog evaluation before the shim forwards a single byte to Podman!
+
+*Verified in EXP 3 (11.9 ms)*:
+- Safe =podman run ghcr.io/acme/worker:1.2= -> =:allow=
+- Escalated =--privileged= -> =:deny=
+- Host socket =-v /var/run/podman.sock:/p.sock= -> =:deny=
+- Untrusted =docker.io/evil/miner:latest= -> =:deny=
+- Expired agent token -> =:deny=
+
+** 6. Homoiconic Z3 SMT Isolation Proofs & Inverse Placement Synthesis (=smt= + Z3 5.1.0)
+Linters check one container at a time; they miss *multi-hop lateral movement* and *combinatorial placement constraints*. Because Enchant represents SMT-LIB natively as quoted data (=smt/script=), the shim compiles live container topology directly into Z3 proofs:
+- *Security Proof*: Proves =:unsat= that *no* multi-hop network bridge or host-socket/privileged escape path reaches any =:vault?= container — or proves =:sat= and synthesizes the exact minimal exploit chain!
+- *Inverse Placement Synthesis*: Given container memory demands, host capacities, anti-affinity (=primary-db != replica-db=), and co-location (=api == primary-db=), Z3 mathematically synthesizes a verified placement plan!
+
+*Verified live with Z3 5.1.0 in EXP 3*:
+- Vulnerable fleet -> =:sat= in *9.96 ms*, attack chain =ingress --(net-dmz)--> api --(net-app)--> worker --(net-vault)--> vault-db=
+- Hardened fleet -> =:unsat= in *9.60 ms* (mathematical proof of isolation!)
+- Inverse placement -> =:sat= in *13.42 ms*: ={"primary-db" 1, "api" 1, "replica-db" 0, "worker" 0}=
+
+** 7. Common Lisp In-Place Resumable Restarts (=ec.core.conditions=)
+In raw Podman / Compose, launching a 6-service stack that hits a missing volume on service #1, a stale stopped container name on service #2, or a port collision on service #3 crashes with exit code 125 and forces tedious manual cleanup.
+
+With =ec.core.conditions=, interactive/REPL/agent mode *suspends on the live stack* and offers typed restarts:
+- =:create-volume-and-retry=
+- =:reclaim-stopped-and-retry=
+- =:remap-host-port=
+- =:abort=
+
+*Verified in EXP 4*: A 3-service stack (=db=, =cache=, =api=) hit all three real exit-125 failures in sequence and healed *all three in place* (creating =pgdata=, reclaiming stale =cache=, remapping =api= to port =8081=) without tearing down a single already-booted container!
+
+* 2. The 4-Rung Graduation On-Ramp to True Native Enchant
+
+The magic of the shim is that *you never hit a cliff*. Every rung uses the exact same Datom world and unlocks strictly more native Enchant power:
+
+| Rung | How the user runs it | Execution Engine | What unlocks |
+|---|---|---|---|
+| *Rung 0: Drop-In* | =alias podman="ec pod"= + =CONTAINER_HOST= | 100% Podman | 1:1 CLI/socket parity + automatic bitemporal Datom history (0 workflow change) |
+| *Rung 1: X-Ray & Guardrails* | =--ec-dry-run=, =--ec-as-of=, =--ec-why=, =--ec-nav=, =--ec-restarts= | 100% Podman | Speculative blast radius, DBSP O(Δ) topology, time-travel =git blame=, moldable inspection, CL restarts |
+| *Rung 2: Proven & Capability-Gated* | =--ec-token=, =--ec-prove=, =ec pod policy= | 100% Podman | Biscuit Ed25519 agent/CI sandboxing, Z3 multi-hop isolation proofs, Z3 inverse placement |
+| *Rung 3: Hybrid =rig= & Native Eject* | =ec pod eject --to rig / ecvm / realm= | Hybrid =:podman= + =:proc= + =:ecvm= + =:value= | Pure =rig.core= reconciler, =rig.sim= chaos testing, hardware KVM =ecvm= microVMs, hot-swappable Enchant Realms |
+
+** Why Hybrid =rig= Blueprints Are the Killer Bridge
+
+In [[file:proto/onramp.ec]], a team does *not* have to migrate Postgres, Redis, and their custom services at the same time:
+- =:postgres= stays =:kind :podman= (standard OCI =postgres:16= image — zero friction!)
+- =:worker= graduates to =:kind :proc= (native cgroup + =pidfd= process managed directly by =rig= — zero OCI image build or daemon overhead!)
+- =:api= graduates to =:kind :value= (in-process Enchant fiber — microsecond messaging, live REPL hot-swap, zero serialization!)
+- Untrusted/multi-tenant workloads eject via =eject->ecvm-spec= to =ecvm= (hardware KVM isolation, read-only EROFS rootfs derived from the OCI image, millisecond snapshots, =ecvm.network.proxy= egress policy).
+- Pure capability-scoped services eject via =eject->enchant-realm-spec= to =auth.boundary.sandbox/sandbox-fork=.
+
+*Verified in EXP 5*:
+- =rig.core/plan= ordered the hybrid stack strictly by dependencies: =[[:start :postgres] [:start :worker] [:start :api]]=.
+- Injecting out-of-band Podman drift (killing =postgres= outside the shim + starting an unmanaged =rogue= container) triggered =rig.core/step= =:census=:
+  1. Force-stopped unmanaged =:rogue=
+  2. Detected lost =:postgres= and stopped stale dependents leaves-first (=:api=, then =:worker=)
+  3. Honored exponential backoff timer (={:do :wake :at 5260}=)
+  4. Rebooted =:postgres -> :worker -> :api= cleanly to generation 2 (=:settled? true=)!
+
+* 3. Summary of Live Benchmark Measurements
+
+Measured via =./bin/ec --cold -p research/2612-podman-shim run research/2612-podman-shim/proto/run_all.ec=:
+
+| Experiment | Metric | Measured Value |
+|---|---|---|
+| EXP 1: Parity Oracle | 16-command CLI corpus (incl. exit 125) | *16/16 byte-exact* |
+| EXP 2: Speculative Dry-Run | 5 simultaneous Datalog checks (=datom/with=) | *32.7 ms* (0 containers touched) |
+| EXP 2: DBSP 60-Container Fleet | Cross-shard leak detection (1-edge add) | *369 µs* (*2/60* nodes visited) |
+| EXP 2: DBSP 60-Container Fleet | Cross-shard leak retraction (1-edge rm) | *201 µs* (*2/60* nodes visited) |
+| EXP 3: Biscuit Capability Gate | Ed25519 + Datalog authorization | *11.9 ms* (5/5 verdicts exact) |
+| EXP 3: Z3 5.1.0 Isolation Proof | Vulnerable fleet (=:sat= + witness) | *9.96 ms* |
+| EXP 3: Z3 5.1.0 Isolation Proof | Hardened fleet (=:unsat= proof) | *9.60 ms* |
+| EXP 3: Z3 5.1.0 Inverse Placement | 4 containers × 2 hosts (anti-affinity + colocate) | *13.42 ms* |
+| EXP 4: CL Resumable Restarts | 3 consecutive exit-125 heals in place | *3/3 healed, 0 stack aborts* |
+| EXP 5: Hybrid =rig= Drift Healing | =:podman= + =:proc= + =:value= convergence | *100% settled on gen 2* |
+| *Total Suite (all 5 experiments)* | *40 assertions* | *432.1 ms* |
+
+* 4. When to Use Podman vs. =ecvm= (The Distributed Supercomputer Strategy)
+
+A critical architectural rule for teams adopting Enchant:
+
+- *Pure-Enchant apps privilege =ecvm= and native fibers* (=:kind :ecvm=, =:kind :value=, =:kind :proc=). Hardware-isolated KVM microVMs (=ecvm=), read-only content-addressed EROFS roots, millisecond snapshots, and hot-swappable BEAM/Enchant fibers are the direct path to turning a fleet of machines into a single *distributed supercomputer* — with zero container-daemon friction, zero OCI layer bloat, and uniform capability-safe memory/network semantics.
+- *Podman (=rig.podman= / =ecpod=) is the zero-friction on-ramp and living "humblebrag" showcase.* Use it when you need off-the-shelf third-party OCI images (=postgres=, =redis=, legacy binaries), existing Compose stacks, or when introducing newcomers to Enchant's superpowers — speculative blast-radius previews, honest multi-world epistemic status, Ed25519 Biscuit tokens, Z3 mathematical isolation proofs, and Common Lisp in-place restarts — *without asking them to rewrite a single Dockerfile first*.
+
+Once a team feels those superpowers on their everyday Podman fleet, =ecpod eject= (=eject->rig-blueprint=, =eject->ecvm-spec=, =eject->enchant-realm-spec=) gives them a one-click graduation ladder onto =ecvm= and native fibers.
+
+* 5. Productized Architecture (Shipped)
+
+All three phases are now productized in 100% Pure Enchant:
+
+1. *=packages/rig/src/podman.ec= + =apps/enchantos/systools/src/systools/podman.ec= (=ecpod=)*: Durable on-disk Datom world (=open-world {:dir ...}=), live =podman ps --format json= Plane-C reconciliation (=sync-ps-json!=), canonical Z3 isolation & placement proofs, Common Lisp resumable restarts, multi-world epistemic Datalog & certified container agents, full 4-axis =datafy-world= / =datafy-container= / =nav-path= / =dispatch-action!= protocol, and =:kind :podman= driver inside =rig.core=.
+2. *Moldable Mesh Synergy (=packages/rig/src/mesh/inspect.ec= + =ecpod inspect/act=)*: The exact same 4-axis =datafy-world= map is exposed under =rig.mesh.inspect/datafy-mesh= (=:podman= nav axis & view) and the =ecpod inspect= / =ecpod act= CLI verbs.
+3. *Flagship Moldable Podman Workbench (=packages/dev/src/mesh/podman_workbench.ec=)*: Semantic HTML5/WAI-ARIA Enchant Design interface scoring *100/100* on =scenario.ux=, driven directly by =datafy-world= and =dispatch-action!= with plain-English copy, optional Data X-Ray mode, live Z3 proofs, multi-world epistemic simulation, and one-click graduation cards.

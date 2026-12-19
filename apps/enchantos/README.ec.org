@@ -3,9 +3,13 @@
 * Ownership
 
 =ecinit= owns service supervision, its control protocol and the =ecctl=
-command. =systools= contains the process and system monitors. Its top view
-uses =ecinit.client= with a shorter wait budget than the interactive command.
-=ecwm= owns the compositor, window layout, input and shell rendering.
+command. =systools= contains the process, container, and system monitors:
+=systools.ps= (=ecps=), =systools.top= (=ectop=), and =systools.podman= (=ecpod= —
+the Pure-Enchant Podman compatibility shim, durable Datom mirror, Plane B
+=podman.sock= proxy, Z3 isolation prover, graduation ejector, and Moldable
+Podman Workbench launcher). Its top view uses =ecinit.client= with a shorter
+wait budget than the interactive command. =ecwm= owns the compositor, window
+layout, input and shell rendering.
 
 * Attach a desktop provider
 
@@ -34,3 +38,54 @@ whenever that mapping changes. On stale input return the current snapshot
 without applying the action. For an accepted activation set =activate=true=.
 Use =occupied= and =stage-attached= to prevent automatic stage takeover.
 The compositor neither imports the app nor interprets its command vocabulary.
+
+* Container Systool: =ecpod= (=systools.podman=)
+
+=systools.podman= (=ecpod=) is EnchantOS's Pure-Enchant Podman compatibility
+shim and moldable container systool (sibling to =ecps= and =ectop=).
+
+** Usage
+
+#+begin_src sh
+# Drop-in 1:1 Podman shim + durable bitemporal Datom mirror
+ecpod run -d --name db -p 5432:5432 postgres:16-alpine
+
+# Opt-in Enchant guardrails (never forwarded to raw podman)
+ecpod run --ec-dry-run -d --name sidecar -p 5432:80 --privileged alpine:3.20
+ecpod run --ec-restarts -d --name api -p 8080:80 ghcr.io/acme/api:1.4
+
+# EnchantOS native container tools
+ecpod top [--no-color]                             # Loom TUI fleet + DBSP blast radius
+ecpod web [--host 127.0.0.1] [--port 7890]         # Live OKLCH Moldable Workbench (Web)
+ecpod proxy --listen S --upstream U [--strict]     # Plane B Unix-socket podman.sock proxy
+ecpod sync [--json]                                # Plane C `podman ps -a --format json` drift sync
+ecpod blast <name> [--json]                        # O(Δ) DBSP transitive downstream impact
+ecpod prove [--json]                               # Homoiconic Z3 5.1.0 multi-hop isolation proof
+ecpod eject <name> --to rig|ecvm|realm [--json]    # 4-rung graduation compiler
+#+end_src
+
+** Epistemic Degradation & Environment Contract
+
+When backed by multi-world epistemic views (=rig.podman/epistemic-views=),
+unreachable remote hosts or expired container health leases surface explicitly
+as =:unknown= with reason badges (=:stale-expired=, =:provider-error=,
+=:revoked=) instead of hanging =ecpod top= / =ecpod web= or lying about port
+and isolation invariants.
+
+| Variable | Purpose | Default |
+|---|---|---|
+| =ECPOD_STATE_DIR= | Durable Datom directory for container history | =~/.local/state/enchant/ecpod= |
+| =ECPOD_BIN= | Underlying Podman binary to wrap | =podman= |
+| =ECPOD_UPSTREAM_SOCK= | Default upstream =podman.sock= for =ecpod proxy= | =/run/user/$UID/podman/podman.sock= |
+
+** Choosing =ecvm= vs. =ecpod= (Podman)
+
+Pure-Enchant applications privilege *=ecvm=* (KVM microVMs, EROFS images,
+millisecond snapshots, and capability-sandboxed Enchant fibers) because that is
+the architectural path to a *distributed supercomputer* with zero shared-kernel
+container compromises. =ecpod= exists as a zero-friction on-ramp for existing
+OCI/Podman workloads — and as an unmistakable showcase of what Enchant's
+bitemporal Datom, epistemic Datalog, Biscuit capabilities, Z3 proofs, and live
+moldable workbench can do even when wrapped around standard containers. Use
+=ecpod eject <name> --to ecvm= or =--to realm= to graduate services whenever
+you are ready.

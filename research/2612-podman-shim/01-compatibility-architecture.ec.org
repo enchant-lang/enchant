@@ -1,0 +1,98 @@
+#+title: Compatibility Architecture: Near-1:1 Podman Fidelity Without Compromise
+#+date: 2026-12-18
+
+* 1. Why wrap Podman (and why not rewrite OCI on day one)
+
+Podman already solves the deeply unglamorous Linux plumbing that takes years to stabilize:
+
+- Rootless user namespaces (=newuidmap= / =newgidmap= / =slirp4netns= / =pasta=)
+- OCI image transport, registries, auth, signatures, and layer caching (=containers/image=, =containers/storage=)
+- OCI runtime handoff (=crun= / =runc=), =conmon= supervision, and CRIU checkpoint/restore
+- Full Docker Engine v1.41+ REST API + Libpod REST API over =podman.sock=
+- =podman compose=, =podman kube play=, and systemd Quadlets
+
+Enchant's comparative advantage is *not* re-implementing overlayfs tar extraction or registry OAuth flows. Enchant's advantage is the *superstructure*: bitemporal Datom state, O(Δ) DBSP incremental dataflow, pure declarative reconciliation (=rig.core=), cryptographic capability tokens (=auth=), homoiconic SMT verification (=smt=), in-place resumable restarts (=ec.core.conditions=), 4-axis moldable inspection (=clojure.datafy=), and native graduation targets (=rig=, =ecvm=, Biscuit-sandboxed Enchant Realms).
+
+* 2. The Four Compatibility Planes
+
+To feel indistinguishable from raw =podman= for existing scripts, Makefiles, CI pipelines, IDE integrations, and SDKs — while still feeding Enchant's living world — the shim must operate cleanly across four planes:
+
+#+begin_example
+                 ┌───────────────────────────┐   ┌───────────────────────────────┐
+                 │  CLI / Scripts / Compose  │   │  SDKs / Testcontainers / IDEs │
+                 │  (podman -> ec pod shim)  │   │  (DOCKER_HOST / podman.sock)  │
+                 └─────────────┬─────────────┘   └───────────────┬───────────────┘
+                               │ Plane A: Lossless CLI AST       │ Plane B: Unix Socket Proxy
+                               ▼                                 ▼
+                 ┌───────────────────────────────────────────────────────────────┐
+                 │                 Enchant Podman Control Plane                  │
+                 │  1. Biscuit Capability Gate (`auth`)                          │
+                 │  2. Speculative Dry-Run (`datom/with`) + Z3 Proofs (`smt`)    │
+                 │  3. Resumable Restarts (`ec.core.conditions`) [interactive]   │
+                 │  4. Bitemporal Datom Mirror + DBSP Reach + 4-Axis `datafy`    │
+                 │  5. Optional `rig.core` Hybrid Reconciler (`:podman`/`:proc`) │
+                 └─────────────┬─────────────────────────────────▲───────────────┘
+                               │ Pass-through argv / HTTP bytes  │ Plane C: Drift Truth
+                               ▼                                 │ (`podman events` + `:census`)
+                 ┌───────────────────────────────────────────────────────────────┐
+                 │             Real Rootless Podman (`podman` + `podman.sock`)   │
+                 └───────────────────────────────────────────────────────────────┘
+#+end_example
+
+** Plane A: Lossless CLI Grammar & Three-Tier Dispatch
+
+The #1 bug in CLI shims is trying to parse *every* flag into a struct and re-serialize it. The moment Podman adds =--sdnotify=conmon= or =--tz=local= or =--annotation=, re-serialization breaks compatibility.
+
+Instead, [[file:proto/shim.ec]] uses a *Lossless Passthrough AST*:
+
+1. Separate global flags (before the subcommand), subcommand flags, =--= separator, image, and container command *without discarding unknown flags*.
+2. Recognize POSIX/Cobra combined short flags (=-dit= -> =-d=, =-i=, =-t=), repeated value flags (=-p=, =-v=, =-e=, =-l=, =--network=, =--cap-add=), and =--flag=value= forms.
+3. Strip *only* explicit opt-in Enchant flags (=--ec-dry-run=, =--ec-as-of=, =--ec-why=, =--ec-prove=, =--ec-token=, =--ec-restarts=, =--ec-nav=) before forwarding =:passthrough-argv= verbatim to Podman.
+4. Classify every subcommand into one of three compatibility tiers:
+
+| Tier | Subcommands | Behavior in Default Mode | Enchant Augmentation |
+|---|---|---|---|
+| *Tier 1: Lossless Passthrough* | =build=, =pull=, =push=, =exec=, =attach=, =cp=, =login=, =save=, =load=, =manifest=, =version=, =info=, =images= | Zero semantic modification; raw fd/PTY/signal forwarding | Optional audit/timing event in Datom; Biscuit verb check if token policy enabled |
+| *Tier 2: Shadow-Reified Mutations* | =run=, =create=, =start=, =stop=, =rm=, =restart=, =kill=, =pause=, =unpause=, =network *=, =volume *=, =pod *=, =compose *= | Exact passthrough argv + byte-exact stdout/stderr/exit-code (=0/125/126/127=) | Pre-flight Biscuit / speculative =datom/with= / Z3 checks; post-flight Datom + Multiverse + DBSP commit |
+| *Tier 3: Augmented Reads* | =ps=, =inspect=, =logs=, =events=, =stats=, =top=, =port= | *100% untouched default output* (Go =--format= templates and JSON scripts never break!) | Opt-in flags (=--ec-as-of TX=, =--ec-why=, =--ec-blast-radius=, =--ec-edn=, =--ec-nav=) |
+
+*Critical compatibility invariants for Plane A:*
+- *Exit codes*: Preserve Podman's exact contract (=0= success, =125= Podman/storage/conflict error, =126= container command cannot be invoked, =127= container command not found, else container's own exit status).
+- *TTY / PTY & Signal Transparency*: Interactive =run -it= and =exec -it= must allocate/proxy a real PTY (forwarding =SIGWINCH=, =SIGINT=, =SIGTERM=, raw termios mode) and never buffer stdout/stderr.
+- *Silent by default*: Enchant never injects banners, tips, or ANSI art into stdout when invoked as =podman= — anything parsing =CID=$(podman run -d ...)= stays 100% intact. Opt-in diagnostics go to stderr or explicit =--ec-*= / =ec pod= commands.
+
+** Plane B: Unix Socket Proxy (=podman.sock= / Docker Engine API)
+
+Half of modern container usage never invokes the =podman= CLI at all: =docker-compose=, Testcontainers, VS Code Dev Containers, Tilt, Skaffold, Dagger, and Go/Python/Node Docker SDKs speak HTTP/1.1 over =unix:///run/user/$UID/podman/podman.sock=.
+
+Enchant's =ec.os= / =auth.boundary.unix= layer can expose a shadow Unix socket (e.g. =$XDG_RUNTIME_DIR/enchant/podman.sock=) exported as =DOCKER_HOST= / =CONTAINER_HOST=:
+- *JSON control endpoints* (=POST /v*/containers/create=, =POST /libpod/containers/create=, =POST /containers/{id}/start=, =DELETE /containers/{id}=): parse JSON body -> run identical Biscuit + speculative Datom + Z3 gates -> forward unmodified HTTP request to real =podman.sock= -> mirror 2xx response into Datom.
+- *Streaming & Hijacked endpoints* (=attach=, =exec/start=, =logs?follow=1=, =events=, =build=): after header authorization, splice bytes bidirectionally (HTTP =101 Switching Protocols= / =Upgrade: tcp=) with zero JSON parsing overhead.
+
+** Plane C: Drift Truth (=podman events= + =rig.core= =:census=)
+
+Real developers and external tools *will* run raw =/usr/bin/podman= behind the shim's back, or a container will OOM-kill at 3 AM. A shim that assumes its local database is the sole writer immediately rots.
+
+Enchant solves this cleanly using two existing primitives:
+1. *Continuous Event Ingestion*: A background Enchant fiber tails =podman events --format json= and commits every external =create=, =start=, =die=, =oom=, =stop=, =remove=, =network= event as observed =:is/*= facts in Datom (tagged with =:origin :external-drift= when not correlated with a shim transaction).
+2. *Periodic & On-Demand =:census=*: Just like [[file:../../packages/rig/src/core.ec][rig.core]]'s =:census= event, =ec pod sync= runs =podman ps -a --format json= and reconciles believed state against kernel truth.
+   - In *Observer Mode (Rungs 0–2)*: External containers are simply recorded as unmanaged entities so blast-radius, DBSP reachability, and Z3 proofs remain 100% truthful.
+   - In *Managed =rig= Mode (Rung 3)*: =rig.core/step= treats unmanaged drift according to policy — either surfacing it for review or automatically terminating rogue orphans and converging drifted services back to =:want= (verified live in EXP 5!).
+
+** Plane D: Continuous 1:1 Differential Parity Oracle
+
+Compatibility is not a promise; it is a test suite. [[file:proto/shim.ec]] implements a *Differential Parity Oracle* (=run-parity-oracle!=):
+
+- Maintains a golden CLI + API corpus spanning flag edge cases, combined short flags, repeated flags, lifecycle transitions, JSON/Go-template formatting, and error exit codes (=125/126/127=).
+- Executes every command in lockstep against (A) raw Podman and (B) the Enchant shim in default mode.
+- Asserts *byte-exact* equality on =:stdout=, =:stderr=, and =:exit= (plus canonicalized =inspect= JSON equality).
+- Runs against a deterministic in-memory Podman mock driver in CI (0 privilege needed, runs in milliseconds) *and* against real rootless =podman= on Linux hosts with Podman installed.
+
+* 3. Honest Edge Cases & Where 1:1 Intentionally Stops
+
+To keep the engineering honest, here are the subtle edges any production shim must handle explicitly:
+
+1. *Non-interactive scripts vs. Resumable Restarts*: In-place Common Lisp restarts (=ec.core.conditions=) are magic in a TTY, REPL, MCP agent session, or LiveView workbench — but in a headless CI script (=!isatty(stdin)= without =--ec-restarts=), the shim MUST NOT hang waiting for a restart choice; it must immediately fail with Podman's exact exit code =125= and stderr.
+2. *Filesystem & In-Container Mutation*: Datom mirrors *container topology, configuration, image digests, mounts, ports, networks, and lifecycle events* — not every byte written inside a container's overlayfs writable layer. True file/state time-travel for container interiors requires either ZFS/Btrfs volume snapshots, CRIU checkpoints, or graduating the workload to =ecvm= snapshots or native Datom state!
+3. *Compose & Quadlets*: =podman compose= delegates to =podman-compose= or =docker-compose= over =podman.sock=. Supporting Plane B (the Unix socket proxy) automatically gives 1:1 Compose compatibility *for free*, because every container/network/volume created by Compose flows right through the Enchant socket proxy!
+4. *Latency Overhead Budget*: A shell loop calling =podman inspect= 200 times cannot pay a 300 ms JVM/runtime cold start per invocation. Therefore, the shim binary (=ec pod= / thin Rust/C client) must talk to a *persistent warm Enchant realm daemon* over =.enchant/realm.sock= (already built into =ec realm serve=!), keeping per-command shim overhead under ~1–3 ms!

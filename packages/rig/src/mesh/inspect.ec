@@ -15,7 +15,8 @@
             [datom.store.backup :as backup]
             [datom.store.segments :as segs]
             [rig.mesh.ops :as ops]
-            [rig.mesh.process :as proc]))
+            [rig.mesh.process :as proc]
+            [rig.podman :as podman]))
 
 ;; ── Portable Loom Hiccup helpers ────────────────────────────────────────────
 
@@ -134,8 +135,10 @@
                    (= k :raft) (when (:raft ctx) (dinspect/datafy-value (:raft ctx) ctx2))
                    (= k :segments) (when (:segments ctx) (dinspect/datafy-value (:segments ctx) ctx2))
                    (= k :tenants) (when (:tenants ctx) (dinspect/datafy-value (:tenants ctx) ctx2))
+                   (= k :podman) (when (:podman ctx) (podman/datafy-world (:podman ctx) (select-keys ctx2 [:now :peers :views])))
                    :else v))
-        avail-views (into [:summary :health :outbox :views :stored-views :prometheus] stored-kws)]
+        avail-views (cond-> (into [:summary :health :outbox :views :stored-views :prometheus] stored-kws)
+                      (:podman ctx) (conj :podman))]
     (with-meta data
       {'clojure.core.protocols/datafy (fn [_] data)
        'clojure.core.protocols/nav nav-fn
@@ -207,6 +210,13 @@
                {:text txt :hiccup [:stack {:gap :tight :pad :tight}
                                    [:text {:type :caption :ink :accent} "Prometheus Exposition"]
                                    [:text {:type :mono} txt]]})
+
+             :podman
+             (if-let [pw (:podman ctx)]
+               (let [dw (podman/datafy-world pw (select-keys ctx2 [:now :peers :views]))
+                     view-fn (:ec.inspect/view (meta dw))]
+                 (if view-fn (view-fn :summary opts) (datafy/datafy dw)))
+               {:containers [] :hiccup [:text {:ink :muted} "No Podman world attached to this mesh node"]})
 
              ;; :summary default
              (assoc data

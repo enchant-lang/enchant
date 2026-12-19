@@ -1,0 +1,64 @@
+#+title: Enchant × Podman Compatibility Shim & Progressive On-Ramp
+#+date: 2026-12-18
+#+subtitle: Wrapping Podman with near-1:1 fidelity while turning containers into a bitemporal, formally verified, moldable, resumable Enchant world — and a seamless on-ramp to native `rig`, `ecvm`, and Enchant Realms
+
+Baseline checkout: =ec 0.100.3-3aa517165e88 (enchant-native)= · Z3 =5.1.0=
+
+* 1. Abstract
+
+Teams already have years of investment in =Containerfile=s, OCI images, =compose.yaml=, Testcontainers, and =podman= / =docker= CLI scripts. Asking them to rewrite everything into native Enchant on day one creates unnecessary friction. Asking them to settle for a thin =execv("podman", argv)= wrapper throws away everything that makes Enchant extraordinary.
+
+This investigation designs and prototypes a *dual-plane Podman compatibility shim* (=ec pod= / drop-in =podman= wrapper + =podman.sock= proxy) that:
+
+1. *Preserves observational 1:1 fidelity by default* across CLI grammar, combined flags, repeated flags, exit codes (=0/125/126/127=), stdout/stderr bytes, TTY/PTY streaming, and Docker/Libpod REST sockets — verified continuously by an automated *differential parity oracle*.
+2. *Turns every imperative container command into an Enchant superpower* by mirroring container, network, volume, and event state into a *bitemporal Datom world*, unlocking speculative forward blast-radius dry-runs (=datom/with=), O(Δ) incremental DBSP topology & leak detection (=datom.change.dbsp.reach=), algebraic =git blame= time-travel (=datom.db.multiverse=), 4-axis moldable inspection (=clojure.datafy=), offline-attenuable Ed25519 *Biscuit capability gates* (=auth=), live *Z3 SMT formal isolation proofs & inverse placement* (=smt=), and *Common Lisp in-place resumable restarts* (=ec.core.conditions=).
+3. *Provides a progressive 4-Rung On-Ramp* so a stack starts as 100% standard Podman and graduates *one service at a time* into a *Hybrid =rig= Blueprint* mixing =:kind :podman=, =:kind :proc= (native cgroup process trees), =:kind :ecvm= (hardware KVM microVMs with EROFS + millisecond snapshots), and =:kind :value= (in-process hot-swappable Enchant fibers).
+
+*When to use Podman vs. =ecvm=:* Pure-Enchant applications privilege *=ecvm=* (plus native =rig= fibers) because hardware-isolated, millisecond-snapshottable microVMs and location-transparent fibers are how Enchant builds a *distributed supercomputer*. Podman compatibility is the zero-friction on-ramp for legacy OCI workloads — and the ultimate humblebrag demonstrating Enchant's bitemporal, epistemic, cryptographic, formal-verification, and moldable UI superpowers on tools every engineer already recognizes.
+
+* 2. Folder contents
+
+| File | Description |
+|---|---|
+| [[file:01-compatibility-architecture.ec.org]] | How to guarantee near-1:1 Podman compatibility across 4 planes (CLI AST, =podman.sock= proxy, =events=/=:census= drift truth, differential oracle) + honest edge cases & ceilings |
+| [[file:02-enchant-wow-and-onramp.ec.org]] | The 7 Enchant "Wow" capabilities over Podman, the 4-Rung Graduation On-Ramp (=rig=, =ecvm=, Enchant Realms), and live experimental measurements |
+| [[file:03-multiworld-epistemic-podman.ec.org]] | Multi-World Epistemic Datalog over Podman: three-valued =:present=/:absent-complete=/:unknown= DBSP views, zero-write clock jumps, chaos fault injection, =$mesh= farm degradation, principal diffs, and proof-carrying =rig.mesh.agent= auto-cancellation |
+| [[file:proto/shim.ec]] | Lossless Cobra-compatible Podman CLI parser, pluggable Live/Mock Podman driver, hookable shim, and 16-command 1:1 differential parity oracle |
+| [[file:proto/world.ec]] | Bitemporal Datom mirror, O(Δ) speculative dry-run (=datom/with=), 60-container incremental DBSP reachability (=datom.change.dbsp.reach=), Multiverse time-travel diff, and 4-axis =clojure.datafy= nav |
+| [[file:proto/security.ec]] | Offline-attenuable Ed25519 Biscuit capability gate (=auth=) + homoiconic Z3 5.1.0 network/privilege isolation proofs (=:sat= witness vs =:unsat= proof) + Z3 inverse placement synthesis |
+| [[file:proto/restarts.ec]] | In-place Common Lisp resumable restarts (=ec.core.conditions=) healing missing volumes, stale names, and port clashes mid-pipeline without aborting running containers |
+| [[file:proto/onramp.ec]] | Hybrid =rig= blueprint compiler (=:podman= + =:proc= + =:value=), real =rig.core/step= out-of-band drift recovery (=:census= + backoff), and =ecvm= / Enchant Realm ejectors |
+| [[file:proto/run_all.ec]] | Master executable verification suite (5 end-to-end experiments, 40 assertions, runs in ~432 ms) |
+
+* 3. Quick run
+
+#+begin_src sh
+./bin/ec --cold -p research/2612-podman-shim \
+  run research/2612-podman-shim/proto/run_all.ec
+#+end_src
+
+* 4. Headline verified results
+
+All 5 experiments executed live on native Enchant (=ec 0.100.3=) + Z3 =5.1.0= in *432.1 ms* (40/40 assertions passed):
+
+- *1:1 Differential Parity Oracle*: *16/16* real CLI commands (including =-dit= combined flags, repeated =-p/-v/-e=, =ps -a --format json=, =inspect=, and intentional exit-125 port/name/running-rm errors) matched raw Podman *byte-for-byte* on stdout, stderr, and exit code.
+- *Speculative Dry-Run (32.7 ms, 0 containers touched)*: Caught all 5 simultaneous hazards (=:port-clash=, =:memory-over=, =:missing-network=, =:privileged-container=, =:dangerous-host-mount=) via =datom/with= before spawning Podman.
+- *O(Δ) DBSP Topology & Leak Detection (369 µs add / 201 µs retract)*: Mutating 1 network edge in a 60-container multi-tier fleet detected a cross-shard leak (=s0-ingress -> s9-db=) by visiting only *2 of 60 containers (3.3%)*.
+- *Bitemporal Time-Travel & Algebraic Diff*: =datom/as-of= restored exact healthy state (=api:1.0=) and =datom.db.multiverse/temporal-diff= isolated the exact *5 attribute deltas* across =#{"api" "worker"}=.
+- *Biscuit Capability Gate (11.9 ms)*: Offline-attenuated Ed25519 agent token allowed =ghcr.io/acme/worker:1.2= and blocked =--privileged=, =podman.sock= host mounts, untrusted registries, and expired tokens before Podman ever ran.
+- *Live Z3 5.1.0 Formal Proofs & Inverse Placement*: Proved vulnerable fleet compromisable (=:sat= in *9.96 ms*, synthesizing exact lateral chain =ingress -> api -> worker -> vault-db=), proved hardened fleet isolated (=:unsat= in *9.60 ms*), and synthesized valid anti-affinity + co-located multi-host placement in *13.42 ms*.
+- *Common Lisp In-Place Restarts*: A 3-service stack hit 3 consecutive exit-125 failures (=:podman/missing-volume=, =:podman/name-in-use=, =:podman/port-clash=) and healed all 3 *in place* without restarting or tearing down already-booted services.
+- *Hybrid =rig= Graduation & Out-of-Band Drift Healing*: Reconciled =:postgres (:podman)= + =:worker (:proc)= + =:api (:value)= in one =rig.core= state machine; when raw =podman kill postgres= + an unmanaged =rogue= container were injected out-of-band, =:census= terminated =:rogue=, cleanly tore down stale dependents leaves-first, respected backoff (={:do :wake :at 5260}=), and converged all 3 services to =:up= on generation 2.
+- *Live Substrate Finding*: Prototyping surfaced a real edge case in =datom.world/overlay= (=clone-to-memory-conn= replays explicit positive entity IDs without advancing the entity counter, causing subsequent negative tempid transactions to trigger =:invalid-store-counter / :occupied-id=). Using =datom/with= directly for speculative dry-runs avoids cloning entirely and is strictly O(Δ).
+
+* 5. Promoted Pure-Enchant Production Modules & Tests
+
+All three follow-up phases have been implemented in *100% Pure Enchant* (zero Rust changes, zero external daemons):
+
+| Module / Test | Capability |
+|---|---|
+| [[file:../../packages/rig/src/podman.ec]] | =rig.podman=: Lossless CLI parser, =:kind :podman= compiler, =datom/with= dry-run, DBSP blast radius, 4-axis =datafy=, Biscuit Ed25519 gate, graduation ejectors, and *Plane B live Unix-socket HTTP/1.1 + =Upgrade: tcp= hijack proxy* over =ec.io.net= |
+| [[file:../../packages/rig/src/rig.ec]] | First-class =:kind :podman= supervision in =rig='s live owner fiber alongside =:proc= and =:value= |
+| [[file:../../packages/dev/src/mesh/podman_workbench.ec]] | =dev.mesh.podman-workbench=: Live interactive Browser (=ui.render.portable= + Dev Pin) & Loom TUI workbench covering Fleet 4-Axis Inspector, Speculative Dry-Run, Biscuit + Live Z3 Isolation Proofs, CL Restarts, and 4-Rung Graduation Studio |
+| [[file:../../tests/ec/rig/podman_test.ec]] | Live =rig= hybrid =:podman=/:proc=/:value= test + live Plane B Unix-socket HTTP/1.1 & =101 Switching Protocols= hijack proxy test (45 assertions) |
+| [[file:../../tests/ec/core/podman_workbench_test.ec]] | Live HTTP Web + Loom TUI workbench test with Dev Pin, Z3 =:sat=/=:unsat=, CL restarts, and graduation studio (14 assertions) |

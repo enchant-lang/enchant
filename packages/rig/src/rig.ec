@@ -5,14 +5,17 @@
 ;; process handles. Everything else talks to it by message. Kinds:
 ;;   :proc   an OS process tree (clone-exec + pidfd), killed as a whole through
 ;;           its own cgroup when one can be made, else through its process group
+;;   :podman a Podman OCI container compiled via `rig.podman/run-argv` and
+;;           supervised through its process tree with generation-scoped labels
 ;;   :value  a fiber that owns an instance built by a function named in the
 ;;           spec; other components get its address, never the instance
 
 (ns ^:native rig
-  "Live driver: owner fiber, Datom-backed world, process trees, component fibers."
+  "Live driver: owner fiber, Datom-backed world, process trees, Podman containers, component fibers."
   (:require [clojure.string :as str]
             [datom]
             [rig.core :as c]
+            [rig.podman :as podman]
             [rig.store :as store]))
 
 (def ^:private SIGKILL 9)
@@ -22,12 +25,6 @@
 (defn- now-ms [] (ec.core.time/system-time :millisecond))
 (defn- self [] (ec.system.process/self))
 (defn- tell [pid msg] (ec.system.process/send pid msg))
-
-(defn- int-of [text]
-  (let [p (try (Integer/parse (str/trim (str text)) 10) (catch _ nil))]
-    (cond (int? p) p
-          (and (tuple? p) (int? (elem p 0))) (elem p 0)
-          :else nil)))
 
 ;; ── Process trees ────────────────────────────────────────────────────────────
 
@@ -58,13 +55,16 @@
     (cond
       (and (:cg l) (= sig SIGKILL)) (ec.io.files/write (str (:dir (:cg l)) "/cgroup.kill") "1")
       (:cg l) (doseq [p (str/split (str/trim (ec.io.files/read (str (:dir (:cg l)) "/cgroup.procs"))) #"\s+")]
-                (when-let [n (int-of p)] (try (ec.os/kill n sig) (catch _ nil))))
+                (when-let [n (podman/parse-int p)] (try (ec.os/kill n sig) (catch _ nil))))
       :else (ec.os/kill (- (:pid l)) sig))
     (catch _ nil)))
 
 (defn- bury! [l]
   ;; the leader is gone: nothing of its tree may outlive it
   (signal-tree! l SIGKILL)
+  (when (and (= :podman (:kind l)) (:container-name l) (not (seq (:argv (:spec l)))))
+    (let [rm-cmd (podman/stop-argv (:spec l) (:container-name l) true)]
+      (try (ec.sys/cmd (first rm-cmd) (vec (rest rm-cmd)) {}) (catch _ nil))))
   (try (ec.os/waitid (:pid l)) (catch _ nil))
   (try (ec.os/close-fd (:pidfd l)) (catch _ nil))
   (when (:cg l)
@@ -122,7 +122,8 @@
   (let [l (get (:live @st) k)]
     (cond
       (:fiber l) {:rig/key k :rig/gen (:gen l) :rig/fiber (:fiber l)}
-      (:pid l) {:rig/key k :rig/gen (:gen l) :pid (:pid l)}
+      (:pid l) (cond-> {:rig/key k :rig/gen (:gen l) :pid (:pid l)}
+                 (:container-name l) (assoc :container-name (:container-name l) :kind :podman))
       :else nil)))
 
 (defn- start! [st a]
@@ -131,7 +132,8 @@
       ;; told to stop this generation before its start arrived: never start it
       (push! st {:ev :stopped :key k :gen gen})
       (try
-        (if (= :proc (:kind spec))
+        (cond
+          (= :proc (:kind spec))
           (let [cg (make-cgroup (:cgroup-root @st) (:token @st) k gen spec)
                 r (ec.os/clone-exec (cond-> {:argv (:argv spec)
                                              :env (merge {"PATH" (or (ec.sys/env "PATH") "/usr/bin:/bin")} (:env spec))
@@ -141,6 +143,24 @@
             (swap! st assoc-in [:live k] {:pid (:pid r) :pidfd (:pidfd r) :gen gen :cg cg})
             (push! st {:ev :started :key k :gen gen
                        :info {:pid (:pid r) :tree (if cg :cgroup :process-group) :memory (or (:memory cg) :none)}}))
+
+          (= :podman (:kind spec))
+          (let [cg (make-cgroup (:cgroup-root @st) (:token @st) k gen spec)
+                cname (or (:container-name spec) (podman/managed-container-name (:token @st) k gen))
+                argv (podman/run-argv (:token @st) k gen spec)
+                r (ec.os/clone-exec (cond-> {:argv argv
+                                             :env (merge {"PATH" (or (ec.sys/env "PATH") "/usr/bin:/bin")} (:env spec))
+                                             :stdio :null}
+                                      cg (assoc :cgroup (:dir cg))
+                                      (not cg) (assoc :setsid true)))]
+            (swap! st assoc-in [:live k] {:pid (:pid r) :pidfd (:pidfd r) :gen gen :cg cg
+                                          :kind :podman :container-name cname :spec spec})
+            (push! st {:ev :started :key k :gen gen
+                       :info {:pid (:pid r) :kind :podman :container-name cname :image (:image spec)
+                              :argv argv :tree (if cg :cgroup :process-group)
+                              :memory (or (:memory cg) :none)}}))
+
+          :else
           (let [inputs (reduce (fn [m n] (assoc m n (address-of st n))) {} (:needs a))
                 fiber (spawn (component-fiber (self) k gen spec inputs))
                 m (ec.system.process/monitor fiber)]
