@@ -1,17 +1,19 @@
 // Native rationale: minimal zero-crate `dlopen` C-ABI shim for `libtree-sitter.so`
 // and prebuilt language grammar `.so`s (`tree_sitter_<lang>`). Exposes ONLY raw
-// `load-lib!`, `load-grammar!`, `parse`, and `query` (S-expression TSQuery); all
-// language rules, outlines, call/import graphs, and edits live in pure Enchant
-// (`packages/dev/src/source/treesitter.ec`).
+// `load-lib!`, `load-grammar!`, `parse`, `query`, and multi-core `query-batch`
+// (using stdlib `std::thread::scope` because Tree-sitter parsers are thread-local
+// C structs that execute in parallel without touching Enchant's single-threaded
+// `Value` heap); all language rules, outlines, call/import graphs, and edits live
+// in pure Enchant (`packages/dev/src/source/treesitter.ec`).
 
 #![allow(non_camel_case_types)]
 
 use crate::host_ec::value_to_string_loose;
-use crate::value::Value;
+use crate::value::{HeapPayload, Value};
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int, c_void};
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::{OnceLock, RwLock};
 
 #[cfg(unix)]
 const RTLD_LAZY: c_int = 1;
@@ -82,7 +84,6 @@ struct LoadedGrammar { _handle: usize, lang_ptr: usize }
 struct TsRegistry { api: Option<TsApi>, grammars: HashMap<String, LoadedGrammar> }
 
 static TS_REG: OnceLock<RwLock<TsRegistry>> = OnceLock::new();
-static TS_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn registry() -> &'static RwLock<TsRegistry> {
     TS_REG.get_or_init(|| RwLock::new(TsRegistry { api: None, grammars: HashMap::new() }))
@@ -222,7 +223,6 @@ unsafe fn slice_text<'a>(api: &TsApi, n: TSNode, src: &'a str) -> &'a str {
 
 fn with_tree<F, R>(lang: &str, src: &str, f: F) -> Result<R, String>
 where F: FnOnce(&TsApi, *const c_void, TSNode) -> Result<R, String> {
-    let _g = TS_LOCK.get_or_init(|| Mutex::new(())).lock().unwrap();
     let reg = registry().read().unwrap();
     let api = reg.api.as_ref().ok_or("libtree-sitter not loaded")?;
     let lptr = reg.grammars.get(lang).ok_or_else(|| format!("grammar not loaded: {}", lang))?.lang_ptr as *const c_void;
@@ -306,7 +306,29 @@ fn ts_parse(lang: &str, src: &str, max_depth: usize, max_nodes: usize) -> Result
     })
 }
 
-fn ts_query(lang: &str, src: &str, scm: &str, max_matches: usize) -> Result<Value, String> {
+struct RawCapture {
+    name: String,
+    node_type: String,
+    start: i64,
+    end: i64,
+    line: i64,
+    col: i64,
+    end_line: i64,
+    text: String,
+}
+
+struct RawMatch {
+    pattern: i64,
+    captures: Vec<RawCapture>,
+}
+
+struct RawQueryResult {
+    lang: String,
+    has_error: bool,
+    matches: Vec<RawMatch>,
+}
+
+fn ts_query_raw(lang: &str, src: &str, scm: &str, max_matches: usize) -> Result<RawQueryResult, String> {
     with_tree(lang, src, |api, lptr, root| {
         let b2c = ByteToChar::new(src);
         unsafe {
@@ -330,31 +352,104 @@ fn ts_query(lang: &str, src: &str, scm: &str, max_matches: usize) -> Result<Valu
                         let (sp, ep) = ((api.node_start_point)(cap.node), (api.node_end_point)(cap.node));
                         let t = slice_text(api, cap.node, src);
                         let short = if t.len() > 240 { &t[..t.floor_char_boundary(240)] } else { t };
-                        caps.push(Value::empty_map()
-                            .map_assoc(Value::keyword("name"), Value::string(cname))
-                            .map_assoc(Value::keyword("type"), Value::string(cstr((api.node_type)(cap.node))))
-                            .map_assoc(Value::keyword("start"), Value::int(b2c.to_char(sb)))
-                            .map_assoc(Value::keyword("end"), Value::int(b2c.to_char(eb)))
-                            .map_assoc(Value::keyword("line"), Value::int(sp.row as i64 + 1))
-                            .map_assoc(Value::keyword("col"), Value::int(sp.column as i64 + 1))
-                            .map_assoc(Value::keyword("end-line"), Value::int(ep.row as i64 + 1))
-                            .map_assoc(Value::keyword("text"), Value::string(short)));
+                        caps.push(RawCapture {
+                            name: cname.to_string(),
+                            node_type: cstr((api.node_type)(cap.node)).to_string(),
+                            start: b2c.to_char(sb),
+                            end: b2c.to_char(eb),
+                            line: sp.row as i64 + 1,
+                            col: sp.column as i64 + 1,
+                            end_line: ep.row as i64 + 1,
+                            text: short.to_string(),
+                        });
                     }
                 }
-                out.push(Value::empty_map()
-                    .map_assoc(Value::keyword("pattern"), Value::int(m.pattern_index as i64))
-                    .map_assoc(Value::keyword("captures"), Value::vec(caps)));
+                out.push(RawMatch { pattern: m.pattern_index as i64, captures: caps });
             }
+            let has_err = (api.node_has_error)(root);
             (api.query_cursor_delete)(cur);
             (api.query_delete)(q);
-            Ok(Value::empty_map()
-                .map_assoc(Value::keyword("ok"), Value::bool(true))
-                .map_assoc(Value::keyword("lang"), Value::string(lang))
-                .map_assoc(Value::keyword("has-error?"), Value::bool((api.node_has_error)(root)))
-                .map_assoc(Value::keyword("count"), Value::int(out.len() as i64))
-                .map_assoc(Value::keyword("matches"), Value::vec(out)))
+            Ok(RawQueryResult { lang: lang.to_string(), has_error: has_err, matches: out })
         }
     })
+}
+
+fn raw_query_to_value(res: Result<RawQueryResult, String>) -> Value {
+    match res {
+        Ok(r) => {
+            let mut out = Vec::with_capacity(r.matches.len());
+            for m in r.matches {
+                let mut caps = Vec::with_capacity(m.captures.len());
+                for c in m.captures {
+                    caps.push(Value::empty_map()
+                        .map_assoc(Value::keyword("name"), Value::string(&c.name))
+                        .map_assoc(Value::keyword("type"), Value::string(&c.node_type))
+                        .map_assoc(Value::keyword("start"), Value::int(c.start))
+                        .map_assoc(Value::keyword("end"), Value::int(c.end))
+                        .map_assoc(Value::keyword("line"), Value::int(c.line))
+                        .map_assoc(Value::keyword("col"), Value::int(c.col))
+                        .map_assoc(Value::keyword("end-line"), Value::int(c.end_line))
+                        .map_assoc(Value::keyword("text"), Value::string(&c.text)));
+                }
+                out.push(Value::empty_map()
+                    .map_assoc(Value::keyword("pattern"), Value::int(m.pattern))
+                    .map_assoc(Value::keyword("captures"), Value::vec(caps)));
+            }
+            Value::empty_map()
+                .map_assoc(Value::keyword("ok"), Value::bool(true))
+                .map_assoc(Value::keyword("lang"), Value::string(&r.lang))
+                .map_assoc(Value::keyword("has-error?"), Value::bool(r.has_error))
+                .map_assoc(Value::keyword("count"), Value::int(out.len() as i64))
+                .map_assoc(Value::keyword("matches"), Value::vec(out))
+        }
+        Err(e) => Value::empty_map()
+            .map_assoc(Value::keyword("ok"), Value::bool(false))
+            .map_assoc(Value::keyword("error"), Value::string(&e)),
+    }
+}
+
+fn ts_query(lang: &str, src: &str, scm: &str, max_matches: usize) -> Result<Value, String> {
+    ts_query_raw(lang, src, scm, max_matches).map(|r| raw_query_to_value(Ok(r)))
+}
+
+fn ts_query_batch(items: Vec<(String, String, String, usize)>) -> Value {
+    let n = items.len();
+    if n == 0 {
+        return Value::vec(Vec::new());
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|p| p.get())
+        .unwrap_or(4)
+        .min(8)
+        .min(n);
+    if threads <= 1 || n < 4 {
+        let vals: Vec<Value> = items
+            .into_iter()
+            .map(|(l, s, q, m)| raw_query_to_value(ts_query_raw(&l, &s, &q, m)))
+            .collect();
+        return Value::vec(vals);
+    }
+    let chunk_size = (n + threads - 1) / threads;
+    let raw_results: Vec<Result<RawQueryResult, String>> = std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(threads);
+        for chunk in items.chunks(chunk_size) {
+            handles.push(scope.spawn(move || {
+                chunk
+                    .iter()
+                    .map(|(l, s, q, m)| ts_query_raw(l, s, q, *m))
+                    .collect::<Vec<_>>()
+            }));
+        }
+        let mut flat = Vec::with_capacity(n);
+        for h in handles {
+            match h.join() {
+                Ok(part) => flat.extend(part),
+                Err(_) => flat.push(Err("tree-sitter worker thread panicked".into())),
+            }
+        }
+        flat
+    });
+    Value::vec(raw_results.into_iter().map(raw_query_to_value).collect())
 }
 
 pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
@@ -389,6 +484,28 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             if args.len() < 3 { return Err("ec.ts/query expects (lang src scm-query [max-matches])".into()); }
             ts_query(&value_to_string_loose(&args[0]), &value_to_string_loose(&args[1]), &value_to_string_loose(&args[2]),
                      args.get(3).and_then(|v| v.as_int()).unwrap_or(2000).max(1) as usize)?
+        }
+        "ec.ts/query-batch" => {
+            if args.is_empty() { return Err("ec.ts/query-batch expects ([[lang src scm max-matches] ...])".into()); }
+            let Some(HeapPayload::Vec(vec_items)) = args[0].payload_ref() else {
+                return Err("ec.ts/query-batch expects a vector of [lang src scm max-matches]".into());
+            };
+            let mut items = Vec::with_capacity(vec_items.len());
+            for row in vec_items.iter() {
+                let Some(HeapPayload::Vec(parts)) = row.payload_ref() else {
+                    return Err("ec.ts/query-batch entry must be a vector".into());
+                };
+                if parts.len() < 3 {
+                    return Err("ec.ts/query-batch entry requires [lang src scm [max-matches]]".into());
+                }
+                items.push((
+                    value_to_string_loose(&parts[0]),
+                    value_to_string_loose(&parts[1]),
+                    value_to_string_loose(&parts[2]),
+                    parts.get(3).and_then(|v| v.as_int()).unwrap_or(8000).max(1) as usize,
+                ));
+            }
+            ts_query_batch(items)
         }
         _ => return Ok(None),
     };

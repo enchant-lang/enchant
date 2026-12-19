@@ -163,3 +163,25 @@ in dev), and CLI:
 - Use `--path EDN`, `--view VIEW`, and `--as-of TX` on `ec mesh inspect` to walk
   4-axis `nav` paths and Datom-stored living `:mesh.view/*` queries.
 - Execute closed-vocabulary remediation actions via `ec mesh act`.
+
+## Polyglot Workbench MCP (`ec mcp --workbench`)
+
+For non-Enchant or multi-language repositories (Python, `.pyj`/`.recipe`/`.pyx`,
+TypeScript/JS, Rust, Go, C/C++, SQL, JSON, plus Enchant/Org), use
+`ec mcp --workbench` (see `docs/guides/ec-workbench.ec.org`):
+
+- **Shared warm daemon:** run `ec mcp --workbench --daemon [--socket PATH]` so
+  multiple agents share one warm ECR2 Datom DB and Tree-sitter/LSP pool over
+  `.enchant/workbench.sock` (clients auto-attach transparently; `--no-daemon`
+  bypasses, `--stop-daemon` checkpoints and stops cleanly).
+- **Token-lean inspection:** use `depth: "classes"|"top"|"all"`,
+  `signatures_only: true`, `filter`, batch `nodes: [...]`, and cross-file
+  `slices: [{file, node, root?}]`. `scope: "repo"` indexes in parallel,
+  auto-checkpoints WAL, and omits unchanged cached files unless `verbose: true`.
+- **Reverse-indexed graph & multi-root parity:** pass `--roots NAME=DIR` (or
+  `roots` on `inspect`) to mount multiple codebases in one Datom DB for single
+  Datalog parity joins, O(matching files) `callers`/`importers`, and hybrid
+  index-backed `search`.
+- **Targeted verification:** pass `verify: "affected"` on `change` to walk the
+  reverse Datom graph and run only impacted tests inside a zero-pollution WAL
+  transaction with unified multi-hunk diffs and auto-rollback.

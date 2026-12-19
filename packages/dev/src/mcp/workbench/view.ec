@@ -9,6 +9,7 @@
   "Human-first live browser Workbench UI built on Enchant's OKLCH design system."
   (:require [clojure.string :as str]
             [datom :as datom]
+            [dev.mcp.workbench.memory :as wb-mem]
             [dev.notebook :as book]
             [dev.review :as review]
             [dev.source.change :as ch]
@@ -55,13 +56,12 @@
             (recur (inc i) res)))))))
 
 (defn pull-all [db attr]
-  (let [eids (mapv first (datom/q [:find '?e :where ['?e attr '_]] db))]
-    (if (seq eids) (datom/pull-many db '[*] eids) [])))
+  (wb-mem/pull-all db attr))
 
 (defn all-edges
   "Flatten per-file Tree-sitter call & import edges stored on `:wb.file/path` entities."
   [db]
-  (vec (mapcat #(or (:wb.file/edges %) []) (pull-all db :wb.file/path))))
+  (wb-mem/all-edges db))
 
 (defn- valid-time-points [base-db]
   (vec (sort (distinct (filter int? (map first (datom/q '[:find ?v :where [_ :db.valid/from ?v]] base-db)))))))
@@ -439,7 +439,7 @@
             (lang-pill (:code.sym/lang selected))
             [:span {:class "wb-mono wb-strong"} sname]
             [:span {:class "wb-file-chip"} (str (:code.sym/file selected) ":" (:code.sym/line selected))]
-            (when (= "treesitter" (:code.sym/source selected)) (pill :ok "Tree-sitter"))]
+            (when (contains? #{"tree-sitter" "treesitter"} (:code.sym/source selected)) (pill :ok "Tree-sitter"))]
            [:button {:class "wb-btn" :on-click [:wb/select-sym nil]} "✕ Close"]]
           (when (or (seq (:callers ctx)) (seq (:callees ctx)) (seq (:imports ctx)))
             [:div {:class "wb-graph"}

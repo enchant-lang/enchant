@@ -13,12 +13,12 @@
 (def ^:private ext->lang-map
   {".ts" :ts ".mts" :ts ".cts" :ts ".tsx" :tsx
    ".js" :js ".mjs" :js ".cjs" :js ".jsx" :js
-   ".py" :python ".pyi" :python
-   ".rs" :rust ".go" :go ".json" :json
-   ".c" :c ".h" :c ".cc" :cpp ".cpp" :cpp ".cxx" :cpp ".hpp" :cpp
-   ".java" :java ".rb" :ruby ".sh" :bash ".bash" :bash
+   ".py" :python ".pyi" :python ".pyw" :python ".pyj" :python ".recipe" :python ".pyx" :python ".pxd" :python
+   ".rs" :rust ".go" :go ".json" :json ".jsonc" :json
+   ".c" :c ".h" :c ".cc" :cpp ".cpp" :cpp ".cxx" :cpp ".hpp" :cpp ".hh" :cpp ".hxx" :cpp
+   ".java" :java ".rb" :ruby ".sh" :bash ".bash" :bash ".zsh" :bash
    ".yml" :yaml ".yaml" :yaml ".toml" :toml ".css" :css
-   ".html" :html ".htm" :html ".sql" :sql ".nix" :nix
+   ".html" :html ".htm" :html ".sql" :sql ".ddl" :sql ".nix" :nix
    ".zig" :zig ".ex" :elixir ".exs" :elixir ".lua" :lua
    ".kt" :kotlin ".kts" :kotlin ".swift" :swift ".scala" :scala
    ".hs" :haskell ".ml" :ocaml ".mli" :ocaml ".md" :markdown})
@@ -376,6 +376,51 @@
              (when (:ok pr)
                {:ok true :lang gram :engine :tree-sitter :has-error? (:has-error? pr)
                 :decls [] :imports [] :calls [] :errors (or (:errors pr) [])}))))))))
+
+(defn outline-batch
+  "Parse a batch of `{:lang :src}` entries in parallel using `ec.ts/query-batch`
+   (falling back cleanly to sequential `outline` if native batch is unavailable).
+   Returns a vector aligned 1-to-1 with `items` (nil for unsupported grammars)."
+  ([items] (outline-batch items {}))
+  ([items opts]
+   (if (empty? items)
+     []
+     (let [prepped (mapv (fn [it]
+                           (let [gr (ensure-grammar! (:lang it) opts)]
+                             (if (:ok gr)
+                               (let [gram (:grammar gr)
+                                     scm (query-for-grammar gram (:so gr))]
+                                 {:ok true :gram gram :scm scm :src (str (or (:src it) "")) :lang (:lang it)})
+                               {:ok false :lang (:lang it)})))
+                         items)
+           q-indices (vec (keep-indexed (fn [i p] (when (and (:ok p) (:scm p)) i)) prepped))
+           q-args (mapv (fn [i]
+                          (let [p (nth prepped i)]
+                            [(:gram p) (:src p) (:scm p) 8000]))
+                        q-indices)
+           batch-res (when (seq q-args)
+                       (try (ec.ts/query-batch q-args) (catch _ nil)))
+           out (atom (vec (repeat (count items) nil)))]
+       (if (vector? batch-res)
+         (do
+           (doseq [[b-idx orig-idx] (map-indexed vector q-indices)]
+             (let [p (nth prepped orig-idx)
+                   qr (nth batch-res b-idx)]
+               (when (:ok qr)
+                 (let [extracted (extract-from-matches (:matches qr))
+                       errs (if (:has-error? qr)
+                              (or (:errors (try (ec.ts/parse (:gram p) (:src p) 64 20000) (catch _ nil))) [])
+                              [])]
+                   (swap! out assoc orig-idx
+                          (assoc extracted :ok true :lang (:gram p) :engine :tree-sitter
+                                 :has-error? (boolean (:has-error? qr)) :errors errs))))))
+           ;; Handle any grammars that had no `scm` query via raw AST fallback
+           (doseq [[i p] (map-indexed vector prepped)]
+             (when (and (:ok p) (nil? (:scm p)))
+               (swap! out assoc i (outline (:lang p) (:src p) opts))))
+           @out)
+         ;; Fallback when running against a binary without `ec.ts/query-batch`
+         (mapv (fn [it] (outline (:lang it) (:src it) opts)) items))))))
 
 (defn parse
   "Parse `src` into a named Tree-sitter AST vector."

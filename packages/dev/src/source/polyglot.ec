@@ -75,7 +75,7 @@
                   :start (:start nd) :end (:end nd)})))
            (sort-by :start (vals (:nodes tree)))))))
 
-(defn- ts-outline->tree [src lang tso]
+(defn ts-outline->tree [src lang tso]
   (let [n (count src)
         decls (vec (or (:decls tso) []))
         root {:id 0 :kind :root :start 0 :end n :parent nil :children (mapv :id decls) :line 1}

@@ -4,6 +4,7 @@
             [dev.source.edit :as edit]
             [dev.mcp.instructions :as instr]
             [dev.mcp.workbench :as wb]
+            [dev.mcp.workbench.daemon :as wb-daemon]
             [dev.math :as dev-math]
             [dev.ask :as ask]
             [dev.ask.guides :as ask-guides]
@@ -449,26 +450,46 @@
                "error"   {"code" -32601 "message" (str "method not found: " method)}})]
         (ec.data.json/encode resp)))))
 
+(defn serve-workbench-daemon!
+  "Host ONE warm Workbench MCP server on Unix socket `sock-path` (default
+   `<root>/.enchant/workbench.sock`) so multiple clients share instant warm queries."
+  ([root] (serve-workbench-daemon! root {}))
+  ([root opts]
+   (let [sock (or (:socket opts) (wb-daemon/default-socket-path root))
+         srv (new-server root (assoc opts :workbench? true))]
+     (wb-daemon/serve-daemon!
+      sock
+      (fn [line] (handle-jsonrpc! srv line))
+      (fn [] (close-server! srv))))))
+
 (defn serve-stdio!
-  "Run the pure-Enchant stateful MCP JSON-RPC 2.0 server over stdin/stdout."
+  "Run the pure-Enchant stateful MCP JSON-RPC 2.0 server over stdin/stdout.
+   In `--workbench` mode, transparently auto-attaches to a live shared warm daemon
+   at `<root>/.enchant/workbench.sock` (or `:socket`) when available unless
+   `:no-daemon? true` is passed."
   ([] (serve-stdio! "."))
   ([root] (serve-stdio! root {}))
   ([root opts]
-   (let [srv (new-server root opts)]
-     (try
-       (loop []
-         (let [line (ec.io/read-line)]
-           (when (and (string? line) (not= line :eof))
-             (let [trimmed (ec.str/trim line)]
-               (when (> (count trimmed) 0)
-                 (let [out (try
-                             (handle-jsonrpc! srv trimmed)
-                             (catch e
-                               (ec.data.json/encode {"jsonrpc" "2.0"
-                                                "id"      nil
-                                                "error"   {"code" -32700 "message" (str e)}})))]
-                   (when (some? out)
-                     (println out)))))
-             (recur))))
-       (finally
-         (close-server! srv))))))
+   (let [wb? (boolean (:workbench? opts))
+         wb-sock (when (and wb? (not (:no-daemon? opts)) (not (:memory-only? opts)))
+                   (or (:socket opts) (wb-daemon/default-socket-path root)))]
+     (if (and wb-sock (wb-daemon/daemon-alive? wb-sock))
+       (wb-daemon/proxy-stdio! wb-sock)
+       (let [srv (new-server root opts)]
+         (try
+           (loop []
+             (let [line (ec.io/read-line)]
+               (when (and (string? line) (not= line :eof))
+                 (let [trimmed (ec.str/trim line)]
+                   (when (> (count trimmed) 0)
+                     (let [out (try
+                                 (handle-jsonrpc! srv trimmed)
+                                 (catch e
+                                   (ec.data.json/encode {"jsonrpc" "2.0"
+                                                    "id"      nil
+                                                    "error"   {"code" -32700 "message" (str e)}})))]
+                       (when (some? out)
+                         (println out)))))
+                 (recur))))
+           (finally
+             (close-server! srv))))))))

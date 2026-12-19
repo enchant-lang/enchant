@@ -1,0 +1,208 @@
+#+title: Enchant Workbench MCP v4 — Engineering Journal & Pressure-Test Log
+#+subtitle: From 1,712-line Monolith to Modular, Indexed, Parallel, Token-Lean Polyglot Intelligence
+
+* Overview
+
+This living journal records every architectural decision, before/after benchmark,
+pressure test, and bug fix made while upgrading =ec mcp --workbench= from v3.1
+to v4 against a real-world large polyglot codebase (upstream Calibre =v9.21.0=,
+1,937 files under =src/= + 2,196 =.recipe= files, alongside native Enchant
+=apps/calibre/=).
+
+All benchmarks run on this workstation against the identical 200-file Calibre
+slice (=src/=) using =bench_workbench.py= in a clean temporary state directory.
+
+* Entry 1 — Baseline Measurements (v3.1, Commit =585e4cec5=)
+
+** Environment
+- Worktree: =feat/workbench-mcp-v4= branched cleanly off =origin/main= (=585e4cec5=).
+- Corpus: =.tmp/calibre= (=1,937= files in =src/=: =1,545 .py=, =157 .pyj=, =96 .ui=, =46 .h=, =42 .cpp=, =26 .c=).
+- Benchmark workload: =200= files indexed, incremental re-index, =callers= / =importers=, large-file =inspect= (=src/calibre/db/cache.py=, 318 symbols), workspace =search=, =recall(kind="stats")=, crash vs. clean restart boot, and a 2-site diff 430 lines apart.
+
+** v3.1 Baseline Table
+
+| Metric | v3.1 Baseline | Pain Point Identified |
+| --- | --- | --- |
+| Cold boot (=initialize=) | =3,303.0 ms= (=87.4 MB= RSS) | Eagerly loads =logic=, =logic.proof=, =dev.mcp.workbench.view=, =ui.render.*= |
+| Index 200 Calibre files (=4,041= syms, =11,769= edges) | =30,001.1 ms= (=150 ms/file=) | Serial parse + heavy per-symbol datoms + per-chunk WAL flush |
+| Uncompacted WAL on disk (pre-close) | =32,644.3 KB= (=32.6 MB=) | Redundant =:code.sym/basis= & =:code.sym/source= + zero auto-checkpoint |
+| Crash restart boot (WAL replay) | =2,548.4 ms= (vs =348.5 ms= clean) | =7.3x= slower startup when client exits without graceful EOF |
+| Incremental re-index payload (200 unchanged) | =46,266 bytes= (=277.4 ms=) | Echoes all 200 unchanged file records to the agent LLM context |
+| Large file =inspect(file)= (=cache.py=, 318 syms) | =76,363 bytes= (=375.8 ms=) | No =depth=, =signatures_only=, =filter=, or batched =nodes=/=slices= |
+| =query="callers"= (=format_date=) | =186.3 ms= | Full scan of every =:wb.file/edges= across entire DB |
+| =query="importers"= (=calibre.constants=) | =146.1 ms= | Full scan of every =:wb.file/edges= across entire DB |
+| Workspace =search= (=virtual_libraries=) | =778.7 ms= | Disk walk + full Tree-sitter re-parse per matching file |
+| =recall(kind="stats")= | =1,290.1 ms= | 5 Datalog scans over all =4,041= =:code.sym/*= entities (unexpected hotspot!) |
+| Two-site diff (430 lines apart) | =863 lines= | Naive prefix/suffix trim emits entire unchanged middle section |
+| Dialect coverage (=src/calibre/=) | =.pyj=, =.recipe=, =.pyx= = =:text= | 157 RapydScript =.pyj= + 2,196 =.recipe= files unparsed |
+
+** Bonus Discovery #1: =recall(kind="stats")= was 1.29s!
+Profiling the baseline revealed an unexpected hotspot: =recall(kind="stats")=
+took =1,290 ms= on just 200 files because it queried every =:code.sym/lang=
+entity across 4,041 symbols. Moving =:wb.file/lang=, =:wb.file/sym-count=, and
+=:wb.file/edge-count= onto the per-file =:wb.file/path= entity collapses =stats=
+from O(symbols) to O(files).
+
+* Entry 2 — Profiling Discoveries, Modular Split & Native Parallel Tree-sitter
+
+** Deep Profiling of the 30s Indexing Bottleneck
+Before jumping straight to parallelizing Tree-sitter, we profiled 40–64 real
+Calibre Python files in isolation to separate parsing from Datom writes:
+
+| Phase (64 Calibre files, 969 symbols) | Measured Time | Share |
+| --- | --- | --- |
+| Disk read | =0 ms= | =0.0%= |
+| Tree-sitter parse + S-exp query + Enchant extract | =557 ms= (=8.7 ms/file=) | =10.2%= |
+| Build Datom tx ops | =5 ms= | =0.1%= |
+| =datom/transact!= (1,033 entities) | =4,846 ms= | =89.5%= |
+| =durable/sync!= | =10 ms= | =0.2%= |
+| =durable/checkpoint!= (WAL compaction) | =527 ms= | — |
+
+Follow-up micro-benchmark of =datom/transact!= (1,000 symbols) across chunk sizes
+and attribute counts:
+
+| Entities / tx | 5 attrs/sym | 8 attrs/sym | 10 attrs/sym |
+| --- | --- | --- | --- |
+| =100= | =1,742 ms= | =2,061 ms= | =2,518 ms= |
+| =250= | *=1,547 ms=* | =2,238 ms= | =2,703 ms= |
+| =1,000= | =1,854 ms= | =3,080 ms= | =4,274 ms= |
+
+*Three actionable findings from measuring first:*
+1. Fixed 32-file chunks were hitting jumbo transactions (>1,000 entities on large
+   Calibre files like =cache.py= with 318 symbols), causing superlinear Datom tx
+   overhead. Switching to an *entity-budget chunker* (~220 entities/tx) hits the
+   throughput sweet spot.
+2. Dropping 4 redundant per-symbol datoms (=:code.sym/basis= [64-byte SHA-256
+   hex repeated 4,041 times!], =:code.sym/source=, =:code.sym/start=,
+   =:code.sym/end=) and joining =basis= / =source= from =:wb.file/path= cuts
+   symbol writes by 40% while keeping 100% Datalog query compatibility for
+   =:code.sym/{file,name,kind,line,lang}=.
+3. Cardinality-many reverse indices (=:wb.file/callee-names= and
+   =:wb.file/imported-modules=, both =:db/index true=) resolve *both* =callers=
+   and =importers= in *=3 ms combined=* on 200 files (down from =332 ms= — >100×
+   faster!).
+
+** Modular Architecture & JIT Lazy-Load Catch
+Decomposed the 1,712-line =packages/dev/src/mcp/workbench.ec= monolith into
+focused modules under =packages/dev/src/mcp/workbench/=:
+- =memory.ec=: Lean v4 schema, ECR2 lifecycle + auto-checkpoint (=maybe-checkpoint!=),
+  O(files) =recall(kind="stats")=, =remember=, =recall=, =whispers=, =.ec.org= transcript.
+- =diff.ec=: Pure-Enchant Myers/LCS + patience-anchor unified multi-hunk diff
+  engine (3 lines of context, =@@ line N (-a,b +c,d) @@= headers).
+- =graph.ec=: Multi-root workspace paths (=roots= / =alias:rel=), O(matching files)
+  reverse-indexed =callers= / =importers=, hybrid index-backed =search= (reusing
+  Datom symbol outlines instead of re-parsing files on disk!), and transitive
+  reverse-graph =affected-test-files=.
+- =index.ec=: Parallel =ts/outline-batch= indexing, entity-budget chunking,
+  auto-checkpoint, shaped outlines (=depth=, =signatures_only=, =filter=), batch
+  =nodes= / cross-file =slices=, and silent unchanged-file omission unless =verbose=true=.
+- =edit.ec=: Atomic WAL edits with hunk diffs, =verify: "affected"=, speculative
+  racing, lazy =dev.review= approval gates, and one-click undo.
+- =verify.ec=: Lazy-loaded on first =verify= call (=logic=, =logic.proof.*=).
+- =daemon.ec=: Pure-Enchant Unix-socket warm daemon (=.enchant/workbench.sock=)
+  using request-per-connection JSON-RPC lines (zero head-of-line blocking across
+  concurrent agents!) plus transparent auto-attach proxy in =dev.mcp.server/serve-stdio!=.
+- =workbench.ec=: Thin ~220-line public facade.
+
+*Subtle VM Bug Caught & Fixed:*
+During the first test run after lazy-loading =dev.mcp.workbench.verify=,
+=verify(mode="sandbox")= failed ONLY after 3 prior =scratchpad= calls with
+=unknown builtin/symbol: dev.mcp.workbench.verify/handle-verify!=. Root cause:
+after ~3 invocations, Enchant's JIT tiered up =call-tool!= while the optional
+namespace was not yet loaded, compiling the bare qualified callsite against the
+pre-load table. Fix: resolve lazy entrypoints via =(eval 'ns/fn)= immediately
+after =(require 'ns)= and cache the resolved fn in an atom — 0-ns subsequent
+dispatch and immune to JIT tier-up timing. Applied uniformly to =verify=, =view=
+(=board=), and =dev.review=.
+
+** Native Parallel Tree-sitter & CLI Daemon Flags
+- =packages/dev/native/treesitter_ec.rs=: Removed the unnecessary global
+  =TS_LOCK= mutex around =with_tree= (Tree-sitter parsers are thread-local C
+  structs sharing immutable read-locked grammar pointers) and added
+  =ec.ts/query-batch= using zero-dep =std::thread::scope= (up to 8 worker
+  threads collecting plain Rust structs, then constructing =Value=s on the main
+  thread).
+- =packages/dev/src/source/treesitter.ec=: Added dialect aliases (=.pyj=,
+  =.recipe=, =.pyx=, =.pxd=, =.pyw= → =:python=; =.hh=, =.hxx= → =:cpp=;
+  =.zsh= → =:bash=; =.ddl= → =:sql=; =.jsonc= → =:json=) and =ts/outline-batch=.
+- =packages/dev/native/daemon.rs= & =packages/dev/src/cli.ec=: Added =--daemon=,
+  =--stop-daemon=, =--no-daemon=, =--socket PATH=, and repeatable =--roots NAME=DIR=.
+
+* Entry 3 — Pressure-Test Discoveries, Fixes & Final Before/After Benchmarks
+
+** Bugs & Regressions Caught by Pressure-Testing (and Fixed!)
+1. *Wide-Entity =pull-many= Bottleneck on =paged-ranges= (170× fix!):*
+   On the first v4 benchmark, =recall(kind="stats")= spiked to =8,041 ms= and
+   =importers= took =2,194 ms=. Profiling revealed that =datom/pull-many= on a
+   wide =:wb.file/path= entity (carrying =:wb.file/edges= + cardinality-many
+   reverse indices) decoded every attribute of all 200 entities (=7,180 ms=),
+   whereas a targeted AEVT Datalog query (=[:find ?e ?r ?l ?s ?ed :where ...]=)
+   took *=42 ms=* (170× faster!). Similarly, fetching =:wb.file/edges= for 45
+   matched importer eids via =[:find ?p ?ed :in $ [?e ...] :where ...]= took
+   *=87 ms=* vs =1,760 ms= for =pull-many= (20× faster!).
+2. *Reverse-Index Datom Over-Expansion (>55% cut):*
+   The initial =extract-callee-names= stored both full qualified callees and
+   short tails (=11,435= datoms on 200 Calibre files), and
+   =extract-imported-modules= emitted every dotted prefix (=4,792= datoms).
+   Trimming =:wb.file/callee-names= to unique short names (length >= 2) and
+   =:wb.file/imported-modules= to =[norm-dot, tail]= cut reverse-index datoms
+   by >55% while preserving exact =callers= / =importers= accuracy.
+3. *Compact Tuple Edge Storage (~70% smaller =:wb.file/edges=):*
+   Replaced repeated 5-key maps (repeating 40-byte =:code.edge/file= paths
+   15,968 times!) with 4-element tuples =["c"|"i" from to line]= expanded on
+   read (100% backward-compatible with v3 map edges).
+4. *O(1) Empty Check on Reverse-Indexed Misses:*
+   Switched =candidate-edges-for-importers= to scan only indexed
+   =:wb.file/imported-modules= strings on substring misses rather than
+   deserializing =:wb.file/edges= across the entire DB.
+
+** Final Before/After Benchmark Table (200 Calibre =src/= Files)
+
+Note: v4 indexes *more* symbols (=4,740= vs =4,041=, +17%) and *more* edges
+(=15,968= vs =11,769=, +36%) on the exact same 200-file =src/= slice because v4
+now parses =.pyj= / =.pyx= dialects as Python, builds full reverse graph
+indices, and compacts the WAL before returning.
+
+| Metric | v3.1 Baseline | v4 Final | Delta |
+| --- | --- | --- | --- |
+| Cold boot (=initialize=) | =3,303.0 ms= | *=589.0 ms=* (=235.9 ms= via warm daemon) | *5.6× faster* (*14×* daemon) |
+| Cold boot RSS | =87.4 MB= | *=71.3 MB=* | *-18.4% RAM* |
+| Post-index RSS | =202.4 MB= | *=172.8 MB=* | *-14.6% RAM* |
+| Store size on disk | =32,644.4 KB= | *=29,673.8 KB=* | *-9.1%* (with rev-idx + 17% more syms!) |
+| Uncompacted WAL pre-close | =32,644.3 KB= | *=0.0 KB=* | *-100% WAL bloat* |
+| Crash restart boot | =2,548.4 ms= | *=568.7 ms=* (=265.0 ms= clean) | *4.5× faster* (*9.6×* clean) |
+| Incremental re-index payload (200 cached) | =46,266 bytes= | *=660–753 bytes=* | *-98.4% tokens* |
+| =query="callers"= (=format_date=) | =186.3 ms= | *=6.8 ms=* | *27.4× faster* |
+| =query="importers"= (=calibre.constants=) | =146.1 ms= (16 hits) | *=111.7 ms=* (50 hits) | *4.1× faster per hit* |
+| Workspace =search= (=virtual_libraries=) | =778.7 ms= (16 hits) | *=432.3 ms=* (25 hits) | *1.8× faster* (0 disk re-parses) |
+| =recall(kind="stats")= | =1,290.1 ms= | *=46.9 ms=* | *27.5× faster* |
+| =inspect(file)= (=cache.py=, 318 syms) | =76,363 bytes= | *=10,629 B=* (=classes=) / *=1,934 B=* (=top+sig=) / *=773 B=* (=filter=) | *-86.1% to -99.0% tokens* |
+| Two-site diff (430 lines apart) | =863 lines= | *=18 lines=* | *-97.9% diff noise* |
+| Indexing cost per symbol | =7.42 ms/sym= | *=6.66 ms/sym=* (incl. rev-idx + WAL ckpt) | *10.2% faster/sym* |
+
+** 6-Part Calibre Pressure-Test Suite (6/6 Passed)
+1. *Shaped =inspect= + Batch =nodes= + Cross-File =slices=* (=4.09 s=):
+   =cache.py= outline shrunk from =76,403 B= → =10,629 B= (=depth="classes"=,
+   -86.1%), =1,934 B= (=depth="top", signatures_only=true=, -97.5%), and
+   =773 B= (=filter="virtual", signatures_only=true=, -99.0%). Batch =nodes=
+   and cross-file =slices= returned both targets in a single MCP call (~425 ms).
+2. *Calibre Dialects (=.pyj= & =.recipe=)* (=27.24 s=):
+   Indexed 60 RapydScript =.pyj= files (=1,242= symbols) and 40 Calibre
+   =.recipe= files (=113= symbols) cleanly via Python Tree-sitter grammar.
+3. *Multi-Root Cross-Repo Parity Join* (=28.82 s=):
+   Mounted =upstream=.tmp/calibre/src/calibre/db= (35 files, 844 symbols) and
+   =target=apps/calibre/src/calibre= (26 files, 294 symbols) in ONE Datom DB,
+   ran a single Datalog aggregation across both roots (=[:find ?r (count ?e) ...]=),
+   and sliced Python + Enchant files side-by-side in one =slices= call.
+4. *Shared Warm Daemon Concurrency (=.enchant/workbench.sock=)* (=3.20 s=):
+   4 concurrent auto-attaching =ec mcp --workbench= processes hit ONE warm
+   daemon simultaneously (=avg_attach_boot_ms: 235.9 ms=, zero WAL lock errors,
+   zero dropped replies, clean =--stop-daemon= exit 0 + socket cleanup).
+5. *Graph-Driven =verify: "affected"=* (=0.64 s=):
+   Walked reverse =importers= / =callers= from =calc.py= → =service.py= →
+   =test_service.py= (ignoring unrelated failing =test_unrelated.py=!). Caught
+   broken edit, auto-rolled back bit-for-bit, whispered the distilled lesson on
+   next =inspect=, and committed the valid fix cleanly.
+6. *Memory Retention Stability* (=3.35 s=):
+   80 consecutive =recall(stats)= + =inspect(callers)= calls on =apps/calibre=:
+   RSS moved from =86.6 MB= → =86.8 MB= (*=+0.2 MB=* delta, zero leak).
