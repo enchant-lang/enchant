@@ -92,3 +92,8 @@ Drop a 3-line check into your test suite so inline =:style= strings and raw
   (assert (>= (:score report) 90)
           (str "Design adherence dropped: " (pr-str report))))
 #+end_src
+
+* Adaptive workspaces
+
+See [[file:adaptive-viewport.ec.org][Fit a conversation and preview into the visible viewport]] for keyboard-aware
+allocation using =ui.viewport/layout=.

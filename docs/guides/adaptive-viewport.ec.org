@@ -1,0 +1,87 @@
+#+title: Fit a conversation and preview into the visible viewport
+
+* Measure the work area
+
+Use =ui.viewport/layout= when two panes compete for space. The same
+calculation works for a conversation and preview, an editor and outline,
+or a list and detail view. Choose minimum dimensions by measuring the
+content. There is no device or orientation lookup.
+
+Pass integer CSS pixels after removing fixed toolbars and safe areas.
+Recompute when the visible area, keyboard bounds or composer size changes.
+Use the same vertical coordinate system for =:top= and =:keyboard-top=.
+Omit keyboard measurements when unavailable. A keyboard starting at the
+viewport bottom costs nothing. An overlapping keyboard reserves everything
+from its top edge down, even for a floating keyboard. The model uses a
+single unobstructed rectangle and does not infer a keyboard from focus.
+
+* Size the panes
+
+The following example keeps at least 120 pixels of messages above a
+56-pixel composer when both panes are visible. A requested pane size is
+a preference. The other pane still gets its minimum.
+
+#+begin_src enchant
+(require '[ui.viewport :as viewport])
+
+(def workspace
+  {:min-primary-width 280 :min-secondary-width 300
+   :min-primary-height 176 :min-secondary-height 320
+   :primary-width 360 :primary-height 320 :gap 12
+   :composer-height 56 :tiers [240 420 640]})
+
+(let [wide (viewport/layout (assoc workspace :width 820 :height 650))
+      tall (viewport/layout (assoc workspace :width 390 :height 750))
+      typing (viewport/layout (assoc workspace :width 390 :height 750
+                                     :top 40 :keyboard-top 340
+                                     :keyboard-height 450 :editing true))]
+  (assert (= [:pair 360 448] [(:layout wide) (:primary-width wide)
+                             (:secondary-width wide)]))
+  (assert (= [:stack 320 418] [(:layout tall) (:primary-height tall)
+                               (:secondary-height tall)]))
+  (assert (= [:solo 300 244 1 true]
+             [(:layout typing) (:height typing) (:content-height typing)
+              (:tier typing) (:typing typing)])))
+#+end_src
+
+The first feasible choice wins. A pair shares the height. A stack shares
+the width. Set =:stack? false= for a preview that needs the full height.
+Solo assigns the whole rectangle to the primary pane and returns zero
+secondary dimensions. The app can switch which content occupies that
+rectangle without discarding either pane's state.
+
+* Render the result
+
+Apply =:primary-width=, =:primary-height= and their secondary counterparts
+to the pane containers. Insert the supplied gap once, only between panes.
+Within the primary pane, =:content-height= and =:composer-height= divide
+its height. If even a single pane cannot fit the requested composer, the
+composer is capped at the visible height. Allow it to scroll internally.
+
+=:tier= counts thresholds reached by the usable viewport height. For
+example, at tier zero keep only the composer and conversation visible.
+At higher tiers restore filters and secondary actions. Use =:typing= to
+collapse optional controls while editing with an overlapping keyboard or
+less than =:typing-threshold= pixels available (default 360).
+
+See [[file:proving-ux.ec.org][Proving UX]] for checks on the rendered application. The allocation
+tests in =tests/ec/ui/viewport_test.ec= exercise the model separately.
+
+* Defaults and verification
+
+Without explicit minima the primary pane needs 272 by 160 pixels and
+the secondary needs 252 by 300. The requested composer height also sets
+a lower bound on primary height in either split mode. The default gap
+and composer height are zero. The default tier thresholds are 230, 350
+and 525 pixels. Pass an empty =:tiers= vector to keep tier zero.
+
+From the checkout, run the finite layout scenarios and check the scalar
+laws separately. The proofs assume integer inputs, exact integer
+operations and faithful reflection of the Enchant definitions.
+
+#+begin_src sh
+./bin/ec test tests/ec/ui/viewport_test.ec
+for law in axis-fit allocation reserve usable-height resized; do
+  ./bin/ec -p tests/ec prove "ui.viewport-test/law-$law"
+done
+#+end_src
