@@ -503,6 +503,8 @@ fn clone_exec(spec: &Value) -> Result<Value, String> {
     } else {
         Vec::new()
     };
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = (&limit_nofile, &c_argv, &c_env_base);
 
     unsafe {
         cmd.pre_exec(move || {
