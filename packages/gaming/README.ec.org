@@ -111,22 +111,43 @@ ENCHANT_HOST=0.0.0.0 ENCHANT_PORT=4088 ./bin/ec run packages/gaming/examples/ech
 
 * On-demand WebGL2 scenes
 
-Use =gaming.render.batch= for static textured geometry with a moving camera.
-The display owner decides when to redraw. Compile vertex and fragment sources
-with =compute.shader= or supply GLSL ES 3 strings.
+Use =gaming.render.batch= for static or instanced textured 3D geometry with a
+moving camera where the display owner decides when to redraw (0 FPS when idle).
+Compile paired vertex and fragment shaders with =compute.shader/compile-program=
+(with static attribute, varying, uniform, and sampler verification), use a
+built-in preset (=batch/lit-atlas-program=, =batch/instanced-lit-program=), or
+supply GLSL ES 3.00 strings.
 
 #+begin_src enchant
 (require '[gaming.render.batch :as batch])
-(defn scene [points vs fs atlas-url]
-  (batch/triangles [["point" 3] ["uv" 2]]
-                   ["camera" "viewport" "daylight"] points vs fs atlas-url))
+
+;; Full declarative Batch IR (indexed, multi-texture, binary IEEE-754 wire):
+(def b
+  (batch/batch
+    {:attributes [[:a_pos :vec3] [:a_norm :vec3] [:a_uv :vec2]]
+     :vertices   [{:a_pos [0 0 0] :a_norm [0 1 0] :a_uv [0 0]}
+                  {:a_pos [2 0 0] :a_norm [0 1 0] :a_uv [1 0]}
+                  {:a_pos [2 0 2] :a_norm [0 1 0] :a_uv [1 1]}]
+     :indices    [0 1 2]
+     :program    (batch/lit-atlas-program)
+     :textures   [{:uniform :u_atlas  :url "/albedo.png"}
+                  {:uniform :u_normal :url "/normal.png"}]
+     :binary?    true}))
+
+;; Serialize for the browser host (string keys + base64 Float32/Uint16 buffers):
+(batch/->wire b {:binary? true})
 #+end_src
 
-Include =batch/webgl2= once in your browser host. Pass the JSON-decoded
-scene and loaded atlas image to =uploadBatch(gl, scene, image)= on a fresh
-dedicated WebGL2 context. The returned function takes a column-major
-Float32Array matrix, CSS width and height, four frame parameters and optional
-pixel ratio. The host owns resize events, image errors and context loss.
-Use counterclockwise front faces and straight-alpha textures. The adapter
-enables depth testing, back-face culling and blending. Dispose of the canvas
-with the scene. The adapter assumes exclusive use of its GL state.
+Include =batch/webgl2= once in your browser host. Pass the JSON-decoded wire
+batch and loaded image(s) to =uploadBatch(gl, wire, images)=. Each batch owns
+its own isolated VAO, so multiple batches (opaque geometry, instanced props,
+translucent water with =:clear nil=) compose cleanly on one WebGL2 context.
+Call =draw(uniformMap, w, h, dpr, overrides)= (or the legacy positional
+=draw(transform, w, h, frame, dpr)= form), hot-swap shaders in place with
+=draw.swapProgram(vs, fs)=, update geometry via =draw.updateVertices= /
+=draw.updateInstances=, and free GPU resources cleanly with =draw.dispose()=.
+Use counterclockwise front faces; declarative =:state= and =:sampler= options
+configure culling, depth, blending, clearing, topology, mipmaps, and anisotropy.
+
+- *Companion explainer:* [[file:../../docs/guides/on-demand-webgl2-batches.ec.org][On-Demand WebGL2 Batches in Pure Enchant]]
+- *Interactive showcase:* [[file:examples/solstice_pavilion.ec][Solstice Pavilion]] (=./bin/ec run packages/gaming/examples/solstice_pavilion.ec=) · [[file:renders/solstice_pavilion.png][Verified 1280×760 WebGL2 render]]

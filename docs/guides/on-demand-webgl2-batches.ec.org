@@ -1,0 +1,251 @@
+#+TITLE: On-Demand WebGL2 Batches in Pure Enchant
+#+SUBTITLE: Companion Explainer for `compute.shader/compile-program` and `gaming.render.batch`
+#+DATE: 2026-12-18
+
+* Why On-Demand Batches?
+
+Many 3D experiences—architectural viewers, terrain explorers, CAD previews, map
+tiles, and floating-island dioramas—do *not* need a 60 FPS game loop burning
+battery while the camera is still. They want to upload geometry and textures
+once, redraw strictly when the camera, viewport, or lighting changes, and keep
+the entire scene definition, validation, and shader contract in pure Enchant.
+
+=gaming.render.batch= (paired with vertex-stage compilation in =compute.shader=)
+gives Enchant a small, composable, renderer-agnostic Batch IR plus a
+zero-dependency WebGL2 adapter (~130 lines of JS) that enforces every layout,
+shader-interface, uniform, texture, and resource-lifecycle guarantee before a
+single byte reaches the GPU.
+
+* What's New: From Single Triangle List to Composable Pure-Enchant Pipeline
+
+| Capability | Original PR #122 | Upgraded =gaming.render.batch= + =compute.shader= |
+|------------+------------------+---------------------------------------------------|
+| Shaders | Raw GLSL strings (fragment-only =compute.shader=) | Full vertex + fragment + =:fns= helper ASTs via =compute.shader/compile-program= + static interface check |
+| Error reporting | Program link log only; bare =assert= | Per-stage =COMPILE_STATUS= + =getShaderInfoLog= in JS; structured =ex-info= in Enchant |
+| Context & lifecycle | Default VAO; exclusive canvas ownership; destroy canvas to free | Isolated VAO per batch; multi-batch compositing on 1 canvas; =draw.dispose()= |
+| Uniforms | 3 hardcoded positional slots (=mat4=, =vec2=, =vec4=) | Typed uniform map (=f32=, =i32=, =vec2/3/4=, =mat3/4=) + legacy 3-arg shorthand |
+| Geometry | Non-indexed flat JSON floats | Indexed (=u16=/=u32=), instanced (=vertexAttribDivisor=), =pack-vertices=, =atlas-quad=, =merge-batches= |
+| Wire format | Verbose JSON number arrays | Optional IEEE-754 little-endian base64 (=Float32Array=, =Uint16Array=, =Uint32Array=) |
+| Textures & state | Single atlas, no mipmaps, hardcoded GL state | 0–8 texture units, pure-Enchant =rgba-texture= + Sobel =heightfield->normal-rgba=, mipmaps + anisotropy, declarative =:state= & =:sampler= |
+| Targets, REPL & proofs | Browser-only; runtime loop tests only | Dual-target =->gpu-view= (Native GL + Web + TUI + Headless), =datafy-batch= (=clojure.datafy/nav=), =draw.swapProgram=, =ec prove= laws |
+
+* Architecture at a Glance
+
+#+begin_src text
+  Pure Enchant (Compile & Verify Once)                 Browser Host (Zero-Dep WebGL2, 0 FPS Idle)
+  ------------------------------------                 ------------------------------------------
+  ui.render.engine.atlas  --> UV rects                 uploadBatch(gl, wire, images)
+  batch/atlas-quad        --> indexed meshes             |-- compileProgram (VERTEX + FRAGMENT checks)
+  compute.shader          --> GLSL ES 3.00 pair          |-- createVertexArray (isolated VAO per batch)
+     + static varying/attribute/uniform check            |-- decode base64 -> Float32Array / Uint16Array
+  batch/batch             --> keyword IR + bounds        |-- upload 0..N mipmapped textures + anisotropy
+     + SHA-256 content hash + ec prove laws              `-- return draw(uniforms, w, h, dpr, overrides)
+  batch/->wire {:binary? true} --> compact JSON                 + draw.swapProgram(vs, fs)
+                                                                + draw.updateVertices / updateInstances
+                                                                + draw.dispose()
+#+end_src
+
+* Feature-by-Feature Walkthrough
+
+** 1. Pure-Enchant Vertex + Fragment Programs (=compute.shader=)
+
+=compute.shader= now compiles both vertex shaders (=compile-vertex-glsl-es300=)
+and paired programs (=compile-program=). When you pair a vertex and fragment
+stage, Enchant statically verifies that:
+
+- Every fragment =:inputs= varying is produced by vertex =:outputs= with the
+  exact same name and canonical GLSL type.
+- Shared =:uniforms= declared in both stages agree on type.
+
+#+begin_src enchant
+(require '[compute.shader :as cshader])
+
+(def prog
+  (cshader/compile-program
+    {:name :tinted-quad
+     :vertex
+     {:attributes [[:vec3 'a_pos] [:vec2 'a_uv]]
+      :outputs    [[:vec2 'v_uv]]
+      :uniforms   [[:mat4 'u_mvp]]
+      :stmts      [[:set 'v_uv 'a_uv]
+                   [:set-position [:* 'u_mvp [:vec4 'a_pos 1.0]]]]}
+     :fragment
+     {:inputs   [[:vec2 'v_uv]]
+      :uniforms [[:vec4 'u_tint]]
+      :textures ['u_atlas]
+      :stmts    [[:return-color [:* [:sample 'u_atlas 'v_uv] 'u_tint]]]}}))
+#+end_src
+
+Pass =:program prog= to =batch/batch= and Enchant goes one step further: it
+verifies that your vertex (and instance) =:attributes= provide every shader
+input with the exact float width (=:vec3= -> 3, =:vec2= -> 2), auto-derives
+typed =:uniforms= from the program, and checks that every =:textures= uniform
+actually exists in the shader. Typos fail in milliseconds in Enchant rather than
+silently rendering a black canvas in a browser.
+
+Built-in presets are ready out of the box—compiled 100% from pure-Enchant ASTs
+(including =:fns= helper functions like ACES filmic tone-mapping, with zero raw
+GLSL strings): =batch/unlit-atlas-program=, =batch/lit-atlas-program=
+(directional sun + hemisphere GI + tangent-space normal map + exponential fog +
+ACES tone map), and =batch/instanced-lit-program=.
+
+** 2. Pure-Enchant Procedural Textures, Moldable Inspection & Dual-Target GPU Parity
+
+- *Pure-Enchant RGBA + Sobel Normal Maps:* =batch/rgba-texture= and
+  =batch/heightfield->normal-rgba= synthesize albedo and tangent-space normal
+  maps directly in Enchant without Canvas2D or external images; the exact same
+  bytes upload to both browser WebGL2 (=gl.texImage2D= via =dataB64=) and native
+  =ec.gl/upload-texture!=.
+- *Moldable REPL Inspection (=clojure.datafy=):* Wrap any batch with
+  =batch/datafy-batch= to inspect counts, GPU byte footprint, and bounds via
+  =clojure.datafy/datafy= and navigate into =:wire=, =:shaders=, or =:gpu-view=
+  via =clojure.datafy/nav=—while plain batch maps stay 100% =json/encode=-safe.
+- *Dual-Target Native GPU Parity (=batch/->gpu-view=):* Project any 3D batch
+  through pure-Enchant =mat4= transforms into a portable =[:canvas ...]= Hiccup
+  tree verifiable across Native GLES3 (=ec.gl/submit!=), Headless Framebuffer,
+  Web, and TUI via =gaming.gpu/compile-and-verify-gpu-frame!=.
+
+** 2. Keyword IR, Structured Packing, Atlas Interop & Merging
+
+Layouts accept keyword or string names and either integer widths (=1..4=) or
+GLSL type keywords (=:f32=, =:vec2=, =:vec3=, =:vec4=):
+
+#+begin_src enchant
+(require '[gaming.render.batch :as batch]
+         '[ui.render.engine.atlas :as atlas])
+
+(let [[_ stone] (atlas/pack (atlas/create-atlas 512 512 4) :stone 160 160)
+      quad      (batch/atlas-quad stone [0 0 0] [2 0 0] [2 0 2] [0 0 2] [0 1 0])
+      b         (batch/batch
+                  {:attributes [[:a_pos :vec3] [:a_norm :vec3] [:a_uv :vec2]]
+                   :vertices   (:vertices quad)
+                   :indices    (:indices quad)
+                   :program    (batch/lit-atlas-program)
+                   :textures   [{:uniform :u_atlas  :url "/albedo.png"}
+                                {:uniform :u_normal :url "/normal.png"}]
+                   :binary?    true})]
+  (batch/inspect-batch b))
+#+end_src
+
+- Structured vertex maps (=[:vertices [{:a_pos [0 0 0] ...}]]=) are interleaved
+  automatically via =pack-vertices=.
+- Axis-aligned bounding boxes (=:bounds {:min :max :center :radius}=) and a
+  deterministic 64-character hex SHA-256 =:hash= are computed automatically.
+- =merge-batches= combines compatible static batches into a single draw call and
+  rebases =:indices= automatically.
+
+** 3. Indexed, Instanced & Binary IEEE-754 Wire Buffers
+
+- *Indexed meshes (=:indices=):* Automatically chooses =:u16= (< 65,536 vertices)
+  or =:u32= and validates every index is in bounds and forms complete primitives.
+- *Instanced drawing (=:instance-attributes= + =:instances=):* Binds per-instance
+  buffers with =gl.vertexAttribDivisor(slot, 1)= and draws via
+  =drawElementsInstanced= / =drawArraysInstanced=.
+- *Binary wire (=->wire batch {:binary? true}=):* Encodes floats and indices as
+  little-endian IEEE-754 base64 (=verticesB64=, =indicesB64=, =instancesB64=)
+  decoded straight into typed arrays on the client—smaller payloads and far less
+  JSON parsing overhead.
+
+** 4. VAO Isolation, Multi-Batch Compositing & Declarative Render State
+
+Every uploaded batch owns its own =WebGLVertexArrayObject= and applies its
+declarative =:state= on each draw:
+
+| Option | Values | Default |
+|--------+--------+---------|
+| =:cull= | =:back=, =:front=, =:none= | =:back= |
+| =:depth= | =:lequal=, =:less=, =:read-only=, =:none= | =:lequal= |
+| =:blend= | =:alpha=, =:premultiplied=, =:additive=, =:none= | =:alpha= |
+| =:clear= | =[r g b a]= or =nil= / =false= (skip clear!) | =[0 0 0 0]= |
+| =:topology= | =:triangles=, =:lines=, =:points= | =:triangles= |
+
+Setting =:clear nil= on subsequent batches lets you composite opaque terrain,
+instanced props, translucent water (=:depth :read-only :cull :none=), and
+wireframe overlays cleanly on *one* shared WebGL2 canvas.
+
+Sampler behavior is equally explicit under =:sampler=: =:filter=
+(=:linear-mipmap= | =:linear= | =:nearest=), =:wrap= (=:clamp= | =:repeat= |
+=:mirror=), =:flip-y?= (boolean), and =:anisotropy= (=0..16=). Unknown options
+fail fast with structured =ex-info=.
+
+** 5. Live Hot-Swap & Clean Teardown
+
+The function returned by =uploadBatch(gl, wire, images)= exposes four lifecycle
+methods:
+
+- =draw(uniformsMap, w, h, dpr, stateOverrides)= (or legacy positional
+  =draw(transform, w, h, frame, dpr)= for 3-uniform batches)
+- =draw.swapProgram(vertexGlsl, fragmentGlsl)= — recompiles and links a new
+  shader pair in place, re-binding attributes/uniforms/samplers without touching
+  uploaded buffers, textures, or camera state.
+- =draw.updateVertices(data, count)= / =draw.updateInstances(data, count)= —
+  accepts either a base64 binary string or a float array to update GPU buffers
+  in place.
+- =draw.dispose()= — idempotently deletes VAO, VBOs, IBO, textures, and program
+  so scenes can be reloaded indefinitely on a single WebGL context.
+
+** 6. Pure-Enchant 3D Cameras & Machine-Checked =ec prove= Laws
+
+- Column-major 4×4 matrix helpers (=mat4-perspective=, =mat4-ortho=,
+  =mat4-look-at=, =mat4-orbit=, =mat4-mul=) let Enchant compute deterministic 3D
+  camera matrices directly for server-side or headless verification.
+- Core interleaved byte-stride and alignment invariants are expressed as pure
+  laws (=law-stride-4x=, =law-offset-advances=, =law-triangle-bytes-exact=) and
+  symbolically verified via =ec prove=:
+
+#+begin_src bash
+./bin/ec prove gaming.render.batch/law-stride-4x --json
+./bin/ec prove gaming.render.batch/law-offset-advances --json
+./bin/ec prove gaming.render.batch/law-triangle-bytes-exact --json
+#+end_src
+
+* Interactive Showcase: Solstice Pavilion
+
+[[file:../../packages/gaming/renders/solstice_pavilion.png][Solstice Pavilion verified WebGL2 render (1280×760, 3 VAOs, 1 context, 0 FPS idle)]]
+
+[[file:../../packages/gaming/examples/solstice_pavilion.ec][packages/gaming/examples/solstice_pavilion.ec]] puts every new feature to work in
+a calm sunlit courtyard viewer authored end-to-end in pure Enchant—*zero
+hand-written GLSL strings*, *zero Canvas2D texture painting*, *pure-Enchant
+=live.hiccup= markup + =ui.style= styling*, *pure-Enchant sun palette LUT &
+camera presets*, and *zero idle animation loop*:
+
+1. *Batch 1 (Courtyard & Pavilion):* Indexed limestone/terracotta/marble
+   architecture packed with =ui.render.engine.atlas= + =batch/atlas-quad=, lit
+   by =batch/lit-atlas-program= using 2 mipmapped, anisotropic texture units
+   (=u_atlas= + =u_normal=) synthesized in pure Enchant via =batch/rgba-texture=
+   and =batch/heightfield->normal-rgba=.
+2. *Batch 2 (Instanced Garden):* A single cypress-and-lantern mesh drawn 12, 36,
+   or 72 times in one =drawElementsInstanced= call; clicking the density buttons
+   streams a pre-packed binary base64 ring via =draw.updateInstances=.
+3. *Batch 3 (Reflecting Pool):* A translucent water quad compiled with
+   =compute.shader/compile-program= composited cleanly over the sunken mosaic
+   basin via =:clear nil :depth :read-only :blend :alpha :cull :none=.
+4. *Live Controls:*
+   - *Drag / Scroll* — orbit and zoom (watch the HUD draw counter increment only
+     while moving, then rest at =0 FPS idle=).
+   - *Sun Slider (06:00–20:00)* — updates typed lighting/sky/fog uniforms on
+     demand.
+   - *Shader Toggle (Sunlit PBR / Cel-Toon / Normals)* — calls
+     =drawCourtyard.swapProgram(vs, fs)= live without losing your camera pose.
+   - *Wireframe* — overrides =:topology= to =:lines= per draw.
+   - *Dispose & Reload* — calls =dispose()= on all 3 batches and remounts them
+     on the same WebGL2 context.
+
+Run it live or export a standalone single-file HTML viewer:
+
+#+begin_src bash
+# Live local server at http://127.0.0.1:4092/
+./bin/ec run packages/gaming/examples/solstice_pavilion.ec
+
+# Export a self-contained single-file HTML viewer
+./bin/ec run packages/gaming/examples/solstice_pavilion.ec -- --out /tmp/solstice_pavilion.html
+#+end_src
+
+* Choosing the Right =packages/gaming= Renderer
+
+| Module | Best For | Loop / Ownership |
+|--------+----------+------------------|
+| =gaming.render.batch= | Static & instanced 3D viewers, maps, dioramas, CAD/inspection | On-demand (caller owns canvas & redraws) |
+| =gaming.gpu= | Cross-surface Native GLES3 / Vulkan SPIR-V / Web / TUI games | Unified =ui.render.engine.scene= display lists |
+| =gaming.hd2d.viewport= | 2D normal-mapped isometric sprites driven over WebSocket | Server-authoritative 20 Hz delta consumer |
+| =gaming.render.webgl2= | Full 60 FPS shadow-mapped + HDR bloom 3D campaign client | Built-in game loop + HUD + WebAudio |
