@@ -1,0 +1,94 @@
+#+title: Proving UX Across Web, Mobile, and TUI
+
+Good UX does not need guesswork. With =scenario.ux= and =browser.page=, you can
+prove that your app stays fast, readable, scroll-safe, and easy to navigate
+across Web, Mobile, and TUI—all from plain Enchant tests.
+
+* 1. Test Three Data Scales
+
+A screen that looks great with 2 sample items can break with 0 items or 30.
+Pass =:empty=, =:real=, and =:stress= snapshots to =score-scales=:
+
+#+begin_src enchant
+(require '[scenario.ux :as ux])
+
+(let [scales (ux/score-scales
+               {:empty  {:hiccup (render empty-state)  :view-name "Empty"}
+                :real   {:hiccup (render real-state)   :view-name "Real"}
+                :stress {:hiccup (render stress-state) :view-name "Stress"}}
+               {:jargon-terms ["wasm" "datom" "oklch"]})]
+  (assert (:pass? scales) (str "Scale check failed: " (pr-str scales))))
+#+end_src
+
+* 2. Prove Everyday Jobs Stay Within Two Steps
+
+List the visible transitions in your app as =[from to event label menu-depth]=
+and let =prove-core-jobs= verify that every important task stays obvious and
+shallow. Pair it with =prove-one-place-app= to catch duplicate controls or
+overlapping tabs.
+
+#+begin_src enchant
+(let [one-place (ux/prove-one-place-app {:home home-tree :inbox inbox-tree})
+      jobs      (ux/prove-core-jobs
+                  :home
+                  [[:home   :detail "open-item" "Open"   0]
+                   [:home   :inbox  "nav-inbox" "Inbox"  0]
+                   [:detail :rename "rename"    "Rename" 0]
+                   [:detail :send   "send"      "Send"   0]]
+                  [{:id :open   :title "Open item"   :target-evs ["open-item"] :weight 3 :max-steps 2}
+                   {:id :rename :title "Rename item" :target-evs ["rename"]    :weight 2 :max-steps 2}
+                   {:id :send   :title "Send reply"  :target-evs ["send"]      :weight 3 :max-steps 2}
+                   {:id :inbox  :title "Check inbox" :target-evs ["nav-inbox"] :weight 2 :max-steps 2}])]
+  (assert (>= (:score one-place) 90) "Duplicate controls or overlapping tabs")
+  (assert (:proven? jobs) (str "Core job buried or unreachable: " (pr-str jobs))))
+#+end_src
+
+* 3. Check Live Scroll and Focus in a Real Browser
+
+Static HTML cannot tell you if a live update hijacks scroll position or breaks
+Tab navigation. Open a headless Chromium page with =browser.page= and measure
+both while firing a live update:
+
+#+begin_src enchant
+(require '[browser.page :as page])
+
+(let [p (page/open! {:executable (ec.sys/env "BL_BROWSER_PORT")
+                     :width 390 :height 844 :mobile? true :has-touch? true
+                     :launch {"displayBackend" "headless"
+                              "chromium" (ec.sys/env "CHROMIUM")
+                              "profile" "/tmp/ux-prof"
+                              "runtime" "/tmp/ux-rt"}})]
+  (try
+    (page/navigate! p "http://127.0.0.1:4197/")
+    (let [dom    (ux/observe-dom p)
+          scroll (ux/score-scroll-stability
+                   (ux/observe-scroll-stability p ".scroll" "window.dispatchEvent(new Event('resize'));" {:duration-ms 300}))
+          focus  (ux/score-focus (ux/observe-focus p {:tabs 4}))]
+      (assert (= 0 (or (get dom "overflowX") 0)) "No horizontal overflow")
+      (assert (>= (:score scroll) 85) (str "Scroll drifted: " scroll))
+      (assert (>= (:score focus) 75) (str "Focus issue: " focus)))
+    (finally
+      (page/close! p))))
+#+end_src
+
+* 4. Prove Your TUI Teaches Its Own Keys
+
+Terminal apps deserve the same clarity as web apps. Describe your visible hint
+bar (=:hints=) and help overlay (=:help-overlay=), and prove every core action
+takes at most two keypresses with plain labels:
+
+#+begin_src enchant
+(let [probe {:view :main
+             :hints [{:key "Enter" :label "Open"   :cmd :open}
+                     {:key "Alt+r" :label "Rename" :cmd :rename}
+                     {:key "n"     :label "New"    :cmd :new}
+                     {:key "?"     :label "Keys"   :cmd :help}]
+             :help-overlay [{:key "p" :label "Park" :cmd :park}]}
+      proof (ux/prove-tui-discoverability
+              probe
+              [{:id :open   :title "Open item"     :target-evs ["open"]   :max-steps 2}
+               {:id :rename :title "Rename item"   :target-evs ["rename"] :max-steps 2}
+               {:id :help   :title "Keyboard help" :target-evs ["help"]   :max-steps 2}]
+              {:forbidden-terms ["wasm" "datom"]})]
+  (assert (:proven? proof) (str "TUI discoverability failed: " (pr-str proof))))
+#+end_src

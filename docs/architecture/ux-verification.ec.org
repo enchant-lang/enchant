@@ -1,0 +1,67 @@
+#+title: Anti-Goodhart UX Verification
+
+Goodhart's Law warns that /when a measure becomes a target, it ceases to be a
+good measure/. User-interface testing suffers from this acutely: an application
+can score 100 on static contrast and markup checks while still resetting scroll
+position during live updates, hiding everyday actions behind three dropdowns,
+truncating real data, or leaving keyboard and terminal users guessing.
+
+=scenario.ux= treats usability as a set of orthogonal, falsifiable properties
+that hold across real interaction, realistic data scale, and every surface
+(Web, Mobile, and TUI).
+
+* The Eight Verification Families
+
+Each family in =scenario.ux= targets a distinct failure mode that static
+single-frame audits miss:
+
+| Family | Core API | Property Verified |
+| --- | --- | --- |
+| *1. Scroll Stability* | =scroll-stability-js=, =observe-scroll-stability=, =score-scroll-stability=, =audit-scroll-stability= | Live DOM updates or stream deltas never jump =scrollTop=, destroy anchored nodes, or steal active focus |
+| *2. Multi-Scale Invariants* | =score-scales= (=:empty=, =:real=, =:stress=) | Layout, copy, and truncation rates stay healthy across zero items, everyday volume, and heavy load |
+| *3. One-Place-App* | =prove-one-place-app= | Relational (miniKanren) proof of zero duplicate controls on a page and low entity redundancy across tabs |
+| *4. Weighted Core Jobs* | =prove-core-jobs= | Relational proof over *visible-only* transitions that high-frequency user jobs stay within step and menu-depth budgets |
+| *5. Focus & Keyboard Stability* | =focus-audit-js=, =observe-focus=, =score-focus=, =audit-focus= | Reachable focusable controls, intact dialog focus traps, and clean focus return on Escape |
+| *6. Perceptual Contrast (APCA)* | =ui.style.color/apca-passes?=, =dom-audit-js= (=apcaFails=) | Polarity-sensitive legibility in both light and dark modes, alongside prose reading measure and truncation rates |
+| *7. Interaction Resilience* | =score-resilience= | Sub-100 ms pending feedback, plain human error messages, clean rollback on failure, and preserved user drafts |
+| *8. TUI Self-Discoverability* | =tui->view-probe=, =prove-tui-discoverability=, =audit-tui= | Every core terminal command is visibly discoverable in <= 2 keypresses with shared cross-surface vocabulary |
+
+* Relational Proofs Instead of Brittle Selectors
+
+Traditional end-to-end tests assert that a specific CSS selector happens to
+exist. =scenario.ux= pairs live browser observation with =logic= (miniKanren)
+relational proofs over the rendered interface graph:
+
+- *One Place = One Use (=prove-one-place-app=):* Searches for distinct visible
+  controls that trigger the same action or repeat the same label, and checks
+  whether separate top-level tabs display largely overlapping sets of entities.
+- *Visible-Only Reachability (=prove-core-jobs=):* Models transitions as
+  =[from to event label menu-depth]=. Every weighted daily job must have a clear
+  plain-language path from the landing view within its step and menu-depth
+  budget. Moving a frequent action into a nested overflow menu immediately
+  refutes the proof—even if the screen looks "cleaner" on a static Hick's Law
+  count.
+
+* Testing Across Scale, Time, and Surface
+
+A single demo fixture hides almost every real UX defect. =scenario.ux= combines
+three axes of realism:
+
+1. *Scale:* =score-scales= evaluates =:empty=, =:real=, and =:stress= snapshots
+   together and enforces a truncation budget so long titles and dense lists
+   cannot silently clip away meaning.
+2. *Time:* =observe-scroll-stability= scrolls a live container mid-stream, fires
+   a real update trigger, and measures pixel drift, DOM identity preservation,
+   and focus retention.
+3. *Surface:* =tui->view-probe= projects a terminal UI's visible hint bar and
+   help overlay into the exact same transition graph used for web and mobile
+   views, allowing =prove-tui-discoverability= to enforce consistent vocabulary
+   and <= 2-keypress reachability across every interface.
+
+* Composing a Complete UX Gate
+
+Pure combinators such as =ux-weighted-extended-score= combine static page
+health, multi-scale resilience, live browser ergonomics, relational navigation
+proofs, and TUI discoverability into a single reproducible certificate
+(=scenario.certificate/write!=). When a score drops, the report points to the
+exact element, transition path, or scale fixture that failed.
