@@ -89,9 +89,9 @@
     :example "(ns my.rig (:require [rig.core :as rig] [rig.podman :as rp] [rig.sim :as sim]))"}
 
    "podman"
-   {:title   "Enchant × Podman Compatibility Shim, Epistemic Multi-World Ops & On-Ramp"
-    :summary "Wrap Podman with 1:1 CLI/socket fidelity while gaining bitemporal Datom history, O(Δ) DBSP blast radius, three-valued epistemic views, Biscuit tokens, Z3 isolation proofs, CL restarts, and graduation to rig/ecvm/Realms."
-    :tags    ["podman" "docker" "container" "containers" "oci" "compose" "ecpod" "systools" "epistemic" "blast-radius" "biscuit" "z3" "ecvm" "socket" "proxy" "workbench"]
+   {:title   "Enchant × Podman Compatibility Shim, Epistemic Multi-World Ops & On-Ramp to ecvm"
+    :summary "On-ramp & living showcase wrapping Podman with 1:1 CLI/socket fidelity, bitemporal Datom, three-valued epistemic views, Biscuit tokens, Z3 proofs, CL restarts, and one-command eject. Pure-Enchant apps privilege `ecvm` (hardware KVM microVMs + fibers) as the path to a distributed supercomputer."
+    :tags    ["podman" "docker" "container" "containers" "oci" "compose" "ecpod" "systools" "epistemic" "blast-radius" "biscuit" "z3" "ecvm" "supercomputer" "socket" "proxy" "workbench" "datafy"]
     :modules [{:ns "rig.podman" :doc "Lossless CLI parser, :kind :podman compiler, durable Datom world, Plane B podman.sock HTTP/1.1 + hijack proxy, Biscuit gate, Z3 isolation prover, CL restarts, epistemic views & certified agent actions"}
               {:ns "rig" :doc "Unified live owner supervising :kind :podman alongside :kind :proc and :kind :value"}
               {:ns "dev.mesh.podman-workbench" :doc "Live OKLCH Browser & Loom TUI Moldable Podman Workbench (Fleet 4-Axis, Speculate, Epistemic Worlds, Biscuit & Z3, Restarts, 4-Rung Eject)"}

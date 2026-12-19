@@ -121,8 +121,19 @@ Measured via =./bin/ec --cold -p research/2612-podman-shim run research/2612-pod
 | EXP 5: Hybrid =rig= Drift Healing | =:podman= + =:proc= + =:value= convergence | *100% settled on gen 2* |
 | *Total Suite (all 5 experiments)* | *40 assertions* | *432.1 ms* |
 
-* 4. Recommended Implementation Roadmap (If We Productize This)
+* 4. When to Use Podman vs. =ecvm= (The Distributed Supercomputer Strategy)
 
-1. *Phase 1 — =packages/rig/src/podman.ec= + =ec pod= CLI*: Add =:kind :podman= driver to =rig= (spawning =podman= via =ec.os/clone-exec= + =podman events= fiber), lossless CLI shim + persistent realm daemon attachment (=<3 ms= overhead), and live host differential parity tests against real rootless =podman=.
-2. *Phase 2 — Unix Socket Proxy (=podman.sock=)*: Build on =auth.boundary.unix= + HTTP/1.1 hijack splicing so =docker-compose=, Testcontainers, and language SDKs automatically gain Datom mirroring, Biscuit auth, and Z3 policy checks.
-3. *Phase 3 — Moldable Workbench & Ejectors*: Surface containers inside =dev.mesh.workbench= (4-axis live graph + one-click Blast Radius + Restart Cards + "Eject to =rig= / =ecvm= / Realm" buttons).
+A critical architectural rule for teams adopting Enchant:
+
+- *Pure-Enchant apps privilege =ecvm= and native fibers* (=:kind :ecvm=, =:kind :value=, =:kind :proc=). Hardware-isolated KVM microVMs (=ecvm=), read-only content-addressed EROFS roots, millisecond snapshots, and hot-swappable BEAM/Enchant fibers are the direct path to turning a fleet of machines into a single *distributed supercomputer* — with zero container-daemon friction, zero OCI layer bloat, and uniform capability-safe memory/network semantics.
+- *Podman (=rig.podman= / =ecpod=) is the zero-friction on-ramp and living "humblebrag" showcase.* Use it when you need off-the-shelf third-party OCI images (=postgres=, =redis=, legacy binaries), existing Compose stacks, or when introducing newcomers to Enchant's superpowers — speculative blast-radius previews, honest multi-world epistemic status, Ed25519 Biscuit tokens, Z3 mathematical isolation proofs, and Common Lisp in-place restarts — *without asking them to rewrite a single Dockerfile first*.
+
+Once a team feels those superpowers on their everyday Podman fleet, =ecpod eject= (=eject->rig-blueprint=, =eject->ecvm-spec=, =eject->enchant-realm-spec=) gives them a one-click graduation ladder onto =ecvm= and native fibers.
+
+* 5. Productized Architecture (Shipped)
+
+All three phases are now productized in 100% Pure Enchant:
+
+1. *=packages/rig/src/podman.ec= + =apps/enchantos/systools/src/systools/podman.ec= (=ecpod=)*: Durable on-disk Datom world (=open-world {:dir ...}=), live =podman ps --format json= Plane-C reconciliation (=sync-ps-json!=), canonical Z3 isolation & placement proofs, Common Lisp resumable restarts, multi-world epistemic Datalog & certified container agents, full 4-axis =datafy-world= / =datafy-container= / =nav-path= / =dispatch-action!= protocol, and =:kind :podman= driver inside =rig.core=.
+2. *Moldable Mesh Synergy (=packages/rig/src/mesh/inspect.ec= + =ecpod inspect/act=)*: The exact same 4-axis =datafy-world= map is exposed under =rig.mesh.inspect/datafy-mesh= (=:podman= nav axis & view) and the =ecpod inspect= / =ecpod act= CLI verbs.
+3. *Flagship Moldable Podman Workbench (=packages/dev/src/mesh/podman_workbench.ec=)*: Semantic HTML5/WAI-ARIA Enchant Design interface scoring *100/100* on =scenario.ux=, driven directly by =datafy-world= and =dispatch-action!= with plain-English copy, optional Data X-Ray mode, live Z3 proofs, multi-world epistemic simulation, and one-click graduation cards.

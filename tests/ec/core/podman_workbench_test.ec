@@ -66,6 +66,18 @@
     (live/dispatch! sess [:pw/epistemic :role-diff])
     (t/assert-eq! "principal diff isolates vault-db as :sre-admin only"
                   (mapv second (get-in @(:state h) [:epistemic :principal-diff :only-a])) ["vault-db"])
+
+    ;; Closed-vocabulary datafy action dispatch & Data X-Ray switch
+    (live/dispatch! sess [:pw/act [:certify! "postgres"]])
+    (t/assert-eq! "dispatch-action! certified postgres via datafy world"
+                  (get-in @(:state h) [:last-receipt :ok]) true)
+    (t/assert-eq! "Data X-Ray starts off" (boolean (:xray? @(:state h))) false)
+    (live/dispatch! sess [:pw/toggle-xray])
+    (t/assert-eq! "Data X-Ray toggles on" (boolean (:xray? @(:state h))) true)
+    (live/dispatch! sess [:pw/tab :eject])
+    (let [r-eject (ec.http/request {:method "GET" :url url :timeout-ms 3000})]
+      (t/assert-eq! "eject tab explains distributed supercomputer vision"
+                    (str/includes? (:body r-eject) "distributed supercomputer") true))
     (finally
       (pwb/stop-web! h))))
 

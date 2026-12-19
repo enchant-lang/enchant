@@ -101,3 +101,10 @@ expires, only the affected rows degrade to =:unknown= (never falsely treated as
 =:absent-complete= in =[:not ...]= queries). Pending agent outbox obligations
 whose supporting belief certificate is invalidated are automatically cancelled
 and marked =:needs-replan=.
+
+** When to Use Podman vs. =ecvm= (Distributed Supercomputer Strategy)
+
+| Target | Role | When to Choose |
+|---|---|---|
+| =ecvm= + native =:value= fibers / =:proc= | *Privileged default for Pure-Enchant apps* | Hardware KVM isolation, read-only EROFS images, millisecond snapshots, Biscuit-sandboxed realms, and direct fiber messaging — *this is how Enchant scales a fleet of machines into a single distributed supercomputer*. |
+| =:kind :podman= (=rig.podman= / =ecpod=) | *Zero-friction on-ramp & living showcase* | Adopting existing OCI images (=postgres=, =redis=, vendor binaries) with zero rewrites — and humblebragging about Enchant's superpowers (bitemporal history, dry-runs, epistemic truth, Biscuit tokens, Z3 proofs, live moldable UI) on the container workflows teams already know. |

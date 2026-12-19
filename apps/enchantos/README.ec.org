@@ -77,3 +77,15 @@ and isolation invariants.
 | =ECPOD_STATE_DIR= | Durable Datom directory for container history | =~/.local/state/enchant/ecpod= |
 | =ECPOD_BIN= | Underlying Podman binary to wrap | =podman= |
 | =ECPOD_UPSTREAM_SOCK= | Default upstream =podman.sock= for =ecpod proxy= | =/run/user/$UID/podman/podman.sock= |
+
+** Choosing =ecvm= vs. =ecpod= (Podman)
+
+Pure-Enchant applications privilege *=ecvm=* (KVM microVMs, EROFS images,
+millisecond snapshots, and capability-sandboxed Enchant fibers) because that is
+the architectural path to a *distributed supercomputer* with zero shared-kernel
+container compromises. =ecpod= exists as a zero-friction on-ramp for existing
+OCI/Podman workloads — and as an unmistakable showcase of what Enchant's
+bitemporal Datom, epistemic Datalog, Biscuit capabilities, Z3 proofs, and live
+moldable workbench can do even when wrapped around standard containers. Use
+=ecpod eject <name> --to ecvm= or =--to realm= to graduate services whenever
+you are ready.
