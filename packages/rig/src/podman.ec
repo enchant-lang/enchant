@@ -16,6 +16,7 @@
             [datom.change.dbsp.certified :as cert]
             [datom.change.dbsp.epistemic :as epi]
             [datom.change.dbsp.reach :as reach]
+            [datom.inspect :as dinspect]
             [datom.store.durable :as durable]
             [datom.world :as dworld]
             [ec.core.conditions :as conds]
@@ -35,7 +36,7 @@
           (and (tuple? p) (int? (elem p 0))) (elem p 0)
           :else nil)))
 
-(defn parse-port-spec
+(defn- parse-port-spec
   "Parse `[host-ip:]host-port:container-port[/proto]` into canonical map."
   [s]
   (let [[main proto] (str/split (str s) #"/" 2)
@@ -47,7 +48,7 @@
       3 {:ip (nth parts 0) :host (parse-int (nth parts 1)) :container (parse-int (nth parts 2)) :proto proto-kw :raw s}
       {:raw s})))
 
-(defn parse-volume-spec
+(defn- parse-volume-spec
   "Parse `source:target[:opts]` into canonical mount map."
   [s]
   (let [parts (str/split (str s) #":")
@@ -64,7 +65,7 @@
      :opts (vec opts)
      :raw s}))
 
-(defn parse-memory-bytes
+(defn- parse-memory-bytes
   "Parse Podman memory strings (`256m`, `1g`, `512k`, raw bytes)."
   [s]
   (cond
@@ -203,7 +204,7 @@
 ;; 2. `:kind :podman` Blueprint Compiler & Graduation Ejectors
 ;; ---------------------------------------------------------------------------
 
-(defn sanitize-name [s]
+(defn- sanitize-name [s]
   (str/replace (str s) #"[^A-Za-z0-9_.-]" "_"))
 
 (defn managed-container-name
@@ -561,7 +562,7 @@
 ;; 3c. Common Lisp In-Place Resumable Restarts (`ec.core.conditions`)
 ;; ---------------------------------------------------------------------------
 
-(defn classify-exit-error
+(defn- classify-exit-error
   "Classify a Podman exit-125 stderr string into a structured resumable condition."
   [ast res]
   (let [err (str (:stderr res))]
@@ -637,7 +638,7 @@
 ;;     & Proof-Carrying Self-Correcting Container Agents (`rig.mesh.agent`)
 ;; ---------------------------------------------------------------------------
 
-(def q-running-containers
+(def ^:private q-running-containers
   '[:find ?e ?name ?img ?host
     :where
     [?e :ctr/name ?name]
@@ -645,7 +646,7 @@
     [?e :ctr/host ?host]
     [?e :ctr/status :running]])
 
-(def q-stopped-containers
+(def ^:private q-stopped-containers
   '[:find ?e ?name ?host
     :where
     [?e :ctr/name ?name]
@@ -816,38 +817,263 @@
      :affected-count (count deps)
      :exposed-ports-impacted ports}))
 
-(defn datafy-container
-  "4-axis Moldable Datafiable / Navigable container handle."
-  [world cname]
+(defn- container-timeline [db cname]
+  (when-let [ent (d/entity db [:ctr/name cname])]
+    (mapv (fn [ch] {:t (:t ch) :status (:value ch)})
+          (filter :added (d/changes db (:db/id ent) :ctr/status)))))
+
+(defn- fleet-rows-for-proof [world]
   (let [db (d/db (:conn world))
-        ent (d/entity db [:ctr/name cname])
-        pulled (when ent (d/pull db '[*] (:db/id ent)))
-        br (blast-radius world cname)
-        data {:datom.inspect/kind :podman/container
-              :name cname
-              :id (:ctr/id pulled)
-              :image (:ctr/image pulled)
-              :status (:ctr/status pulled)
-              :memory (:ctr/memory pulled)
-              :privileged? (:ctr/privileged? pulled)
-              :ports (vec (or (:ctr/host-port pulled) []))
-              :networks (vec (or (:ctr/network pulled) []))
-              :depends-on (vec (or (:ctr/depends-on pulled) []))
-              :blast-radius br}
-        nav-fn (fn [_coll k v]
-                 (cond
-                   (= k :blast-radius) br
-                   (= k :dependents) (:dependents br)
-                   (and (vector? k) (= :as-of (first k)))
-                   (let [db-t (d/as-of db (second k))
-                         e-t (d/entity db-t [:ctr/name cname])]
-                     (when e-t (d/pull db-t '[*] (:db/id e-t))))
-                   :else v))]
-    (with-meta data
-      {'clojure.core.protocols/datafy (fn [_] data)
-       'clojure.core.protocols/nav nav-fn
-       :ec.inspect/views [:summary :blast-radius]
-       :ec.inspect/view (fn [vw _opts] (if (= vw :blast-radius) br data))})))
+        rows (d/q '[:find ?nm ?st ?priv ?host
+                    :where [?e :ctr/name ?nm]
+                           [?e :ctr/status ?st]
+                           [?e :ctr/privileged? ?priv]
+                           [?e :ctr/host ?host]]
+                  db)
+        p-rows (d/q '[:find ?nm ?p :where [?e :ctr/name ?nm] [?e :ctr/host-port ?p]] db)
+        n-rows (d/q '[:find ?nm ?net :where [?e :ctr/name ?nm] [?e :ctr/network ?net]] db)
+        m-rows (d/q '[:find ?nm ?m :where [?e :ctr/name ?nm] [?e :ctr/mount-src ?m]] db)
+        by-k (fn [rs] (reduce (fn [acc [k v]] (update acc k (fnil conj []) v)) {} rs))
+        pm (by-k p-rows) nm-m (by-k n-rows) mm (by-k m-rows)]
+    (->> rows
+         (map (fn [[nm st priv host]]
+                {:name nm
+                 :status st
+                 :host host
+                 :privileged? priv
+                 :public? (boolean (seq (get pm nm)))
+                 :vault? (boolean (or (str/includes? (str/lower-case nm) "vault")
+                                      (str/includes? (str/lower-case nm) "secret")))
+                 :networks (vec (sort (get nm-m nm ["podman"])))
+                 :socket-mount? (boolean (some dangerous-mount? (get mm nm [])))}))
+         (sort-by :name)
+         vec)))
+
+(defn- container-epistemic-status [world cname opts]
+  (let [views (or (:views opts) (epistemic-views world (select-keys opts [:now :entity-coverages :scope-coverages :coverages])))
+        rv (:running views)
+        pres (first (filter #(= cname (second %)) (:present-rows rv)))
+        unk-entry (first (filter #(= cname (second (key %))) (:unknown-rows rv)))]
+    (cond
+      pres {:state :present :row pres :reasons [] :badge "Observed & fresh"}
+      unk-entry (let [info (val unk-entry)
+                      reasons (vec (or (:reasons info) []))]
+                  {:state :unknown
+                   :row (key unk-entry)
+                   :reasons reasons
+                   :badge (if (seq reasons)
+                            (str/join "; " (map epi/reason->badge reasons))
+                            (epi/reason->badge :unknown))})
+      :else {:state :absent-complete :row nil :reasons [] :badge "Stopped / not running"})))
+
+(defn datafy-container
+  "Full 4-axis Moldable Datafiable / Navigable container handle.
+   Nav edges:
+     - Structural:  :networks, :mounts, :ports, :host, :env
+     - Causal:      :blast-radius, :dependents
+     - Bitemporal:  [:as-of tx], :timeline
+     - Epistemic:   :epistemic, :cert, :eject-rig, :eject-ecvm, :eject-realm
+   Advertises closed-vocabulary `:podman/actions` and `:ec.inspect/views`."
+  ([world cname] (datafy-container world cname {}))
+  ([world cname opts]
+   (let [db (d/db (:conn world))
+         ent (d/entity db [:ctr/name cname])
+         pulled (when ent (d/pull db '[*] (:db/id ent)))
+         br (blast-radius world cname)
+         ep (container-epistemic-status world cname opts)
+         status (:ctr/status pulled)
+         actions (cond-> [[:eject! cname :ecvm]
+                          [:eject! cname :realm]
+                          [:eject! cname :proc]]
+                   (= status :running) (into [[:stop! cname] [:certify! cname]])
+                   (not= status :running) (conj [:start! cname]))
+         data {:datom.inspect/kind :podman/container
+               :name cname
+               :id (:ctr/id pulled)
+               :image (:ctr/image pulled)
+               :host (or (:ctr/host pulled) "local")
+               :status status
+               :epistemic (:state ep)
+               :epistemic-badge (:badge ep)
+               :memory (:ctr/memory pulled)
+               :privileged? (:ctr/privileged? pulled)
+               :ports (vec (or (:ctr/host-port pulled) []))
+               :networks (vec (or (:ctr/network pulled) []))
+               :mounts (vec (or (:ctr/mount-src pulled) []))
+               :depends-on (vec (or (:ctr/depends-on pulled) []))
+               :blast-radius br
+               :podman/actions actions}
+         nav-fn (fn [_coll k v]
+                  (cond
+                    (= k :blast-radius) br
+                    (= k :dependents) (:dependents br)
+                    (= k :epistemic) ep
+                    (= k :timeline) (container-timeline db cname)
+                    (= k :cert) (when (= :present (:state ep))
+                                  (let [views (or (:views opts) (epistemic-views world opts))]
+                                    (cert/certify (:running views) (:row ep) (or (:now opts) 1000))))
+                    (= k :eject-rig) (when pulled (eject->rig-entry pulled :podman))
+                    (= k :eject-ecvm) (when pulled (eject->ecvm-spec pulled))
+                    (= k :eject-realm) (when pulled (eject->realm-spec pulled))
+                    (and (vector? k) (= :as-of (first k)))
+                    (let [db-t (d/as-of db (second k))
+                          e-t (d/entity db-t [:ctr/name cname])]
+                      (when e-t (d/pull db-t '[*] (:db/id e-t))))
+                    :else v))]
+     (with-meta data
+       {'clojure.core.protocols/datafy (fn [_] data)
+        'clojure.core.protocols/nav nav-fn
+        :ec.inspect/views [:summary :blast-radius :epistemic :timeline :actions :eject]
+        :ec.inspect/view
+        (fn [vw _vopts]
+          (case vw
+            :blast-radius br
+            :epistemic ep
+            :timeline {:name cname :timeline (container-timeline db cname)}
+            :actions {:name cname :actions actions}
+            :eject {:rig (when pulled (eject->rig-entry pulled :podman))
+                    :ecvm (when pulled (eject->ecvm-spec pulled))
+                    :realm (when pulled (eject->realm-spec pulled))}
+            (assoc data :hiccup [:stack {:gap 4 :pad 8}
+                                 [:text {:type :title} (str "Container: " cname)]
+                                 [:text {:type :mono} (str (:image data) " @ " (:host data) " (" (name (or status :unknown)) ")")]
+                                 [:text {:type :caption} (str "Epistemic: " (:badge ep) " · Blast radius: " (:affected-count br) " dependents")]])))}))))
+
+(defn datafy-world
+  "Root Moldable Datafiable / Navigable hub for an entire Podman world (parallel to
+   `rig.mesh.inspect/datafy-mesh`).
+
+   Nav edges:
+     :containers        -> vector of `datafy-container` handles
+     [:container name]  -> `(datafy-container world name opts)`
+     :epistemic         -> materialized three-valued Epistemic DBSP views
+     :mesh              -> `$mesh` multi-host Podman farm virtual Datalog DB
+     :isolation-proof   -> live Z3 5.1.0 multi-hop isolation verdict
+     [:speculate spec]  -> live `speculate-multiworld` result
+     [:as-of tx]        -> bitemporal `d/as-of` Datom DB
+     :db                -> `datom.inspect/datafy-value` over current Datom DB"
+  ([world] (datafy-world world {}))
+  ([world opts]
+   (let [db (d/db (:conn world))
+         names (vec (sort (map first (d/q '[:find ?nm :where [?e :ctr/name ?nm]] db))))
+         basis (d/basis-t db)
+         now (or (:now opts) 1000)
+         actions [[:prove-isolation!]
+                  [:reconcile-agent-actions! now]]
+         data {:datom.inspect/kind :podman/world
+               :basis-t basis
+               :container-count (count names)
+               :containers names
+               :limits (:limits world)
+               :peers (or (:peers opts) [])
+               :podman/actions actions}
+         nav-fn (fn [_coll k v]
+                  (cond
+                    (= k :containers) (mapv #(datafy-container world % opts) names)
+                    (and (vector? k) (= :container (first k))) (datafy-container world (second k) opts)
+                    (= k :epistemic) (or (:views opts) (epistemic-views world opts))
+                    (= k :mesh) (mworld/cluster-world {:peers (or (:peers opts) []) :tenants []})
+                    (= k :isolation-proof) (prove-isolation (fleet-rows-for-proof world) "datafy")
+                    (and (vector? k) (= :speculate (first k))) (speculate-multiworld world (merge opts (second k)))
+                    (and (vector? k) (= :as-of (first k))) (dinspect/datafy-value (d/as-of db (second k)) opts)
+                    (= k :db) (dinspect/datafy-value db opts)
+                    :else v))]
+     (with-meta data
+       {'clojure.core.protocols/datafy (fn [_] data)
+        'clojure.core.protocols/nav nav-fn
+        :ec.inspect/views [:summary :fleet :epistemic :security :actions]
+        :ec.inspect/view
+        (fn [vw _vopts]
+          (case vw
+            :fleet {:containers (mapv #(datafy/datafy (datafy-container world % opts)) names)}
+            :epistemic (let [ev (or (:views opts) (epistemic-views world opts))]
+                         {:running {:present (count (get-in ev [:running :present-rows]))
+                                    :unknown (count (get-in ev [:running :unknown-rows]))}
+                          :stopped {:present (count (get-in ev [:stopped :present-rows]))
+                                    :unknown (count (get-in ev [:stopped :unknown-rows]))}})
+            :security (prove-isolation (fleet-rows-for-proof world) "view")
+            :actions {:actions actions}
+            (assoc data :hiccup [:stack {:gap 4 :pad 8}
+                                 [:text {:type :title} (str "Podman World (basis-t=" basis ")")]
+                                 [:text {:type :mono} (str (count names) " containers: " (str/join ", " names))]])))}))))
+
+(defn nav-path
+  "Walk a 4-axis `clojure.datafy/nav` path starting from `root` (e.g. `datafy-world`)."
+  [root path]
+  (reduce (fn [cur seg]
+            (let [d (datafy/datafy cur)
+                  v (when (map? d) (get d seg))]
+              (datafy/nav cur seg v)))
+          root
+          path))
+
+(defn dispatch-action!
+  "Execute a closed-vocabulary declarative `:podman/action` vector against `world`:
+     `[:stop! cname]`
+     `[:start! cname]`
+     `[:remove! cname]`
+     `[:eject! cname :ecvm|:realm|:podman|:proc|:value]`
+     `[:prove-isolation!]`
+     `[:certify! cname]`
+     `[:reconcile-agent-actions! now]`
+     `[:sync-ps! ps-json]`"
+  ([world action] (dispatch-action! world action {}))
+  ([world action opts]
+   (when-not (and (vector? action) (keyword? (first action)))
+     (throw (ex-info "Invalid declarative podman action (must be vector starting with keyword)"
+                     {:kind :invalid-action :action action})))
+   (let [op (first action)]
+     (case op
+       :stop!
+       (let [cname (second action)]
+         (record-status! world cname :exited)
+         {:ok true :action action :result {:name cname :status :exited}})
+
+       :start!
+       (let [cname (second action)]
+         (record-status! world cname :running)
+         {:ok true :action action :result {:name cname :status :running}})
+
+       :remove!
+       (let [cname (second action)]
+         (record-status! world cname :removed)
+         {:ok true :action action :result {:name cname :status :removed}})
+
+       :eject!
+       (let [[_ cname target] action
+             db (d/db (:conn world))
+             ent (d/entity db [:ctr/name cname])
+             pulled (when ent (d/pull db '[*] (:db/id ent)))]
+         (if-not pulled
+           {:ok false :action action :error (str "Container not found: " cname)}
+           {:ok true :action action
+            :result (case target
+                      :ecvm  (eject->ecvm-spec pulled)
+                      :realm (eject->realm-spec pulled)
+                      :proc  (eject->rig-entry pulled :proc)
+                      :value (eject->rig-entry pulled :value)
+                      (eject->rig-entry pulled :podman))}))
+
+       :prove-isolation!
+       {:ok true :action action :result (prove-isolation (fleet-rows-for-proof world) "action")}
+
+       :certify!
+       (let [cname (second action)
+             now (or (:now opts) 1000)
+             views (or (:views opts) (epistemic-views world opts))
+             row (first (filter #(= cname (second %)) (get-in views [:running :present-rows])))]
+         (if-not row
+           {:ok false :action action :error (str "Cannot certify: " cname " is not :present")}
+           {:ok true :action action :result (cert/certify (:running views) row now)}))
+
+       :reconcile-agent-actions!
+       (let [now (or (second action) (:now opts) 1000)]
+         {:ok true :action action :result (reconcile-agent-actions! world now)})
+
+       :sync-ps!
+       {:ok true :action action :result (sync-ps-json! world (second action))}
+
+       {:ok false :action action :error (str "Unknown podman action: " op)}))))
 
 ;; ---------------------------------------------------------------------------
 ;; 4. Offline-Attenuable Biscuit Capability Gate (`auth`)

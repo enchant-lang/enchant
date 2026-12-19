@@ -11,6 +11,7 @@
             [clojure.test :refer [deftest is run-ns-report]]
             [datom :as d]
             [rig :as rig]
+            [rig.mesh.inspect :as minspect]
             [rig.podman :as rp]
             [rig.store :as store]))
 
@@ -311,7 +312,30 @@
       (is (some? (:mesh-db jump)))
       (is (= true refused?))
       (is (= 1 (count (:invalidated reconciled))))
-      (is (= "sre-live" (:agent-id (first (:invalidated reconciled))))))))
+      (is (= "sre-live" (:agent-id (first (:invalidated reconciled)))))
+
+      ;; 5. Full 4-axis datafy-world / nav-path / dispatch-action! / rig.mesh.inspect synergy!
+      (let [dw (rp/datafy-world w {:now 1000 :views views
+                                   :peers [{:id "prod-us" :role :leader :reachable? true}
+                                           {:id "prod-eu" :role :follower :reachable? false}]})
+            pg-df (rp/nav-path dw [[:container "postgres"]])
+            pg-ep (rp/nav-path dw [[:container "postgres"] :epistemic])
+            pg-tl (rp/nav-path dw [[:container "postgres"] :timeline])
+            pg-ecvm (rp/nav-path dw [[:container "postgres"] :eject-ecvm])
+            mesh-df (minspect/datafy-mesh {:node "mesh-1" :podman w :now 1000 :views views})
+            mesh-pod (datafy/nav mesh-df :podman nil)
+            act-eject (rp/dispatch-action! w [:eject! "postgres" :ecvm])
+            act-cert  (rp/dispatch-action! w [:certify! "postgres"] {:now 1000 :views views})]
+        (is (= :podman/world (:datom.inspect/kind (datafy/datafy dw))))
+        (is (= "postgres" (:name (datafy/datafy pg-df))))
+        (is (= :present (:state pg-ep)))
+        (is (pos? (count pg-tl)))
+        (is (= :ecvm/microvm (:target pg-ecvm)))
+        (is (= :podman/world (:datom.inspect/kind (datafy/datafy mesh-pod))))
+        (is (= true (:ok act-eject)))
+        (is (= :ecvm/microvm (get-in act-eject [:result :target])))
+        (is (= true (:ok act-cert)))
+        (is (= :present (get-in act-cert [:result :epistemic])))))))
 
 (let [r (run-ns-report "ec.rig.podman-test")]
   (println (str "__EC_TEST_DETAIL__\t" (count (:passed r)) " deftests, " (:assertions r) " asserts"))

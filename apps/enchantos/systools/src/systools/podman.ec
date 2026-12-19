@@ -119,6 +119,8 @@
              "  ecpod sync                            Reconcile live `podman ps -a --format json` drift"
              "  ecpod blast <name> [--json]           O(Δ) DBSP transitive downstream blast radius"
              "  ecpod prove [--json]                  Homoiconic Z3 5.1.0 multi-hop isolation proof"
+             "  ecpod inspect [--path EDN] [--view V] 4-axis Moldable datafy/nav inspector"
+             "  ecpod act '<action-edn>' [--json]     Dispatch closed-vocabulary :podman/action"
              "  ecpod eject <name> --to rig|ecvm|realm [--json]  4-rung graduation compiler"
              ""
              "Environment:"
@@ -239,6 +241,28 @@
             :stdout (format-out res json?)
             :stderr ""
             :data (assoc res :ok (:isolated? res) :cmd :prove)})
+
+         (= cmd "inspect")
+         (let [path-str (opt-val rest-args "--path" nil)
+               view-str (opt-val rest-args "--view" nil)
+               dw (rp/datafy-world w {:now (or now-unix 1000)})
+               path (when path-str (read-string path-str))
+               node (if (sequential? path) (rp/nav-path dw path) dw)
+               out (if (and view-str (meta node) (:ec.inspect/view (meta node)))
+                     ((:ec.inspect/view (meta node)) (keyword view-str) {})
+                     (datafy/datafy node))]
+           {:exit 0 :stdout (format-out out json?) :stderr "" :data {:ok true :cmd :inspect :value out}})
+
+         (= cmd "act")
+         (let [act-str (first (remove #(str/starts-with? % "-") rest-args))]
+           (if-not act-str
+             {:exit 2 :stdout "" :stderr "Error: ecpod act requires an EDN action vector (e.g. '[:prove-isolation!]')\n" :data {:ok false}}
+             (let [action (read-string act-str)
+                   receipt (rp/dispatch-action! w action {:now (or now-unix 1000)})]
+               {:exit (if (:ok receipt) 0 1)
+                :stdout (format-out receipt json?)
+                :stderr (if (:ok receipt) "" (str "Error: " (:error receipt) "\n"))
+                :data (assoc receipt :cmd :act)})))
 
          (= cmd "eject")
          (let [target (first (remove #(str/starts-with? % "-") rest-args))

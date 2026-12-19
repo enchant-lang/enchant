@@ -113,7 +113,15 @@
             (finally
               (pwb/stop-web! h))))
 
-        ;; 9. `ecpod help`
+        ;; 9. `ecpod inspect` & `ecpod act` (4-axis datafy/nav + closed-vocabulary actions)
+        (let [r-insp (ecpod/execute! ["inspect" "--path" "[[:container \"vault-db\"] :eject-ecvm]"] {:world w2})
+              r-act  (ecpod/execute! ["act" "[:eject! \"vault-db\" :realm]"] {:world w2})]
+          (t/assert-eq! "ecpod inspect nav-path exit 0" (:exit r-insp) 0)
+          (t/assert-eq! "ecpod inspect returns ecvm spec" (get-in r-insp [:data :value :target]) :ecvm/microvm)
+          (t/assert-eq! "ecpod act exit 0" (:exit r-act) 0)
+          (t/assert-eq! "ecpod act returns realm spec" (get-in r-act [:data :result :target]) :enchant/sandbox-realm))
+
+        ;; 10. `ecpod help`
         (let [r-help (ecpod/execute! ["--help"] {:world w2})]
           (t/assert-eq! "ecpod --help exit 0" (:exit r-help) 0)
           (t/assert-eq! "help lists proxy & eject"
