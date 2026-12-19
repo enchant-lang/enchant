@@ -321,11 +321,15 @@
     :aliases []}
    {:name "nix"
     :group :build
-    :summary "Compile declarative Enchant into Nix or build a Nix target"
-    :description "compile reads a data literal, host verifies an ecinit host specification and emits a NixOS module, build realises an installable. Generated source goes to stdout."
-    :usage "{cli} nix compile FILE.ec | host FILE.ec.org | build INSTALLABLE"
+    :summary "Compile declarative Enchant (data, derivations, hosts, intranet fleets) into Nix or build a Nix target"
+    :description "compile reads a data literal, drv compiles pure-Enchant Nix derivations, host verifies an ecinit host specification and emits a NixOS module, fleet verifies a multi-host intranet spec and emits host modules or derivation sets, build realises an installable. Generated source goes to stdout."
+    :usage "{cli} nix compile FILE.ec | drv FILE.ec | host FILE.ec.org | fleet FILE.ec.org [--verify|--host NAME|--drvs] | build INSTALLABLE"
     :supports-json false :options [] :subcommands []
-    :examples ["{cli} nix compile examples/ecvm/project/ecvm.ec" "{cli} nix build .#enchant"]
+    :examples ["{cli} nix compile examples/ecvm/project/ecvm.ec"
+               "{cli} nix drv derivations.ec"
+               "{cli} nix fleet intranet.ec.org --verify"
+               "{cli} nix fleet intranet.ec.org --host work"
+               "{cli} nix build .#enchant"]
     :aliases []}
 
    {:name "migrate"

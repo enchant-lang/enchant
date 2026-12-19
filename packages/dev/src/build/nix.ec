@@ -1,6 +1,7 @@
 (ns dev.build.nix
   (:require [clojure.string :as str]
             [dev.build.nix.data :as data]
+            [dev.build.nix.drv :as drv]
             [dev.build.nix.host :as host]))
 
 (defn build-args
@@ -43,3 +44,24 @@
         errors (host/verify-host spec)]
     (when (seq errors) (throw (str/join "\n" errors)))
     (host/emit-nixos-module spec (str/replace path #"[\r\n]" " "))))
+
+(defn compile-drv [path]
+  (let [spec (host/load-host-spec path)]
+    (drv/emit-drv-file spec (str/replace path #"[\r\n]" " "))))
+
+(defn verify-fleet-file [path]
+  (let [spec (host/load-host-spec path)
+        errors (host/verify-fleet spec)]
+    (when (seq errors) (throw (str/join "\n" errors)))
+    {:ok true
+     :fleet (:fleet spec)
+     :hosts (vec (sort (keys (:hosts spec))))
+     :derivations (vec (sort (map name (keys (:derivations spec)))))}))
+
+(defn compile-fleet-host [path host-name]
+  (let [spec (host/load-host-spec path)]
+    (host/emit-fleet-host spec host-name (str/replace path #"[\r\n]" " "))))
+
+(defn compile-fleet-drvs [path]
+  (let [spec (host/load-host-spec path)]
+    (host/emit-fleet-drvs spec (str/replace path #"[\r\n]" " "))))
