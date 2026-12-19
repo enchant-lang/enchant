@@ -76,6 +76,11 @@
     (doseq [d ["/var/log/ecinit" "/var/empty" "/run/ecinit" "/tmp"]]
       (try (ec.io.files/mkdir-p d) (catch e nil)))
     (try (ec.io.files/chmod "/tmp" 1023) (catch e nil))
+    ;; Bring up loopback immediately so 127.0.0.1 is reachable before NetworkManager/network units.
+    (try (ec.sys/cmd "ip" ["link" "set" "lo" "up"] {}) (catch e nil))
+    ;; Ensure /etc/machine-id exists for offline systemd-creds and standard Linux tools.
+    (when-not (ec.io.files/exists? "/etc/machine-id")
+      (try (ec.sys/cmd "systemd-machine-id-setup" [] {}) (catch e nil)))
     (let [sysctl-files (concat
                         (if (ec.io.files/dir? "/etc/sysctl.d")
                           (map #(str "/etc/sysctl.d/" %) (sort (filter #(str/ends-with? % ".conf") (ec.io.files/ls "/etc/sysctl.d"))))
@@ -90,25 +95,32 @@
   (when (and (ec.os/pid1?) (not (ec.io.files/exists? "/sys/fs/cgroup/cgroup.controllers")))
     (ec.io.files/mkdir-p "/sys/fs/cgroup")
     (ec.os/mount "cgroup2" "/sys/fs/cgroup" "cgroup2" 0 "nsdelegate"))
-  (when (ec.io.files/exists? "/sys/fs/cgroup/cgroup.controllers")
-    (let [root (cg-root)]
-      ;; In Phase 2 subreaper mode, move ecinit itself into a sibling `supervisor` leaf
-      ;; so cgroup v2's "no internal processes" rule allows enabling +memory +pids +cpu
-      ;; on the delegated parent cgroup AND on `(cg-root)`.
-      (when-not (ec.os/pid1?)
-        (let [idx (str/last-index-of root "/")]
-          (when (and idx (> idx 14))
-            (let [parent (subs root 0 idx)
-                  sup (str parent "/supervisor")]
-              (try
-                (ec.io.files/mkdir-p sup)
-                (ec.io.files/write (str sup "/cgroup.procs") (str (ec.os/getpid)))
-                (ec.io.files/write (str parent "/cgroup.subtree_control") "+memory +pids +cpu")
-                (catch e nil))))))
-      (ec.io.files/mkdir-p root)
-      (try (ec.io.files/write "/sys/fs/cgroup/cgroup.subtree_control" "+memory +pids +cpu") (catch e nil))
-      (try (ec.io.files/write (str root "/cgroup.subtree_control") "+memory +pids +cpu") (catch e nil))
-      true)))
+  (let [root (cg-root)]
+    (if (or (= root "none") (not (ec.io.files/exists? "/sys/fs/cgroup/cgroup.controllers")))
+      false
+      (do
+        ;; In Phase 2 / per-user subreaper mode, move ecinit itself into a sibling `supervisor` leaf
+        ;; so cgroup v2's "no internal processes" rule allows enabling +memory +pids +cpu
+        ;; on the delegated parent cgroup AND on `(cg-root)`.
+        (when-not (ec.os/pid1?)
+          (let [idx (str/last-index-of root "/")]
+            (when (and idx (> idx 14))
+              (let [parent (subs root 0 idx)
+                    sup (str parent "/supervisor")]
+                (try
+                  (ec.io.files/mkdir-p sup)
+                  (ec.io.files/write (str sup "/cgroup.procs") (str (ec.os/getpid)))
+                  (ec.io.files/write (str parent "/cgroup.subtree_control") "+memory +pids +cpu")
+                  (catch e nil))))))
+        (try
+          (ec.io.files/mkdir-p root)
+          (let [probe (str root "/.ecinit-probe")]
+            (ec.io.files/mkdir-p probe)
+            (ec.sys/cmd "rmdir" [probe] {}))
+          (try (ec.io.files/write "/sys/fs/cgroup/cgroup.subtree_control" "+memory +pids +cpu") (catch e nil))
+          (try (ec.io.files/write (str root "/cgroup.subtree_control") "+memory +pids +cpu") (catch e nil))
+          true
+          (catch e false))))))
 
 (defn cgroup-of [name]
   (str (cg-root) "/" (str/replace (str name) #"[^A-Za-z0-9_.-]" "_")))
@@ -200,7 +212,14 @@
      :cpu-max (g "cpuMax" :cpu-max nil)
      :cpu-weight (g "cpuWeight" :cpu-weight nil)
      :credentials (g "credentials" :credentials [])
+     :encrypted-credentials (g "encryptedCredentials" :encrypted-credentials [])
+     :critical (boolean (g "critical" :critical false))
+     :ambient-caps (g "ambientCaps" :ambient-caps [])
+     :extra-gids (g "extraGids" :extra-gids [])
+     :limit-nofile (g "limitNofile" :limit-nofile nil)
+     :umask (g "umask" :umask nil)
      :exec-pre (g "execPre" :exec-pre nil)
+     :exec-post (g "execPost" :exec-post nil)
      :uid (g "uid" :uid nil)
      :gid (g "gid" :gid nil)
      :cwd (g "cwd" :cwd nil)
@@ -209,9 +228,21 @@
      :in-vm (boolean (g "inVm" :in-vm false))
      :notify (boolean (g "notify" :notify false))
      :listen-ports (g "listenPorts" :listen-ports [])
+     :listen-unix (g "listenUnix" :listen-unix [])
      :stop-timeout-ms (g "stopTimeoutMs" :stop-timeout-ms 5000)}))
 
 (defn lkg-path [] (str (run-dir) "/last-known-good.nix"))
+
+(defn calendar->ms [cal]
+  (let [s (str/lower-case (str/trim (str cal)))]
+    (cond
+      (= s "hourly") 3600000
+      (= s "daily") 86400000
+      (= s "weekly") 604800000
+      (str/starts-with? s "mon ") 604800000
+      (str/starts-with? s "sun ") 604800000
+      (str/starts-with? s "*-*-* ") 86400000
+      :else 86400000)))
 
 (defn parse-config-file [path]
   (let [raw-text (ec.io.files/read path)
@@ -220,8 +251,18 @@
                  (read-string raw-text))
         hostname (or (get parsed "hostname") (:hostname parsed))
         svcs-raw (or (get parsed "services") (:services parsed) {})
-        svcs (into {} (map (fn [[k v]] [(str k) (normalize-spec v)]) svcs-raw))]
-    {:hostname hostname :services svcs :raw raw-text}))
+        svcs (into {} (map (fn [[k v]] [(str k) (normalize-spec v)]) svcs-raw))
+        timers-raw (or (get parsed "timers") (:timers parsed) {})
+        timers (into {} (map (fn [[k v]]
+                               (let [cal (or (get v "onCalendar") (:on-calendar v))
+                                     every (or (get v "everyMs") (:every-ms v) (when cal (calendar->ms cal)) 60000)
+                                     on-boot (or (get v "onBootMs") (:on-boot-ms v) (min every 60000))]
+                                 [(str k) {:service (str (or (get v "service") (:service v) k))
+                                           :on-boot-ms on-boot
+                                           :every-ms every
+                                           :on-calendar cal}]))
+                             timers-raw))]
+    {:hostname hostname :services svcs :timers timers :raw raw-text}))
 
 (defn load-config []
   (try
@@ -260,36 +301,88 @@
           (update-in [:svc name] assoc :status :in-vm :since (now))
           (record-fact name :svc/status :in-vm))
       (let [cg (when (:cgroups st) (prepare-cgroup! name spec))
-            ;; Native LoadCredential: materialize 0400 secret copies into /run/ecinit/creds/<svc>/
+            ;; Hardened LoadCredential (files + directories) & LoadCredentialEncrypted (offline systemd-creds)
+            ;; Strict 0700 dir / 0400 files owned by target uid:gid via native ec.os/chown.
             creds (:credentials spec [])
-            cred-dir (when (seq creds)
-                       (let [d (str (run-dir) "/creds/" name)]
+            enc-creds (:encrypted-credentials spec [])
+            cred-dir (when (or (seq creds) (seq enc-creds))
+                       (let [d (str (run-dir) "/creds/" name)
+                             owner-uid (or (:uid spec) 0)
+                             owner-gid (or (:gid spec) 0)
+                             chown-path! (fn [p]
+                                           (when (or (:uid spec) (:gid spec))
+                                             (ec.os/chown p owner-uid owner-gid)))]
                          (try
                            (ec.io.files/mkdir-p d)
-                           (ec.io.files/chmod d 493)
+                           (ec.io.files/chmod d 448) ;; 0700
+                           (chown-path! d)
                            (doseq [entry creds]
                              (let [idx (str/index-of (str entry) ":")]
                                (when idx
                                  (let [cname (subs (str entry) 0 idx)
+                                       csrc  (subs (str entry) (inc idx))]
+                                   (cond
+                                     (ec.io.files/dir? csrc)
+                                     (doseq [f (sort (ec.io.files/ls csrc))]
+                                       (let [srcf (str csrc "/" f)
+                                             dstf (str d "/" cname "_" f)]
+                                         (when (ec.io.files/file? srcf)
+                                           (ec.sys/cmd "cp" ["-f" srcf dstf] {})
+                                           (ec.io.files/chmod dstf 256) ;; 0400
+                                           (chown-path! dstf))))
+                                     (ec.io.files/exists? csrc)
+                                     (let [dstf (str d "/" cname)]
+                                       (ec.sys/cmd "cp" ["-f" csrc dstf] {})
+                                       (ec.io.files/chmod dstf 256) ;; 0400
+                                       (chown-path! dstf)))))))
+                           (doseq [entry enc-creds]
+                             (let [idx (str/index-of (str entry) ":")]
+                               (when idx
+                                 (let [cname (subs (str entry) 0 idx)
                                        csrc  (subs (str entry) (inc idx))
-                                       cdst  (str d "/" cname)]
+                                       dstf  (str d "/" cname)]
                                    (when (ec.io.files/exists? csrc)
-                                     (ec.io.files/write cdst (ec.io.files/read csrc))
-                                     (ec.io.files/chmod cdst 292))))))
-                           d (catch e nil))))
-            ;; Native ExecStartPre: run pre-start command synchronously before exec
-            _ (when-let [pre (:exec-pre spec)]
-                (when (seq pre)
-                  (try (ec.sys/cmd "/bin/sh" ["-c" (str pre)] {}) (catch e nil))))
+                                     (let [[_ rc] (ec.sys/cmd "systemd-creds" ["decrypt" (str "--name=" cname) csrc dstf]
+                                                              {:env {"SYSTEMD_CREDS_NO_VARLINK" "1"}})]
+                                       (when (= 0 rc)
+                                         (ec.io.files/chmod dstf 256) ;; 0400
+                                         (chown-path! dstf))))))))
+                           d (catch e (log "cred setup err" name (ex-message e)) nil))))
+            ;; Native ExecStartPre: run synchronously, abort start if non-zero!
+            pre-ok? (if-let [pre (:exec-pre spec)]
+                      (if (seq pre)
+                        (let [[out rc] (ec.sys/cmd "/bin/sh" ["-c" (str pre)] {:stderr_to_stdout true})]
+                          (when (not= 0 rc) (log "exec-pre failed" name rc out))
+                          (= 0 rc))
+                        true)
+                      true)
             ports (:listen-ports spec [])
-            [st sock-fds] (reduce
-                           (fn [[acc fds] port]
-                             (if-let [existing (get-in acc [:sockets port])]
-                               [acc (conj fds existing)]
-                               (let [fd (ec.tcp/listen "0.0.0.0" port)]
-                                 (log "socket-activated" name "port" port "fd" fd)
-                                 [(assoc-in acc [:sockets port] fd) (conj fds fd)])))
-                           [st []] ports)
+            [st sock-fds fd-names]
+            (reduce
+             (fn [[acc fds names] port]
+               (if-let [existing (get-in acc [:sockets [:tcp port]])]
+                 [acc (conj fds existing) (conj names (str "tcp:" port))]
+                 (let [fd (ec.tcp/listen "0.0.0.0" port)]
+                   (log "socket-activated" name "port" port "fd" fd)
+                   [(assoc-in acc [:sockets [:tcp port]] fd) (conj fds fd) (conj names (str "tcp:" port))])))
+             [st [] []] ports)
+            unix-specs (:listen-unix spec [])
+            [st sock-fds fd-names]
+            (reduce
+             (fn [[acc fds names] us]
+               (let [upath (if (map? us) (str (or (get us "path") (:path us))) (str us))
+                     umode (if (map? us) (or (get us "mode") (:mode us) 438) 438)
+                     uname (if (map? us) (str (or (get us "name") (:name us) upath)) upath)]
+                 (if-let [existing (get-in acc [:sockets [:unix upath]])]
+                   [acc (conj fds existing) (conj names uname)]
+                   (let [pidx (str/last-index-of upath "/")]
+                     (when (and pidx (> pidx 0))
+                       (try (ec.io.files/mkdir-p (subs upath 0 pidx)) (catch e nil)))
+                     (let [fd (ec.unix/listen upath)]
+                       (try (ec.io.files/chmod upath umode) (catch e nil))
+                       (log "unix-socket-activated" name upath "fd" fd)
+                       [(assoc-in acc [:sockets [:unix upath]] fd) (conj fds fd) (conj names uname)])))))
+             [st sock-fds fd-names] unix-specs)
             os-spec (cond-> {:argv (:argv spec)
                              :stdio (:stdio spec :log)
                              :log (str (log-dir) "/" name ".log")
@@ -301,33 +394,52 @@
                                          (:env spec))
                              :clear-env true}
                       cg (assoc :cgroup cg)
-                      (seq sock-fds) (assoc :inherit-fds sock-fds)
+                      (seq sock-fds) (assoc :inherit-fds sock-fds :listen-fdnames fd-names)
+                      (seq (:ambient-caps spec)) (assoc :ambient-caps (:ambient-caps spec))
+                      (seq (:extra-gids spec)) (assoc :extra-gids (:extra-gids spec))
+                      (:limit-nofile spec) (assoc :limit-nofile (:limit-nofile spec))
+                      (:umask spec) (assoc :umask (:umask spec))
                       (:uid spec) (assoc :uid (:uid spec))
                       (:gid spec) (assoc :gid (:gid spec))
                       (:cwd spec) (assoc :cwd (:cwd spec))
                       (:tty spec) (assoc :tty (:tty spec)))]
-        (try
-          (let [res (ec.os/clone-exec os-spec)
-                pid (:pid res)
-                pfd (:pidfd res)]
-            (log "start" name "pid" pid (if pfd (str "pidfd=" pfd) "")
-                 (if (seq sock-fds) (str "fds=" (count sock-fds)) ""))
-            (-> st
-                (update-in [:svc name] assoc
-                           :status (if (or (:oneshot spec) (:notify spec)) :starting :running)
-                           :pid pid
-                           :pidfd pfd
-                           :since (now)
-                           :restart-at nil
-                           :kill-at nil)
-                (assoc-in [:by-pid pid] name)
-                (cond-> pfd (assoc-in [:by-pidfd pfd] name))
-                (record-fact name :svc/started {:pid pid})))
-          (catch e
-            (log "spawn failed" name (ex-message e))
-            (-> st
-                (update-in [:svc name] assoc :status :failed :last {:error (ex-message e)})
-                (record-fact name :svc/failed (ex-message e)))))))))
+        (if-not pre-ok?
+          (-> st
+              (update-in [:svc name] assoc :status :failed :last {:error "exec-pre failed"})
+              (record-fact name :svc/failed "exec-pre failed"))
+          (try
+            (let [res (ec.os/clone-exec os-spec)
+                  pid (:pid res)
+                  pfd (:pidfd res)
+                  has-post? (boolean (seq (:exec-post spec)))
+                  st1 (-> st
+                          (update-in [:svc name] assoc
+                                     :status (if (or (:oneshot spec) (:notify spec) has-post?) :starting :running)
+                                     :pid pid
+                                     :pidfd pfd
+                                     :since (now)
+                                     :restart-at nil
+                                     :kill-at nil)
+                          (assoc-in [:by-pid pid] name)
+                          (cond-> pfd (assoc-in [:by-pidfd pfd] name))
+                          (record-fact name :svc/started {:pid pid}))]
+              (log "start" name "pid" pid (if pfd (str "pidfd=" pfd) "")
+                   (if (seq sock-fds) (str "fds=" (count sock-fds)) ""))
+              (if has-post?
+                (let [pr (ec.os/clone-exec {:argv ["/bin/sh" "-c" (str (:exec-post spec))]
+                                            :stdio :log
+                                            :log (str (log-dir) "/" name ".post.log")
+                                            :env (merge {"PATH" "/run/current-system/sw/bin:/usr/bin:/bin"} (:env spec))
+                                            :clear-env true})]
+                  (-> st1
+                      (assoc-in [:post-by-pid (:pid pr)] name)
+                      (cond-> (:pidfd pr) (assoc-in [:post-by-pidfd (:pidfd pr)] name))))
+                st1))
+            (catch e
+              (log "spawn failed" name (ex-message e))
+              (-> st
+                  (update-in [:svc name] assoc :status :failed :last {:error (ex-message e)})
+                  (record-fact name :svc/failed (ex-message e))))))))))
 
 (defn start-ready [st]
   (if (= :shutdown (:phase st))
@@ -340,8 +452,60 @@
 (defn backoff-ms [restarts]
   (min 30000 (bit-shift-left 250 (min restarts 7))))
 
+(declare stop-svc reconcile begin-shutdown)
+
+(defn on-switch-job-exit [st pid code]
+  (let [sj (:switch-job st)
+        _ (when-let [pfd (:pidfd sj)] (ec.os/close-fd pfd))
+        st (dissoc st :switch-job)]
+    (if (= :apply (:kind sj))
+      (if (= 0 code)
+        (do
+          (try (ec.sys/cmd "ln" ["-sfn" (:next sj) "/run/current-system"] {}) (catch e nil))
+          (log "switch activated:" (:next sj) "confirm within" (quot (:timeout-ms sj) 1000) "s")
+          (-> (reconcile st (load-config))
+              (assoc :pending-switch {:prev (:prev sj) :next (:next sj)
+                                      :token (:token sj) :deadline (+ (now) (:timeout-ms sj))})
+              (record-fact :system :switch/pending {:prev (:prev sj) :next (:next sj) :timeout-ms (:timeout-ms sj)})))
+        (do
+          (log "switch activate failed with code" code "for" (:next sj))
+          (record-fact st :system :switch/activate-failed {:next (:next sj) :code code})))
+      ;; :rollback
+      (if (= 0 code)
+        (do
+          (try (ec.sys/cmd "ln" ["-sfn" (:prev sj) "/run/current-system"] {}) (catch e nil))
+          (log "MAGIC-ROLLBACK completed; restored" (:prev sj))
+          (-> (reconcile st (load-config))
+              (record-fact :system :switch/rolled-back (:prev sj))))
+        (do
+          (log "MAGIC-ROLLBACK activation failed (code" code "); rebooting to last blessed EFI generation")
+          (begin-shutdown st :reboot))))))
+
+(defn on-post-exit [st pid code]
+  (let [name (get-in st [:post-by-pid pid])
+        pfd (first (keep (fn [[fd n]] (when (= n name) fd)) (:post-by-pidfd st)))
+        _ (when pfd (ec.os/close-fd pfd))
+        st (-> st
+               (update :post-by-pid dissoc pid)
+               (cond-> pfd (update :post-by-pidfd dissoc pfd)))]
+    (if (= 0 code)
+      (if (= :starting (get-in st [:svc name :status]))
+        (do (log "exec-post ready" name)
+            (-> st (assoc-in [:svc name :status] :running) (record-fact name :svc/ready "exec-post")))
+        st)
+      (do (log "exec-post failed" name "code" code)
+          (-> (stop-svc st name) (record-fact name :svc/post-failed code))))))
+
 (defn on-exit [st pid code sig]
-  (if-let [name (get-in st [:by-pid pid])]
+  (cond
+    (= pid (get-in st [:switch-job :pid]))
+    (on-switch-job-exit st pid code)
+
+    (contains? (:post-by-pid st) pid)
+    (on-post-exit st pid code)
+
+    :else
+    (if-let [name (get-in st [:by-pid pid])]
     (let [s (get-in st [:svc name])
           spec (:spec s)
           pfd (:pidfd s)
@@ -380,7 +544,7 @@
 
         :else
         (assoc-in st [:svc name :status] (if ok? :stopped :failed))))
-    st))
+    st)))
 
 (defn stop-svc [st name]
   (let [s (get-in st [:svc name])]
@@ -439,27 +603,43 @@
         st (reduce (fn [acc n] (assoc-in acc [:svc n] (initial-svc (get new-specs n)))) st added)]
     (log "reload: +" (count added) "~" (count changed) "-" (count removed))
     (-> st
+        (assoc :timers (:timers cfg {}))
         (assoc :pending-restart (set (concat (map first changed) (:pending-restart st))))
         (record-fact :system :system/reloaded {:added (count added) :changed (count changed) :removed (count removed)}))))
 
 (defn settle-timers [st]
-  (let [t (now)]
+  (let [t (now)
+        st1 (reduce
+             (fn [acc [n s]]
+               (cond
+                 (and (= :backoff (:status s)) (:restart-at s) (>= t (:restart-at s)))
+                 (update-in acc [:svc n] assoc :status :pending :restart-at nil)
+
+                 (and (= :stopping (:status s)) (:kill-at s) (>= t (:kill-at s)))
+                 (do
+                   (log "stop timeout, SIGKILL" n)
+                   (if (:cgroups acc)
+                     (kill-cgroup! n SIGKILL)
+                     (when-let [p (:pid s)] (ec.os/kill p SIGKILL)))
+                   (assoc-in acc [:svc n :kill-at] nil))
+
+                 :else acc))
+             st (:svc st))]
     (reduce
-     (fn [acc [n s]]
-       (cond
-         (and (= :backoff (:status s)) (:restart-at s) (>= t (:restart-at s)))
-         (update-in acc [:svc n] assoc :status :pending :restart-at nil)
-
-         (and (= :stopping (:status s)) (:kill-at s) (>= t (:kill-at s)))
-         (do
-           (log "stop timeout, SIGKILL" n)
-           (if (:cgroups acc)
-             (kill-cgroup! n SIGKILL)
-             (when-let [p (:pid s)] (ec.os/kill p SIGKILL)))
-           (assoc-in acc [:svc n :kill-at] nil))
-
-         :else acc))
-     st (:svc st))))
+     (fn [acc [tname tspec]]
+       (let [next-at (or (:next-at tspec) (+ (or (:boot-ts acc) 0) (:on-boot-ms tspec 60000)))
+             target (:service tspec)]
+         (if (and (>= t next-at) (contains? (:svc acc) target))
+           (let [cur-st (get-in acc [:svc target :status])]
+             (if (contains? #{:done :stopped :failed} cur-st)
+               (-> acc
+                   (assoc-in [:timers tname :next-at] (+ t (:every-ms tspec 60000)))
+                   (assoc-in [:timers tname :last-fired] t)
+                   (update-in [:svc target] assoc :status :pending :restarts 0)
+                   (record-fact tname :timer/fired target))
+               (assoc-in acc [:timers tname :next-at] (+ t (:every-ms tspec 60000)))))
+           (if (:next-at tspec) acc (assoc-in acc [:timers tname :next-at] next-at)))))
+     st1 (:timers st1 {}))))
 
 (defn settle-restarts [st]
   (reduce (fn [acc n]
@@ -493,6 +673,10 @@
      :tx (:tx st 0)
      :hostname (or (read-trim "/proc/sys/kernel/hostname") "ecinit")
      :psi (sample-psi)
+     :timers (:timers st {})
+     :boot-blessed (boolean (:boot-blessed st))
+     :pending-switch (when-let [ps (:pending-switch st)]
+                       {:next (:next ps) :prev (:prev ps) :remaining-ms (max 0 (- (:deadline ps) (now)))})
      :services svcs}))
 
 ;; ── Control plane (AF_UNIX /run/ecinit/ctl.sock) ────────────────────────
@@ -582,15 +766,28 @@
             prev (try (str/trim (first (ec.sys/cmd "readlink" ["-f" "/run/current-system"] {}))) (catch e nil))
             tok (str "sw-" (ec.sys/unique-id))
             timeout-ms (or (:confirm-timeout-ms req) 30000)]
-        (if (and target (ec.io.files/exists? (str target "/activate")))
-          (let [[out code] (ec.sys/cmd (str target "/activate") [] {:stderr_to_stdout true})]
-            (if (= 0 code)
-              (let [st2 (-> (reconcile st (load-config))
-                            (assoc :pending-switch {:prev prev :next target :token tok :deadline (+ (now) timeout-ms)})
-                            (record-fact :system :switch/pending {:prev prev :next target :timeout-ms timeout-ms}))]
-                [st2 {:ok true :token tok :deadline-ms timeout-ms :msg (str "switched; confirm within " (quot timeout-ms 1000) "s with: ecctl confirm " tok)}])
-              [st {:ok false :error (str "activate failed (" code "): " out)}]))
-          [st {:ok false :error (str "invalid toplevel: " target)}]))
+        (cond
+          (:switch-job st)
+          [st {:ok false :error "another switch or rollback is already in progress"}]
+
+          (not (and target
+                    (ec.io.files/exists? (str target "/activate"))
+                    (ec.io.files/exists? (str target "/sw/bin"))))
+          [st {:ok false :error (str "invalid toplevel (requires activate and sw/bin): " target)}]
+
+          :else
+          ;; Spawn activation asynchronously so PID 1's event loop keeps pinging /dev/watchdog!
+          (let [res (ec.os/clone-exec {:argv [(str target "/activate")]
+                                       :stdio :log
+                                       :log (str (log-dir) "/switch-activate.log")
+                                       :env {"PATH" "/run/current-system/sw/bin:/usr/bin:/bin"}
+                                       :clear-env true})
+                st2 (-> st
+                        (assoc :switch-job {:kind :apply :pid (:pid res) :pidfd (:pidfd res)
+                                            :prev prev :next target :token tok :timeout-ms timeout-ms})
+                        (record-fact :system :switch/activating {:prev prev :next target}))]
+            [st2 {:ok true :token tok :deadline-ms timeout-ms
+                  :msg (str "activating " target "; confirm within " (quot timeout-ms 1000) "s with: ecctl confirm " tok)}])))
       :confirm
       (let [ps (:pending-switch st)]
         (if (and ps (= (:token req) (:token ps)))
@@ -799,45 +996,9 @@
             (= path "/api/status.edn")
             [st (http-resp "200 OK" "application/edn" (pr-str (status-view st)))]
 
-            (= path "/api/reload")
-            (let [[st2 r] (handle-ctl st {:op :reload})]
-              [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
-
-            (= path "/api/run")
-            (let [q (parse-query qs)
-                  cmd (or (get q "cmd") "echo ok")
-                  mem (or (get q "mem") "32M")
-                  [st2 r] (handle-ctl st {:op :run :memory-max mem :pids-max 16 :argv ["/bin/sh" "-c" cmd]})]
-              [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
-
-            (= path "/api/freeze-idle")
-            (let [[st2 r] (handle-ctl st {:op :freeze-idle :minutes 10})]
-              [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
-
-            (str/starts-with? path "/api/freeze/")
-            (let [n (url-decode (subs path 12))
-                  [st2 r] (handle-ctl st {:op :freeze :name n})]
-              [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
-
-            (str/starts-with? path "/api/thaw/")
-            (let [n (url-decode (subs path 10))
-                  [st2 r] (handle-ctl st {:op :thaw :name n})]
-              [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
-
-            (str/starts-with? path "/api/restart/")
-            (let [n (url-decode (subs path 13))
-                  [st2 r] (handle-ctl st {:op :restart :name n})]
-              [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
-
-            (str/starts-with? path "/api/stop/")
-            (let [n (url-decode (subs path 10))
-                  [st2 r] (handle-ctl st {:op :stop :name n})]
-              [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
-
-            (str/starts-with? path "/api/start/")
-            (let [n (url-decode (subs path 11))
-                  [st2 r] (handle-ctl st {:op :start :name n})]
-              [st2 (http-resp "200 OK" "application/json" (ui/to-json r))])
+            (str/starts-with? path "/api/")
+            [st (http-resp "403 Forbidden" "application/json"
+                           "{\"ok\":false,\"error\":\"OpenBridge HTTP is strictly read-only; use SO_PEERCRED ctl.sock\"}")]
 
             :else
             (let [nix-src (or (try (ec.io.files/read (config-path)) (catch e nil)) "# unavailable")]
@@ -859,20 +1020,32 @@
       (recur (on-exit st (:pid ev) (:code ev) (:signal ev)))
       st)))
 
-(defn apply-notify [st msg]
+(defn service-for-cgroup-pid [st pid]
+  (when (and pid (> pid 0))
+    (when-let [cg-txt (read-trim (str "/proc/" pid "/cgroup"))]
+      (let [prefix (str/replace (cg-root) #"/sys/fs/cgroup" "")]
+        (some (fn [[n _]]
+                (let [san (str/replace (str n) #"[^A-Za-z0-9_.-]" "_")]
+                  (when (str/includes? cg-txt (str prefix "/" san))
+                    n)))
+              (:svc st))))))
+
+(defn apply-notify [st msg sender-pid]
   (let [lines (str/split-lines (str msg))
         kv (into {} (keep (fn [l]
                             (let [i (str/index-of l "=")]
                               (when i [(subs l 0 i) (subs l (inc i))])))
                           lines))
-        svc-name (get kv "SERVICE")
+        svc-name (or (get kv "SERVICE")
+                     (when sender-pid (get-in st [:by-pid sender-pid]))
+                     (service-for-cgroup-pid st sender-pid))
         ready? (= "1" (get kv "READY"))
         status-txt (get kv "STATUS")]
     (if (and svc-name (contains? (:svc st) svc-name))
       (let [st (if status-txt (assoc-in st [:svc svc-name :note] status-txt) st)]
         (if (and ready? (= :starting (get-in st [:svc svc-name :status])))
           (do
-            (log "ready" svc-name (or status-txt ""))
+            (log "ready" svc-name (or status-txt "") (if sender-pid (str "(pid=" sender-pid ")") ""))
             (-> st
                 (assoc-in [:svc svc-name :status] :running)
                 (record-fact svc-name :svc/ready (or status-txt true))))
@@ -881,8 +1054,8 @@
 
 (defn drain-notify [st nfd]
   (loop [st st]
-    (if-let [msg (ec.os/dgram-recv nfd)]
-      (recur (apply-notify st msg))
+    (if-let [pkt (ec.os/dgram-recv-cred nfd)]
+      (recur (apply-notify st (:msg pkt) (:pid pkt)))
       st)))
 
 (defn drain-signals [st sfd]
@@ -899,28 +1072,52 @@
 
 ;; ── Main pure-Enchant poll loop ─────────────────────────────────────────
 
+(defn critical-healthy? [st hold-ms]
+  (let [t (now)
+        crits (filter (fn [[_ s]] (get-in s [:spec :critical])) (:svc st))]
+    (every? (fn [[_ s]]
+              (and (= :running (:status s))
+                   (some? (:since s))
+                   (>= (- t (:since s)) hold-ms)))
+            crits)))
+
 (defn bless-efi-boot! [st]
-  (if (or (:boot-blessed st) (not (ec.os/pid1?)) (< (now) 15000))
-    st
-    (let [entries-dir "/boot/loader/entries"]
-      (when (ec.io.files/exists? entries-dir)
-        (try
-          (doseq [f (ec.io.files/list-dir entries-dir)]
-            (when-let [[_ base] (re-find #"^(.+)\+[0-9]+(-[0-9]+)?\.conf$" f)]
-              (ec.sys/cmd "mv" [(str entries-dir "/" f) (str entries-dir "/" base ".conf")] {})))
-          (catch e nil)))
-      (-> st (assoc :boot-blessed true) (record-fact :system :boot/blessed true)))))
+  (let [min-up (or (some-> (ec.sys/env "ECINIT_BLESS_MS") to-int) 15000)
+        hold-ms (or (some-> (ec.sys/env "ECINIT_BLESS_HOLD_MS") to-int) 15000)
+        entries-dir (or (ec.sys/env "ECINIT_BOOT_ENTRIES_DIR") "/boot/loader/entries")]
+    (if (or (:boot-blessed st) (not (ec.os/pid1?)) (< (- (now) (:boot-ts st 0)) min-up) (not (critical-healthy? st hold-ms)))
+      st
+      (let [blessed (atom [])]
+        (when (ec.io.files/exists? entries-dir)
+          (try
+            (doseq [f (ec.io.files/ls entries-dir)]
+              (when-let [[_ base] (re-find #"^(.+)\+[0-9]+(-[0-9]+)?\.conf$" f)]
+                (let [[_ rc] (ec.sys/cmd "mv" [(str entries-dir "/" f) (str entries-dir "/" base ".conf")] {})]
+                  (when (= 0 rc)
+                    (swap! blessed conj base)
+                    (log "EFI boot blessed:" f "->" (str base ".conf"))))))
+            (catch e (log "EFI bless err:" (ex-message e)))))
+        (-> st (assoc :boot-blessed true) (record-fact :system :boot/blessed @blessed))))))
 
 (defn check-magic-rollback [st]
   (if-let [ps (:pending-switch st)]
-    (if (>= (now) (:deadline ps))
+    (if (and (not (:switch-job st)) (>= (now) (:deadline ps)))
       (do
         (log "MAGIC-ROLLBACK triggered: switch confirmation timed out; restoring" (:prev ps))
-        (when-let [prev (:prev ps)]
-          (try (ec.sys/cmd (str prev "/activate") [] {:stderr_to_stdout true}) (catch e nil)))
-        (-> (reconcile st (load-config))
-            (dissoc :pending-switch)
-            (record-fact :system :switch/rolled-back (:prev ps))))
+        (let [prev (:prev ps)]
+          (if (and prev (ec.io.files/exists? (str prev "/activate")))
+            (let [res (ec.os/clone-exec {:argv [(str prev "/activate")]
+                                         :stdio :log
+                                         :log (str (log-dir) "/switch-rollback.log")
+                                         :env {"PATH" "/run/current-system/sw/bin:/usr/bin:/bin"}
+                                         :clear-env true})]
+              (-> st
+                  (dissoc :pending-switch)
+                  (assoc :switch-job {:kind :rollback :pid (:pid res) :pidfd (:pidfd res) :prev prev})
+                  (record-fact :system :switch/rolling-back prev)))
+            (do
+              (log "MAGIC-ROLLBACK invalid previous toplevel; rebooting to last blessed EFI generation")
+              (begin-shutdown (dissoc st :pending-switch) :reboot)))))
       st)
     st))
 
@@ -961,7 +1158,7 @@
             entries (if (ec.io.files/exists? sys-dir)
                       (try (filter #(and (str/starts-with? % "work-agy-session-")
                                          (str/ends-with? % ".service"))
-                                   (ec.io.files/list-dir sys-dir))
+                                   (ec.io.files/ls sys-dir))
                            (catch e []))
                       [])]
         (reduce
@@ -1008,7 +1205,9 @@
             ctl-fd (:ctl-fd st)
             nfd (:notify-fd st)
             web-fd (:web-fd st)
-            pfds (vec (keys (:by-pidfd st)))
+            pfds (vec (remove nil? (concat (keys (:by-pidfd st))
+                                           (keys (:post-by-pidfd st))
+                                           [(get-in st [:switch-job :pidfd])])))
             watch-fds (vec (remove nil? (concat [sfd ctl-fd nfd web-fd] pfds)))
             ;; Event-driven 1000ms idle poll (wakes in <0.1ms on any fd/signal)
             ready (set (ec.os/poll watch-fds 1000))
@@ -1045,13 +1244,20 @@
         _ (when-let [h (:hostname cfg)] (ec.os/sethostname h))
         ctl-fd (try (let [fd (ec.unix/listen (ctl-sock))] (try (ec.io.files/chmod (ctl-sock) 438) (catch e nil)) fd) (catch e (log "ctl.sock err:" (ex-message e)) nil))
         notify-fd (try (let [fd (ec.os/dgram-listen (notify-sock))] (try (ec.io.files/chmod (notify-sock) 438) (catch e nil)) fd) (catch e (log "notify.sock err:" (ex-message e)) nil))
-        web-fd (try (ec.tcp/listen "0.0.0.0" (web-port)) (catch e (log "web err:" (ex-message e)) nil))
+        web-host (or (ec.sys/env "ECINIT_WEB_HOST") "127.0.0.1")
+        wp (web-port)
+        web-fd (when (and wp (> wp 0))
+                 (try (ec.tcp/listen web-host wp) (catch e (log "web err:" (ex-message e)) nil)))
         st (-> {                :svc (let [base (into {} (map (fn [[n spec]] [n (initial-svc spec)]) (:services cfg {})))]
                        (if (and (ec.os/pid1?) (not (contains? base "early")))
                          (assoc base "early" {:status :done :spec {:oneshot true :in-vm true} :restarts 0 :last early-res})
                          base))
+                :timers (:timers cfg {})
+                :boot-ts (now)
                 :by-pid {}
                 :by-pidfd {}
+                :post-by-pid {}
+                :post-by-pidfd {}
                 :sockets {}
                 :phase :running
                 :cgroups (boolean cgroups)

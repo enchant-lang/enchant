@@ -73,6 +73,56 @@ struct UCred {
     gid: u32,
 }
 
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[repr(C)]
+struct IoVec {
+    iov_base: *mut c_void,
+    iov_len: usize,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[repr(C)]
+struct MsgHdr {
+    msg_name: *mut c_void,
+    msg_namelen: u32,
+    msg_iov: *mut IoVec,
+    msg_iovlen: usize,
+    msg_control: *mut c_void,
+    msg_controllen: usize,
+    msg_flags: c_int,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[repr(C)]
+struct CMsgHdr {
+    cmsg_len: usize,
+    cmsg_level: c_int,
+    cmsg_type: c_int,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[repr(C)]
+struct CapHeader {
+    version: u32,
+    pid: c_int,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[repr(C)]
+struct RLimit {
+    rlim_cur: u64,
+    rlim_max: u64,
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CapData {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
 #[repr(C)]
 struct InotifyEvent {
     wd: c_int,
@@ -101,7 +151,19 @@ extern "C" {
     fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
     fn setsid() -> c_int;
+    fn setuid(uid: u32) -> c_int;
+    fn setgid(gid: u32) -> c_int;
     fn setgroups(size: usize, list: *const u32) -> c_int;
+    fn chown(path: *const c_char, owner: u32, group: u32) -> c_int;
+    fn umask(mask: u32) -> u32;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn recvmsg(fd: c_int, msg: *mut c_void, flags: c_int) -> isize;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn capset(hdr: *mut CapHeader, data: *const CapData) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn setrlimit(resource: c_int, rlim: *const RLimit) -> c_int;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn execvpe(file: *const c_char, argv: *const *const c_char, envp: *const *const c_char) -> c_int;
     #[cfg(any(target_os = "linux", target_os = "android"))]
     fn prctl(option: c_int, a2: c_ulong, a3: c_ulong, a4: c_ulong, a5: c_ulong) -> c_int;
     fn ioctl(fd: c_int, req: c_ulong, ...) -> c_int;
@@ -147,12 +209,19 @@ const O_NONBLOCK: c_int = 0x0004;
 const O_CLOEXEC: c_int = 0o2000000;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 const O_CLOEXEC: c_int = 0x100_0000;
+const F_DUPFD: c_int = 0;
 const F_SETFD: c_int = 2;
 const FD_CLOEXEC: c_int = 1;
 const F_GETFL: c_int = 3;
 const F_SETFL: c_int = 4;
+const PR_SET_KEEPCAPS: c_int = 8;
 const PR_SET_CHILD_SUBREAPER: c_int = 36;
 const PR_SET_NO_NEW_PRIVS: c_int = 38;
+const PR_CAP_AMBIENT: c_int = 47;
+const PR_CAP_AMBIENT_RAISE: c_ulong = 2;
+const SCM_CREDENTIALS: c_int = 2;
+const LINUX_CAPABILITY_VERSION_3: u32 = 0x2008_0522;
+const RLIMIT_NOFILE: c_int = 7;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 const TIOCSCTTY: c_ulong = 0x540E;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
@@ -187,13 +256,9 @@ unsafe fn open_dgram_socket(nonblock: bool) -> c_int {
     }
 }
 
-#[cfg(target_arch = "x86_64")]
+// Syscalls added after Linux 5.1 share one number on every architecture,
+// including 32-bit ARM (reMarkable 1 and 2).
 const SYS_PIDFD_OPEN: c_long = 434;
-#[cfg(target_arch = "x86_64")]
-const SYS_PIDFD_SEND_SIGNAL: c_long = 424;
-#[cfg(target_arch = "aarch64")]
-const SYS_PIDFD_OPEN: c_long = 434;
-#[cfg(target_arch = "aarch64")]
 const SYS_PIDFD_SEND_SIGNAL: c_long = 424;
 
 const INIT_SIGNALS: &[c_int] = &[1, 2, 10, 12, 15, 17, 30]; // HUP INT USR1 USR2 TERM CHLD PWR
@@ -281,6 +346,37 @@ fn int_vec(v: &Value) -> Vec<c_int> {
     out
 }
 
+fn parse_cap_num(name: &str) -> Option<u32> {
+    let s = name.trim().trim_start_matches(':').to_ascii_uppercase();
+    match s.as_str() {
+        "CAP_CHOWN" => Some(0),
+        "CAP_DAC_OVERRIDE" => Some(1),
+        "CAP_DAC_READ_SEARCH" => Some(2),
+        "CAP_FOWNER" => Some(3),
+        "CAP_FSETID" => Some(4),
+        "CAP_KILL" => Some(5),
+        "CAP_SETGID" => Some(6),
+        "CAP_SETUID" => Some(7),
+        "CAP_SETPCAP" => Some(8),
+        "CAP_NET_BIND_SERVICE" => Some(10),
+        "CAP_NET_BROADCAST" => Some(11),
+        "CAP_NET_ADMIN" => Some(12),
+        "CAP_NET_RAW" => Some(13),
+        "CAP_IPC_LOCK" => Some(14),
+        "CAP_SYS_MODULE" => Some(16),
+        "CAP_SYS_RAWIO" => Some(17),
+        "CAP_SYS_CHROOT" => Some(18),
+        "CAP_SYS_PTRACE" => Some(19),
+        "CAP_SYS_ADMIN" => Some(21),
+        "CAP_SYS_NICE" => Some(23),
+        "CAP_SYS_RESOURCE" => Some(24),
+        "CAP_SYS_TIME" => Some(25),
+        "CAP_AUDIT_WRITE" => Some(29),
+        "CAP_BPF" => Some(39),
+        _ => s.parse::<u32>().ok().filter(|&n| n < 64),
+    }
+}
+
 fn clone_exec(spec: &Value) -> Result<Value, String> {
     let argv = str_vec(&opt(spec, "argv").ok_or("ec.os/clone-exec requires :argv")?);
     if argv.is_empty() {
@@ -288,12 +384,23 @@ fn clone_exec(spec: &Value) -> Result<Value, String> {
     }
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
-    if opt(spec, "clear-env").map_or(false, |v| v.is_truthy()) {
+    let clear_env = opt(spec, "clear-env").map_or(false, |v| v.is_truthy());
+    if clear_env {
         cmd.env_clear();
+    }
+    let mut env_pairs: Vec<(String, String)> = Vec::new();
+    if !clear_env {
+        for (k, v) in std::env::vars() {
+            env_pairs.push((k, v));
+        }
     }
     if let Some(env) = opt(spec, "env") {
         for (k, v) in env.map_entries() {
-            cmd.env(value_to_string_loose(&k), value_to_string_loose(&v));
+            let ks = value_to_string_loose(&k);
+            let vs = value_to_string_loose(&v);
+            cmd.env(&ks, &vs);
+            env_pairs.retain(|(ek, _)| ek != &ks);
+            env_pairs.push((ks, vs));
         }
     }
     if let Some(cwd) = opt(spec, "cwd") {
@@ -302,13 +409,26 @@ fn clone_exec(spec: &Value) -> Result<Value, String> {
 
     let uid = opt(spec, "uid").and_then(|v| v.as_int()).map(|u| u as u32);
     let gid = opt(spec, "gid").and_then(|v| v.as_int()).map(|g| g as u32);
+    let extra_gids: Vec<u32> = opt(spec, "extra-gids")
+        .map(|v| int_vec(&v).into_iter().filter(|&x| x >= 0).map(|x| x as u32).collect())
+        .unwrap_or_default();
+    let ambient_caps: Vec<u32> = opt(spec, "ambient-caps")
+        .map(|v| str_vec(&v).iter().filter_map(|s| parse_cap_num(s)).collect())
+        .unwrap_or_default();
+    let umask_val = opt(spec, "umask").and_then(|v| v.as_int()).map(|u| u as u32);
+    let limit_nofile = opt(spec, "limit-nofile").and_then(|v| v.as_int()).filter(|&n| n > 0).map(|n| n as u64);
     let drop_groups = uid.is_some() || gid.is_some();
-    let no_new_privs = opt(spec, "no-new-privs").map_or(uid.is_some(), |v| v.is_truthy());
-    if let Some(g) = gid {
-        cmd.gid(g);
-    }
-    if let Some(u) = uid {
-        cmd.uid(u);
+    let no_new_privs = opt(spec, "no-new-privs").map_or(uid.is_some() && ambient_caps.is_empty(), |v| v.is_truthy());
+    // When ambient caps or extra gids are requested, perform privilege drop inside pre_exec
+    // AFTER PR_SET_KEEPCAPS=1 so Linux preserves permitted capabilities across setuid().
+    let manual_priv_drop = !ambient_caps.is_empty() || !extra_gids.is_empty();
+    if !manual_priv_drop {
+        if let Some(g) = gid {
+            cmd.gid(g);
+        }
+        if let Some(u) = uid {
+            cmd.uid(u);
+        }
     }
 
     let stdio_mode = opt(spec, "stdio").map(|v| value_to_string_loose(&v));
@@ -355,11 +475,34 @@ fn clone_exec(spec: &Value) -> Result<Value, String> {
     let cgroup_procs: Option<CString> = opt(spec, "cgroup")
         .and_then(|v| CString::new(format!("{}/cgroup.procs", value_to_string_loose(&v))).ok());
     let inherit_fds = opt(spec, "inherit-fds").map(|v| int_vec(&v)).unwrap_or_default();
+    let listen_fdnames = opt(spec, "listen-fdnames").map(|v| str_vec(&v)).unwrap_or_default();
     if !inherit_fds.is_empty() {
         cmd.env("LISTEN_FDS", inherit_fds.len().to_string());
+        env_pairs.retain(|(k, _)| k != "LISTEN_FDS" && k != "LISTEN_PID" && k != "LISTEN_FDNAMES");
+        env_pairs.push(("LISTEN_FDS".into(), inherit_fds.len().to_string()));
+        if !listen_fdnames.is_empty() {
+            let joined = listen_fdnames.join(":");
+            cmd.env("LISTEN_FDNAMES", &joined);
+            env_pairs.push(("LISTEN_FDNAMES".into(), joined));
+        }
     }
     let want_setsid = opt(spec, "setsid").map_or(true, |v| v.is_truthy());
     let attach_ctty = tty_fd_opt.is_some();
+
+    // Pre-allocate CStrings for direct execvpe when LISTEN_PID must equal the forked child PID.
+    let need_listen_pid_exec = !inherit_fds.is_empty();
+    let c_argv: Vec<CString> = if need_listen_pid_exec {
+        argv.iter().map(|s| CString::new(s.as_str()).map_err(|_| "NUL in argv")).collect::<Result<_, _>>()?
+    } else {
+        Vec::new()
+    };
+    let c_env_base: Vec<CString> = if need_listen_pid_exec {
+        env_pairs.iter()
+            .map(|(k, v)| CString::new(format!("{}={}", k, v)).map_err(|_| "NUL in env"))
+            .collect::<Result<_, _>>()?
+    } else {
+        Vec::new()
+    };
 
     unsafe {
         cmd.pre_exec(move || {
@@ -369,6 +512,14 @@ fn clone_exec(spec: &Value) -> Result<Value, String> {
             if attach_ctty {
                 ioctl(0, TIOCSCTTY, 0);
             }
+            if let Some(m) = umask_val {
+                umask(m);
+            }
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if let Some(nf) = limit_nofile {
+                let rl = RLimit { rlim_cur: nf, rlim_max: nf };
+                let _ = setrlimit(RLIMIT_NOFILE, &rl);
+            }
             if let Some(p) = &cgroup_procs {
                 let fd = open(p.as_ptr(), O_WRONLY | O_CLOEXEC);
                 if fd >= 0 {
@@ -376,18 +527,104 @@ fn clone_exec(spec: &Value) -> Result<Value, String> {
                     close(fd);
                 }
             }
-            if drop_groups {
+            if manual_priv_drop {
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                if !ambient_caps.is_empty() {
+                    let _ = prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0);
+                }
+                if !extra_gids.is_empty() {
+                    let _ = setgroups(extra_gids.len(), extra_gids.as_ptr());
+                } else if drop_groups {
+                    let _ = setgroups(0, std::ptr::null());
+                }
+                if let Some(g) = gid {
+                    if setgid(g) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                if let Some(u) = uid {
+                    if setuid(u) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                }
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                if !ambient_caps.is_empty() {
+                    let mut mask: u64 = 0;
+                    for &c in &ambient_caps {
+                        if c < 64 {
+                            mask |= 1u64 << c;
+                        }
+                    }
+                    let lo = (mask & 0xffff_ffff) as u32;
+                    let hi = ((mask >> 32) & 0xffff_ffff) as u32;
+                    let mut hdr = CapHeader { version: LINUX_CAPABILITY_VERSION_3, pid: 0 };
+                    let data = [
+                        CapData { effective: lo, permitted: lo, inheritable: lo },
+                        CapData { effective: hi, permitted: hi, inheritable: hi },
+                    ];
+                    let _ = capset(&mut hdr, data.as_ptr());
+                    for &c in &ambient_caps {
+                        let _ = prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, c as c_ulong, 0, 0);
+                    }
+                }
+            } else if drop_groups {
                 let _ = setgroups(0, std::ptr::null());
             }
-            for (idx, &src_fd) in inherit_fds.iter().enumerate() {
-                let target_fd = 3 + idx as c_int;
-                if src_fd != target_fd {
-                    dup2(src_fd, target_fd);
+
+            // Safely relocate inherited fds to 3..3+N and clear FD_CLOEXEC so the exec'd child receives them.
+            if !inherit_fds.is_empty() {
+                let base_min = 3 + inherit_fds.len() as c_int;
+                let mut staged: Vec<c_int> = Vec::with_capacity(inherit_fds.len());
+                for &src_fd in &inherit_fds {
+                    let tmp = fcntl(src_fd, F_DUPFD, base_min + 16);
+                    staged.push(if tmp >= 0 { tmp } else { src_fd });
+                }
+                for (idx, &st_fd) in staged.iter().enumerate() {
+                    let target_fd = 3 + idx as c_int;
+                    if st_fd != target_fd {
+                        dup2(st_fd, target_fd);
+                        close(st_fd);
+                    }
+                    let _ = fcntl(target_fd, F_SETFD, 0);
                 }
             }
             if no_new_privs {
                 #[cfg(any(target_os = "linux", target_os = "android"))]
                 let _ = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+            }
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            if need_listen_pid_exec {
+                let my_pid = getpid();
+                let mut pid_buf = [0u8; 40];
+                let prefix = b"LISTEN_PID=";
+                let mut pos = prefix.len();
+                pid_buf[..pos].copy_from_slice(prefix);
+                let mut n = my_pid as u64;
+                let mut digits = [0u8; 20];
+                let mut dlen = 0usize;
+                if n == 0 {
+                    digits[0] = b'0';
+                    dlen = 1;
+                } else {
+                    while n > 0 {
+                        digits[dlen] = b'0' + (n % 10) as u8;
+                        n /= 10;
+                        dlen += 1;
+                    }
+                }
+                for i in 0..dlen {
+                    pid_buf[pos] = digits[dlen - 1 - i];
+                    pos += 1;
+                }
+                pid_buf[pos] = 0;
+
+                let mut argv_ptrs: Vec<*const c_char> = c_argv.iter().map(|c| c.as_ptr()).collect();
+                argv_ptrs.push(std::ptr::null());
+                let mut envp_ptrs: Vec<*const c_char> = c_env_base.iter().map(|c| c.as_ptr()).collect();
+                envp_ptrs.push(pid_buf.as_ptr() as *const c_char);
+                envp_ptrs.push(std::ptr::null());
+                execvpe(argv_ptrs[0], argv_ptrs.as_ptr(), envp_ptrs.as_ptr());
+                return Err(std::io::Error::last_os_error());
             }
             Ok(())
         });
@@ -619,6 +856,81 @@ pub fn dispatch(name: &str, args: &[Value]) -> Result<Option<Value>, String> {
             } else {
                 Value::nil()
             }
+        }
+        "ec.os/dgram-recv-cred" => {
+            let fd = args.first().and_then(|v| v.as_int()).ok_or("ec.os/dgram-recv-cred expects fd")? as c_int;
+            #[cfg(any(target_os = "linux", target_os = "android"))]
+            {
+                let mut buf = [0u8; 4096];
+                let mut cbuf = [0u64; 16]; // 128-byte aligned control buffer for SCM_CREDENTIALS
+                let mut iov = IoVec { iov_base: buf.as_mut_ptr() as *mut c_void, iov_len: buf.len() };
+                let mut hdr = MsgHdr {
+                    msg_name: std::ptr::null_mut(),
+                    msg_namelen: 0,
+                    msg_iov: &mut iov,
+                    msg_iovlen: 1,
+                    msg_control: cbuf.as_mut_ptr() as *mut c_void,
+                    msg_controllen: std::mem::size_of_val(&cbuf),
+                    msg_flags: 0,
+                };
+                let n = unsafe { recvmsg(fd, &mut hdr as *mut MsgHdr as *mut c_void, 0) };
+                if n > 0 {
+                    let mut pid: Option<i64> = None;
+                    let mut uid: Option<i64> = None;
+                    let mut gid: Option<i64> = None;
+                    let align = std::mem::size_of::<usize>();
+                    let cmsg_hdr_len = ((std::mem::size_of::<CMsgHdr>() + align - 1) / align) * align;
+                    let mut off = 0usize;
+                    let base = cbuf.as_ptr() as *const u8;
+                    while off + std::mem::size_of::<CMsgHdr>() <= hdr.msg_controllen {
+                        let ch = unsafe { &*(base.add(off) as *const CMsgHdr) };
+                        if ch.cmsg_len < std::mem::size_of::<CMsgHdr>() || off + ch.cmsg_len > hdr.msg_controllen {
+                            break;
+                        }
+                        if ch.cmsg_level == SOL_SOCKET && ch.cmsg_type == SCM_CREDENTIALS
+                            && ch.cmsg_len >= cmsg_hdr_len + std::mem::size_of::<UCred>()
+                        {
+                            let uc = unsafe { &*(base.add(off + cmsg_hdr_len) as *const UCred) };
+                            pid = Some(uc.pid as i64);
+                            uid = Some(uc.uid as i64);
+                            gid = Some(uc.gid as i64);
+                            break;
+                        }
+                        let step = ((ch.cmsg_len + align - 1) / align) * align;
+                        if step == 0 { break; }
+                        off += step;
+                    }
+                    let mut m = Value::empty_map();
+                    m = m.map_assoc(Value::keyword("msg"), Value::string(&String::from_utf8_lossy(&buf[..n as usize])));
+                    m = m.map_assoc(Value::keyword("pid"), pid.map_or_else(Value::nil, Value::int));
+                    m = m.map_assoc(Value::keyword("uid"), uid.map_or_else(Value::nil, Value::int));
+                    m = m.map_assoc(Value::keyword("gid"), gid.map_or_else(Value::nil, Value::int));
+                    m
+                } else {
+                    Value::nil()
+                }
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "android")))]
+            {
+                let mut buf = [0u8; 4096];
+                let n = unsafe { recvfrom(fd, buf.as_mut_ptr() as *mut c_void, buf.len(), 0, std::ptr::null_mut(), std::ptr::null_mut()) };
+                if n > 0 {
+                    let mut m = Value::empty_map();
+                    m = m.map_assoc(Value::keyword("msg"), Value::string(&String::from_utf8_lossy(&buf[..n as usize])));
+                    m = m.map_assoc(Value::keyword("pid"), Value::nil());
+                    m = m.map_assoc(Value::keyword("uid"), Value::nil());
+                    m = m.map_assoc(Value::keyword("gid"), Value::nil());
+                    m
+                } else {
+                    Value::nil()
+                }
+            }
+        }
+        "ec.os/chown" => {
+            let path = CString::new(value_to_string_loose(args.first().ok_or("ec.os/chown expects path")?)).map_err(|_| "bad path")?;
+            let uid = args.get(1).and_then(|v| v.as_int()).map(|u| u as u32).unwrap_or(u32::MAX);
+            let gid = args.get(2).and_then(|v| v.as_int()).map(|g| g as u32).unwrap_or(u32::MAX);
+            Value::bool(unsafe { chown(path.as_ptr(), uid, gid) } == 0)
         }
         "ec.os/dgram-send" => {
             let path = value_to_string_loose(args.first().ok_or("ec.os/dgram-send expects path")?);

@@ -24,7 +24,10 @@
 (def run-dir protocol/run-dir)
 (def ctl-sock protocol/socket)
 (defn notify-sock [] (str (or (ec.sys/env "NOTIFY_SOCKET") (str (run-dir) "/notify.sock"))))
-(defn log-dir [] (or (ec.sys/env "ECINIT_LOG_DIR") "/var/log/ecinit"))
+(defn log-dir []
+  (if @protocol/user-mode?
+    (str (run-dir) "/logs")
+    (or (ec.sys/env "ECINIT_LOG_DIR") "/var/log/ecinit")))
 
 (defn- render [tree]
   (tui/render-tui tree {:palette :workstation}))
@@ -54,49 +57,85 @@
     :starting :warning
     :danger))
 
-(defn cmd-status []
-  (let [resp (rpc! {:op :status})]
+(defn cmd-status [args]
+  (let [json? (some #{"--json"} args)
+        resp (rpc! {:op :status})]
     (when-not (:ok resp)
-      (println-loom [:div {:look {:tone :danger}} (str "error: " (:error resp))])
+      (if json?
+        (println (ec.data.json/encode {"ok" false "error" (:error resp)}))
+        (println-loom [:div {:look {:tone :danger}} (str "error: " (:error resp))]))
       (ec.sys/exit 1))
     (let [d (:data resp)]
-      (println-loom
-        [:div {:look [:stack]}
-         [:row {:look [:row :gap :related]}
-          [:span {:look {:type :title :tone :accent}} "✦ ecinit"]
-          [:span {:look {:type :heading}} (str "host=" (:hostname d))]
-          [:span (str "phase=" (name (:phase d)))]
-          [:span (str "pid1=" (:pid1 d))]
-          [:span (str "up=" (quot (:uptime-ms d) 1000) "s")]
-          [:span (str "tx=#" (:tx d))]
-          (when-let [psi (:psi d)]
-            [:span {:look {:ink :muted}} (str "psi(mem=" (:mem psi) "% cpu=" (:cpu psi) "%)")])]
-         [:row {:look [:row :gap :none :ink :muted]}
-          [:span {:width 18} "SERVICE"]
-          [:span {:width 11} "STATUS"]
-          [:span {:width 8}  "PID"]
-          [:span {:width 14} "RAM"]
-          [:span {:width 8}  "PIDS"]
-          [:span {:width 8}  "UP"]
-          [:span {:width 9}  "RESTARTS"]
-          [:span "LAST"]]
-         (for [[n s] (:services d)]
-           (let [cg (:cgroup s {})
-                 ram (if (:mem-bytes cg)
-                       (str (fmt-bytes (:mem-bytes cg)) "/" (or (:mem-max cg) "max"))
-                       "-")
-                 pids (if (:pids cg) (str (:pids cg) "/" (or (:pids-max cg) "max")) "-")
-                 st-lbl (if (:frozen s) "frozen" (name (:status s)))
-                 st-tone (if (:frozen s) :info (status-tone (:status s)))]
-             [:row {:look [:row :gap :none]}
-              [:span {:width 18} (str n)]
-              [:span {:look {:tone st-tone} :width 11} st-lbl]
-              [:span {:width 8}  (str (or (:pid s) (if (:in-vm s) "in-vm" "-")))]
-              [:span {:width 14} ram]
-              [:span {:width 8}  pids]
-              [:span {:width 8}  (if (:up-ms s) (str (quot (:up-ms s) 1000) "s") "-")]
-              [:span {:width 9}  (str (:restarts s))]
-              [:span (if (:last s) (pr-str (:last s)) "")]]))]))))
+      (if json?
+        (println (ec.data.json/encode
+                   {"ok" true
+                    "hostname" (:hostname d)
+                    "phase" (name (:phase d))
+                    "pid1" (boolean (:pid1 d))
+                    "uptime_ms" (:uptime-ms d)
+                    "tx" (:tx d)
+                    "boot_blessed" (boolean (:boot-blessed d))
+                    "pending_switch" (when-let [ps (:pending-switch d)]
+                                       {"next" (:next ps) "prev" (:prev ps) "remaining_ms" (:remaining-ms ps)})
+                    "psi" {"mem" (get-in d [:psi :mem]) "cpu" (get-in d [:psi :cpu])}
+                    "timers" (into {} (map (fn [[k v]] [(str k) {"service" (:service v) "every_ms" (:every-ms v) "last_fired" (:last-fired v)}]) (:timers d {})))
+                    "services" (into {} (map (fn [[n s]]
+                                               [(str n) {"status" (name (:status s))
+                                                         "pid" (:pid s)
+                                                         "restarts" (:restarts s)
+                                                         "frozen" (boolean (:frozen s))
+                                                         "up_ms" (:up-ms s)
+                                                         "note" (:note s)}])
+                                             (:services d)))}))
+        (println-loom
+          [:div {:look [:stack]}
+           [:row {:look [:row :gap :related]}
+            [:span {:look {:type :title :tone :accent}} "✦ ecinit"]
+            [:span {:look {:type :heading}} (str "host=" (:hostname d))]
+            [:span (str "phase=" (name (:phase d)))]
+            [:span (str "pid1=" (:pid1 d))]
+            [:span (str "up=" (quot (:uptime-ms d) 1000) "s")]
+            [:span (str "tx=#" (:tx d))]
+            (when (:boot-blessed d) [:span {:look {:tone :success}} "blessed"])
+            (when-let [psi (:psi d)]
+              [:span {:look {:ink :muted}} (str "psi(mem=" (:mem psi) "% cpu=" (:cpu psi) "%)")])]
+           [:row {:look [:row :gap :none :ink :muted]}
+            [:span {:width 18} "SERVICE"]
+            [:span {:width 11} "STATUS"]
+            [:span {:width 8}  "PID"]
+            [:span {:width 14} "RAM"]
+            [:span {:width 8}  "PIDS"]
+            [:span {:width 8}  "UP"]
+            [:span {:width 9}  "RESTARTS"]
+            [:span "LAST"]]
+           (for [[n s] (:services d)]
+             (let [cg (:cgroup s {})
+                   ram (if (:mem-bytes cg)
+                         (str (fmt-bytes (:mem-bytes cg)) "/" (or (:mem-max cg) "max"))
+                         "-")
+                   pids (if (:pids cg) (str (:pids cg) "/" (or (:pids-max cg) "max")) "-")
+                   st-lbl (if (:frozen s) "frozen" (name (:status s)))
+                   st-tone (if (:frozen s) :info (status-tone (:status s)))]
+               [:row {:look [:row :gap :none]}
+                [:span {:width 18} (str n)]
+                [:span {:look {:tone st-tone} :width 11} st-lbl]
+                [:span {:width 8}  (str (or (:pid s) (if (:in-vm s) "in-vm" "-")))]
+                [:span {:width 14} ram]
+                [:span {:width 8}  pids]
+                [:span {:width 8}  (if (:up-ms s) (str (quot (:up-ms s) 1000) "s") "-")]
+                [:span {:width 9}  (str (:restarts s))]
+                [:span (if (:last s) (pr-str (:last s)) "")]]))])))))
+
+(defn cmd-timers []
+  (let [resp (rpc! {:op :status})]
+    (when-not (:ok resp) (println (:error resp)) (ec.sys/exit 1))
+    (let [ts (get-in resp [:data :timers] {})]
+      (if (empty? ts)
+        (println "no timers configured")
+        (doseq [[k v] (sort-by first ts)]
+          (println (str (pad k 34) " -> " (pad (:service v) 34)
+                        " every=" (quot (or (:every-ms v) 0) 1000) "s"
+                        (when (:last-fired v) (str " last=+" (:last-fired v) "ms")))))))))
 
 (defn cmd-facts [lim]
   (let [resp (rpc! {:op :facts :limit (or (some-> lim to-int) 30)})]
@@ -217,11 +256,15 @@
       (recur))))
 
 (defn main []
-  (let [argv (ec.sys/argv)
+  (let [raw-argv (ec.sys/argv)
+        user? (= "--user" (first raw-argv))
+        _ (when user? (protocol/set-user-mode! true))
+        argv (if user? (vec (rest raw-argv)) raw-argv)
         op (first argv)
         rest-args (vec (rest argv))]
     (cond
-      (= op "status") (cmd-status)
+      (= op "status") (cmd-status rest-args)
+      (= op "timers") (cmd-timers)
       (= op "vm") (vm/cmd-vm rest-args)
       (or (= op "start") (= op "stop") (= op "restart") (= op "freeze") (= op "thaw"))
       (if-let [n (first rest-args)]
