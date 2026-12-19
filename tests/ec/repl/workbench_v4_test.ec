@@ -94,6 +94,11 @@
                           "    def test_must_not_run(self):\n"
                           "        self.fail('unrelated test must not be selected by verify=affected')\n"))
 
+  ;; Keep a native symbol in each root even on fresh installs without the
+  ;; optional Python grammar. Python-specific assertions below still use ts-py?.
+  (ec.io.files/write (str root-a "/bridge.ec")
+                     "(ns app.bridge)\n(defn identity-value [x] x)\n")
+
   ;; Secondary root: native Enchant port for multi-root Datalog parity joins
   (ec.io.files/write (str root-b "/calc.ec")
                      (str "(ns port.calc)\n\n"

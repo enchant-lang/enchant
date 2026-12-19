@@ -4,7 +4,7 @@
   `user=> user=> user=>`), Left-arrow insertion and Up-arrow history.
 
   The cases live in tests/scripts/repl_pty.sh because they need a real PTY
-  (util-linux `script`) and must wait for screen output between keystrokes,
+  (BSD or util-linux `script`) and must wait for screen output between keystrokes,
   which `ec.sys/cmd` (run to completion, piped stdin) cannot do. The script
   prints SKIP and exits 0 when `script` is not installed.")
 
