@@ -1,30 +1,212 @@
-#+title: Enchant Polyglot Workbench (`ec mcp --workbench`)
+#+title: Enchant Polyglot Workbench (`ec mcp --workbench`) — Guide & Tutorial
+#+subtitle: Zero-Config Tree-sitter Code Intelligence, Bitemporal Memory, Safe Atomic Edits & Shared Warm Daemon
 
-=ec mcp --workbench= attaches a flight recorder, safety net, and living brain
-to *any* repository (TypeScript, Python, Rust, Go, JSON, Enchant) or non-coding
-workflow — zero =env.ec= required.
+=ec mcp --workbench= attaches a persistent, polyglot cognitive workbench to *any*
+repository (TypeScript, Python, RapydScript =.pyj=, Calibre =.recipe=, Cython
+=.pyx=, Rust, Go, C/C++, SQL, JSON, Enchant, Org, plus 100+ zero-link Nix
+Tree-sitter grammars) or non-coding workflow — *zero =env.ec= required*.
 
-* Start the Workbench
+* Starting the Workbench
 
 #+begin_src sh
+# Standard stdio MCP server (auto-attaches to .enchant/workbench.sock if a warm daemon is running!)
 ec mcp --workbench
-ec mcp --workbench --dir ~/.cache/enchant/my-workbench
+
+# Point at any repository with an explicit durable ECR2 state directory
+ec mcp --workbench --root /path/to/repo --dir ~/.cache/enchant/my-workbench
+
+# Start ONE shared warm daemon so multiple agents / CLI clients share ~235ms attach & zero WAL locks
+ec mcp --workbench --daemon --root /path/to/repo
+
+# Cleanly checkpoint and stop the warm daemon
+ec mcp --workbench --stop-daemon --root /path/to/repo
+
+# Mount multiple named roots in ONE Datom DB for cross-repo parity joins
+ec mcp --workbench --root . \
+  --roots upstream=.tmp/calibre/src \
+  --roots target=apps/calibre/src
+
+# Bypass an existing daemon and run strictly in-process
+ec mcp --workbench --no-daemon
+
+# Built-in end-to-end self-test
 ec mcp --workbench --self-test
 #+end_src
 
-* The 7 Domain-First MCP Tools
+* The 7 Domain-First MCP Verbs
 
 | Tool | Purpose |
 | --- | --- |
-| =inspect= | Pure-Enchant S-expression Tree-sitter engine over a minimal =dlopen= C-ABI (100+ languages, live =ts/register-query!=, automatic =queries/tags.scm=): incremental repo symbol + call/import graph (=scope: "repo"=), =query: "callers"|"callees"|"imports"|"ts_query"|"ast"=, symbol-enriched =search=, exact slices with automatic institutional =whispers= (human pins & lessons), plus warm LSP |
-| =change= | Tree-sitter pre-write syntax gate, structural =position: "replace"|"before"|"after"|"append_inside"=, transactional =create: true=, speculative =candidates= (+ =promote: "best"=), durable =dev.review= human approval gate (=require_approval=, =approve=/=reject= with cryptographic token/digest), persistent Nix-cached =verify: "auto"=, auto-rollback + lesson distillation, and =undo= |
-| =remember= | Persist facts, decisions, owners, or pricing rules into durable ECR2 (=:paged-ranges=) bitemporal memory with human ISO effective dates (=valid_from= / =valid_to=) |
-| =recall= | Filter or Datalog-join across =facts=, =symbols=, =diagnostics=, =changes=, and =transcript= with human date slicing (=on=) and step time-travel (=as_of=) |
-| =verify= | Certified =logic.proof= theorems (=prove=), exact integer/Ratio partitioning (=optimize=), uKanren search (=search=), and kernel-sealed =TenantCaps= what-if runs (=sandbox=) |
-| =scratchpad= | Persistent ~12 ms living REPL (captured stdout, recoverable =debug_id= restarts, exact math, =#json|...|=/=#time"..."=/=#d[...]=, auto-recorded audit log) |
-| =board= | Launch or stop the human-first live browser Workbench UI (Codebase, Changes with diffs & Undo, Knowledge with 2D time-travel, result-first Audit Log) |
+| =inspect= | Parallel multi-core Tree-sitter understanding (35+ extensions & dialects incl. =.pyj=/=.recipe=/=.pyx=/=.mjs=/=.hpp= + 100+ via zero-link Nix). Incremental =scope: "repo"= indexing (omits unchanged files unless =verbose: true=; auto-checkpoints WAL), token-lean outline shaping (=depth: "classes"\|"top"\|"all"=, =signatures_only: true=, =filter=), batch =nodes= & cross-file/cross-root =slices=, O(matching files) reverse-indexed =callers=/=importers=, hybrid index-backed =search=, live S-expression =ts_query=, =ast=, =balance=, and warm LSP (=references=/=hover=) |
+| =change= | Transactional WAL multi-file structural edits with true multi-hunk unified diffs (3 lines of context). Pre-validates syntax with Tree-sitter before touching disk, supports =position: "replace"\|"before"\|"after"\|"append_inside"=, transactional =create: true=, graph-driven =verify: "affected"= (runs only impacted tests!), persistent Nix-cached =verify: "auto"=, speculative racing (=candidates= + =promote: "best"=), lazy-loaded durable =dev.review= human approval gates (=require_approval=, =approve=, =reject=), auto-rollback + institutional lesson distillation, and one-click =undo= |
+| =remember= | Persist structured facts, guardrails, owners, or decisions into durable ECR2 (=:paged-ranges=) bitemporal memory with human ISO effective dates (=valid_from= / =valid_to=) |
+| =recall= | Query durable memory across =facts=, =symbols=, O(files) =stats=, =diagnostics=, =changes=, and =transcript= with human date slicing (=on=), historical step time-travel (=as_of=), =root= filtering, and raw multi-root =datalog= joins |
+| =verify= | Lazy-loaded exact checks: certified =logic.proof= theorems (=prove=), exact integer/Ratio partitioning (=optimize=), uKanren relational search (=search=), and kernel-sealed =TenantCaps= zero-side-effect what-if runs (=sandbox=) |
+| =scratchpad= | Persistent ~12 ms living REPL (captured stdout, recoverable =debug_id= CL restarts, exact BigInt/Decimal/Ratio math, =wb-db=, =wb-q=, =wb-roots=, =wb-edges=, =wb-symbols=, =#json\|...\|=, =#time"..."=, =#d[...]=, auto-recorded =.ec.org= audit log) |
+| =board= | Lazy-loaded live interactive OKLCH browser Workbench UI (Codebase, verified/blocked Changes with unified hunk diffs & Undo, 2D bitemporal Knowledge, and result-first Audit Log) |
 
-* Quick Verification Example
+* End-to-End Tutorial: Porting & Auditing a Polyglot Codebase
+
+** 1. Start a Shared Warm Daemon
+When multiple agents or tools inspect the same repository, start a single warm
+daemon once. Every subsequent =ec mcp --workbench= invocation transparently
+auto-attaches to =.enchant/workbench.sock= (~235 ms attach, shared Tree-sitter
+grammars, zero WAL lock contention):
+
+#+begin_src sh
+ec mcp --workbench --daemon --root /path/to/repo --dir /tmp/wb-state
+#+end_src
+
+** 2. Index Incrementally & Check Codebase Stats
+Index the repository once with parallel Tree-sitter batch parsing + automatic
+WAL compaction:
+
+#+begin_src json
+{"name": "inspect", "arguments": {"scope": "repo", "max_files": 400}}
+#+end_src
+
+Subsequent calls skip every unchanged file by SHA-256 basis and omit cached
+entries from the response (~98% fewer tokens; pass ="verbose": true= if you
+need the full list):
+
+#+begin_src json
+{"name": "recall", "arguments": {"kind": "stats"}}
+#+end_src
+
+** 3. Explore Large Files Without Blowing Up Your Context Window
+On a 5,000-line file like =src/calibre/db/cache.py= (318 symbols, ~76 KB raw
+outline), shape the outline first, then batch-slice only the exact methods you
+need in ONE call:
+
+#+begin_src json
+{"name": "inspect", "arguments": {"file": "src/calibre/db/cache.py", "depth": "classes"}}
+{"name": "inspect", "arguments": {"file": "src/calibre/db/cache.py", "depth": "top", "signatures_only": true}}
+{"name": "inspect", "arguments": {"file": "src/calibre/db/cache.py", "filter": "virtual", "signatures_only": true}}
+{"name": "inspect", "arguments": {"file": "src/calibre/db/cache.py", "nodes": ["Cache.search", "Cache.books_in_virtual_library"]}}
+#+end_src
+
+Or slice across multiple files (and multiple named roots!) in a single call:
+
+#+begin_src json
+{
+  "name": "inspect",
+  "arguments": {
+    "slices": [
+      {"root": "upstream", "file": "cache.py", "node": "Cache.books_in_virtual_library"},
+      {"root": "target", "file": "db/schema.ec", "depth": "top", "signatures_only": true}
+    ]
+  }
+}
+#+end_src
+
+** 4. Traverse the Reverse-Indexed Call & Import Graph
+Because v4 indexes =:wb.file/callee-names= and =:wb.file/imported-modules= in
+Datom, =callers= and =importers= resolve candidate files in O(matching files):
+
+#+begin_src json
+{"name": "inspect", "arguments": {"query": "callers", "node": "format_date"}}
+{"name": "inspect", "arguments": {"query": "importers", "node": "calibre.constants"}}
+{"name": "inspect", "arguments": {"search": "virtual_libraries"}}
+#+end_src
+
+And run live Tree-sitter S-expression queries across a file, directory, or file
+list:
+
+#+begin_src json
+{
+  "name": "inspect",
+  "arguments": {
+    "file": "src/calibre/db",
+    "query": "ts_query",
+    "ts_query": "(class_definition name: (identifier) @cls)"
+  }
+}
+#+end_src
+
+** 5. Multi-Root Cross-Repo Parity Joins in Datalog
+Register multiple named roots via =--roots alias=path= on startup or dynamically
+via ="roots"= on =inspect=, index each root, then run a single Datalog query
+across both codebases:
+
+#+begin_src json
+{
+  "name": "inspect",
+  "arguments": {
+    "roots": {"upstream": ".tmp/calibre/src/calibre/db", "target": "apps/calibre/src/calibre"},
+    "scope": "repo",
+    "root": "upstream",
+    "max_files": 50
+  }
+}
+#+end_src
+
+#+begin_src json
+{
+  "name": "recall",
+  "arguments": {
+    "datalog": "[:find ?r (count ?e) :where [?f :wb.file/root ?r] [?f :wb.file/path ?p] [?e :code.sym/file ?p]]"
+  }
+}
+#+end_src
+
+** 6. Safe Structural Edits with =verify: "affected"= & Multi-Hunk Diffs
+Pass ="verify": "affected"= on =change= to walk the Datom reverse import/call
+graph transitively from the edited files, select *only* the impacted tests,
+run them inside a zero-pollution WAL transaction, auto-roll back on failure,
+and distill the failure into an institutional whisper surfaced on future
+=inspect= calls:
+
+#+begin_src json
+{
+  "name": "change",
+  "arguments": {
+    "label": "fix-tax-rounding",
+    "verify": "affected",
+    "edits": [
+      {
+        "file": "calc.py",
+        "basis": "<sha256-from-inspect>",
+        "node": "add_nums",
+        "text": "def add_nums(a, b):\n    return a + b"
+      }
+    ]
+  }
+}
+#+end_src
+
+Preview multi-hunk unified diffs (3 context lines per hunk) without touching
+disk by adding ="dry_run": true=, or gate risky edits for human approval with
+="require_approval": true=.
+
+** 7. Query Live Data in =scratchpad=
+Inside =scratchpad=, the living Datom graph is directly accessible via
+=(wb-db)=, =(wb-q ...)=, =(wb-roots)=, =(wb-edges file)=, and
+=(wb-symbols file)=:
+
+#+begin_src enchant
+;; Count indexed symbols per language across all mounted roots
+(wb-q '[:find ?r ?l (count ?e)
+        :where [?f :wb.file/root ?r]
+               [?f :wb.file/path ?p]
+               [?e :code.sym/file ?p]
+               [?e :code.sym/lang ?l]])
+#+end_src
+
+* Architecture & Module Layout
+
+| Namespace | Responsibility |
+| --- | --- |
+| =dev.mcp.workbench= | Thin public facade & lazy loaders for =verify= and =board= |
+| =dev.mcp.workbench.memory= | Lean v4 ECR2 schema (6 datoms/sym, compact tuple edges), auto-checkpoint, O(files) =stats=, =remember=/=recall=/=whispers= |
+| =dev.mcp.workbench.diff= | Pure-Enchant Myers/LCS + patience-anchor unified multi-hunk diff engine |
+| =dev.mcp.workbench.graph= | Multi-root path safety, reverse-indexed =callers=/=importers=, hybrid =search=, transitive =affected-test-files= |
+| =dev.mcp.workbench.index= | Parallel =ts/outline-batch= indexing, entity-budget tx chunking, shaped outlines, batch =nodes=/=slices=, =ts_query= |
+| =dev.mcp.workbench.edit= | Atomic WAL edits, =verify: "affected"=, speculative racing, lazy =dev.review= approval gates, =undo= |
+| =dev.mcp.workbench.daemon= | Pure-Enchant Unix-socket warm daemon (=.enchant/workbench.sock=) + transparent auto-attach proxy |
+| =dev.mcp.workbench.verify= | Lazy-loaded =logic.proof= / exact optimizer / uKanren / sealed sandbox |
+| =dev.mcp.workbench.view= | Lazy-loaded OKLCH live browser Workbench UI |
+
+* Quick In-Process Verification Example
 
 #+begin_src enchant
 (require '[dev.mcp.server :as mcp])

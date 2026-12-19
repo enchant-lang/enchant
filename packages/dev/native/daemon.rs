@@ -1291,23 +1291,44 @@ pub fn run_pure_enchant_entry(
     rt.eval_source(code.as_bytes()).map(|_| ())
 }
 
-/// Entrypoint for `ec mcp [--workbench] [--dir DIR] [--index PATH] [--root DIR] [--self-test] [--legacy]`.
+/// Entrypoint for `ec mcp [--workbench] [--daemon|--stop-daemon|--no-daemon] [--socket PATH] [--roots ALIAS=DIR ...] [--dir DIR] [--index PATH] [--root DIR] [--self-test] [--legacy]`.
 /// Serves the pure-Enchant stateful MCP JSON-RPC 2.0 server over stdio
 /// (`packages/dev/src/mcp/server.ec`) in project-realm or zero-`env.ec` polyglot
 /// workbench mode (`--workbench`), with `--legacy` fallback to the static Rust MCP loop.
 pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
     let mut index_path: Option<PathBuf> = None;
     let mut state_dir: Option<PathBuf> = None;
+    let mut socket_path: Option<PathBuf> = None;
     let mut root = default_root.to_path_buf();
+    let mut extra_roots: Vec<(String, String)> = Vec::new();
     let mut self_test = false;
     let mut legacy = false;
     let mut workbench = false;
+    let mut daemon_mode = false;
+    let mut stop_daemon = false;
+    let mut no_daemon = false;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--self-test" => self_test = true,
             "--legacy" => legacy = true,
             "--workbench" => workbench = true,
+            "--daemon" => daemon_mode = true,
+            "--stop-daemon" => stop_daemon = true,
+            "--no-daemon" => no_daemon = true,
+            "--socket" if i + 1 < args.len() => {
+                socket_path = Some(PathBuf::from(&args[i + 1]));
+                i += 1;
+            }
+            "--roots" if i + 1 < args.len() => {
+                let spec = &args[i + 1];
+                if let Some((k, v)) = spec.split_once('=') {
+                    if !k.trim().is_empty() && !v.trim().is_empty() {
+                        extra_roots.push((k.trim().to_string(), v.trim().to_string()));
+                    }
+                }
+                i += 1;
+            }
             "--dir" if i + 1 < args.len() => {
                 state_dir = Some(PathBuf::from(&args[i + 1]));
                 i += 1;
@@ -1382,18 +1403,49 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
         if !has_ec_mcp {
             return Err("ec mcp --workbench requires dev.mcp.server (packages/dev/src/mcp/server.ec)".to_string());
         }
+        let sock_lit = match &socket_path {
+            Some(s) => format!("{:?}", s.to_string_lossy()),
+            None => "nil".to_string(),
+        };
+        if stop_daemon {
+            let stop_code = format!(
+                "(require [dev.mcp.workbench.daemon :as wbd])
+                 (let [sock (or {} (wbd/default-socket-path {:?}))]
+                   (println (ec.data.json/encode (wbd/stop-daemon! sock))))",
+                sock_lit,
+                root.to_string_lossy()
+            );
+            return run_pure_enchant_entry(&root, &core_p, &[], &stop_code);
+        }
         let dir_lit = match &state_dir {
             Some(d) => format!("{:?}", d.to_string_lossy()),
             None => "nil".to_string(),
+        };
+        let roots_lit = if extra_roots.is_empty() {
+            "nil".to_string()
+        } else {
+            let pairs: Vec<String> = extra_roots
+                .iter()
+                .map(|(k, v)| format!("{:?} {:?}", k, v))
+                .collect();
+            format!("{{{}}}", pairs.join(" "))
         };
         let exe_lit = std::env::current_exe()
             .ok()
             .map(|p| format!("{:?}", p.to_string_lossy()))
             .unwrap_or_else(|| "nil".to_string());
+        let entry_fn = if daemon_mode {
+            "mcp/serve-workbench-daemon!"
+        } else {
+            "mcp/serve-stdio!"
+        };
         let boot_wb = format!(
             "(require [dev.mcp.server :as mcp])
-             (mcp/serve-stdio! {:?} {{:workbench? true
+             ({} {:?} {{:workbench? true
                                       :dir {}
+                                      :socket {}
+                                      :no-daemon? {}
+                                      :roots {}
                                       :ec-bin {}
                                       :pkg-version {:?}
                                       :build-version {:?}
@@ -1401,8 +1453,12 @@ pub fn cmd_mcp(args: &[String], default_root: &Path) -> Result<(), String> {
                                       :notebook (fn [root args]
                (require 'dev.mcp.notebook)
                (dev.mcp.notebook/request root args))}})",
+            entry_fn,
             root.to_string_lossy(),
             dir_lit,
+            sock_lit,
+            if no_daemon { "true" } else { "false" },
+            roots_lit,
             exe_lit,
             env!("CARGO_PKG_VERSION"),
             crate::cli::VERSION,

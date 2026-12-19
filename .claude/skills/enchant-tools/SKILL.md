@@ -232,7 +232,14 @@ $EC gate --git HEAD --run path/to/file.ec
   - `enchant_verify` — static & deep verification (`ec.anf/inspect`)
   - `enchant_edit` — AST-aware structural edit (`replace-defn` | `add-example`) with syntax & verify gate
 
-Verify anytime with `$EC mcp --self-test` and `$EC daemon --self-test`.
+Verify anytime with `$EC mcp --self-test`, `$EC mcp --workbench --self-test`, and `$EC daemon --self-test`.
+
+### Polyglot Living Workbench (`ec mcp --workbench`, Zero `env.ec` Required)
+For non-Enchant or multi-language repositories (Python, `.pyj`/`.recipe`/`.pyx`, TypeScript/JS, Rust, Go, C/C++, SQL, JSON, Enchant, Org) see `docs/guides/ec-workbench.ec.org`:
+- **Shared warm daemon:** `$EC mcp --workbench --daemon [--socket PATH]` keeps one warm ECR2 Datom DB + Tree-sitter/LSP pool on `.enchant/workbench.sock` so concurrent clients auto-attach (~235 ms) with zero WAL lock contention (`--stop-daemon` checkpoints and stops cleanly; `--no-daemon` runs in-process).
+- **Multi-root cross-repo joins:** pass `--roots upstream=DIR --roots target=DIR` (or `"roots"` on `inspect`) to index multiple repos into one Datom DB for single Datalog parity queries and cross-root `slices`.
+- **Token-lean `inspect`:** use `depth: "classes"|"top"|"all"`, `signatures_only: true`, `filter`, batch `nodes: [...]`, and cross-file `slices: [{file, node, root?}]`. `scope: "repo"` parses in parallel, auto-checkpoints WAL, and omits unchanged cached files unless `verbose: true`.
+- **Reverse-indexed graph & targeted `change`:** O(matching files) `query: "callers"|"importers"`, O(files) `recall(kind="stats")`, hybrid index-backed `search`, true multi-hunk unified diffs, and `change(verify="affected")` to run only impacted tests inside a zero-pollution WAL transaction with auto-rollback.
 
 ---
 

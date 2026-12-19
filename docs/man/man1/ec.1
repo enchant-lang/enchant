@@ -1269,11 +1269,26 @@ Examples:
 .RE
 .TP
 .B ec mcp [OPTIONS]
-The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass \-\-workbench for the zero\-env.ec polyglot living workbench over the same realm server (auto\-recorded .ec.org session transcript, durable ECR2 bitemporal Datom memory & code graph, lossless polyglot CST + external LSP indexing, atomic gate\-verified multi\-file transactions with auto\-rollback, and certified reasoning). Pass \-\-legacy for the standalone server with a single persistent `repl` tool.
+The project realm server exposes evaluation, discovery, debugging and structural editing over stdio. Pass \-\-workbench for the zero\-env.ec polyglot living workbench over the same realm server (auto\-recorded .ec.org session transcript, durable ECR2 bitemporal Datom memory & reverse\-indexed code graph, parallel Tree\-sitter CST + external LSP indexing, multi\-root workspaces, atomic gate\-verified multi\-file transactions with unified hunk diffs and affected\-test verification, shared warm daemon socket, and lazy\-loaded certified reasoning). Pass \-\-legacy for the standalone server with a single persistent `repl` tool.
 .RS
 .TP
 .B \-\-workbench
 Run the polyglot living workbench (works in any repo or non\-coding task, no env.ec required)
+.TP
+.B \-\-daemon
+Host a shared warm \-\-workbench daemon on Unix socket (.enchant/workbench.sock)
+.TP
+.B \-\-stop\-daemon
+Cleanly checkpoint and stop a running \-\-workbench daemon
+.TP
+.B \-\-no\-daemon
+Run \-\-workbench in\-process even if a warm daemon socket exists
+.TP
+.B \-\-socket <PATH>
+Unix socket path for \-\-workbench daemon/auto\-attach (default <root>/.enchant/workbench.sock)
+.TP
+.B \-\-roots <NAME=DIR>
+Register an additional named workspace root for cross\-repo Datalog joins (repeatable)
 .TP
 .B \-\-dir <DIR>
 State directory for \-\-workbench durable ECR2 Datom memory and .ec.org transcript
@@ -1296,6 +1311,8 @@ Examples:
 .nf
   ec mcp \-\-root .
   ec mcp \-\-workbench
+  ec mcp \-\-workbench \-\-daemon
+  ec mcp \-\-workbench \-\-roots upstream=.tmp/calibre \-\-roots target=apps/calibre
   ec mcp \-\-workbench \-\-self\-test
   ec mcp \-\-self\-test
 .fi
