@@ -1,7 +1,7 @@
 (ns dev.repl.line-editor
   "Pure line editor behind `ec repl` on a terminal: cursor movement, editing
   and history, modelled on Erlang/OTP's edlin (see
-  research/repl-line-editing/iex-analogue.md).
+  research/repl-line-editing/iex-analogue.ec.org).
 
   Data only, no I/O:
     (decode-keys s)        raw terminal input -> vector of key events

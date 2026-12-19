@@ -6,7 +6,7 @@
 #          left-arrow-insert  up-arrow-history
 #   No CASE runs all of them. Exit status 0 only if every selected case passes.
 #
-# Each case runs `<checkout>/bin/ec repl` inside a real pseudo-terminal (util-linux
+# Each case runs `<checkout>/bin/ec repl` inside a real pseudo-terminal (macOS pty or util-linux
 # `script`) in a fresh empty temp folder, writes keystrokes through a FIFO, and
 # waits for specific output before sending the next keystrokes, the way a person
 # reads the screen before typing. The raw transcript (escape sequences included)
@@ -26,8 +26,8 @@ TIMEOUT="${REPL_PTY_TIMEOUT:-60}"
 SCRIPT_BIN="$(command -v script || true)"
 ESC=$'\033'
 
-if [ -z "$SCRIPT_BIN" ]; then
-  echo "SKIP repl_pty: util-linux 'script' not found"
+if [[ "$OSTYPE" != darwin* && -z "$SCRIPT_BIN" ]]; then
+  echo "SKIP repl_pty: 'script' not found"
   exit 0
 fi
 
@@ -50,7 +50,14 @@ start_repl() {
   # "never"/"auto" and a non-tty stdin, script turns kernel echo off). Everything
   # in the transcript was written by the pty: kernel echo in cooked mode, or the
   # REPL's own drawing in raw mode.
-  ( cd "$DIR/root" && TERM=xterm-256color exec "$SCRIPT_BIN" -q -f -e -E always -c "$(printf '%q repl' "$EC_BIN")" /dev/null ) \
+  local -a args
+  if [[ "$OSTYPE" == darwin* ]]; then
+    # BSD script requires a tty on stdin. The standard PTY bridge accepts the FIFO.
+    args=(python3 -c 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))' "$EC_BIN" repl)
+  else
+    args=("$SCRIPT_BIN" -q -f -e -E always -c "$(printf '%q repl' "$EC_BIN")" /dev/null)
+  fi
+  ( cd "$DIR/root" && TERM=xterm-256color exec "${args[@]}" ) \
     <"$DIR/in" >"$OUT" 2>&1 &
   PTY_PID=$!
   exec 3>"$DIR/in"
