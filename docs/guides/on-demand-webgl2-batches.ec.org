@@ -249,3 +249,31 @@ Run it live or export a standalone single-file HTML viewer:
 | =gaming.gpu= | Cross-surface Native GLES3 / Vulkan SPIR-V / Web / TUI games | Unified =ui.render.engine.scene= display lists |
 | =gaming.hd2d.viewport= | 2D normal-mapped isometric sprites driven over WebSocket | Server-authoritative 20 Hz delta consumer |
 | =gaming.render.webgl2= | Full 60 FPS shadow-mapped + HDR bloom 3D campaign client | Built-in game loop + HUD + WebAudio |
+
+* Directional shadows and horizontal water
+Load =gaming.render.water= alongside =gaming.render.batch=. Include
+=water/vertex= and =water/fragment= after the GLSL precision headers.
+Use a highp float and highp int precision in both stages. The adapter reserves
+texture units 8 and 9. Use the same batch for all passes.
+
+- Compute =lightSpace(position,sun,right,extent)= with orthogonal unit
+  vectors towards the sun and across it, and positive half-extents in
+  world units. In =casting= mode use this as clip space, omit receivers
+  that never cast shadows and discard transparent fragments. In other
+  passes sample =waterShade(solar,sun.y,bias)= for fractional occlusion.
+- Pass each position through =waterMirror(position,level)= before camera
+  projection. Keep the original world position for lighting and discard
+  fragments below the plane and the water itself when =reflecting=.
+  Winding reverses automatically. Transparent clear pixels use the caller's
+  sky colour. The surface calls =waterSurface(base,sky,plane,incidence,ripple,strength)=
+  with plane coordinates in world units, view-normal cosine, UV amplitude
+  and base reflectivity in [0,1].
+- Append =water/webgl2= to =batch/webgl2=. Bind the result of =uploadBatch=
+  with =waterRenderer(gl,draw,budget)= where budget is JSON from =water/options=.
+  Call =render(uniformMap,w,h,dpr,lightKey,aboveHorizon)= on demand. Set the
+  camera viewport uniform to logical dimensions. Change the key whenever
+  the light or a caster changes, or call =render.invalidate()=. At night
+  skip the depth pass and supply a nonpositive solar elevation.
+- Reflection dimensions track the drawing buffer times =:reflection-scale=
+  and cap the longer side at =:reflection-limit=. Shadow size is fixed per
+  renderer. Call =render.dispose()= and =draw.dispose()= on teardown.

@@ -1274,7 +1274,7 @@ function uploadBatch(gl,batch,images){
    const overrides=isPositional?{}:(fifth||{});
    const width=Math.round(w*dpr),height=Math.round(h*dpr);
    if(width<=0||height<=0)return false;
-   if(canvas.width!==width||canvas.height!==height){
+   if(!overrides.offscreen&&(canvas.width!==width||canvas.height!==height)){
      canvas.width=width;canvas.height=height;
    }
    const st=Object.assign({},baseState,overrides);
@@ -1311,6 +1311,7 @@ function uploadBatch(gl,batch,images){
    gl.bindVertexArray(null);
    return true;
  }
+ draw.program=()=>program;
  draw.updateVertices=(data,newCount)=>{
    if(disposed)return;
    const f32=typeof data==='string'?toF32(null,data):new Float32Array(data);
