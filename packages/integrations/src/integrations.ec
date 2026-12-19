@@ -89,6 +89,12 @@
   [c url]
   (authed! c (fn [bearer] (http/get-json url bearer))))
 
+(defn post!
+  "An authenticated JSON POST through `c` → {:ok decoded} | {:error …}; renews once
+   on a server-side 401 (see `authed!`)."
+  [c url payload]
+  (authed! c (fn [bearer] (http/post-json url bearer payload))))
+
 (defn walk-via
   "Every page of a cursor walk, folded into one sequence of items.
 

@@ -1,5 +1,6 @@
 (ns integrations.providers.google.gmail
-  (:require [integrations.provider :as provider]
+  (:require [clojure.string :as str]
+            [integrations.provider :as provider]
             [integrations.domains.schema :as schema]
             [integrations :as conn]))
 
@@ -19,7 +20,8 @@
   {:service :google
    :id :gmail
    :base-url "https://gmail.googleapis.com"
-   :scopes ["https://www.googleapis.com/auth/gmail.readonly"]
+   :scopes ["https://www.googleapis.com/auth/gmail.readonly"
+            "https://www.googleapis.com/auth/gmail.compose"]
    :resources
    {:messages
     {:list {:path "/gmail/v1/users/me/messages"
@@ -31,7 +33,11 @@
             :query [["format" "metadata"]
                     ["metadataHeaders" "Subject"]
                     ["metadataHeaders" "From"]]
-            :as {:relation :~msg/messages :mode :bb}}}}})
+            :as {:relation :~msg/messages :mode :bb}}}
+    :drafts
+    {:create {:path "/gmail/v1/users/me/drafts"
+              :method :post
+              :effect :draft-only}}}})
 
 (defn- header-value [msg name]
   (let [hs (to-list (get (get msg "payload") "headers"))
@@ -84,5 +90,29 @@
             (if (= :error (first (keys r)))
               {:error (get r :error) :got (count acc)}
               (recur (rest xs) (conj acc (tuple (:account-id c) (get r :ok)))))))))))
+
+(defn encode-rfc2822
+  "Format a safe plain-text RFC 2822 email message and base64url-encode it
+   for Gmail `users.drafts.create`. Never sends mail."
+  [{:keys [to cc subject body]}]
+  (let [lines (cond-> [(str "To: " (str/trim (str (or to ""))))]
+                (and cc (not (blank? (str cc)))) (conj (str "Cc: " (str/trim (str cc))))
+                true (conj (str "Subject: " (str/trim (str (or subject ""))))
+                           "Content-Type: text/plain; charset=utf-8"
+                           ""
+                           (str (or body ""))))
+        raw (join "\r\n" lines)]
+    (Base/url_encode64 raw (list (tuple :padding false)))))
+
+(defn draft-payload
+  "Build the JSON request body for Gmail `users.drafts.create`."
+  [draft]
+  {"message" {"raw" (encode-rfc2822 draft)}})
+
+(defn create-draft!
+  "Create a Gmail draft (NEVER auto-sends). → {:ok draft} | {:error …}."
+  [c draft]
+  (conn/post! c (str (:base-url descriptor) "/gmail/v1/users/me/drafts")
+              (draft-payload draft)))
 
 (def spec (provider/implement descriptor schema/messages fetch))

@@ -73,6 +73,26 @@
           {:error {:status status :body b}}))
       {:error {:status 0 :body (elem r 1)}})))
 
+(defn post-json
+  "POST a JSON-encoded body with `token` as a bearer. → {:ok decoded} | {:error {:status n :body b}}.
+   Encodes Clojure/Enchant maps/vectors cleanly via Erlang `:json.encode`."
+  [url token payload]
+  (ensure-apps)
+  (let [ct (String/to_charlist "application/json")
+        body (IO/iodata_to_binary (ec.core.functions/apply :json :encode (list payload)))
+        r (httpc/request :post
+            (tuple (String/to_charlist url) (auth-headers token) ct body)
+            (list (tuple :timeout 30000))
+            (list (tuple :body_format :binary)))]
+    (if (= :ok (elem r 0))
+      (let [resp (elem r 1)
+            status (elem (elem resp 0) 1)
+            b (elem resp 2)]
+        (if (and (>= status 200) (< status 300))
+          {:ok (if (= 0 (byte_size b)) {} (ec.core.functions/apply :json :decode (list b)))}
+          {:error {:status status :body b :headers (http/headers-map (elem resp 1))}}))
+      {:error {:status 0 :body (elem r 1)}})))
+
 (defn get-bytes
   "GET `url` as BYTES with `token` as a bearer. → {:ok bin :content-type s} |
    {:error {:status n :reason kw? :body b}}.
